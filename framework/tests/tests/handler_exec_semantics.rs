@@ -326,9 +326,19 @@ async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
         other => panic!("blocking handler must produce 200 or 504, got {other}"),
     }
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The handler is not cancelled by the timeout or by the closed socket, so its side
+    // effect lands — but on a loaded machine that can be later than the 504 we already
+    // answered. Poll for it instead of assuming the response and the sleep coincide.
+    let mut finished = false;
+    for _ in 0..100 {
+        if completed.load(Ordering::SeqCst) {
+            finished = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(
-        completed.load(Ordering::SeqCst),
+        finished,
         "documented current behaviour: the blocking handler is NOT cancelled; it always runs to completion"
     );
 

@@ -989,10 +989,9 @@ impl AetherServer {
                 // Adaptive scheduling: connection admission with a bounded queue.
                 // Overflow/timeout gets a protocol-valid 503 before any state exists.
                 let mut conn_guard = if let Some(l) = &sched_conn {
-                    let conn_mem = limits_clone.max_header_bytes as u64
-                        + limits_clone.max_body_bytes as u64
-                        + 12 * 1024;
-                    match l.admit(aether_scheduler::NewJob::connection(conn_mem)).await {
+                    // Charge the socket's overhead, not the largest body it could ever
+                    // buffer; the bytes actually read are charged as they arrive.
+                    match l.admit(aether_scheduler::NewJob::connection(CONN_BASE_MEMORY)).await {
                         Ok(g) => Some(g),
                         Err(_) => {
                             let mut r = Response::status(503, "Service Unavailable");
@@ -1027,6 +1026,9 @@ impl AetherServer {
                 // bounds the whole receive phase with the configured request timeout.
                 let mut recv_started: Option<Instant> = None;
                 let mut served_any = false;
+                // The connection's memory registration, tracked beside `conn_buf` and kept
+                // equal to `CONN_BASE_MEMORY` + buffered bytes. See `reprice_conn_memory`.
+                let mut conn_charged = CONN_BASE_MEMORY;
 
                 loop {
                     // 1. محاولة تحليل أي بيانات مكتملة متبقية في البافر التراكمي (دعم Pipelining و Keep-Alive الفوري)
@@ -1046,15 +1048,28 @@ impl AetherServer {
                                 let mut header_multi: HashMap<String, Vec<String>> =
                                     HashMap::with_capacity(req.headers.len());
                                 for h in req.headers.iter() {
-                                    if let Ok(val) = std::str::from_utf8(h.value) {
-                                        let name = h.name.to_string();
-                                        // Repeated field lines share one lowercase key, so
-                                        // `Cookie` and `cookie` are correctly merged.
-                                        header_multi
-                                            .entry(name.to_ascii_lowercase())
-                                            .or_default()
-                                            .push(val.to_string());
-                                        header_map.insert(name, val.to_string());
+                                    // A field value holding a non-UTF-8 byte must stay
+                                    // visible: `httparse` accepts it, and discarding the
+                                    // whole line would also discard a `close` directive or
+                                    // the `Origin` the CORS decision is made on.
+                                    let val = String::from_utf8_lossy(h.value);
+                                    let name = h.name.to_string();
+                                    // Repeated field lines share one lowercase key, so
+                                    // `Cookie` and `cookie` are correctly merged.
+                                    header_multi
+                                        .entry(name.to_ascii_lowercase())
+                                        .or_default()
+                                        .push(val.to_string());
+                                    // First line wins, matching `RequestContext::header`
+                                    // and RFC 9110 §5.2's order-preserving combination, so
+                                    // middleware and handler never disagree about a
+                                    // duplicated single-value field such as `Origin`.
+                                    use std::collections::hash_map::Entry::{Occupied, Vacant};
+                                    match header_map.entry(name) {
+                                        Occupied(_) => {}
+                                        Vacant(e) => {
+                                            e.insert(val.to_string());
+                                        }
                                     }
                                 }
                                 // Chunked bodies are decoded into an owned buffer; framed
@@ -1096,7 +1111,7 @@ impl AetherServer {
                                 let req_id_str = format!("req_{:012x}", req_id_num);
 
                                 let accept_encoding = header_value_multi(&header_multi, "accept-encoding");
-                                let origin = header_value(&header_map, "origin");
+                                let origin = header_first(&header_multi, "origin");
                                 let close_requested = connection_has_token(&header_multi, "close");
                                 // RFC 9112 §6.1 / RFC 9110 §9.6: HTTP/1.0 connections are
                                 // closed after one response unless the client explicitly
@@ -1130,9 +1145,9 @@ impl AetherServer {
                                 {
                                     if let Some(ref cors_mw) = cors_clone {
                                         let requested_method =
-                                            header_value(&header_map, "access-control-request-method");
+                                            header_first(&header_multi, "access-control-request-method");
                                         let requested_headers =
-                                            header_value(&header_map, "access-control-request-headers");
+                                            header_first(&header_multi, "access-control-request-headers");
 
                                         if origin.is_some() && requested_method.is_some() {
                                             // A preflight only succeeds if the actual request
@@ -1211,6 +1226,37 @@ impl AetherServer {
                                                     key.as_deref(),
                                                 ) {
                                                     Ok(accept) => {
+                                                        // A WS session keeps its reassembly buffers
+                                                        // for the whole negotiated life (default
+                                                        // 16 MiB message + 16 MiB frame), an order
+                                                        // of magnitude above the HTTP charge. The
+                                                        // socket's own registration is re-priced to
+                                                        // cover them — admitting a second job for
+                                                        // the same TCP connection would halve
+                                                        // `max_connections` and double-count it.
+                                                        // Re-pricing before the 101 is what keeps
+                                                        // the budget enforceable: once the protocol
+                                                        // has switched there is no HTTP status left
+                                                        // to refuse with.
+                                                        let ws_mem = ws_limits.max_message_bytes as u64
+                                                            + ws_limits.max_frame_bytes as u64
+                                                            + 16 * 1024;
+                                                        if let Some(g) = &conn_guard {
+                                                            if !g.adjust_memory(ws_mem as i64) {
+                                                                let mut r =
+                                                                    Response::status(503, "Service Unavailable");
+                                                                r.headers.push(("Retry-After", "1".to_string()));
+                                                                let mut rej_buf = BytesMut::new();
+                                                                r.write_http1_to(&mut rej_buf);
+                                                                let _ = tokio::time::timeout(
+                                                                    limits_clone.write_timeout,
+                                                                    stream.write_all(&rej_buf),
+                                                                )
+                                                                .await;
+                                                                let _ = stream.shutdown().await;
+                                                                return;
+                                                            }
+                                                        }
                                                         let handshake = format!(
                                                             "HTTP/1.1 101 Switching Protocols\r\n\
                                                              Upgrade: websocket\r\n\
@@ -1248,15 +1294,23 @@ impl AetherServer {
                                                         let mut session = tokio::spawn(handler(ctx, socket));
                                                         tokio::select! {
                                                             biased;
-                                                            _ = &mut session => {
+                                                            outcome = &mut session => {
                                                                 // The WebSocket handler returned on its
                                                                 // own terms: the connection finished its
                                                                 // negotiated life, so report completion.
                                                                 // Without this the guard releases via Drop
                                                                 // and the job is tallied as a cancellation,
                                                                 // skewing the adaptive baselines.
-                                                                if let Some(g) = conn_guard.take() {
-                                                                    g.complete();
+                                                                // A panicking session is NOT a clean
+                                                                // completion (mirrors the HTTP JoinError
+                                                                // mapping on the request path): the guard
+                                                                // is left so Drop records the cancellation
+                                                                // instead of feeding a crashed handler to
+                                                                // the baseline.
+                                                                if outcome.is_ok() {
+                                                                    if let Some(g) = conn_guard.take() {
+                                                                        g.complete();
+                                                                    }
                                                                 }
                                                             }
                                                             _ = conn_shutdown.changed() => {
@@ -1418,6 +1472,13 @@ impl AetherServer {
 
                                 // Advance the buffer by the exact number of consumed bytes
                                 let _ = conn_buf.split_to(consumed);
+                                // Give back the bytes this request no longer holds: an idle
+                                // keep-alive socket must not keep its peak charge reserved.
+                                if let Reprice::Updated(value) =
+                                    reprice_conn_memory(&conn_guard, conn_charged, conn_buf.len())
+                                {
+                                    conn_charged = value;
+                                }
                                 served_any = true;
                                 // A pipelined head already sitting in the buffer starts its
                                 // own deadline now; otherwise the next request starts on read.
@@ -1453,6 +1514,12 @@ impl AetherServer {
                                     )
                                     .await;
                                     let _ = stream.shutdown().await;
+                                    // We answered the request (408) and closed on our own
+                                    // terms, so tally it like every other server-initiated
+                                    // exit; only aborts and panics are cancellations.
+                                    if let Some(g) = conn_guard.take() {
+                                        g.complete();
+                                    }
                                     return;
                                 }
                                 break;
@@ -1475,6 +1542,13 @@ impl AetherServer {
                                 )
                                 .await;
                                 let _ = stream.shutdown().await;
+                                // A 400/413/431 we wrote and closed on is a completed
+                                // connection, exactly like the buffer-limit 413 path that
+                                // falls through to the loop tail; leaving the guard here
+                                // tallied identical rejections under different counters.
+                                if let Some(g) = conn_guard.take() {
+                                    g.complete();
+                                }
                                 return;
                             }
                         }
@@ -1524,6 +1598,25 @@ impl AetherServer {
                                 recv_started = Some(Instant::now());
                             }
                             conn_buf.extend_from_slice(&temp_buf[..n]);
+                            // Charge what the socket now holds. If the budget cannot cover
+                            // it, this connection sheds the bytes the same way the static
+                            // buffer limit does — a 413 and a close, never a stall.
+                            match reprice_conn_memory(&conn_guard, conn_charged, conn_buf.len()) {
+                                Reprice::Updated(value) => conn_charged = value,
+                                Reprice::OverBudget => {
+                                    let mut err_res = Response::status(413, "Payload Too Large");
+                                    err_res.headers.push(("Connection", "close".to_string()));
+                                    write_buf.clear();
+                                    err_res.write_http1_to(&mut write_buf);
+                                    let _ = tokio::time::timeout(
+                                        limits_clone.write_timeout,
+                                        stream.write_all(&write_buf),
+                                    )
+                                    .await;
+                                    break;
+                                }
+                                Reprice::Unchanged => {}
+                            }
                         }
                     }
                 }
@@ -1698,12 +1791,53 @@ impl<'a> RouteGroup<'a> {
     }
 }
 
-/// Case-insensitive header lookup over the per-request map.
-fn header_value(headers: &HashMap<String, String>, name: &str) -> Option<String> {
-    headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.clone())
+/// First field-line value for `name`, in wire order. Keys of the multi map are stored
+/// ASCII-lowercase, so `name` must be given lowercase.
+fn header_first(headers: &HashMap<String, Vec<String>>, name: &str) -> Option<String> {
+    headers.get(name).and_then(|values| values.first().cloned())
+}
+
+/// The read buffer is charged byte-for-byte as it grows (see `reprice_conn_memory`), so
+/// the socket's base charge is only its task and buffer overhead.
+use crate::scheduling::CONN_BASE_MEMORY;
+
+/// Outcome of re-pricing a connection's memory registration.
+enum Reprice {
+    /// Nothing to do, or scheduling is off and no registration exists to change.
+    Unchanged,
+    /// Registration now equals this many bytes.
+    Updated(u64),
+    /// The budget refused the growth: the caller must shed these bytes.
+    OverBudget,
+}
+
+/// Keep a live connection's memory registration equal to `CONN_BASE_MEMORY` plus the bytes
+/// it currently holds. Reserving `max_header_bytes + max_body_bytes` for the whole life of
+/// every socket made the memory budget the real connection ceiling — a 256 MiB budget
+/// admitted 126 sockets while `max_connections` said 10 000, and 99 % of them were idle
+/// keep-alive sockets holding a few hundred bytes.
+fn reprice_conn_memory(
+    guard: &Option<crate::scheduling::AdmissionGuard>,
+    charged: u64,
+    buffered: usize,
+) -> Reprice {
+    let Some(g) = guard else {
+        return Reprice::Unchanged;
+    };
+    let want = CONN_BASE_MEMORY.saturating_add(buffered as u64);
+    if want == charged {
+        return Reprice::Updated(charged);
+    }
+    let delta = if want > charged {
+        (want - charged) as i64
+    } else {
+        -((charged - want) as i64)
+    };
+    if g.adjust_memory(delta) {
+        Reprice::Updated(want)
+    } else {
+        Reprice::OverBudget
+    }
 }
 
 /// Combine repeated field lines for a list-valued header (RFC 9110 §5.3).
@@ -1748,6 +1882,12 @@ fn apply_listen_addr(config: &mut AetherConfig, addr: &str) -> Result<(), String
             Some((h, p)) => (Some(h), p),
             None => (Some(rest.trim_end_matches(']')), ""),
         }
+    } else if addr.matches(':').count() > 1 {
+        // An unbracketed address holding more than one colon is an IPv6 literal and its
+        // port is unrecoverable: `::1:3000` is itself a valid address, so splitting on the
+        // last colon would bind `::` on port 1 — somewhere the caller never asked for.
+        // A port with an IPv6 literal must use the bracketed form handled above.
+        (Some(addr), "")
     } else {
         match addr.rsplit_once(':') {
             Some((h, p)) => (Some(h), p),
@@ -1811,5 +1951,79 @@ async fn wait_for_shutdown_signal() {
             Ok(_) => eprintln!("\n⚡ Received Ctrl+C, initiating graceful shutdown..."),
             Err(e) => eprintln!("Failed to listen for Ctrl+C: {}", e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> (String, u16) {
+        let c = AetherConfig::default();
+        (c.host, c.port)
+    }
+
+    fn listen(addr: &str) -> (String, u16) {
+        let mut c = AetherConfig::default();
+        apply_listen_addr(&mut c, addr).expect("address must parse");
+        (c.host, c.port)
+    }
+
+    #[test]
+    fn listen_addr_forms_select_the_requested_host_and_port() {
+        let (dh, dp) = defaults();
+        assert_eq!(listen("127.0.0.1:8080"), ("127.0.0.1".to_string(), 8080));
+        assert_eq!(listen("[::1]:8080"), ("::1".to_string(), 8080));
+        assert_eq!(listen("[::1]"), ("::1".to_string(), dp));
+        assert_eq!(listen("0.0.0.0"), ("0.0.0.0".to_string(), dp));
+        assert_eq!(listen("3000"), (dh.clone(), 3000));
+    }
+
+    #[test]
+    fn bare_ipv6_literal_keeps_its_address_instead_of_losing_a_group() {
+        let (_, dp) = defaults();
+        // `::1` once split into host `::` and port 1, binding somewhere else entirely.
+        assert_eq!(listen("::1"), ("::1".to_string(), dp));
+        assert_eq!(listen("::"), ("::".to_string(), dp));
+        // `::1:3000` is itself a valid address, so an unbracketed port is not recoverable.
+        assert_eq!(listen("::1:3000"), ("::1:3000".to_string(), dp));
+    }
+
+    #[test]
+    fn non_numeric_port_is_an_error_not_a_silent_default() {
+        let mut c = AetherConfig::default();
+        assert!(apply_listen_addr(&mut c, "127.0.0.1:http").is_err());
+        assert!(apply_listen_addr(&mut c, "127.0.0.1:70000").is_err());
+    }
+
+    fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, values) in pairs {
+            map.insert((*name).to_string(), values.iter().map(|v| (*v).to_string()).collect());
+        }
+        map
+    }
+
+    #[test]
+    fn duplicated_single_value_fields_resolve_to_the_first_wire_line() {
+        let headers = multi(&[("origin", &["https://a.example", "https://b.example"])]);
+        assert_eq!(header_first(&headers, "origin").as_deref(), Some("https://a.example"));
+        assert_eq!(header_first(&headers, "missing"), None);
+    }
+
+    #[test]
+    fn connection_tokens_are_read_per_token_not_per_line() {
+        assert!(connection_has_token(
+            &multi(&[("connection", &["keep-alive, close"])]),
+            "close"
+        ));
+        assert!(connection_has_token(
+            &multi(&[("connection", &["\u{FFFD}close", "close"])]),
+            "close"
+        ));
+        assert!(!connection_has_token(
+            &multi(&[("connection", &["keep-alive"])]),
+            "close"
+        ));
     }
 }

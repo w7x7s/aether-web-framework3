@@ -25,7 +25,8 @@ impl Baseline {
         Self {
             samples: VecDeque::new(),
             window: cfg.sample_window.max(1),
-            min_samples: cfg.min_samples,
+            // Zero would let `value()` index an empty sample set (see `value` below).
+            min_samples: cfg.min_samples.max(1),
             default_baseline: cfg.default_baseline.max(1),
             hi: cfg.large_factor_hi,
             lo: cfg.large_factor_lo,
@@ -56,7 +57,10 @@ impl Baseline {
         if v.len() % 2 == 1 {
             v[mid]
         } else {
-            (v[mid - 1] + v[mid]) / 2
+            // The offset form is exact and overflow-free: `(a + b) / 2` wraps for
+            // large work values, and saturating it would bias the median upward.
+            let (low, high) = (v[mid - 1], v[mid]);
+            low + (high - low) / 2
         }
         .max(1)
     }
@@ -81,5 +85,44 @@ impl Baseline {
         } else {
             prev
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_with(min_samples: usize) -> SchedulingConfig {
+        SchedulingConfig {
+            min_samples,
+            ..SchedulingConfig::default()
+        }
+    }
+
+    /// `min_samples: 0` is a legal configuration and must not index an empty sample set
+    /// inside the engine mutex, where a panic would take down every admission decision.
+    #[test]
+    fn zero_min_samples_falls_back_instead_of_indexing_an_empty_set() {
+        let b = Baseline::from_cfg(&cfg_with(0));
+        assert_eq!(b.sample_count(), 0);
+        assert_eq!(b.value(), SchedulingConfig::default().default_baseline.max(1));
+    }
+
+    #[test]
+    fn median_of_an_even_sample_set_averages_the_two_centres() {
+        let mut b = Baseline::from_cfg(&SchedulingConfig::default());
+        for w in [10 as Work, 20, 30, 1000] {
+            b.observe_completed(w);
+        }
+        assert_eq!(b.value(), 25);
+    }
+
+    #[test]
+    fn median_does_not_overflow_on_extreme_samples() {
+        let mut b = Baseline::from_cfg(&SchedulingConfig::default());
+        for _ in 0..4 {
+            b.observe_completed(Work::MAX);
+        }
+        assert_eq!(b.value(), Work::MAX);
     }
 }

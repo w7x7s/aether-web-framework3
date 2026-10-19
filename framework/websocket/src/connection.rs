@@ -212,7 +212,14 @@ where
     }
 
     /// Sends an unsolicited ping. The peer's pong is consumed by [`Self::recv`].
+    ///
+    /// Refused once the closing handshake has started: RFC 6455 §7.1.1 stops data and
+    /// control transmission after we send Close, and a ping issued then is either
+    /// discarded by the peer or answered by a frame arriving after the session ended.
     pub async fn ping(&mut self, payload: &[u8]) -> Result<(), WsError> {
+        if self.close_sent {
+            return Err(WsError::Closed);
+        }
         if payload.len() > 125 {
             return Err(WsError::Protocol("control frame payload exceeds 125 bytes"));
         }
@@ -661,5 +668,33 @@ mod tests {
         assert_eq!(opcode, 0x8);
         assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 1000);
         assert_eq!(&payload[2..], b"done");
+    }
+
+    /// RFC 6455 §7.1.1: once the closing handshake has started the session stops
+    /// transmitting. `send_text` already refused, but `ping` skipped that check and would
+    /// emit a frame after our Close, which the peer either discards or answers late.
+    #[tokio::test]
+    async fn ping_after_close_is_refused_and_nothing_reaches_the_wire() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default());
+
+        ws.close(1000, "done").await.unwrap();
+        let (opcode, _) = read_frame(&mut peer).await;
+        assert_eq!(opcode, 0x8);
+
+        assert!(matches!(ws.ping(b"are you there").await, Err(WsError::Closed)));
+
+        // The refusal must be total: not one byte after the close frame.
+        let mut stray = [0u8; 16];
+        let quiet = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            peer.read(&mut stray),
+        )
+        .await;
+        assert!(
+            quiet.is_err(),
+            "a frame was written after Close: {:?}",
+            stray
+        );
     }
 }

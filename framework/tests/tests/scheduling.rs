@@ -383,3 +383,216 @@ async fn stress_120_concurrent_clients_over_scheduled_server() {
     assert_eq!(res.registered_memory_bytes, 0);
     let _ = server.stop().await;
 }
+
+/// Sends a real upgrade request and returns whatever head bytes the server answers with
+/// (101 on success, or a plain HTTP rejection if the upgrade was refused).
+async fn ws_upgrade_head(addr: SocketAddr) -> String {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            b"GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\n\
+              Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .expect("write upgrade");
+    let mut buf = vec![0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf))
+        .await
+        .expect("no answer to the upgrade request")
+        .expect("read");
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+async fn wait_connections(server: &SchedServer, want: usize) -> aether::SchedulingMetrics {
+    // Guards release from the connection task, so the observable state settles async.
+    for _ in 0..200 {
+        if server.layer.resources().active_connections == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    server.layer.metrics()
+}
+
+/// A WebSocket session reassembles up to `max_message_bytes` + `max_frame_bytes`
+/// (16 MiB + 16 MiB by default) for its whole life. That was never registered with the
+/// scheduler, so one budget of 256 MiB permitted an unlimited number of 32 MiB peer-frame
+/// buffers: the memory ceiling was unenforceable exactly where it matters most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn websocket_buffers_are_charged_to_the_memory_budget() {
+    let rcfg = SchedulingResourceConfig {
+        // Covers the connection overhead, but not the session buffers (33,570,816 B)
+        // the upgrade asks the socket's registration to absorb: it must be refused fast.
+        memory_budget_bytes: 4 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    app.ws("/ws", |_req, mut socket| async move {
+        let _ = socket.recv().await;
+    });
+
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+    let head = ws_upgrade_head(server.addr).await;
+    assert!(head.starts_with("HTTP/1.1 503"), "an unfittable WS buffer must be refused, got: {head}");
+    assert!(head.contains("Retry-After"), "503 must advertise Retry-After: {head}");
+    assert!(
+        server.layer.metrics().memory_shed >= 1,
+        "a refused re-price must be counted: {:?}",
+        server.layer.metrics()
+    );
+
+    // Refusing after the handshake is impossible, so nothing may be left registered.
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(server.layer.resources().registered_memory_bytes, 0, "refused upgrade leaked capacity");
+    assert!(metrics.cancelled >= 1, "the held connection guard released as a cancellation: {metrics:?}");
+    let _ = server.stop().await;
+}
+
+/// The positive half: with room in the budget the upgrade succeeds, and the registered
+/// memory covers the session buffers for as long as the session lives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_websocket_session_holds_its_buffer_registration() {
+    let mut app = AetherApp::new();
+    app.ws("/ws", |_req, _socket| async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    });
+
+    let server =
+        SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let head = ws_upgrade_head(server.addr).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "expected an upgrade, got: {head}");
+
+    let res = server.layer.resources();
+    assert_eq!(
+        res.active_connections, 1,
+        "one TCP socket is one connection job; its buffers are a re-price, not a second job"
+    );
+    assert!(
+        res.registered_memory_bytes >= 33_570_816,
+        "the 16 MiB message + 16 MiB frame ceiling must be inside the budget: {}",
+        res.registered_memory_bytes
+    );
+
+    // Clean end of the session: the guard completes, nothing stays registered.
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(server.layer.resources().registered_memory_bytes, 0);
+    assert!(metrics.completed >= 1, "a session that ended on its own terms is a completion: {metrics:?}");
+    let _ = server.stop().await;
+}
+
+/// A panicking WS handler used to be tallied as a clean completion: the select arm threw
+/// away the JoinHandle result and called `complete()` either way, which both hides crashes
+/// and feeds a crashed session into the adaptive baselines. The HTTP path already maps
+/// JoinError to a 500.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn panicking_websocket_session_is_tallied_as_cancelled() {
+    let mut app = AetherApp::new();
+    app.ws("/ws", |_req, _socket| async move {
+        panic!("websocket handler exploded");
+    });
+
+    let server =
+        SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let head = ws_upgrade_head(server.addr).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "the panic happens after a valid upgrade: {head}");
+
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(metrics.completed, 0, "a panicking session must never count as completed: {metrics:?}");
+    assert!(metrics.cancelled >= 1, "the socket job carrying the buffers cancels: {metrics:?}");
+    assert_eq!(server.layer.resources().registered_memory_bytes, 0, "panic released no capacity");
+    let _ = server.stop().await;
+}
+
+/// An idle keep-alive socket used to reserve `max_header_bytes + max_body_bytes`
+/// (2,117,632 B) for the whole life of the connection, which made the memory budget the
+/// real connection ceiling: 256 MiB admitted 126 sockets while `max_connections` said
+/// 10 000, and almost all of them held a few hundred bytes. The registration now follows
+/// the bytes actually buffered, so a small budget must hold many idle sockets and grow
+/// only while a body is really in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_sockets_are_charged_what_they_hold_not_what_they_could_reach() {
+    use aether::scheduling::CONN_BASE_MEMORY;
+    const IDLE: usize = 8;
+    const BODY: usize = 1024 * 1024;
+
+    let rcfg = SchedulingResourceConfig {
+        memory_budget_bytes: 4 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    // The handler sleeps so the in-flight registration can be observed: the buffered body
+    // and the handler's own copy are both charged while it runs.
+    app.post_async("/echo", |_req: RequestContext| async move {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        "done"
+    });
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+
+    let mut idle: Vec<TcpStream> = Vec::new();
+    for _ in 0..IDLE {
+        idle.push(TcpStream::connect(server.addr).await.expect("connect idle"));
+    }
+    wait_connections(&server, IDLE).await;
+    let idle_registered = server.layer.resources().registered_memory_bytes;
+    assert_eq!(
+        idle_registered,
+        (IDLE as u64) * CONN_BASE_MEMORY,
+        "idle sockets must cost their overhead, not their ceiling"
+    );
+
+    let mut poster = idle.pop().expect("idle socket");
+    // Keep-alive: the socket stays open after the response so the shrink is observable.
+    poster
+        .write_all(
+            format!(
+                "POST /echo HTTP/1.1\r\nHost: t\r\nConnection: keep-alive\r\n\
+                 Content-Type: application/octet-stream\r\nContent-Length: {BODY}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("write head");
+    poster.write_all(&vec![7u8; BODY]).await.expect("write body");
+
+    let mut grew = false;
+    for _ in 0..500 {
+        if server.layer.resources().registered_memory_bytes >= 2 * 1024 * 1024 {
+            grew = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let peak = server.layer.resources().registered_memory_bytes;
+    assert!(grew, "the registration never followed the buffered body: {peak} B");
+
+    let mut buf = [0u8; 64];
+    let _ = tokio::time::timeout(Duration::from_secs(10), poster.read(&mut buf))
+        .await
+        .expect("no response to the upload");
+
+    let mut shrank = false;
+    for _ in 0..500 {
+        let registered = server.layer.resources().registered_memory_bytes;
+        if registered == ((IDLE - 1) as u64 + 1) * CONN_BASE_MEMORY {
+            shrank = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        shrank,
+        "the body bytes were not given back after the request completed: {:?}",
+        server.layer.resources()
+    );
+
+    drop(idle);
+    drop(poster);
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        0,
+        "closed sockets must release their whole registration: {metrics:?}"
+    );
+    let _ = server.stop().await;
+}

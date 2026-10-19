@@ -29,7 +29,7 @@ pub use app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, Middlewa
 pub use config::AetherConfig;
 pub use extract::{Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;
-pub use scheduling::{AdmissionGuard, AdmitFailure, SliceProgress, SchedulingLayer};
+pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SliceProgress, SchedulingLayer};
 pub use test_client::{TestClient, TestRequest, TestResponse};
 pub use aether_scheduler::{
     PolicyKind, ResourceConfig as SchedulingResourceConfig, SchedulerMetrics as SchedulingMetrics,

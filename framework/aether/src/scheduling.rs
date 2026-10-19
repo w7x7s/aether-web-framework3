@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use aether_scheduler::{
-    JobId, JobState, NewJob, RejectReason, ResourceConfig, ResourceSnapshot, SchedulerEngine,
-    SchedulerMetrics, SchedulingConfig, Work,
+    BlockedReason, JobId, JobState, NewJob, RejectReason, ResourceConfig, ResourceSnapshot,
+    SchedulerEngine, SchedulerMetrics, SchedulingConfig, Work,
 };
 use tokio::sync::Notify;
 
@@ -52,6 +52,29 @@ impl SliceProgress {
     pub fn finished(work: Work) -> Self {
         Self { work, done: true }
     }
+}
+
+/// Per-socket overhead a connection is charged against the memory budget while it holds
+/// nothing. The bytes a socket actually buffers are charged on top of this as they
+/// arrive, so an idle keep-alive connection no longer reserves the largest body it could
+/// ever reach for the whole life of the connection.
+pub const CONN_BASE_MEMORY: u64 = 32 * 1024;
+
+/// Read-only view of why the queue is not draining. Obtained from
+/// [`SchedulingLayer::queue_diag`]; computing it changes no scheduling decision.
+///
+/// `admissible_now` is the number that matters when the server looks stuck: queued
+/// work the engine could promote but has not reached yet (the admission walk scans a
+/// bounded window per pump). If it stays non-zero while `completed` does not move,
+/// the walk is the problem; if everything is blocked on memory, the reservation
+/// budget is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueDiag {
+    pub queued: usize,
+    pub memory_available: u64,
+    pub blocked_on_memory: usize,
+    pub blocked_on_slots: usize,
+    pub admissible_now: usize,
 }
 
 /// Shared scheduling layer for one server. Cheap to clone behind an `Arc`.
@@ -98,6 +121,28 @@ impl SchedulingLayer {
         self.lock().resources()
     }
 
+    /// Why the queue is not draining right now. Walks the whole queued set, so this
+    /// is a diagnostic for a monitor thread or a debugger, not a hot path.
+    #[must_use]
+    pub fn queue_diag(&self) -> QueueDiag {
+        let e = self.lock();
+        let mut d = QueueDiag {
+            queued: e.queued_len(),
+            memory_available: e.memory_available(),
+            blocked_on_memory: 0,
+            blocked_on_slots: 0,
+            admissible_now: 0,
+        };
+        for id in e.queued_ids() {
+            match e.blocked_reason(id) {
+                Some(BlockedReason::MemoryBudget) => d.blocked_on_memory += 1,
+                Some(BlockedReason::SlotsFull) => d.blocked_on_slots += 1,
+                None => d.admissible_now += 1,
+            }
+        }
+        d
+    }
+
     /// Current stable baseline (AdaptiveTree); `default_baseline` otherwise.
     #[must_use]
     pub fn baseline(&self) -> Work {
@@ -117,6 +162,26 @@ impl SchedulingLayer {
     fn pump_now(&self) {
         let mut e = self.lock();
         e.pump(self.now());
+    }
+
+    /// Re-price a live job's memory registration. A shrink gives the freed bytes to the
+    /// queue exactly like a release does (pump under the lock, broadcast outside it);
+    /// a grow that the budget cannot cover returns `false` and changes nothing.
+    pub(crate) fn adjust_memory(&self, id: JobId, delta: i64) -> bool {
+        let mut freed = false;
+        let ok = {
+            let mut e = self.lock();
+            let ok = e.adjust_memory(id, delta);
+            if ok && delta < 0 {
+                e.pump(self.now());
+                freed = true;
+            }
+            ok
+        };
+        if freed {
+            self.notify.notify_waiters();
+        }
+        ok
     }
 
     fn release(&self, id: JobId, completed: bool) {
@@ -243,6 +308,17 @@ impl AdmissionGuard {
     pub fn complete(mut self) {
         self.finished = true;
         self.layer.release(self.id, true);
+    }
+
+    /// Re-price this job's registered memory while it runs: charge `delta` more, or
+    /// give `delta` back when negative. Returns `false` when the budget cannot cover
+    /// the increase — the caller must shed the work it was about to absorb — or when
+    /// the job is no longer running. Never changes a scheduling decision on its own.
+    pub fn adjust_memory(&self, delta: i64) -> bool {
+        if self.finished {
+            return false;
+        }
+        self.layer.adjust_memory(self.id, delta)
     }
 
     /// Explicit cancellation (client gone, shutdown): same release path, counted

@@ -42,6 +42,18 @@ impl CompressionMiddleware {
         if aether_http::response::status_forbids_body(response.status) {
             return;
         }
+        // A 206 carries a slice whose byte offsets are named in `Content-Range`. gzip is
+        // not byte-preserving, so compressing it makes the declared range false: the
+        // client's resumed offsets then point at the wrong place in a body it cannot
+        // align. Ranges are served as stored (RFC 9110 §14.3, tower-http does the same).
+        if response.status == 206
+            || response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-range"))
+        {
+            return;
+        }
         if response.body.len() < self.config.min_compression_size {
             return;
         }
@@ -167,7 +179,10 @@ fn is_precompressed_content_type(response: &Response) -> bool {
         .iter()
         .any(|p| mime.eq_ignore_ascii_case(p))
         || PRECOMPRESSED_PREFIX.iter().any(|p| {
-            mime.len() >= p.len() && mime[..p.len()].eq_ignore_ascii_case(p)
+            // `get(..n)` yields None when `n` lands mid-char: a Content-Type carrying a
+            // non-ASCII byte (app-controlled, but the panic escapes handler isolation
+            // because this runs in the connection task) must not kill the socket.
+            mime.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p))
         })
 }
 
@@ -276,6 +291,39 @@ mod tests {
         assert!(response.body.len() < original_len);
     }
 
+    /// The already-compressed prefix check sliced the media type by **byte** index. A
+    /// Content-Type carrying a multi-byte character whose boundary did not fall on that
+    /// index (`text/é` slices at byte 6, inside `é`) panicked — and this runs in the
+    /// connection task, outside handler panic isolation, so the socket died with no
+    /// response at all instead of being served.
+    #[test]
+    fn test_non_ascii_content_type_does_not_panic_the_prefix_check() {
+        let middleware = CompressionMiddleware::default();
+        for ct in ["text/é", "video/é", "audio/x‑m4a", "é/video/mp4", "application/json;charset=útf-8"] {
+            let mut response = Response::text_dynamic("a".repeat(2000));
+            response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            response.add_header("Content-Type", ct);
+            middleware.apply(&mut response, Some("gzip"));
+            let already_compressed = ct.starts_with("video/") || ct.starts_with("audio/");
+            let encoded = response.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
+            if already_compressed {
+                assert!(!encoded, "{ct} is already-compressed media and must be left alone");
+            } else {
+                assert!(encoded, "{ct} is ordinary text and must still compress");
+            }
+        }
+
+        // The real prefix rule still works for well-formed types.
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        response.add_header("Content-Type", "video/mp4");
+        middleware.apply(&mut response, Some("gzip"));
+        assert!(
+            response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
+            "video/* must never be recompressed"
+        );
+    }
+
     #[test]
     fn test_no_compression_without_accept() {
         let middleware = CompressionMiddleware::default();
@@ -349,6 +397,40 @@ mod tests {
             "Accept-Encoding duplicated: {}",
             v
         );
+    }
+
+    /// A 206 body is a byte slice named by `Content-Range`; gzip is not byte-preserving,
+    /// so compressing one makes the declared offsets lie for any client that resumes.
+    #[test]
+    fn test_partial_content_is_never_compressed() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::status(206, "Partial Content");
+        response.body = Bytes::from("a".repeat(4000));
+        response.add_header("Content-Range", "bytes 0-3999/9999");
+        response.add_header("Content-Type", "text/plain");
+        middleware.apply(&mut response, Some("gzip"));
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
+            "a range body was rewritten"
+        );
+        assert_eq!(response.body.len(), 4000, "range body bytes changed");
+    }
+
+    /// The guard keys on the header, not only the status, so an app that tags a 200 with
+    /// `Content-Range` (a partial payload delivered under a status it chose itself) is
+    /// also left alone.
+    #[test]
+    fn test_content_range_on_a_200_is_left_alone() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::status(200, "OK");
+        response.body = Bytes::from("a".repeat(4000));
+        response.add_header("Content-Range", "bytes 0-3999/4000");
+        response.add_header("Content-Type", "text/plain");
+        middleware.apply(&mut response, Some("gzip"));
+        assert_eq!(response.body.len(), 4000);
     }
 
     #[test]

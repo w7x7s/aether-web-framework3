@@ -13,10 +13,10 @@ use crate::quota::QuotaModel;
 pub trait SchedulingPolicy: Send {
     fn name(&self) -> &'static str;
 
-    /// Next queued job to promote when capacity frees. Default: strict arrival
-    /// precedence (lowest sequence number).
-    fn pick_admission(&mut self, st: &mut SchedulerState, _now: Duration) -> Option<JobId> {
-        st.queued_sorted().into_iter().next()
+    /// Queued jobs in the order the engine should consider them for promotion. Default: strict
+    /// arrival precedence (lowest sequence number first).
+    fn admission_order(&mut self, st: &mut SchedulerState, _now: Duration) -> Vec<JobId> {
+        st.queued_sorted()
     }
 
     /// Next active divisible job due one slice this round (`None` ⇒ no rotation).
@@ -165,17 +165,18 @@ impl SchedulingPolicy for AdaptiveTree {
         }
     }
 
-    fn pick_admission(&mut self, st: &mut SchedulerState, now: Duration) -> Option<JobId> {
+    fn admission_order(&mut self, st: &mut SchedulerState, now: Duration) -> Vec<JobId> {
         let guard = st.cfg.starvation_guard;
-        let queued = st.queued_sorted();
-        // Starvation guard: the oldest over-protected job leads regardless of
-        // class; it overrides ordering, never capacity. Otherwise arrival precedence.
-        for id in &queued {
-            if st.job(*id).is_some_and(|j| j.queue_wait(now) >= guard) {
-                return Some(*id);
-            }
-        }
-        queued.into_iter().next()
+        let mut queued = st.queued_sorted();
+        // Starvation guard: the oldest over-protected job leads regardless of class;
+        // it takes first refusal on capacity that frees, but it never vetoes the
+        // walk (a veto is what turned one unfittable connection into a full stall).
+        queued.sort_by_key(|id| {
+            let protected = st.job(*id).is_some_and(|j| j.queue_wait(now) >= guard);
+            let seq = st.job(*id).map(|j| j.seq).unwrap_or(u64::MAX);
+            (!protected, seq)
+        });
+        queued
     }
 
     fn pick_execution(&mut self, st: &mut SchedulerState, _now: Duration) -> Option<JobId> {

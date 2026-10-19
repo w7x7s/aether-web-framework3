@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::config::{ResourceConfig, SchedulingConfig};
 use crate::job::{JobClass, JobId, JobRecord, JobState, NewJob, Work};
 use crate::policy::{SchedulingPolicy, build_policy};
-use crate::resources::{ResourceSnapshot, Resources};
+use crate::resources::{BlockedReason, ResourceSnapshot, Resources};
 use crate::tree::JobTree;
 
 /// A scheduling decision recorded for observability (design: metrics must show
@@ -30,7 +30,7 @@ pub struct Decision {
     pub kind: DecisionKind,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SchedulerMetrics {
     pub admitted: u64,
     pub rejected_queue_full: u64,
@@ -44,6 +44,19 @@ pub struct SchedulerMetrics {
     pub slice_reports: u64,
     pub work_executed: Work,
     pub peak_queue: usize,
+    /// Queued jobs passed over during an admission walk because they did not fit.
+    /// Non-zero is normal (that is how an unfittable job stops blocking the jobs
+    /// behind it); a large value against zero admissions means the budget is the
+    /// binding constraint, not the scheduler.
+    pub skipped_unfit: u64,
+    /// Times an admission walk ended at the scan-window bound with jobs still
+    /// unexamined. Those jobs are reached on a later revolution of the window.
+    pub scan_window_halts: u64,
+    /// Times a *running* job asked for more registration than the budget had left and
+    /// was refused, so the caller had to shed it (a connection whose read buffer grew
+    /// past the remaining memory budget). Distinct from `rejected_memory`, which counts
+    /// refusals before the job ever started.
+    pub memory_shed: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +89,10 @@ pub struct SchedulerState {
     pub decisions: VecDeque<Decision>,
     pub(crate) seq_next: u64,
     pub(crate) now: Duration,
+    /// Where the next admission walk starts inside `admission_order`. The walk is
+    /// bounded, so this cursor is what guarantees every queued job is examined
+    /// within one revolution of the window.
+    pub(crate) admission_cursor: usize,
 }
 
 impl SchedulerState {
@@ -89,6 +106,7 @@ impl SchedulerState {
             decisions: VecDeque::new(),
             seq_next: 0,
             now: Duration::ZERO,
+            admission_cursor: 0,
             cfg,
         }
     }
@@ -174,6 +192,11 @@ impl SchedulerState {
     }
 }
 
+/// Queued jobs one admission walk may examine. Bounds the policy work `pump` does
+/// per release; `SchedulerState::admission_cursor` rotates the window so a deep
+/// pile of unfittable jobs cannot hide the rest of the queue forever.
+pub const ADMISSION_SCAN_WINDOW: usize = 32;
+
 /// The engine: owns the tree, runs one deterministic traversal per `pump`, and is
 /// the only place that mutates job lifecycle state. Pure sync code — callers pass
 /// an explicit clock, drivers run on whatever runtime they like.
@@ -230,11 +253,73 @@ impl SchedulerEngine {
         self.st.resources.snapshot()
     }
 
+    /// Registered memory still available for admission. Read-only diagnostic.
+    #[must_use]
+    pub fn memory_available(&self) -> u64 {
+        self.st.resources.memory_available()
+    }
+
+    /// Queued jobs in the order the next admission walk considers them. Read-only
+    /// diagnostic; the walk itself re-reads this under the engine lock.
+    #[must_use]
+    pub fn queued_ids(&self) -> Vec<JobId> {
+        self.st.tree.queued_ids()
+    }
+
+    /// Why a queued job could not be admitted at this instant, or `None` when it
+    /// currently could (it just has not been reached by a walk yet). Explains a
+    /// decision; never changes one.
+    #[must_use]
+    pub fn blocked_reason(&self, id: JobId) -> Option<BlockedReason> {
+        let j = self.st.job(id)?;
+        if j.state != JobState::Queued {
+            return None;
+        }
+        self.st.resources.capacity_block(j.kind, j.memory_bytes)
+    }
+
+    /// Re-price a running job's memory registration by `delta` bytes.
+    ///
+    /// A connection reserves a small base when it opens and re-prices it as its read
+    /// buffer actually grows, so an idle keep-alive socket stops consuming the whole
+    /// worst-case body budget for the life of the connection. Growing is refused (state
+    /// untouched, `memory_shed` bumped) when the budget cannot cover it and the caller
+    /// must shed the work; shrinking is always allowed and clamped to what is charged.
+    /// Returns `false` for an unknown or non-Active job, which is not a shed.
+    pub fn adjust_memory(&mut self, id: JobId, delta: i64) -> bool {
+        if delta == 0 {
+            return true;
+        }
+        let Some(job) = self.st.job(id) else {
+            return false;
+        };
+        if job.state != JobState::Active {
+            return false;
+        }
+        if delta > 0 {
+            let add = delta as u64;
+            if !self.st.resources.grow_memory(add) {
+                self.st.metrics.memory_shed += 1;
+                return false;
+            }
+            if let Some(job) = self.st.job_mut(id) {
+                job.memory_bytes = job.memory_bytes.saturating_add(add);
+            }
+            true
+        } else {
+            let free = delta.unsigned_abs().min(self.st.job(id).map(|j| j.memory_bytes).unwrap_or(0));
+            self.st.resources.shrink_memory(free);
+            if let Some(job) = self.st.job_mut(id) {
+                job.memory_bytes = job.memory_bytes.saturating_sub(free);
+            }
+            true
+        }
+    }
+
     #[must_use]
     pub fn baseline(&self) -> Work {
         self.policy.baseline().unwrap_or(self.st.cfg.default_baseline)
     }
-
     #[must_use]
     pub fn decisions(&self) -> &VecDeque<Decision> {
         &self.st.decisions
@@ -281,34 +366,57 @@ impl SchedulerEngine {
             out.capacity_changed = Some(slots);
         }
 
-        // Admission walk: strict arrival precedence; a job that does not fit stops
-        // the walk (head-of-line is the price of strict precedence; the starvation
-        // guard bounds its cost).
-        loop {
-            let Some(id) = self.policy.pick_admission(&mut self.st, now) else { break };
-            let (kind, mem, starved) = match self.st.job(id) {
-                Some(j) => (j.kind, j.memory_bytes, j.queue_wait(now) >= self.st.cfg.starvation_guard),
-                None => break,
-            };
-            if !self.st.resources.try_admit(kind, mem) {
-                break;
+        // Admission walk: the policy's order (arrival precedence, starved jobs
+        // leading) considered through a bounded window. A job that does not fit is
+        // skipped so it cannot block jobs behind it that do fit — stopping at the
+        // first refusal turned one unfittable connection into a full stall, with
+        // every handler slot empty. The window bounds the work `pump` does per
+        // release; `admission_cursor` rotates it, so an unfittable head cannot
+        // permanently hide the tail, and a starved job is reached again within one
+        // revolution.
+        let order = self.policy.admission_order(&mut self.st, now);
+        let n = order.len();
+        if n > 0 {
+            let start = self.st.admission_cursor % n;
+            let window = ADMISSION_SCAN_WINDOW.min(n);
+            let mut examined = 0usize;
+            let mut skipped = 0usize;
+            while examined < window {
+                let id = order[(start + examined) % n];
+                examined += 1;
+                let (kind, mem, starved) = match self.st.job(id) {
+                    Some(j) => (j.kind, j.memory_bytes, j.queue_wait(now) >= self.st.cfg.starvation_guard),
+                    None => continue,
+                };
+                if !self.st.resources.try_admit(kind, mem) {
+                    skipped += 1;
+                    continue;
+                }
+                let class = if let Some(j) = self.st.job_mut(id) {
+                    j.state = JobState::Active;
+                    j.admitted_at = Some(now);
+                    j.class
+                } else {
+                    continue;
+                };
+                self.st.tree.unqueue(id, class);
+                self.st.tree.promote_active(id);
+                self.st.metrics.admitted += 1;
+                if starved {
+                    self.st.metrics.starvation_promotions += 1;
+                    self.st.log(id, DecisionKind::StarvationPromoted);
+                }
+                self.st.log(id, DecisionKind::Admitted);
+                out.admitted.push(id);
             }
-            let class = if let Some(j) = self.st.job_mut(id) {
-                j.state = JobState::Active;
-                j.admitted_at = Some(now);
-                j.class
-            } else {
-                continue;
-            };
-            self.st.tree.unqueue(id, class);
-            self.st.tree.promote_active(id);
-            self.st.metrics.admitted += 1;
-            if starved {
-                self.st.metrics.starvation_promotions += 1;
-                self.st.log(id, DecisionKind::StarvationPromoted);
+            self.st.metrics.skipped_unfit += skipped as u64;
+            if examined < n {
+                self.st.metrics.scan_window_halts += 1;
             }
-            self.st.log(id, DecisionKind::Admitted);
-            out.admitted.push(id);
+            // Only rotate when the walk did not already cover the whole queue.
+            if window < n {
+                self.st.admission_cursor = (start + examined) % n;
+            }
         }
 
         // Execution rotation for divisible jobs, bounded by the round budget.

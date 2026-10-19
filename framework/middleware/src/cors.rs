@@ -112,8 +112,27 @@ impl CorsMiddleware {
         }
 
         set_header_once(response, "Access-Control-Allow-Origin", effective.to_string());
+        // A preflight answer is decided by three request fields, not only `Origin`: the
+        // 204/403 outcome also changes with `Access-Control-Request-Method` and
+        // `Access-Control-Request-Headers`. Varying on `Origin` alone lets a shared cache
+        // replay an approved preflight for a method or header list that should be denied.
         if effective != "*" {
-            add_vary_origin(response);
+            add_vary(
+                response,
+                &[
+                    "Origin",
+                    "Access-Control-Request-Method",
+                    "Access-Control-Request-Headers",
+                ],
+            );
+        } else {
+            add_vary(
+                response,
+                &[
+                    "Access-Control-Request-Method",
+                    "Access-Control-Request-Headers",
+                ],
+            );
         }
         if self.credentials_allowed(&effective) {
             set_header_once(response, "Access-Control-Allow-Credentials", "true".to_string());
@@ -190,39 +209,66 @@ impl CorsMiddleware {
     }
 }
 
-/// Sets a single-valued header, replacing any value the handler already put there.
+/// Sets a single-valued header, replacing every value the handler already put there.
 /// `add_header` would push a second copy, and a response with two
 /// `Access-Control-Allow-Origin` lines is rejected outright by browsers (the CORS spec
 /// requires exactly one), so a handler that already manages its own CORS value must have
-/// it overwritten rather than duplicated.
+/// it overwritten rather than duplicated. Replacing only the first match would leave the
+/// second copy on the wire, which is the failure this function exists to prevent.
 fn set_header_once(response: &mut Response, key: &'static str, value: impl Into<String>) {
-    let value = value.into();
-    if let Some((_, existing)) = response
+    response
         .headers
-        .iter_mut()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    response.add_header(key, value.into());
+}
+
+/// Merge `fields` into `Vary`, collapsing every existing `Vary` line into one deduplicated
+/// line. A response may legitimately carry several `Vary` lines (a handler writing its own,
+/// the compression middleware adding `Accept-Encoding`), and reading back only the first
+/// would let the same token be appended twice.
+fn add_vary(response: &mut Response, fields: &[&'static str]) {
+    let mut tokens: Vec<String> = Vec::new();
+    for (_, value) in response
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("vary"))
     {
-        *existing = value;
-    } else {
-        response.add_header(key, value);
+        for token in value.split(',') {
+            let token = token.trim();
+            // `Vary: *` already covers every field; adding tokens would only narrow it.
+            if token == "*" {
+                return;
+            }
+            if token.is_empty() {
+                continue;
+            }
+            if !tokens
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(token))
+            {
+                tokens.push(token.to_string());
+            }
+        }
     }
+    for field in fields {
+        if !tokens
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(field))
+        {
+            tokens.push((*field).to_string());
+        }
+    }
+    if tokens.is_empty() {
+        return;
+    }
+    response
+        .headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case("vary"));
+    response.add_header("Vary", tokens.join(", "));
 }
 
 fn add_vary_origin(response: &mut Response) {
-    if let Some((_, existing)) = response
-        .headers
-        .iter_mut()
-        .find(|(k, _)| k.eq_ignore_ascii_case("vary"))
-    {
-        let already = existing
-            .split(',')
-            .any(|t| t.trim().eq_ignore_ascii_case("origin"));
-        if !already {
-            existing.push_str(", Origin");
-        }
-    } else {
-        response.add_header("Vary", "Origin");
-    }
+    add_vary(response, &["Origin"]);
 }
 
 #[cfg(test)]
@@ -456,5 +502,69 @@ mod tests {
         // Preflight-only headers must not leak onto simple responses.
         assert!(header(&res, "Access-Control-Allow-Methods").is_empty());
         assert!(header(&res, "Access-Control-Max-Age").is_empty());
+    }
+
+    /// Browsers reject a response carrying two `Access-Control-Allow-Origin` lines, so
+    /// replacing only the first duplicate would leave the middleware's promise unkept.
+    #[test]
+    fn test_every_duplicate_allow_origin_line_is_removed() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allow_origin: "https://app.example.com",
+            ..CorsConfig::default()
+        });
+        let mut res = Response::ok();
+        res.add_header("Access-Control-Allow-Origin", "https://first.example");
+        res.add_header("access-control-allow-origin", "https://second.example");
+        mw.apply_for_origin(&mut res, Some("https://app.example.com"));
+        assert_eq!(
+            header(&res, "Access-Control-Allow-Origin"),
+            vec!["https://app.example.com"]
+        );
+    }
+
+    #[test]
+    fn test_preflight_varies_on_the_fields_that_decide_it() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allow_origin: "https://app.example.com",
+            max_age_secs: 600,
+            ..CorsConfig::default()
+        });
+        let mut res = Response::status(204, "No Content");
+        assert!(mw.apply_preflight(
+            &mut res,
+            Some("https://app.example.com"),
+            Some("POST"),
+            Some("Authorization"),
+        ));
+        let vary = header(&res, "Vary");
+        assert_eq!(vary.len(), 1, "Vary split across lines: {:?}", vary);
+        let lowered = vary[0].to_ascii_lowercase();
+        assert!(lowered.contains("origin"), "{vary:?}");
+        assert!(
+            lowered.contains("access-control-request-method"),
+            "{vary:?}"
+        );
+        assert!(
+            lowered.contains("access-control-request-headers"),
+            "{vary:?}"
+        );
+    }
+
+    #[test]
+    fn test_repeated_vary_lines_collapse_into_one() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allow_origin: "https://app.example.com",
+            ..CorsConfig::default()
+        });
+        let mut res = Response::ok();
+        res.add_header("Vary", "Accept-Encoding");
+        res.add_header("Vary", "Cookie");
+        mw.apply_for_origin(&mut res, Some("https://app.example.com"));
+        let vary = header(&res, "Vary");
+        assert_eq!(vary.len(), 1, "{vary:?}");
+        let lowered = vary[0].to_ascii_lowercase();
+        for token in ["accept-encoding", "cookie", "origin"] {
+            assert!(lowered.contains(token), "{token} lost: {vary:?}");
+        }
     }
 }

@@ -31,7 +31,7 @@ pub struct Resources {
     capacity_changes: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceSnapshot {
     pub cores: usize,
     pub handler_slots: usize,
@@ -43,6 +43,16 @@ pub struct ResourceSnapshot {
     pub active_divisible: usize,
     pub registered_memory_bytes: u64,
     pub capacity_changes: usize,
+}
+
+/// Why `try_admit` refused a job at this instant. Read-only diagnostic: reporting
+/// the reason never changes the decision, it only explains it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedReason {
+    /// Registering this job's bytes would cross `memory_budget_bytes`.
+    MemoryBudget,
+    /// The job's kind has no free slot (connections, handlers, cpu, divisible).
+    SlotsFull,
 }
 
 impl Resources {
@@ -83,24 +93,47 @@ impl Resources {
         self.cfg.memory_budget_bytes.saturating_sub(self.mem_used)
     }
 
-    /// Slot + memory check for promotion. False means "no capacity right now"; the
-    /// job simply stays queued (backpressure), it is not rejected by this call.
-    #[must_use]
-    pub fn try_admit(&mut self, kind: JobKind, memory_bytes: u64) -> bool {
-        if self.mem_used.saturating_add(memory_bytes) > self.cfg.memory_budget_bytes {
+    /// Charge `add` more bytes against the budget for work that is already running.
+    /// Refused, with the registration left untouched, when the budget cannot cover it.
+    pub fn grow_memory(&mut self, add: u64) -> bool {
+        if add > self.memory_available() {
             return false;
         }
+        self.mem_used += add;
+        true
+    }
+
+    /// Return `free` bytes previously charged by [`Self::grow_memory`] or an admission.
+    pub fn shrink_memory(&mut self, free: u64) {
+        self.mem_used = self.mem_used.saturating_sub(free);
+    }
+
+    /// Slot + memory check for promotion, without taking anything.
+    #[must_use]
+    pub fn capacity_block(&self, kind: JobKind, memory_bytes: u64) -> Option<BlockedReason> {
+        if self.mem_used.saturating_add(memory_bytes) > self.cfg.memory_budget_bytes {
+            return Some(BlockedReason::MemoryBudget);
+        }
         let slot_ok = match kind {
-            JobKind::Connection => {
-                self.conn_used < self.cfg.max_connections
-            }
+            JobKind::Connection => self.conn_used < self.cfg.max_connections,
             JobKind::Handler => self.handler_used < self.handler_slots,
             JobKind::CpuHeavy => self.cpu_used < self.cpu_ceiling,
             // Divisible jobs use their own static budget (see ResourceConfig docs):
             // a background job cannot starve HTTP handler capacity.
             JobKind::Divisible => self.divisible_used < self.divisible_slots,
         };
-        if !slot_ok {
+        if slot_ok {
+            None
+        } else {
+            Some(BlockedReason::SlotsFull)
+        }
+    }
+
+    /// Slot + memory check for promotion. False means "no capacity right now"; the
+    /// job simply stays queued (backpressure), it is not rejected by this call.
+    #[must_use]
+    pub fn try_admit(&mut self, kind: JobKind, memory_bytes: u64) -> bool {
+        if self.capacity_block(kind, memory_bytes).is_some() {
             return false;
         }
         match kind {
