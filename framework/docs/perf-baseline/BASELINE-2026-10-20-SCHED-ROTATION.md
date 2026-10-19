@@ -147,6 +147,8 @@ Code hashes (sha256, first 16): `framework/docs/perf-baseline/code-hashes-2026-1
 `tests/engine.rs 630309d1fd84976e`, `examples/pump_cost.rs 84b80a3aec8fb3eb`,
 `examples/active_trace.rs 5d428256e2bfad97`, `aether/src/scheduling.rs 70acaa23e1911939`,
 `aether/src/app.rs 00ba612e8104aadc`. Base commit before this change: `51bba9b`.
+**Landed as `f909c78`** (source + examples + this archive only; the ~58 staged
+`framework/target/` build-artifact paths were deliberately left out of the commit).
 
 Raw artifact archive: `framework/docs/perf-baseline/lock-split-2026-10-20/` (11 files).
 The withdrawn contaminated numbers and the pacer-aliasing bug that produced them are recorded in
@@ -156,8 +158,7 @@ that directory's `SUMMARY.md` and kept as `run4_pacer_control.txt` in
 ## 10. Revert
 
 ```bash
-# in framework/, after this baseline is committed as <SHA>
-git revert <SHA>            # restores tree.active and the O(connections) pump()
+git revert f909c78          # restores tree.active and the O(connections) pump()
 # then re-anchor:
 cargo build --release --example pump_cost -p aether-scheduler
 cargo run   --release --example pump_cost  -p aether-scheduler
