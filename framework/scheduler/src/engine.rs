@@ -132,9 +132,10 @@ impl SchedulerState {
     /// Oldest-not-yet-granted active divisible job (FIFO-style run-to-completion).
     #[must_use]
     pub fn first_active_divisible(&mut self) -> Option<JobId> {
-        for i in 0..self.tree.active.len() {
-            let id = self.tree.active[i];
-            if self.jobs.get(&id).is_some_and(|j| j.kind.is_divisible() && !j.granted_this_round) {
+        // The rotation index only ever holds divisible jobs, so no kind filter is needed.
+        for i in 0..self.tree.divisible_len() {
+            let id = self.tree.divisible_ids()[i];
+            if !self.jobs.get(&id).is_some_and(|j| j.granted_this_round) {
                 return Some(id);
             }
         }
@@ -146,14 +147,15 @@ impl SchedulerState {
     /// rounds start at successive jobs.
     #[must_use]
     pub fn rotate_active_divisible(&self) -> Option<JobId> {
-        let n = self.tree.active.len();
+        let n = self.tree.divisible_len();
         if n == 0 {
             return None;
         }
+        let ids = self.tree.divisible_ids();
         for i in 0..n {
             let idx = (self.tree.rotation_cursor + i) % n;
-            let id = self.tree.active[idx];
-            if self.jobs.get(&id).is_some_and(|j| j.kind.is_divisible() && !j.granted_this_round) {
+            let id = ids[idx];
+            if self.jobs.get(&id).is_some_and(|j| !j.granted_this_round) {
                 return Some(id);
             }
         }
@@ -400,7 +402,12 @@ impl SchedulerEngine {
                     continue;
                 };
                 self.st.tree.unqueue(id, class);
-                self.st.tree.promote_active(id);
+                // Only divisible work joins the rotation index. Connections and handlers
+                // are active for a long time, can never be granted a slice, and would
+                // otherwise be scanned by every round and searched by every close.
+                if kind.is_divisible() {
+                    self.st.tree.promote_divisible(id);
+                }
                 self.st.metrics.admitted += 1;
                 if starved {
                     self.st.metrics.starvation_promotions += 1;
@@ -420,8 +427,8 @@ impl SchedulerEngine {
         }
 
         // Execution rotation for divisible jobs, bounded by the round budget.
-        for i in 0..self.st.tree.active.len() {
-            let id = self.st.tree.active[i];
+        for i in 0..self.st.tree.divisible_len() {
+            let id = self.st.tree.divisible_ids()[i];
             if let Some(j) = self.st.jobs.get_mut(&id) {
                 j.granted_this_round = false;
             }
@@ -446,7 +453,7 @@ impl SchedulerEngine {
             }
         }
         // Advance the rotation start for the next round.
-        let n = self.st.tree.active.len();
+        let n = self.st.tree.divisible_len();
         if n > 0 {
             self.st.tree.rotation_cursor = (self.st.tree.rotation_cursor + 1) % n;
         }
@@ -508,7 +515,9 @@ impl SchedulerEngine {
         };
         let _ = state;
         if was_active {
-            self.st.tree.remove_active(id);
+            if kind.is_divisible() {
+                self.st.tree.remove_divisible(id);
+            }
             self.st.resources.release(kind, mem);
         } else {
             self.st.tree.unqueue(id, class);
@@ -535,5 +544,69 @@ impl SchedulerEngine {
     #[must_use]
     pub fn handler_slots(&self) -> usize {
         self.st.resources.handler_slots()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn engine() -> SchedulerEngine {
+        SchedulerEngine::new(SchedulingConfig::default(), ResourceConfig::default())
+    }
+
+    /// The rotation index exists to hand out work slices, so it must be the size of the
+    /// divisible set — not the size of the connection count. When it held every job kind,
+    /// every round scanned and every close searched a list of all live sockets.
+    #[test]
+    fn only_divisible_jobs_join_the_rotation_index() {
+        let mut e = engine();
+        let t = Duration::from_millis(1);
+        let conn = e.admit(NewJob::connection(4096), t).unwrap();
+        let hnd = e.admit(NewJob::handler(4096), t).unwrap();
+        let cpu = e.admit(NewJob::cpu_heavy(4096), t).unwrap();
+        let div = e.admit(NewJob::divisible(Some(10), 4096), t).unwrap();
+        e.pump(t);
+
+        assert_eq!(
+            e.st.tree.divisible_ids(),
+            &[div],
+            "a connection, handler or cpu job in the index is what made pump() O(connections)"
+        );
+        // All four are live, so the index is not simply a subset of admission.
+        let r = e.resources();
+        assert_eq!((r.active_connections, r.active_handlers, r.active_cpu, r.active_divisible), (1, 1, 1, 1));
+
+        // Closing the non-divisible jobs must leave the one divisible job alone.
+        for id in [conn, hnd, cpu] {
+            e.cancel(id, t);
+        }
+        assert_eq!(e.st.tree.divisible_ids(), &[div], "closing a connection shifted or dropped a rotation entry");
+    }
+
+    /// No orphaned entry may survive a divisible job, and removal must take exactly the
+    /// element asked for — the index is positional, so a wrong entry moves the cursor.
+    #[test]
+    fn divisible_removal_keeps_the_remaining_order_and_leaves_no_orphans() {
+        let mut e = engine();
+        let t = Duration::from_millis(1);
+        let a = e.admit(NewJob::divisible(Some(10), 4096), t).unwrap();
+        let b = e.admit(NewJob::divisible(Some(10), 4096), t).unwrap();
+        let c = e.admit(NewJob::divisible(Some(10), 4096), t).unwrap();
+        e.pump(t);
+        assert_eq!(e.st.tree.divisible_ids(), &[a, b, c]);
+
+        // Through the real lifecycle, so the resource counter and the index must agree.
+        e.cancel(b, t);
+        assert_eq!(e.st.tree.divisible_ids(), &[a, c], "removal took the wrong element");
+
+        e.complete(a, t);
+        e.complete(c, t);
+        assert_eq!(e.st.tree.divisible_len(), 0, "a finished job left an orphan in the index");
+        assert_eq!(e.resources().active_divisible, 0);
+
+        // An id that is not in the index must be refused, never shift a neighbour.
+        assert!(!e.st.tree.remove_divisible(b));
     }
 }

@@ -12,8 +12,15 @@ use crate::job::{JobClass, JobId};
 #[derive(Debug, Default)]
 pub struct JobTree {
     queued: [VecDeque<JobId>; 3],
-    /// Active divisible jobs in rotation order.
-    pub active: Vec<JobId>,
+    /// Active **divisible** jobs, in rotation order — the invariant is structural: only
+    /// [`JobKind::Divisible`] jobs are ever inserted, because this is the round-robin
+    /// index for work that is granted slices, not a registry of live jobs.
+    ///
+    /// It used to hold every job kind, and that was the bug: a live HTTP connection is
+    /// active for its whole keep-alive lifetime, can never receive a grant, and made
+    /// every round scan and every close search-and-shift a list as long as the
+    /// connection count — twice per request, under the engine lock.
+    divisible: Vec<JobId>,
     /// Rotation cursor advanced by round-robin style policies.
     pub rotation_cursor: usize,
 }
@@ -55,16 +62,18 @@ impl JobTree {
         self.queue(id, to);
     }
 
-    pub fn promote_active(&mut self, id: JobId) {
-        self.active.push(id);
+    /// Insert a job into the rotation index. Only divisible jobs belong here;
+    /// [`crate::engine::SchedulerEngine`] enforces that at the single admission point.
+    pub fn promote_divisible(&mut self, id: JobId) {
+        self.divisible.push(id);
     }
 
-    pub fn remove_active(&mut self, id: JobId) -> bool {
-        match self.active.iter().position(|j| *j == id) {
+    pub fn remove_divisible(&mut self, id: JobId) -> bool {
+        match self.divisible.iter().position(|j| *j == id) {
             Some(p) => {
-                self.active.remove(p);
-                if self.rotation_cursor > 0 && self.rotation_cursor >= self.active.len() {
-                    self.rotation_cursor = self.active.len().saturating_sub(1);
+                self.divisible.remove(p);
+                if self.rotation_cursor > 0 && self.rotation_cursor >= self.divisible.len() {
+                    self.rotation_cursor = self.divisible.len().saturating_sub(1);
                 }
                 true
             }
@@ -73,13 +82,19 @@ impl JobTree {
     }
 
     #[must_use]
-    pub fn queued_count(&self) -> usize {
-        self.queued.iter().map(|n| n.len()).sum()
+    pub fn divisible_len(&self) -> usize {
+        self.divisible.len()
+    }
+
+    /// Rotation index contents, for the invariant test.
+    #[must_use]
+    pub fn divisible_ids(&self) -> &[JobId] {
+        &self.divisible
     }
 
     #[must_use]
-    pub fn active_len(&self) -> usize {
-        self.active.len()
+    pub fn queued_count(&self) -> usize {
+        self.queued.iter().map(|n| n.len()).sum()
     }
 
     #[must_use]

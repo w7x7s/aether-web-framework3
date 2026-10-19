@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-10-18T16:31:29Z by 4.1-clean-en_
+_Generated: 2026-10-19T23:45:26Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 
 ## 🧰 Detected Stack
@@ -7,7 +7,7 @@ _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 - JavaScript/TypeScript
 
 ## ⚡ Source & Config Files
-Total Files Scanned: 77
+Total Files Scanned: 106
 
 | Path | Summary | Description |
 |---|---|---|
@@ -23,6 +23,7 @@ Total Files Scanned: 77
 | `framework/examples/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/examples/basic_api.rs` | Rust Code | framework/examples | Key functions: main |
 | `framework/examples/full_async_api.rs` | Rust Code | framework/examples | Key functions: main |
+| `framework/examples/scheduling_demo.rs` | Rust Code | framework/examples | Key functions: main |
 | `framework/fuzz/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/http/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/middleware/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
@@ -30,6 +31,7 @@ Total Files Scanned: 77
 | `framework/openapi/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/router/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/runtime/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
+| `framework/scheduler/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/security/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/serialization/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/tests/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
@@ -39,8 +41,12 @@ Total Files Scanned: 77
 | `src/data/sourceCodeData.ts` | TypeScript | src/data | Exports: SOURCE_FILES, DEFAULT_ARENA_CAPACITY, EMPTY |
 | `framework/aether/src/app.rs` | Rust Code | framework/aether/src | Key functions: into_response, into_response, into_response, into_response |
 | `framework/aether/src/config.rs` | Rust Code | framework/aether/src | Key functions: default, from_env |
+| `framework/aether/src/extract.rs` | Rust Code | framework/aether/src | Key functions: example, from_parts, from_request |
+| `framework/aether/src/handler.rs` | Rust Code | framework/aether/src | Key functions: call, call, call, call |
 | `framework/aether/src/lib.rs` | Rust Code | framework/aether/src | Source executable |
+| `framework/aether/src/scheduling.rs` | Rust Code | framework/aether/src | Key functions: progressed, finished |
 | `framework/aether/src/static_dir.rs` | Rust Code | framework/aether/src | Key functions: serve_from_dir |
+| `framework/aether/src/test_client.rs` | Rust Code | framework/aether/src | Key functions: example, start, addr, url |
 | `framework/benchmarks/benches/router_bench.rs` | Rust Code | framework/benchmarks/benches | Key functions: bench_radix_router |
 | `framework/core/src/arena.rs` | Rust Code | framework/core/src | Key functions: with_capacity, alloc |
 | `framework/core/src/bitset.rs` | Rust Code | framework/core/src | Key functions: new, set, clear, contains |
@@ -48,17 +54,18 @@ Total Files Scanned: 77
 | `framework/core/src/diagnostic.rs` | Rust Code | framework/core/src | Key functions: code_str, title |
 | `framework/core/src/error.rs` | Rust Code | framework/core/src | Key functions: error_code, to_diagnostic, fmt |
 | `framework/core/src/lib.rs` | Rust Code | framework/core/src | Source executable |
-| `framework/dependency/src/dag.rs` | Rust Code | framework/dependency/src | Key functions: new, add_node, compile_execution_plan, default |
+| `framework/dependency/src/dag.rs` | Rust Code | framework/dependency/src | Key functions: new, add_node, compile_execution_plan |
 | `framework/dependency/src/lib.rs` | Rust Code | framework/dependency/src | Source executable |
 | `framework/dependency/src/scope.rs` | Rust Code | framework/dependency/src | Source executable |
+| `framework/docs/perf-baseline/socket_paths-2026-10-19.rs` | Rust Code | framework/docs/perf-baseline | Key functions: done_work, serve_conn, window_complete, starts_with_crlfcrlf |
 | `framework/fuzz/fuzz_targets/http_parse_fuzz.rs` | Rust Code | framework/fuzz/fuzz_targets | Key functions: fuzz_target, main |
 | `framework/http/src/header.rs` | Rust Code | framework/http/src | Key functions: value_str |
 | `framework/http/src/lib.rs` | Rust Code | framework/http/src | Source executable |
 | `framework/http/src/limits.rs` | Rust Code | framework/http/src | Key functions: default |
 | `framework/http/src/method.rs` | Rust Code | framework/http/src | Key functions: bit, bitmask, from_bytes, as_str |
 | `framework/http/src/multipart.rs` | Rust Code | framework/http/src | Key functions: text, header, parse |
-| `framework/http/src/parser.rs` | Rust Code | framework/http/src | Key functions: parse, from_head, parse_head |
-| `framework/http/src/response.rs` | Rust Code | framework/http/src | Key functions: ok, json, json_status, text |
+| `framework/http/src/parser.rs` | Rust Code | framework/http/src | Key functions: ows_trim, parse, from_head |
+| `framework/http/src/response.rs` | Rust Code | framework/http/src | Key functions: encode_cookie_component, allowed, ok, json |
 | `framework/http/src/static_files.rs` | Rust Code | framework/http/src | Key functions: mime_from_extension, generate_etag, etag_matches, safe_resolve_path |
 | `framework/http/src/url.rs` | Rust Code | framework/http/src | Key functions: hex_val, percent_decode_cow, percent_decode, form_decode |
 | `framework/middleware/src/compression.rs` | Rust Code | framework/middleware/src | Key functions: default, new, default, apply |
@@ -74,6 +81,23 @@ Total Files Scanned: 77
 | `framework/router/src/trie.rs` | Rust Code | framework/router/src | Key functions: new, bitmask_to_allow_header, add_route |
 | `framework/runtime/src/lib.rs` | Rust Code | framework/runtime/src | Source executable |
 | `framework/runtime/src/worker.rs` | Rust Code | framework/runtime/src | Key functions: handle_connection |
+| `framework/scheduler/examples/active_trace.rs` | Rust Code | framework/scheduler/examples | Key functions: ns, dump |
+| `framework/scheduler/examples/pump_cost.rs` | Rust Code | framework/scheduler/examples | Key functions: request_cycle, bench, main |
+| `framework/scheduler/src/baseline.rs` | Rust Code | framework/scheduler/src | Key functions: from_cfg, observe_completed, sample_count, value |
+| `framework/scheduler/src/config.rs` | Rust Code | framework/scheduler/src | Key functions: default |
+| `framework/scheduler/src/engine.rs` | Rust Code | framework/scheduler/src | Source executable |
+| `framework/scheduler/src/job.rs` | Rust Code | framework/scheduler/src | Key functions: is_divisible, is_terminal, index, connection |
+| `framework/scheduler/src/lib.rs` | Rust Code | framework/scheduler/src | Source executable |
+| `framework/scheduler/src/policy.rs` | Rust Code | framework/scheduler/src | Key functions: name, admission_order, pick_execution, quota |
+| `framework/scheduler/src/quota.rs` | Rust Code | framework/scheduler/src | Key functions: grant, observe_slice |
+| `framework/scheduler/src/resources.rs` | Rust Code | framework/scheduler/src | Key functions: new, over_ceiling |
+| `framework/scheduler/src/sim.rs` | Rust Code | framework/scheduler/src | Key functions: name, new, next_u64, f64 |
+| `framework/scheduler/src/tree.rs` | Rust Code | framework/scheduler/src | Key functions: new, queue, is_queued, unqueue |
+| `framework/scheduler/tests/engine.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, cfg_with, res_with, engine |
+| `framework/scheduler/tests/memory_reprice.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, engine, activate, growth_beyond_the_budget_is_refused_and_changes_nothing |
+| `framework/scheduler/tests/pump_head_of_line.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, engine, tree, state |
+| `framework/scheduler/tests/sim.rs` | Rust Code | framework/scheduler/tests | Key functions: workload_is_reproducible_byte_for_byte, every_job_is_accounted_for_exactly_once, all_policies_do_identical_total_work_when_nothing_is_rejected, adaptive_tree_slices_large_jobs_instead_of_running_them_to_completion |
+| `framework/scheduler/tests/stress.rs` | Rust Code | framework/scheduler/tests | Key functions: next, below, engine, stress_mixed_kinds_5000_jobs_no_leaks |
 | `framework/security/src/constant_time.rs` | Rust Code | framework/security/src | Key functions: constant_time_eq, test_constant_time |
 | `framework/security/src/jwt.rs` | Rust Code | framework/security/src | Key functions: default, new, verify_signature |
 | `framework/security/src/lib.rs` | Rust Code | framework/security/src | Source executable |
@@ -81,11 +105,16 @@ Total Files Scanned: 77
 | `framework/serialization/src/json.rs` | Rust Code | framework/serialization/src | Key functions: from_slice, to_bytes |
 | `framework/serialization/src/lib.rs` | Rust Code | framework/serialization/src | Source executable |
 | `framework/tests/src/lib.rs` | Rust Code | framework/tests/src | Key functions: test_error_codes_and_diagnostics, test_server_banner, test_static_mime_and_etag, test_request_arena_zero_copy |
+| `framework/tests/tests/extractors.rs` | Rust Code | framework/tests/tests | Key functions: extractor_app, path_primitive, path_string, path_struct_with_multiple_params |
+| `framework/tests/tests/handler_exec_semantics.rs` | Rust Code | framework/tests/tests | Key functions: start, signal_shutdown, finish_shutdown, stop |
 | `framework/tests/tests/http_e2e.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, header, json |
+| `framework/tests/tests/scheduling.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, get_raw, status_of |
+| `framework/tests/tests/test_client.rs` | Rust Code | framework/tests/tests | Key functions: echo_app, get_text_roundtrip, url_points_at_bound_port, path_params_and_decoded_query |
+| `framework/tests/tests/user_middleware.rs` | Rust Code | framework/tests/tests | Key functions: middleware_modifies_response, middleware_runs_in_registration_order, middleware_can_short_circuit, middleware_applies_only_to_routes_registered_after |
 | `framework/validation/src/lib.rs` | Rust Code | framework/validation/src | Source executable |
 | `framework/validation/src/simd.rs` | Rust Code | framework/validation/src | Key functions: validate_ascii_fast, validate_email_format |
 | `framework/validation/src/validator.rs` | Rust Code | framework/validation/src | Key functions: validate, try_new, as_str, try_new |
-| `framework/websocket/src/connection.rs` | Rust Code | framework/websocket/src | Key functions: default, fmt, source, from |
+| `framework/websocket/src/connection.rs` | Rust Code | framework/websocket/src | Key functions: default, fmt, source |
 | `framework/websocket/src/handshake.rs` | Rust Code | framework/websocket/src | Key functions: fmt, validate_handshake |
 | `framework/websocket/src/lib.rs` | Rust Code | framework/websocket/src | Key functions: parse_frame |
 
