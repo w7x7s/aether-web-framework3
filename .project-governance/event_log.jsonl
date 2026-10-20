@@ -18,3 +18,4 @@
 {"time": "2026-10-20T12:03:36Z", "action": "done_and_deleted", "id": "PROB-0002", "from": "problems"}
 {"time": "2026-10-20T12:13:29Z", "action": "new_proposal", "id": "PROP-0001", "title": "Wire aether-security (JWT + constant_time_eq) into the aether facade"}
 {"time": "2026-10-20T12:13:56Z", "action": "done_and_deleted", "id": "PROB-0001", "from": "problems"}
+{"time": "2026-10-20T12:25:53Z", "action": "done_and_deleted", "id": "PROB-0007", "from": "problems"}

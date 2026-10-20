@@ -97,7 +97,12 @@ impl RadixRouter {
             // they compete for the exact same request segments, so the second was
             // silently shadowed and `reject_duplicate` never fired. Matching by kind
             // collapses them onto the first-registered node, turning a duplicate method
-            // into a startup panic instead of an unreachable handler. The first name wins.
+            // into a startup panic instead of an unreachable handler. Each method still
+            // extracts under the name it declared — see `RouteNode::param_names`.
+            let dyn_name = match &node_type {
+                NodeType::Param(n) | NodeType::CatchAll(n) => Some(n.as_str()),
+                NodeType::Static => None,
+            };
             let child_idx = curr.children.iter().position(|c| match (&c.node_type, &node_type) {
                 (NodeType::Static, NodeType::Static) => c.prefix == seg,
                 (NodeType::Param(_), NodeType::Param(_)) => true,
@@ -107,6 +112,18 @@ impl RadixRouter {
 
             if let Some(idx) = child_idx {
                 curr = &mut curr.children[idx];
+                // Same dynamic level, different declared name (e.g. `{id}` for GET and
+                // `{user}` for POST): keep both visible to extraction by binding the name
+                // to this method rather than letting the first registration win.
+                if let Some(name) = dyn_name {
+                    let stored_is_same = match &curr.node_type {
+                        NodeType::Param(n) | NodeType::CatchAll(n) => n == name,
+                        NodeType::Static => false,
+                    };
+                    if !stored_is_same {
+                        curr.set_param_name(method, name);
+                    }
+                }
             } else {
                 let new_node = RouteNode::new(seg.to_string(), node_type);
                 curr.children.push(new_node);
@@ -245,7 +262,7 @@ impl RadixRouter {
         for child in &curr.children {
             if let NodeType::Param(key) = &child.node_type {
                 params.push(Param {
-                    key: key.as_str(),
+                    key: child.param_name_for(method).unwrap_or(key.as_str()),
                     value: seg,
                 });
                 let res =
@@ -266,7 +283,7 @@ impl RadixRouter {
                 let rest = &path[start..];
 
                 params.push(Param {
-                    key: key.as_str(),
+                    key: child.param_name_for(method).unwrap_or(key.as_str()),
                     value: rest,
                 });
                 if let Some(handler_id) = child.get_handler(method) {
@@ -625,10 +642,12 @@ mod tests {
         router.add_route(Method::Get, "/static/*rest", 2);
     }
 
-    /// Differently-named params on the same level now collapse onto one node, so each
-    /// method stays reachable. The first-registered name wins for extraction.
+    /// Differently-named params on the same level share one radix node (they compete for the
+    /// same request segment), but each method must extract under the name *it* registered.
+    /// Before `param_names`, the first registration silently won and `param("user")` returned
+    /// `None` for the POST handler that declared `{user}`.
     #[test]
-    fn test_cross_name_param_registration_merges_and_keeps_both_handlers() {
+    fn test_cross_name_param_registration_keeps_each_methods_name() {
         let mut router = RadixRouter::new();
         router.add_route(Method::Get, "/users/{id}", 1);
         router.add_route(Method::Post, "/users/{user}", 2);
@@ -638,16 +657,58 @@ mod tests {
         match router.find(Method::Post, "/users/7") {
             MatchResult::Found { handler_id, params } => {
                 assert_eq!(handler_id, 2);
+                assert_eq!(get(&params, "user"), Some("7"));
+                assert_eq!(get(&params, "id"), None, "POST declared {{user}}, not {{id}}");
+            }
+            other => panic!("expected merged param route, got {other:?}"),
+        }
+        match router.find(Method::Get, "/users/7") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 1);
                 assert_eq!(get(&params, "id"), Some("7"));
+                assert_eq!(get(&params, "user"), None, "GET declared {{id}}, not {{user}}");
             }
             other => panic!("expected merged param route, got {other:?}"),
         }
         match router.find(Method::Post, "/static/css/app.css") {
             MatchResult::Found { handler_id, params } => {
                 assert_eq!(handler_id, 4);
-                assert_eq!(get(&params, "filepath"), Some("css/app.css"));
+                assert_eq!(get(&params, "rest"), Some("css/app.css"));
+                assert_eq!(get(&params, "filepath"), None, "POST declared *rest");
             }
             other => panic!("expected merged catch-all route, got {other:?}"),
+        }
+        match router.find(Method::Get, "/static/css/app.css") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 3);
+                assert_eq!(get(&params, "filepath"), Some("css/app.css"));
+                assert_eq!(get(&params, "rest"), None, "GET declared *filepath");
+            }
+            other => panic!("expected merged catch-all route, got {other:?}"),
+        }
+    }
+
+    /// A third method on the same level binds its own name too, and the node's declared
+    /// `NodeType` name stays the fallback for anything that used it.
+    #[test]
+    fn test_three_way_cross_name_params_are_independent() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/files/{name}", 1);
+        router.add_route(Method::Post, "/files/{filename}", 2);
+        router.add_route(Method::Delete, "/files/{key}", 3);
+
+        for (method, id, key) in [
+            (Method::Get, 1, "name"),
+            (Method::Post, 2, "filename"),
+            (Method::Delete, 3, "key"),
+        ] {
+            match router.find(method, "/files/report.pdf") {
+                MatchResult::Found { handler_id, params } => {
+                    assert_eq!(handler_id, id, "method={method:?}");
+                    assert_eq!(get(&params, key), Some("report.pdf"), "method={method:?}");
+                }
+                other => panic!("method={method:?} expected match, got {other:?}"),
+            }
         }
     }
 

@@ -157,15 +157,39 @@ counts because the file is already headed **SUPERSEDED**.
 Docs only — no code changed, no test or build re-run needed beyond the counts above. The "or wire
 `aether-security`" branch of the fix was not silently dropped: it is recorded as PROP-0001.
 
-## Open defects register (2026-10-20) — recorded, deliberately NOT fixed yet
-Owner stopped the work session here. The remaining known problems are tracked in
-`problems.json` (PROB-0001 … PROB-0007) rather than in prose:
-~~unwired-but-documented crates~~ (fixed, track 7 → PROP-0001 for the wiring branch),
-~~the unpinning `QueueToken` test~~ (fixed, track 6),
-`SchedulingPolicy`
-being un-implementable outside the crate, the historical comparison tables, the second
-owned header store, the deferred HTTP/1.x protocol gaps, and the silent cross-name router
-param merge (owner decision needed on the last three).
+## Active Track 8 — Per-method path param names (2026-10-20, PROB-0007 closed)
+`/users/{id}` GET + `/users/{user}` POST collapsed onto one radix node and extraction only ever
+saw the first-registered name, so the POST handler's `ctx.param("user")` was `None` — a silent
+wrong-answer, not an error. The kind-based child lookup was deliberate (name-matched siblings made
+the second handler unreachable and `reject_duplicate` never fired) and is kept; what was wrong was
+carrying one name for the whole node. `RouteNode` now holds
+`param_names: Vec<(Method, String)>`, `add_route` binds the declared name to the registering method
+when it reuses an existing dynamic node (`framework/router/src/trie.rs`), and `search` resolves each
+Param/CatchAll key through `param_name_for(method)` with the node's own name as fallback
+(`framework/router/src/node.rs`). Same-method duplicate registration still panics, and no public API
+changed: `RouteNode` is not re-exported by `aether` and no code in the workspace constructs it with
+an exhaustive struct literal, so the new field is additive.
+Tests: the trie test that *pinned* first-name-wins was rewritten (its expectation was the defect) to
+assert both directions for Param and CatchAll, plus a three-way GET/POST/DELETE independence case;
+and a wire test in `framework/tests/tests/extractors.rs` proves `ctx.param()` at the `RequestContext`
+layer returns each method's own name and never the other method's.
+Falsifiability note: the direct "run it against pre-fix code" check was blocked by the permission
+layer, so it is argued from the old data path instead — pre-fix, `POST /items/shirt` pushed only
+`("id","shirt")`, so the new assertions would have produced `post-item:?:leaked` against the expected
+`post-item:shirt:clean` and failed.
+Suite: `cargo test -p aether-router` 20 passed (was 19), `cargo test --workspace` 342 passed / 0 failed,
+release build clean. No benchmark: routing cost is a per-node `Vec` scan over the methods actually
+registered on that one dynamic level (normally 1-2), and the change adds nothing to the static path.
+
+## Open defects register (2026-10-20) — what is left
+Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
+PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8).
+Still in `problems.json`, all four needing an owner decision rather than a routine fix: PROB-0003
+(`SchedulingPolicy` cannot be implemented outside the crate), PROB-0004 (published comparison tables
+are historical; re-sweeping means the paused benchmark campaign), PROB-0005 (the second owned header
+store — true single ownership is a breaking accessor change), PROB-0006 (deferred HTTP/1.x protocol
+gaps: always-`HTTP/1.1` status line, quadratic chunked re-decode, no `Expect: 100-continue`,
+`max_headers_count` 64).
 
 ## Next Candidate Tracks (user priority order TBD)
 - Security: rate limiting, CSRF, Host validation
@@ -176,9 +200,11 @@ param merge (owner decision needed on the last three).
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (PROB-0002 closed — `QueueToken` cancel-safety pinned by a wire test, commit a10ef41;
-PROB-0001 closed — the four zero-dependent crates and the false `sonic-rs`/`subtle`/HTTP-2 claims are
-now documented as unwired, per-crate test counts re-measured and reconciled to 340, wiring
-`aether-security` recorded as PROP-0001 instead of being decided silently. Registry now holds
-PROB-0003…0007 and PROP-0001. Workspace 340 passed / 0 failed, release build clean. Perf campaign
-stays paused — no new benchmark campaigns, resume only for a specific unresolved technical cause.)
+2026-10-20 (three registry items closed in this pass: PROB-0002 — `QueueToken` cancel-safety pinned
+by a wire test (a10ef41); PROB-0001 — the four zero-dependent crates and the false
+`sonic-rs`/`subtle`/HTTP-2 claims documented as unwired, per-crate counts re-measured (c8a009f);
+PROB-0007 — the router now binds each path parameter's declared name to the method that registered
+it, so `/users/{id}` GET and `/users/{user}` POST no longer shadow each other in `ctx.param()`.
+Workspace 342 passed / 0 failed, release build clean. Registry: PROB-0003…0006 + PROP-0001 need owner
+decisions. Perf campaign stays paused — no new benchmark campaigns, resume only for a specific
+unresolved technical cause.)

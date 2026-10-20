@@ -30,13 +30,5 @@
     "created_at": "2026-10-20T01:32:46Z",
     "status": "open",
     "type": "problem"
-  },
-  {
-    "id": "PROB-0007",
-    "title": "Router merges cross-named path params silently",
-    "description": "router/src/trie.rs:101-106 keeps one Param(String) per segment, so /users/{id} GET plus /users/{user} POST collapse and ctx.param(\"user\") is None; first-registered name wins. Test-pinned as intended behaviour (trie.rs:631) but undocumented to callers. Options: keep and document loudly, make it a registration-time error, or store param names per method.",
-    "created_at": "2026-10-20T01:32:46Z",
-    "status": "open",
-    "type": "problem"
   }
 ]

@@ -45,6 +45,14 @@ fn extractor_app() -> AetherApp {
     app.get_async("/users/{id}/tabs/{tab}", |Path(p): Path<UserPath>| async move {
         format!("{}@{}", p.id, p.tab)
     });
+    app.get_async("/items/{id}", |req: RequestContext| async move {
+        format!("get-id:{}", req.param("id").unwrap_or("?"))
+    });
+    app.post_async("/items/{item}", |req: RequestContext| async move {
+        let item = req.param("item").unwrap_or("?").to_owned();
+        let leaked = if req.param("id").is_some() { "leaked" } else { "clean" };
+        format!("post-item:{item}:{leaked}")
+    });
     app.get_async("/search", |Query(q): Query<PageQuery>| async move {
         let filter = q.filter.unwrap_or_else(|| "none".to_string());
         format!("page={} filter={filter}", q.page)
@@ -96,9 +104,24 @@ async fn path_struct_with_multiple_params() {
     client.shutdown().await;
 }
 
+/// `/items/{id}` (GET) and `/items/{item}` (POST) share one radix level, so they must not
+/// shadow each other's parameter name. Extraction used to see only the first-registered name.
 #[tokio::test]
-async fn path_rejects_non_numeric_primitive() {
+async fn cross_name_params_extract_under_each_methods_name() {
     let client = TestClient::start(extractor_app()).await;
+
+    let res = client.get("/items/7").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "get-id:7");
+
+    let res = client.post("/items/shirt").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "post-item:shirt:clean", "POST must not see the GET-only param name");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn path_rejects_non_numeric_primitive() {    let client = TestClient::start(extractor_app()).await;
     let res = client.get("/users/notanumber").send().await;
     assert_eq!(res.status, 400);
     let body: Value = res.json().expect("json error body");
