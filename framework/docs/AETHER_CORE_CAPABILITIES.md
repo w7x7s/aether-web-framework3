@@ -54,9 +54,17 @@ This document specifies the core engineering assets, non-negotiable architectura
 | **Zero-Copy Parser** | Adding excessive string conversion layers | Retain `RequestView` slice borrowing | **PROTECTED** |
 | **RadixRouter & Bitmasks** | Replacing with dynamic regex or boxing | Retain stack `SmallVec` and bitmask matching | **PROTECTED** |
 | **Dependency DAG** | Runtime dynamic reflection | Keep precompiled Kahn's algorithm at boot | **PROTECTED** |
-| **JWT Constant-Time** | Naive `==` string checks | Retain `subtle::ConstantTimeEq` / `ring::hmac` | **PROTECTED** |
+| **JWT Constant-Time** | Naive `==` string checks | Retain `ring::hmac` verification and the hand-written `constant_time_eq` | **PROTECTED — but in `aether-security`, which `aether` does not depend on (see note below)** |
 | **RFC 9112 Hardening** | Permissive header parsing | Retain strict desync & smuggling checks | **PROTECTED** |
 | **Zero Global Contention** | Global logger / route locks | Monomorphic inline execution & atomic counters | **PROTECTED** |
+
+> **Wiring note (verified 2026-10-20).** The JWT / constant-time row protects code that lives in
+> the standalone `aether-security` crate. `aether` depends on `aether-core`, `-http`, `-router`,
+> `-runtime`, `-middleware`, `-dependency`, `-scheduler` and `-websocket` only, so JWT validation
+> is **not** reachable from the framework a user installs. `aether-security`,
+> `aether-observability`, `aether-serialization` and `aether-openapi` build and test inside the
+> workspace but have zero dependents. The `subtle` crate referenced here previously is not a
+> dependency of any member.
 
 ---
 

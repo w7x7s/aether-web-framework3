@@ -13,6 +13,7 @@ row was exercised by tests or a live server check.
 | `VERIFIED_IMPLEMENTED` | Behavior exists and was exercised by a test or live request. |
 | `PARTIALLY_IMPLEMENTED` | Works, but a documented or important part of the behavior is missing. |
 | `NOT_IMPLEMENTED` | No implementation. |
+| `UNWIRED_IMPLEMENTATION` | Code and tests exist in a workspace crate that no shipped crate depends on, so the behavior is unreachable through `aether`. |
 | `BROKEN` | Implemented but produces incorrect behavior. |
 | `UNVERIFIED` | Cannot be verified in this environment. |
 | `NOT_APPLICABLE` | Not a framework responsibility, or provided by the ecosystem for all frameworks. |
@@ -140,8 +141,8 @@ row was exercised by tests or a live server check.
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
 | TLS termination | NOT_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | Aether serves plaintext only; run behind a TLS proxy or terminate in-process |
 | `Host` header validation | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | No host allow-list; relevant when absolute-form targets or vhosts are used |
-| JWT validation (HS256) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether-security`: alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check; 7 tests |
-| Constant-time comparison | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `ring::hmac::verify` and `constant_time_eq` |
+| JWT validation (HS256) | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether-security` (standalone crate, zero dependents; `aether` does not depend on it): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check; 7 tests in that crate only |
+| Constant-time comparison | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `constant_time_eq` in `aether-security` + `ring::hmac::verify` in its JWT path; not exported through `aether` |
 | Secret management | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Environment variables only |
 
 ## Timeouts, resources, lifecycle
@@ -206,7 +207,7 @@ row was exercised by tests or a live server check.
 |---|---|---|---|---|
 | Typed route registration | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Method-specific builders; PATCH supported |
 | Handler macros | NOT_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | Manual closures |
-| OpenAPI generation | PARTIALLY_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Manual `OpenApiSpec` builder; not generated from routes |
+| OpenAPI generation | UNWIRED_IMPLEMENTATION | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Manual `OpenApiSpec` builder in `aether-openapi` (zero dependents; no shipped crate references it); not generated from routes |
 | Environment configuration | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Seven `AETHER_*` variables, strict parsing; `workers` is not applied to the runtime |
 | Startup banner / diagnostics | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Banner now states actual runtime/allocator |
 | Compiling examples | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `basic_api`, `full_async_api` compile in the workspace |

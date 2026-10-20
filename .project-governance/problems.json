@@ -1,13 +1,5 @@
 [
   {
-    "id": "PROB-0001",
-    "title": "Four unwired crates are documented as shipped capabilities",
-    "description": "aether-security, aether-observability, aether-serialization, aether-openapi have zero dependents (cargo tree -i), yet FULL_FRAMEWORK_DOCUMENTATION_AR.md:46,48,51,52,330,340-345 presents them as available (incl. a false sonic-rs claim: it appears only in framework/Cargo.toml:39 [workspace.dependencies] and no member references it), AETHER_CORE_CAPABILITIES.md:57 lists JWT Constant-Time as PROTECTED, FEATURE_COMPLETENESS_MATRIX.md:143 says VERIFIED_IMPLEMENTED, and test counts contradict (BASELINE_MEASUREMENTS.md:77 says 2 vs 7 elsewhere). Fix = mark them planned/unwired in docs, or wire aether-security. Not a defect in the defence code itself (desync is wired+tested).",
-    "created_at": "2026-10-20T01:32:44Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0003",
     "title": "SchedulingPolicy cannot be implemented outside the scheduler crate",
     "description": "lib.rs:33 exports SchedulingPolicy but engine.rs/SchedulerState is not re-exported, so the trait's &mut SchedulerState parameters are un-nameable downstream (verified: E0425 'cannot find type SchedulerState in crate aether_scheduler'). Any third-party policy - and any integration test of policy hooks - is impossible today. Additive fix: pub use engine::SchedulerState (widens the public surface, so left for the owner).",

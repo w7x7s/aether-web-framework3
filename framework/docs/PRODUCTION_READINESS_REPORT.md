@@ -40,7 +40,8 @@ comparable with published framework benchmarks.
   (handshake validation, bounded connection driver, `app.ws` integration).
 - **Highest-impact missing behavior implemented in earlier rounds:** chunked request decoding
   (with trailers and limits), dynamic static-directory serving (strong ETags, 304, traversal
-  protection), JWT claim/algorithm validation, a real 405 `Allow` union, and release panic
+  protection), JWT claim/algorithm validation (in the standalone `aether-security` crate — not
+  reachable through `aether`), a real 405 `Allow` union, and release panic
   isolation (`panic = "unwind"`).
 - **Performance (release build, hello-world route, measured before the multipart/WebSocket
   additions):** median **8.5k req/s at concurrency 1**, **22.5k req/s at concurrency 8**,
@@ -339,7 +340,10 @@ build took 44.26 s.
 - Trickle slow clients are bounded by a total receive deadline and receive 408.
 - Static-file traversal, Windows ADS/device names, and encoded traversal are blocked.
 - Panic isolation returns 500 without terminating the process.
-- JWT verification is constant-time with algorithm and claim validation.
+- JWT verification is constant-time with algorithm and claim validation — inside
+  `aether-security`, which `aether` does not depend on (2026-10-20 check: zero dependents).
+  It is therefore not a capability of the framework a user installs; it is code that builds
+  and tests in the workspace and is not yet wired into the facade.
 - WebSocket frame parsing rejects reserved bits/opcodes, fragmented control frames, oversized
   control frames, non-minimal lengths, and unmasked client frames; the handshake enforces GET,
   version 13, upgrade tokens, and a canonical 16-byte key. Frame and message sizes are bounded

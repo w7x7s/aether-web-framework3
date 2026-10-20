@@ -70,19 +70,33 @@
 - **Warnings**: 3 (unused imports, unused variable, unused field)
 
 ### Test Breakdown
-- **aether-core**: 2 tests (arena, bitset)
-- **aether-dependency**: 1 test (DAG topological sort)
-- **aether-http**: 3 tests (smuggling protection, path traversal)
-- **aether-router**: 1 test (radix routing with params)
-- **aether-security**: 2 tests (constant-time, JWT verification)
-- **aether-tests**: 8 tests (diagnostics, banner, MIME, ETag, arena, bitset, state, parsing, response)
-- **aether-serialization**: 0 tests
-- **aether-validation**: 0 tests
-- **aether-websocket**: 0 tests
-- **aether-middleware**: 0 tests
-- **aether-observability**: 0 tests
-- **aether-openapi**: 0 tests
-- **aether-runtime**: 0 tests
+
+> Re-measured 2026-10-20 with `cargo test --workspace` (340 passed / 0 failed / 1 ignored). The
+> original snapshot below predates most of the framework and contradicted the per-crate counts
+> elsewhere in these docs, so it is replaced rather than kept as a second source of truth.
+>
+> - **aether-core**: 2 tests (arena, bitset)
+> - **aether-http**: 3 tests (smuggling protection, path traversal)
+> - **aether-router**: 1 test (radix routing with params)
+> - **aether-security**: 2 tests (constant-time, JWT verification)
+> - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
+
+Current, per test target:
+
+| Crate / target | Tests |
+|---|---|
+| `aether-http` (lib) | 80 |
+| `aether-middleware` (lib) | 42 |
+| `aether-websocket` (lib) | 23 |
+| `aether-router` (lib) | 19 |
+| `aether-core` (lib) | 8 |
+| `aether-scheduler` (lib) | 11 |
+| `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
+| `aether` (lib) | 6 + 3 doc tests |
+| `aether-dependency` (lib) | 4 |
+| `aether-tests` (lib) | 12 |
+| `framework/tests` integration: `http_e2e` 23, `engine` 21, `extractors` 17, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2 | 125 |
+| `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
 
 **Analysis**:
 - Test coverage is partial (~50% of crates have tests)

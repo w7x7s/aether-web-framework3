@@ -133,10 +133,35 @@ Result: the mechanism held. No production code changed; the defect was the missi
 Actix-comparison note's claim is now true.
 Suite: `cargo test --workspace` 340 passed / 0 failed (1 ignored), release build clean.
 
+## Active Track 7 — Dead-crate doc honesty (2026-10-20, PROB-0001 closed)
+Verified before editing, with evidence: `aether-security`, `aether-observability`,
+`aether-serialization` and `aether-openapi` have zero dependents (no member `Cargo.toml` lists
+them, no `.rs` file anywhere contains `aether_security::` etc.), `sonic-rs` appears only in
+`framework/Cargo.toml:39` `[workspace.dependencies]`, is referenced by no member, and does not
+even reach `Cargo.lock` (zero matches); `subtle` — credited by
+`AETHER_CORE_CAPABILITIES.md` for constant-time comparison — is not a dependency of anything, and
+`aether-http` contains no HTTP/2 code (no `h2` dep, no frame layer). Test counts were re-measured:
+`cargo test --workspace` 340 passed / 0 failed / 1 ignored, and the per-target numbers now in
+`BASELINE_MEASUREMENTS.md` sum to 212 unit + 125 integration + 3 doc tests = the same 340, which is
+how the stale "aether-security: 2 tests" contradiction (real number: 7) was resolved.
+Doc edits: crate table in `FULL_FRAMEWORK_DOCUMENTATION_AR.md` gained an explicit unwired marker per
+dead crate plus a "wiring status" note listing the eight crates `aether` actually depends on; the
+§8/§10/§13/§14 examples that `use aether_security::` / `_validation::` / `_openapi::` /
+`_observability::` each gained a one-line "not part of `aether`" caveat; the HTTP/2 claim and the
+`sonic-rs` claim were removed; `AETHER_CORE_CAPABILITIES.md` JWT row now names the real mechanism
+(`ring::hmac` + the hand-written `constant_time_eq`) and states the crate is unreachable from the
+facade; `FEATURE_COMPLETENESS_MATRIX.md` gained an `UNWIRED_IMPLEMENTATION` status code and the JWT,
+constant-time and OpenAPI rows were reclassified with it; `PRODUCTION_READINESS_REPORT.md` no longer
+lists JWT validation as a shipped capability in either place. `FINAL_REPORT.md` keeps its stale
+counts because the file is already headed **SUPERSEDED**.
+Docs only — no code changed, no test or build re-run needed beyond the counts above. The "or wire
+`aether-security`" branch of the fix was not silently dropped: it is recorded as PROP-0001.
+
 ## Open defects register (2026-10-20) — recorded, deliberately NOT fixed yet
 Owner stopped the work session here. The remaining known problems are tracked in
 `problems.json` (PROB-0001 … PROB-0007) rather than in prose:
-unwired-but-documented crates, ~~the unpinning `QueueToken` test~~ (fixed, track 6),
+~~unwired-but-documented crates~~ (fixed, track 7 → PROP-0001 for the wiring branch),
+~~the unpinning `QueueToken` test~~ (fixed, track 6),
 `SchedulingPolicy`
 being un-implementable outside the crate, the historical comparison tables, the second
 owned header store, the deferred HTTP/1.x protocol gaps, and the silent cross-name router
@@ -151,8 +176,9 @@ param merge (owner decision needed on the last three).
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (PROB-0002 closed: `QueueToken` cancel-safety is now pinned by a wire test that aborts
-a still-queued admit; the mechanism was already correct, so no production change beyond the
-additive `NewJob` re-export. Workspace 340 passed / 0 failed, release build clean. Next: PROB-0001
-— stop documenting the four unwired crates as shipped. Perf campaign stays paused — no new
-benchmark campaigns, resume only for a specific unresolved technical cause.)
+2026-10-20 (PROB-0002 closed — `QueueToken` cancel-safety pinned by a wire test, commit a10ef41;
+PROB-0001 closed — the four zero-dependent crates and the false `sonic-rs`/`subtle`/HTTP-2 claims are
+now documented as unwired, per-crate test counts re-measured and reconciled to 340, wiring
+`aether-security` recorded as PROP-0001 instead of being decided silently. Registry now holds
+PROB-0003…0007 and PROP-0001. Workspace 340 passed / 0 failed, release build clean. Perf campaign
+stays paused — no new benchmark campaigns, resume only for a specific unresolved technical cause.)

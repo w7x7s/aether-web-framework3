@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "id": "PROP-0001",
+    "title": "Wire aether-security (JWT + constant_time_eq) into the aether facade",
+    "description": "PROB-0001 was closed by documenting the four zero-dependent crates as unwired. The alternative fix was never decided: aether-security is the only dead crate with real, tested security value (7 tests, ring::hmac verify, alg pinning, claim validation), and the docs promise it. Wiring means adding aether-security to framework/aether/Cargo.toml and re-exporting JwtValidator/constant_time_eq from the facade or prelude, which widens the public API and pulls ring into every aether build. Owner decision needed; aether-observability/-serialization/-openapi stay out (0 tests each, no wired value).",
+    "created_at": "2026-10-20T12:13:29Z",
+    "status": "open",
+    "type": "proposal"
+  }
+]

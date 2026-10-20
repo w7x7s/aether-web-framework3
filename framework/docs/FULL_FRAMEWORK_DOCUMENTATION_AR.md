@@ -39,17 +39,24 @@
 | :--- | :--- |
 | `aether` | واجهة الاستخدام الموحدة للواجهة والمطور (Facade & Prelude) |
 | `aether-core` | مخصص الذاكرة السريعة `RequestArena` ومحرك التشخيص `Diagnostic Engine` |
-| `aether-http` | محلل طلبات HTTP/1.1 و HTTP/2 بدون حجز ذاكرة، الردود، والملفات الثابتة |
+| `aether-http` | محلل طلبات HTTP/1.1 الردود، والملفات الثابتة — **HTTP/2 غير مدعوم إطلاقاً**: لا يعتمد أي عضو على `h2` ولا يوجد كود ترميز إطارات (انظر «حالة التوصيل» أدناه وقائمة الميزات) |
 | `aether-router` | شجرة المسارات `RadixRouter` مع فحص الأفعال بالـ 64-Bit Bitmask |
 | `aether-runtime` | حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP |
 | `aether-middleware` | الترويسات الأمنية، CORS، ومسجل الطلبات الدقيق بالميكروثانية |
-| `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` |
-| `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بسرعة تعليمات SIMD |
-| `aether-serialization`| تسلسل وإلغاء تسلسل JSON الفائق عبر `sonic-rs` و `serde` |
+| `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** (غير موصولة بالواجهة الموحدة) |
+| `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بسرعة تعليمات SIMD — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |
+| `aether-serialization`| تسلسل وإلغاء تسلسل JSON الفائق عبر `serde`. **حزمة قائمة بذاتها: لا تعتمد عليها `aether`. لا يوجد أي استخدام لـ `sonic-rs`** — يظهر فقط في `framework/Cargo.toml` ضمن `[workspace.dependencies]` ولم يشر إليه أي عضو في الـ workspace |
 | `aether-dependency` | حاوية حقن التبعيات بحل شجرة الرسم البياني `Topological DAG Sort` |
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
-| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON تلقائياً |
-| `aether-observability`| مؤقتات الأداء الميكروية `RequestTimer` |
+| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON تلقائياً — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
+| `aether-observability`| مؤقتات الأداء الميكروية `RequestTimer` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
+
+> **حالة التوصيل (تحقّق 2026-10-20).** `aether` تعتمد على ثماني حزم فقط: `aether-core`،
+> `aether-http`، `aether-router`، `aether-runtime`، `aether-middleware`، `aether-dependency`،
+> `aether-scheduler`، `aether-websocket`. الحزم `aether-security`، `aether-observability`،
+> `aether-serialization`، `aether-openapi` تُبنى وتُختبر داخل الـ workspace لكن لا يعتمد عليها أي
+> عضو فيها (`cargo tree -i` يعطي صفر اعتماديات)، وأمثلتها أدناه تستخدم استيراداً مباشراً لاسم الحزمة
+> وليس عبر `aether`. لا تعتبرها ميزة متاحة في الإطار حتى تُوصَل بالواجهة الموحدة.
 
 ---
 
@@ -326,6 +333,10 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
 ```
 
 ### ج) المقارنة في زمن ثابت لمنع هجمات التوقيت (`constant_time_eq`):
+
+> `aether_security` ليست جزءاً من حزمة `aether` (انظر حالة التوصيل في §1): استخدمها بإضافة
+> `aether-security` إلى `Cargo.toml` مباشرة، وليس عبر `aether`.
+
 ```rust
 use aether_security::constant_time_eq;
 
@@ -371,6 +382,8 @@ arena.reset();
 ---
 
 ## 10. التحقق السريع بـ SIMD والتسلسل
+
+> `aether_validation` و`aether_serialization` ليستا جزءاً من حزمة `aether` (انظر «حالة التوصيل» في §1).
 
 ### أ) التحقق فائق السرعة عبر تعليمات المعالج (SIMD):
 ```rust
@@ -473,6 +486,9 @@ if let Ok(Some((frame, consumed))) = parse_frame(&raw_ws_frame) {
 
 ## 13. المولد التلقائي لمواصفات OpenAPI v3.1
 
+> `aether_openapi` ليست جزءاً من حزمة `aether` ولا تُولَّد المخطط من المسارات تلقائياً: المخطط
+> يُبنى يدوياً عبر `OpenApiSpec`. انظر «حالة التوصيل» في §1.
+
 إنشاء مخطط توثيق Swagger / OpenAPI 3.1 بدون التأثير على مسار معالجة الطلبات:
 
 ```rust
@@ -496,6 +512,9 @@ let openapi_json = spec.to_json().unwrap();
 ---
 
 ## 14. محرك المراقبة والتشخيص الذكي (Observability & Diagnostics)
+
+> `aether_observability` ليست جزءاً من حزمة `aether` (انظر «حالة التوصيل» في §1). مؤقّت `RequestTimer`
+> يعمل داخل تلك الحزمة وحدها؛ التشخيص الموصول بالإطار هو `Diagnostic Engine` في `aether-core`.
 
 ### أ) حساب أزمنة الطلبات بالميكروثانية:
 ```rust
