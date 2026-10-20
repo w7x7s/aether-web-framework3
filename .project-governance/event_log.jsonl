@@ -20,3 +20,4 @@
 {"time": "2026-10-20T12:13:56Z", "action": "done_and_deleted", "id": "PROB-0001", "from": "problems"}
 {"time": "2026-10-20T12:25:53Z", "action": "done_and_deleted", "id": "PROB-0007", "from": "problems"}
 {"time": "2026-10-20T12:39:19Z", "action": "done_and_deleted", "id": "PROB-0003", "from": "problems"}
+{"time": "2026-10-20T14:36:51Z", "action": "new_problem", "id": "PROB-0007", "title": "Connection memory is charged on buffer length, not capacity"}

@@ -199,16 +199,77 @@ still lacks `SchedulerState` in the export list while the new test names it in t
 test could only ever compile after this change.
 Suite: `cargo test --workspace` 344 passed / 0 failed, release build clean.
 
+## Active Track 10 — HTTP/1.x protocol gaps closed (2026-10-20, PROB-0006 partially closed)
+Re-triaged the four items PROB-0006 recorded before touching anything. Two were already done
+and test-pinned (1.0 close-by-default + keep-alive echo, chunked-on-1.0 rejection:
+`framework/aether/src/app.rs` version decision and `http_e2e.rs::http10_*`/`http10_chunked_request_is_rejected`),
+one was a default-tuning choice (`max_headers_count` 64 vs hyper's 100 — enforced, configurable
+and tested already, so it stays a decision), and two were genuine: no `Expect: 100-continue`
+anywhere in the tree, and chunked bodies re-decoded from byte zero after every read.
+
+**100-continue.** `parser.rs::awaits_100_continue(buf, limits)` answers from the head alone:
+head complete, `version_minor >= 1`, and an `expect` field whose comma-separated token list
+contains exactly `100-continue` (a token that merely contains it — `100-continue-x` — is a
+different expectation and earns nothing). The connection loop calls it only in the
+`Ok(None)` branch, i.e. after a complete head with the body still pending, behind a
+per-request `continue_sent` flag, and writes `HTTP/1.1 100 Continue\r\n\r\n` with no headers.
+A whole request in one read never reaches that branch, so it never gets an interim response.
+Falsifiability by derivation: pre-change a head-only `Expect` request sat in the read timeout
+and the wire test's first `response()` would have hit its 5 s timeout; without the per-request
+reset the second pipelined `Expect` on the same connection would have got no interim response.
+
+**Chunked decode is now resumable.** The old `decode_chunked(data, limits)` re-scanned the whole
+body-wire after every read and threw the partially decoded `Vec` away: with the default 2 MiB
+body limit and 8 KiB reads that is ~256 re-decodes ≈ 256 MiB of copying per upload request,
+an ~130x CPU amplification a client pays nothing for. Replaced by `ChunkedBodyDecoder`, which
+keeps the validated offset, the decoded `Vec`, the current chunk's remaining bytes and the
+trailer budgets, so each wire byte is validated once. `parse_request_incremental` is the
+connection-loop entry point; `parse_request` keeps its exact signature as a whole-buffer
+wrapper over it, so the one implementation stays shared with the fuzz target, the legacy
+`RequestView::parse` and every existing test. The body budget is now checked on the chunk
+*declaration* rather than after its data lands (same error, less work).
+`framework/aether/src/app.rs` holds one decoder per connection and charges
+`conn_buf.len() + decoder.body_bytes()` at the post-read reprice: the wire copy and the decoded
+copy are both live until the request is served, so the decoded prefix must not be invisible to
+the memory budget. Peak memory during a chunked upload is unchanged (wire + decoded); the fix is
+CPU and allocation count, not the 2x.
+
+**Bug the new tests caught, not the old ones:** the first version treated `chunk_remaining == 0`
+as "between chunks", so a read boundary landing on a chunk's trailing CRLF made the CRLF be
+parsed as an empty — illegal — size line, and every split body failed with 400. Fixed with an
+explicit `in_chunk` state. A second defect: a completed decoder kept `complete == true`, so
+re-parsing the same buffer short-circuited and returned an *empty* body; fixed by resetting the
+decoder inside `parse_request_incremental` when the body is handed over, which also makes the
+stale-offset case (a pipelined request consumed and the buffer rebased) self-correcting.
+
+Tests: 2 parser Expect + 4 parser incremental (resume at slice sizes 1/2/3/7/13/64/4096,
+monotonic held progress with no early serve, two chunked requests through one decoder, a
+remembered offset past a deliberately shortened buffer) +
+3 `http_e2e` wire (interim-before-body with a second keep-alive `Expect`, none for 1.0 or a
+whole request, chunked split across nine writes then reused and pipelined). Suite:
+`cargo test --workspace` **353 passed / 0 failed** (was 344), release build clean, no benchmark run.
+
+Docs corrected against measurement: the `FEATURE_COMPLETENESS_MATRIX.md` HTTP/1.0 row claimed
+"1.0 close-by-default semantics are not applied" (wrong since the version handling landed) and
+its test counts were stale; the always-`HTTP/1.1` status line is now recorded as the actual
+deviation — permitted, because 1.1 is the greatest version this server supports (RFC 9110 §9.6),
+but it does not echo the request version, which stays an owner decision. Baseline per-target
+counts re-measured (219 unit / 131 integration / 3 doc). New registry item **PROB-0008** records
+a gap found while wiring the charge: memory is priced on buffer *length* while the allocator
+holds *capacity*, which doubles as a body grows, so a large-body connection is under-priced by
+up to roughly 2x.
+
 ## Open defects register (2026-10-20) — what is left
 Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
 PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
-PROB-0003 (`SchedulerState` re-export + external policy tests, track 9).
-Still in `problems.json`, all three needing an owner decision rather than a routine fix: PROB-0004
-(published comparison tables are historical; re-sweeping means resuming the paused benchmark
-campaign), PROB-0005 (the second owned header store — true single ownership means a breaking
-accessor), PROB-0006 (deferred HTTP/1.x protocol gaps: always-`HTTP/1.1` status line, 1.0
-close-by-default not applied, quadratic chunked re-decode, no `Expect: 100-continue`,
-`max_headers_count` 64).
+PROB-0003 (`SchedulerState` re-export + external policy tests, track 9), and two of PROB-0006's four
+items (`Expect: 100-continue`, resumable chunked decode — track 10).
+Still in `problems.json`: PROB-0004 (published comparison tables are historical; re-sweeping means
+resuming the paused benchmark campaign — owner decision), PROB-0005 (the second owned header store;
+true single ownership means a breaking accessor — owner decision), PROB-0006 (what remains is the
+always-`HTTP/1.1` status line and the `max_headers_count` 64 default — both choices, not gaps),
+PROB-0008 (buffer capacity is not what the memory budget prices — needs a decision because
+charging capacity also re-prices `write_buf`/`temp_buf` and changes admitted connection counts).
 
 ## Next Candidate Tracks (user priority order TBD)
 - Security: rate limiting, CSRF, Host validation
@@ -219,9 +280,11 @@ close-by-default not applied, quadratic chunked re-decode, no `Expect: 100-conti
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (four registry items closed in this pass: PROB-0002 `QueueToken` pin (a10ef41), PROB-0001
-dead-crate/false-dependency docs (c8a009f), PROB-0007 per-method path param names (43f4124),
-PROB-0003 `SchedulerState` re-export with an outside-the-crate policy proof (this commit).
-Workspace 344 passed / 0 failed, release build clean. Registry left with PROB-0004/0005/0006 +
-PROP-0001, all owner decisions. Perf campaign stays paused — no new benchmark campaigns, resume only
-for a specific unresolved technical cause.)
+2026-10-20 (track 10): PROB-0006 narrowed to real gaps and closed for two of them — `Expect:
+100-continue` interim responses and a resumable chunked body decoder (the ~130x re-decode
+amplification on split uploads), with the decoded bytes now charged to the connection's memory
+reservation. Workspace 353 passed / 0 failed, release build clean, no benchmark run. Newly
+registered: PROB-0008 (capacity vs length in the memory charge). Registry left with PROB-0004,
+PROB-0005, PROB-0006 (status-line echo + header-count default) and PROP-0001, all owner decisions.
+Perf campaign stays paused — no new benchmark campaigns, resume only for a specific unresolved
+technical cause.)

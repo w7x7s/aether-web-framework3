@@ -1045,6 +1045,10 @@ impl AetherServer {
                     None
                 };
                 let mut conn_buf = BytesMut::with_capacity(8192);
+                // Carries the in-flight `Transfer-Encoding: chunked` body between reads so a
+                // body arriving in pieces is decoded once instead of re-decoded from the
+                // start after every read.
+                let mut chunked_body = aether_http::parser::ChunkedBodyDecoder::new();
                 let mut temp_buf = [0u8; 8192];
                 let mut write_buf = BytesMut::with_capacity(4096);
                 // Wall-clock start of the request currently being received. The per-read
@@ -1052,6 +1056,10 @@ impl AetherServer {
                 // bounds the whole receive phase with the configured request timeout.
                 let mut recv_started: Option<Instant> = None;
                 let mut served_any = false;
+                // Whether the `HTTP/1.1 100 Continue` interim response has been emitted for
+                // the request currently being received. Reset with every completed request,
+                // so a pipelined `Expect` still earns its own interim response.
+                let mut continue_sent = false;
                 // The connection's memory registration, tracked beside `conn_buf` and kept
                 // equal to `CONN_BASE_MEMORY` + buffered bytes. See `reprice_conn_memory`.
                 let mut conn_charged = CONN_BASE_MEMORY;
@@ -1063,7 +1071,11 @@ impl AetherServer {
                             break;
                         }
 
-                        let parse_result = match aether_http::parser::parse_request(&conn_buf, &limits_clone) {
+                        let parse_result = match aether_http::parser::parse_request_incremental(
+                            &conn_buf,
+                            &limits_clone,
+                            &mut chunked_body,
+                        ) {
                             Ok(Some((req, owned_body, consumed))) => {
                                 let raw_uri = req.raw_uri.to_string();
                                 let path = req.path.to_string();
@@ -1513,6 +1525,9 @@ impl AetherServer {
                                     conn_charged = value;
                                 }
                                 served_any = true;
+                                // The next request — pipelined bytes already in the buffer or
+                                // a later keep-alive one — gets its own Expect handling.
+                                continue_sent = false;
                                 // A pipelined head already sitting in the buffer starts its
                                 // own deadline now; otherwise the next request starts on read.
                                 recv_started = if conn_buf.is_empty() {
@@ -1554,6 +1569,31 @@ impl AetherServer {
                                         g.complete();
                                     }
                                     return;
+                                }
+                                // RFC 9112 §9.3.3: a client that sends `Expect:
+                                // 100-continue` pauses after the head and waits before
+                                // sending the body. The head is complete here (the parser
+                                // only returns `None` for an incomplete body when the head
+                                // framed it), so answer it now instead of leaving the client
+                                // blocked on a deadline it cannot extend.
+                                if !continue_sent
+                                    && aether_http::parser::awaits_100_continue(
+                                        &conn_buf,
+                                        &limits_clone,
+                                    )
+                                {
+                                    continue_sent = true;
+                                    if tokio::time::timeout(
+                                        limits_clone.write_timeout,
+                                        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"),
+                                    )
+                                    .await
+                                    .map_or(true, |r| r.is_err())
+                                    {
+                                        // The socket is gone; a keep-alive loop on a dead
+                                        // stream would only swallow the next request.
+                                        return;
+                                    }
                                 }
                                 break;
                             }
@@ -1631,10 +1671,16 @@ impl AetherServer {
                                 recv_started = Some(Instant::now());
                             }
                             conn_buf.extend_from_slice(&temp_buf[..n]);
-                            // Charge what the socket now holds. If the budget cannot cover
-                            // it, this connection sheds the bytes the same way the static
-                            // buffer limit does — a 413 and a close, never a stall.
-                            match reprice_conn_memory(&conn_guard, conn_charged, conn_buf.len()) {
+                            // Charge what the socket now holds — plus the decoded prefix a
+                            // chunked body is holding, because the wire copy and the decoder's
+                            // copy are both live until the request is served. If the budget
+                            // cannot cover it, this connection sheds the bytes the same way the
+                            // static buffer limit does: a 413 and a close, never a stall.
+                            match reprice_conn_memory(
+                                &conn_guard,
+                                conn_charged,
+                                conn_buf.len() + chunked_body.body_bytes(),
+                            ) {
                                 Reprice::Updated(value) => conn_charged = value,
                                 Reprice::OverBudget => {
                                     let mut err_res = Response::status(413, "Payload Too Large");

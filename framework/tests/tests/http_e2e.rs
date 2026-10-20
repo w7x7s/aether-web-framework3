@@ -946,6 +946,168 @@ async fn slow_trickle_receives_408_within_the_total_deadline() {
     server.stop().await;
 }
 
+/// RFC 9112 §9.3.3: a client that sends `Expect: 100-continue` stops after the head and
+/// waits for an interim response before sending the body. The server must answer while the
+/// body is still absent, then serve the request normally once it arrives.
+#[tokio::test]
+async fn expect_100_continue_is_answered_before_the_body_arrives() {
+    let mut app = AetherApp::new();
+    app.put("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    // Nothing else has been sent, so this read can only be the interim response; a server
+    // that never implements Expect would time out here.
+    let interim = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("no interim response while the body was still pending");
+    assert_eq!(interim.status, 100);
+    assert!(
+        interim.headers.is_empty(),
+        "an interim response must not carry headers: {:?}",
+        interim.headers
+    );
+
+    // The expectation is answered once, not per partial read.
+    assert!(
+        client.poll_response(false).await.is_none(),
+        "server sent a second interim response"
+    );
+
+    client.send(b"hello").await.unwrap();
+    let final_response = client.response(true).await;
+    assert_eq!(
+        (final_response.status, final_response.body.as_slice()),
+        (200, b"got:5".as_slice())
+    );
+
+    // The expectation is per request: the next keep-alive request that asks for it earns
+    // its own interim response rather than inheriting the first one.
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), client.response(false))
+            .await
+            .expect("second Expect: 100-continue was never answered")
+            .status,
+        100
+    );
+    client.send(b"abc").await.unwrap();
+    let second = client.response(true).await;
+    assert_eq!(
+        (second.status, second.body.as_slice()),
+        (200, b"got:3".as_slice())
+    );
+
+    server.stop().await;
+}
+
+/// The interim response is scoped to HTTP/1.1 expectations, and a request that already
+/// arrived in full must not be preceded by one.
+#[tokio::test]
+async fn expect_100_continue_is_not_sent_for_10_or_a_complete_request() {
+    let mut app = AetherApp::new();
+    app.put("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+
+    // HTTP/1.0 has no Expect semantics: the head must earn no answer at all, and the
+    // request is served once the body arrives.
+    let mut legacy = Client::connect(server.addr).await;
+    legacy
+        .send(b"PUT /upload HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            legacy.poll_response(false).await.is_none(),
+            "server sent an interim response to an HTTP/1.0 request"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    legacy.send(b"hello").await.unwrap();
+    let served = legacy.response(true).await;
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (200, b"got:5".as_slice())
+    );
+
+    // Head and body in one write: the request is served directly with no interim response.
+    let mut whole = Client::connect(server.addr).await;
+    whole
+        .send_request("PUT", "/upload", &[("Expect", "100-continue")], b"hello")
+        .await
+        .unwrap();
+    let served = whole.response(true).await;
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (200, b"got:5".as_slice())
+    );
+
+    server.stop().await;
+}
+
+/// A chunked body split across reads must be decoded from where each read stopped: the
+/// connection keeps one decoder, so the payload cannot be lost, doubled, or leaked into the
+/// next request on the same connection.
+#[tokio::test]
+async fn chunked_body_split_across_reads_is_decoded_once_per_connection() {
+    let mut app = AetherApp::new();
+    app.post("/upload", |req| {
+        String::from_utf8_lossy(&req.body).into_owned()
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    let head = b"POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n";
+    // Split so a read boundary falls inside a size line, inside a chunk's payload, and
+    // between the payload and its trailing CRLF.
+    client.send(head).await.unwrap();
+    for piece in [
+        "7", "\r\nAaa", "BBX", "x", "\r\n", "4\r", "\nyyyy\r", "\n0\r\n", "\r\n",
+    ] {
+        client.send(piece.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let first = client.response(true).await;
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"AaaBBXxyyyy".as_slice())
+    );
+
+    // Second chunked request on the same connection, arriving whole.
+    client
+        .send(
+            b"POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nzzz\r\n0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let second = client.response(true).await;
+    assert_eq!((second.status, second.body.as_slice()), (200, b"zzz".as_slice()));
+
+    // A chunked request followed by a pipelined one in the same write stays framed.
+    client
+        .send(
+            b"POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nqq\r\n0\r\n\r\nGET /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let third = client.response(true).await;
+    assert_eq!((third.status, third.body.as_slice()), (200, b"qq".as_slice()));
+    let fourth = client.response(false).await;
+    assert_eq!(fourth.status, 405, "GET on a POST-only route is method-not-allowed");
+
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn graceful_shutdown_stops_accepting_and_drains_keep_alive() {
     let mut app = AetherApp::new();

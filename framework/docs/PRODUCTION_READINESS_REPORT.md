@@ -97,8 +97,15 @@ directory listing, a test client, host validation, and CSRF.
 - Preserved and regression-tested smuggling defenses: dual `Content-Length`, `CL`+`TE`,
   malformed/overflowing lengths, unsupported codings, header count (including heap fallback
   above 64 slots) and header-byte budgets.
-- 53 crate tests, including every-prefix partial input, pipelining offsets, exact-limit
-  behavior, and hostile input.
+- 53 crate tests at the time of this change (86 now), including every-prefix partial input,
+  pipelining offsets, exact-limit behavior, and hostile input.
+- 2026-10-20: chunked decoding became resumable. `ChunkedBodyDecoder` holds the validated
+  offset and the decoded bytes between reads, so a body arriving in pieces is decoded once
+  instead of re-decoding the whole buffer after each read; `parse_request_incremental` is the
+  connection-loop entry point and `parse_request` is a whole-buffer wrapper. The same change
+  added `Expect: 100-continue` (`HTTP/1.1 100 Continue` on a complete head with the body still
+  pending, HTTP/1.0 refused) and made the connection charge the decoder's held bytes to the
+  connection's memory reservation.
 
 ### 4.2 Server (`aether/src/app.rs`, new `aether/src/static_dir.rs`)
 

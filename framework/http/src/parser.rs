@@ -225,14 +225,44 @@ struct RequestHead<'req> {
     te_other: bool,
 }
 
-/// Parses a request, decoding a `Transfer-Encoding: chunked` body into an owned buffer.
+/// True when a *complete* request head has arrived, the body it frames is still
+/// incomplete, and the client asked for an interim response with
+/// `Expect: 100-continue`.
 ///
-/// Returns the request view, an owned body when the request was chunked (`None` means the
-/// body is borrowed from `buf` and available as `view.body`), and the exact number of
-/// consumed bytes so pipelined requests stay framed.
-pub fn parse_request<'req>(
+/// RFC 9112 §9.3.3 keeps `Expect` semantics in HTTP/1.1 and later, so an HTTP/1.0 request
+/// never earns one. The check is head-only by design: the whole point of the expectation
+/// is to let a client skip sending a body the server would reject, so answering it after
+/// buffering the body would defeat it.
+pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
+    let Ok(Some((head, _))) = RequestView::parse_head(buf, limits, true) else {
+        return false;
+    };
+    if head.version != 1 || head.version_minor < 1 {
+        return false;
+    }
+    head.headers.iter().any(|h| {
+        // `Expect` is a comma-separated list of expectation tokens, so a value that
+        // merely *contains* the token (`100-continue-x`, `x100-continue`) is a different
+        // expectation and must not trigger an interim response.
+        h.name.eq_ignore_ascii_case("expect")
+            && std::str::from_utf8(h.value).map_or(false, |v| {
+                v.split(',')
+                    .any(|tok| ows_trim(tok).eq_ignore_ascii_case("100-continue"))
+            })
+    })
+}
+
+/// Parses a request whose body may still be arriving, decoding a chunked body through
+/// caller-owned [`ChunkedBodyDecoder`] state.
+///
+/// This is the connection-loop entry point: the decoder remembers how much of the current
+/// chunked body has already been validated, so a body that arrives over many reads is
+/// decoded once rather than re-decoded from the start after every read. A
+/// `Content-Length`-framed request leaves the decoder untouched.
+pub fn parse_request_incremental<'req>(
     buf: &'req [u8],
     limits: &ServerLimits,
+    decoder: &mut ChunkedBodyDecoder,
 ) -> Result<Option<(RequestView<'req>, Option<Vec<u8>>, usize)>, AetherError> {
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
         return Ok(None);
@@ -283,15 +313,42 @@ pub fn parse_request<'req>(
         return Err(AetherError::MalformedRequest);
     }
 
-    let Some((decoded, chunk_bytes)) = decode_chunked(&buf[header_len..], limits)? else {
+    // Resume where the last read stopped. The remembered offset is unusable when it points
+    // before this head (the decoder has not seen this request yet, or a pipelined request
+    // was consumed and the buffer moved under it) or past the end of the buffer: either way,
+    // start over rather than decode from a stale position.
+    if decoder.pos < header_len || decoder.pos > buf.len() {
+        decoder.reset();
+        decoder.pos = header_len;
+    }
+    decoder.feed(buf, limits)?;
+    if !decoder.complete {
         return Ok(None);
-    };
+    }
 
-    Ok(Some((
-        RequestView::from_head(head, &[]),
-        Some(decoded),
-        header_len + chunk_bytes,
-    )))
+    let consumed = decoder.pos;
+    let body = decoder.take_body();
+    // The body belongs to the caller now. Clearing the decoder here (rather than trusting
+    // the caller to reset it) means a finished body can never be reported twice — a second
+    // parse of the same buffer would otherwise short-circuit and hand back an empty body.
+    decoder.reset();
+    Ok(Some((RequestView::from_head(head, &[]), Some(body), consumed)))
+}
+
+/// Parses a request, decoding a `Transfer-Encoding: chunked` body into an owned buffer.
+///
+/// Returns the request view, an owned body when the request was chunked (`None` means the
+/// body is borrowed from `buf` and available as `view.body`), and the exact number of
+/// consumed bytes so pipelined requests stay framed.
+///
+/// A whole-buffer convenience over [`parse_request_incremental`] for callers that hold the
+/// complete request. A connection receiving a chunked body in pieces must use the
+/// incremental form, or it re-decodes every buffered byte on every read.
+pub fn parse_request<'req>(
+    buf: &'req [u8],
+    limits: &ServerLimits,
+) -> Result<Option<(RequestView<'req>, Option<Vec<u8>>, usize)>, AetherError> {
+    parse_request_incremental(buf, limits, &mut ChunkedBodyDecoder::default())
 }
 
 /// Maximum bytes permitted for a chunk-size line (including extensions) or a trailer line.
@@ -333,116 +390,182 @@ fn is_token_char(b: u8) -> bool {
         )
 }
 
-/// Decodes `chunk-size CRLF chunk-data CRLF ... 0 CRLF trailers CRLF` into a contiguous
-/// buffer. Returns `Ok(None)` while the body is incomplete, and the exact consumed byte
-/// count once the terminating chunk and trailers have arrived.
-fn decode_chunked(
-    data: &[u8],
-    limits: &ServerLimits,
-) -> Result<Option<(Vec<u8>, usize)>, AetherError> {
-    let mut pos = 0usize;
-    let mut body: Vec<u8> = Vec::new();
+/// Incremental decode state for one `Transfer-Encoding: chunked` request body.
+///
+/// A chunked body arrives over many reads. Without this state the connection loop would
+/// re-decode every buffered byte after every read — O(bytes-so-far) per read, so a body
+/// arriving in 8 KiB slices costs ~130x the bytes it carries in copying — and would throw
+/// away the partially decoded payload each time. The decoder keeps the validated offset
+/// and the decoded bytes, so each wire byte is parsed exactly once.
+///
+/// The framing rules (hex size lines, extensions, chunk-trailing CRLF, trailer fields and
+/// their budgets) live only in [`ChunkedBodyDecoder::feed`]; `Content-Length`-framed
+/// requests never touch it.
+#[derive(Default)]
+pub struct ChunkedBodyDecoder {
+    /// Absolute offset in the connection buffer of the first wire byte not yet validated.
+    /// Zero means the request head has not been seen yet; the parser seeds it with the
+    /// header length.
+    pos: usize,
+    /// Decoded payload accumulated so far.
+    body: Vec<u8>,
+    /// Data bytes still owed by the chunk whose size line has already been validated.
+    chunk_remaining: usize,
+    /// A size line has been validated and its framing is not finished yet: `chunk_remaining`
+    /// bytes of payload, then the chunk's trailing CRLF. This has to be a separate state,
+    /// because `chunk_remaining == 0` cannot tell "between chunks" from "payload in, CRLF
+    /// not yet buffered" — reading the latter as a size line would treat the chunk's own
+    /// CRLF as an empty (and illegal) size.
+    in_chunk: bool,
+    /// Set by the zero-size chunk: everything after it is trailer fields.
+    in_trailers: bool,
+    /// Trailer field bytes and count spent since the zero-size chunk.
+    trailer_bytes: usize,
+    trailer_count: usize,
+    /// The terminating empty trailer line has been validated: the body is complete.
+    complete: bool,
+}
 
-    loop {
-        let line_end = match find_crlf(&data[pos..]) {
-            Some(rel) => pos + rel,
-            None => {
-                if data.len() - pos > MAX_CHUNK_LINE {
-                    return Err(AetherError::MalformedRequest);
-                }
-                return Ok(None);
+impl ChunkedBodyDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget the current body. Called when a completed body is handed to the caller and
+    /// whenever the remembered offset no longer belongs to the request at the front of the
+    /// buffer.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Bytes held by a partially decoded body. These are live memory beside the wire copy
+    /// still sitting in the read buffer, which is why the connection loop charges them.
+    pub fn body_bytes(&self) -> usize {
+        self.body.len()
+    }
+
+    fn take_body(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.body)
+    }
+
+    /// Validate and decode `data[self.pos..]`, leaving `pos` at the first byte that is not
+    /// yet fully validated so the next read resumes there. `Ok(())` with `complete == false`
+    /// simply means "more data needed"; a malformed or over-budget body is `Err`, and the
+    /// whole message framing must then be refused rather than decoded twice.
+    fn feed(&mut self, data: &[u8], limits: &ServerLimits) -> Result<(), AetherError> {
+        loop {
+            if self.complete {
+                return Ok(());
             }
-        };
-        let line = &data[pos..line_end];
-        if line.len() > MAX_CHUNK_LINE {
-            return Err(AetherError::MalformedRequest);
-        }
 
-        let size_part = line.split(|&b| b == b';').next().unwrap_or(b"");
-        let size_part = size_part.trim_ascii();
-        if size_part.is_empty()
-            || size_part.len() > 16
-            || !size_part.iter().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(AetherError::MalformedRequest);
-        }
-        let size_str = std::str::from_utf8(size_part)
-            .map_err(|_| AetherError::MalformedRequest)?;
-        let size = u64::from_str_radix(size_str, 16)
-            .map_err(|_| AetherError::MalformedRequest)?;
-        if size > limits.max_body_bytes as u64 {
-            return Err(AetherError::BodyLimitExceeded);
-        }
-        let size = size as usize;
-        pos = line_end + 2;
-
-        if size == 0 {
-            // Last-chunk: consume optional trailer fields up to the terminating empty line.
-            let mut trailer_bytes = 0usize;
-            let mut trailer_count = 0usize;
-            loop {
-                let end = match find_crlf(&data[pos..]) {
-                    Some(rel) => pos + rel,
-                    None => {
-                        if data.len() - pos > MAX_CHUNK_LINE {
-                            return Err(AetherError::MalformedRequest);
-                        }
-                        return Ok(None);
-                    }
-                };
-                let trailer = &data[pos..end];
-                if trailer.len() > MAX_CHUNK_LINE {
+            // Inside a chunk whose size line already passed validation: copy what arrived,
+            // then validate the CRLF that terminates the chunk framing.
+            if self.in_chunk {
+                let avail = data.len() - self.pos;
+                let take = avail.min(self.chunk_remaining);
+                if take > 0 {
+                    self.body.extend_from_slice(&data[self.pos..self.pos + take]);
+                    self.pos += take;
+                    self.chunk_remaining -= take;
+                }
+                if self.chunk_remaining > 0 || data.len() - self.pos < 2 {
+                    return Ok(());
+                }
+                if &data[self.pos..self.pos + 2] != b"\r\n" {
                     return Err(AetherError::MalformedRequest);
                 }
-                if trailer.is_empty() {
-                    return Ok(Some((body, end + 2)));
+                self.pos += 2;
+                self.in_chunk = false;
+                continue;
+            }
+
+            // A size or trailer line must be buffered whole before it can be validated.
+            let line_end = match find_crlf(&data[self.pos..]) {
+                Some(rel) => self.pos + rel,
+                None => {
+                    if data.len() - self.pos > MAX_CHUNK_LINE {
+                        return Err(AetherError::MalformedRequest);
+                    }
+                    return Ok(());
                 }
-                trailer_bytes += trailer.len() + 2;
-                trailer_count += 1;
-                if trailer_bytes > limits.max_header_bytes || trailer_count > limits.max_headers_count
+            };
+            let line = &data[self.pos..line_end];
+            if line.len() > MAX_CHUNK_LINE {
+                return Err(AetherError::MalformedRequest);
+            }
+
+            if self.in_trailers {
+                if line.is_empty() {
+                    self.pos = line_end + 2;
+                    self.complete = true;
+                    return Ok(());
+                }
+                self.trailer_bytes += line.len() + 2;
+                self.trailer_count += 1;
+                if self.trailer_bytes > limits.max_header_bytes
+                    || self.trailer_count > limits.max_headers_count
                 {
                     return Err(AetherError::HeaderTooLarge);
                 }
                 // Trailer fields must be well-formed `token ":" OWS value`; they are not
                 // merged into the request headers, so they cannot influence routing.
-                let Some(colon) = trailer.iter().position(|&b| b == b':') else {
+                let Some(colon) = line.iter().position(|&b| b == b':') else {
                     return Err(AetherError::MalformedRequest);
                 };
-                if colon == 0 || !trailer[..colon].iter().all(|&b| is_token_char(b)) {
+                if colon == 0 || !line[..colon].iter().all(|&b| is_token_char(b)) {
                     return Err(AetherError::MalformedRequest);
                 }
                 // RFC 9112 §6.5: a trailer must not carry a field that affects message
                 // framing or routing. The head has already been validated without these
                 // values, so honouring them here would let a client smuggle a second
                 // Content-Length/Transfer-Encoding/Host past the parser.
-                let name = &trailer[..colon];
+                let name = &line[..colon];
                 if name.eq_ignore_ascii_case(b"content-length")
                     || name.eq_ignore_ascii_case(b"transfer-encoding")
                     || name.eq_ignore_ascii_case(b"host")
                 {
                     return Err(AetherError::MalformedRequest);
                 }
-                pos = end + 2;
+                self.pos = line_end + 2;
+                continue;
             }
-        }
 
-        let data_end = pos
-            .checked_add(size)
-            .ok_or(AetherError::BodyLimitExceeded)?;
-        let frame_end = data_end
-            .checked_add(2)
-            .ok_or(AetherError::BodyLimitExceeded)?;
-        if data.len() < frame_end {
-            return Ok(None);
+            let size_part = line.split(|&b| b == b';').next().unwrap_or(b"");
+            let size_part = size_part.trim_ascii();
+            if size_part.is_empty()
+                || size_part.len() > 16
+                || !size_part.iter().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(AetherError::MalformedRequest);
+            }
+            let size_str = std::str::from_utf8(size_part)
+                .map_err(|_| AetherError::MalformedRequest)?;
+            let size = u64::from_str_radix(size_str, 16)
+                .map_err(|_| AetherError::MalformedRequest)?;
+            if size > limits.max_body_bytes as u64 {
+                return Err(AetherError::BodyLimitExceeded);
+            }
+            let size = size as usize;
+            self.pos = line_end + 2;
+
+            if size == 0 {
+                self.in_trailers = true;
+                continue;
+            }
+            // The budget is checked on the declaration, so an over-limit total is refused
+            // before the bytes that would exceed it are buffered.
+            if self
+                .body
+                .len()
+                .checked_add(size)
+                .ok_or(AetherError::BodyLimitExceeded)?
+                > limits.max_body_bytes
+            {
+                return Err(AetherError::BodyLimitExceeded);
+            }
+            self.chunk_remaining = size;
+            self.in_chunk = true;
         }
-        if &data[data_end..frame_end] != b"\r\n" {
-            return Err(AetherError::MalformedRequest);
-        }
-        if body.len().checked_add(size).ok_or(AetherError::BodyLimitExceeded)? > limits.max_body_bytes {
-            return Err(AetherError::BodyLimitExceeded);
-        }
-        body.extend_from_slice(&data[pos..data_end]);
-        pos = frame_end;
     }
 }
 
@@ -1045,6 +1168,195 @@ mod tests {
         assert!(parse_request(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", &limits)
             .unwrap()
             .is_some());
+    }
+
+    /// `Expect: 100-continue` must be recognised from the head alone, before the body
+    /// arrives, so the server can answer it while the client is still waiting.
+    #[test]
+    fn test_await_100_continue_only_for_a_complete_head_with_pending_body() {
+        let limits = ServerLimits::default();
+        // Head complete, `Content-Length` bytes still missing: this is the interim case.
+        let pending =
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n";
+        assert!(awaits_100_continue(pending, &limits));
+        assert!(parse_request(pending, &limits).unwrap().is_none());
+
+        // The whole request already arrived: no interim response is owed, and the caller
+        // never reaches the pending-body branch anyway.
+        let complete =
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello";
+        assert!(parse_request(complete, &limits).unwrap().is_some());
+
+        // Head itself is still incomplete.
+        assert!(!awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-cont",
+            &limits
+        ));
+        // A malformed head must not become an interim response.
+        assert!(!awaits_100_continue(b"NOT A REQUEST\r\n\r\n", &limits));
+    }
+
+    /// RFC 9112 §9.3.3 keeps Expect semantics in HTTP/1.1 and later, and the value is a
+    /// token list, so only an exact `100-continue` expectation counts.
+    #[test]
+    fn test_await_100_continue_requires_11_and_exact_expectation_token() {
+        let limits = ServerLimits::default();
+        assert!(!awaits_100_continue(
+            b"PUT /f HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        assert!(awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        assert!(awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nEXPECT: 100-Continue\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        // Comma-separated expectation lists still contain the token.
+        assert!(awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: other, 100-continue\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        // A token that merely contains it is a different expectation.
+        assert!(!awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-continue-x\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        assert!(!awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: x100-continue\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+        assert!(!awaits_100_continue(
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\n",
+            &limits
+        ));
+    }
+
+    /// The whole point of the resumable decoder: a body that arrives in pieces must be
+    /// decoded from where the last read stopped, so the bytes are neither lost nor
+    /// duplicated, whatever the slice size.
+    #[test]
+    fn test_incremental_chunked_decode_resumes_at_the_last_read() {
+        let limits = ServerLimits::default();
+        let raw: Vec<u8> = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\nabc\r\n0\r\nx: 1\r\n\r\n"
+            .to_vec();
+        for step in [1usize, 2, 3, 7, 13, 64, 4096] {
+            let mut decoder = ChunkedBodyDecoder::new();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut completed = None;
+            for piece in raw.chunks(step) {
+                buf.extend_from_slice(piece);
+                let parsed = parse_request_incremental(&buf, &limits, &mut decoder)
+                    .unwrap_or_else(|error| panic!("legal body rejected at step {step}: {error:?}"));
+                if let Some((view, owned, consumed)) = parsed {
+                    assert!(view.body.is_empty(), "chunked body must not borrow the buffer");
+                    completed = Some((owned.unwrap(), consumed));
+                    break;
+                }
+            }
+            let (body, consumed) = completed.expect("chunked body never completed");
+            assert_eq!(body, b"helloabc".to_vec(), "resumed decode lost or doubled bytes");
+            assert_eq!(consumed, raw.len(), "consumed offset must cover the trailers");
+        }
+    }
+
+    /// A chunk bigger than one read is held in the decoder, not re-parsed: the decoded
+    /// prefix grows monotonically while the body is incomplete, nothing is served early,
+    /// and the decoder is empty again once the body has been handed to the caller.
+    #[test]
+    fn test_incremental_decoder_holds_partial_chunk_progress() {
+        let limits = ServerLimits::default();
+        let raw: Vec<u8> = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n"
+            .to_vec();
+        let body_start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let mut decoder = ChunkedBodyDecoder::new();
+        let mut held = Vec::new();
+        for end in body_start..raw.len() {
+            assert!(
+                parse_request_incremental(&raw[..end], &limits, &mut decoder)
+                    .unwrap()
+                    .is_none(),
+                "an incomplete chunked body was served early"
+            );
+            held.push(decoder.body_bytes());
+        }
+        assert!(
+            held.windows(2).all(|w| w[1] >= w[0]),
+            "decoded progress went backwards: {held:?}"
+        );
+        assert!(
+            held.iter().max() == Some(&10),
+            "the chunk payload was never decoded into the held body: {held:?}"
+        );
+
+        let (_, body, _) = parse_request_incremental(&raw[..], &limits, &mut decoder)
+            .unwrap()
+            .expect("complete chunked body");
+        assert_eq!(body.unwrap(), b"0123456789".to_vec());
+        assert_eq!(decoder.body_bytes(), 0, "body was not handed over");
+    }
+
+    /// Two chunked requests on one connection share the decoder, and the second one is
+    /// parsed from a buffer whose front was already consumed — the remembered offset is
+    /// stale and must not be trusted.
+    #[test]
+    fn test_incremental_decoder_restarts_for_the_next_request_on_the_connection() {
+        let limits = ServerLimits::default();
+        let first: Vec<u8> = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n".to_vec();
+        let second: Vec<u8> = b"POST /x HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n".to_vec();
+
+        let mut decoder = ChunkedBodyDecoder::new();
+        let (_, body, consumed) = parse_request_incremental(&first, &limits, &mut decoder)
+            .unwrap()
+            .expect("first request");
+        assert_eq!(body.unwrap(), b"abc".to_vec());
+        assert_eq!(consumed, first.len());
+
+        let mut conn: Vec<u8> = first[consumed..].to_vec();
+        conn.extend_from_slice(&second);
+        let (_, body, consumed) = parse_request_incremental(&conn, &limits, &mut decoder)
+            .expect("second request parses")
+            .unwrap_or_else(|| panic!("second request never completed after a buffer shift"));
+        assert_eq!(body.unwrap(), b"hi".to_vec());
+        assert_eq!(consumed, second.len());
+    }
+
+    /// A caller that hands over a *shorter* buffer than the one the decoder already read
+    /// through must not decode from a position past the end of it. Restarting is safe
+    /// because such a buffer still contains the whole head plus every byte it claims to
+    /// hold, so the decoder simply re-reads the smaller prefix.
+    #[test]
+    fn test_incremental_decoder_ignores_an_offset_past_a_shorter_buffer() {
+        let limits = ServerLimits::default();
+        let head: Vec<u8> = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let raw: Vec<u8> = [head.as_slice(), b"3\r\nabc\r\n4\r\nwxyz\r\n0\r\n\r\n"].concat();
+
+        let mut decoder = ChunkedBodyDecoder::new();
+
+        // One whole chunk decoded: the remembered offset now sits at the next size line.
+        let first = head.len() + 8;
+        assert!(
+            parse_request_incremental(&raw[..first], &limits, &mut decoder)
+                .unwrap()
+                .is_none(),
+            "a body with a chunk still to come is not complete"
+        );
+
+        // A shorter buffer must not be decoded from the stale offset.
+        let short = head.len() + 4;
+        assert!(
+            parse_request_incremental(&raw[..short], &limits, &mut decoder)
+                .unwrap()
+                .is_none(),
+            "a truncated buffer can never complete the body"
+        );
+
+        let (_, body, consumed) = parse_request_incremental(&raw, &limits, &mut decoder)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the full buffer never completed the body"));
+        assert_eq!(body.unwrap(), b"abcwxyz".to_vec());
+        assert_eq!(consumed, raw.len());
     }
 }
 

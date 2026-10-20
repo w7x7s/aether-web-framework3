@@ -20,9 +20,9 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **258 tests, 0 failed** (2026-10-18), including 13 checked-in
-  raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 27 scheduler tests in
-  `framework/scheduler/tests/`, and 9 scheduling wire tests in
+- `cargo test --workspace` — **353 tests, 0 failed** (re-measured 2026-10-20), including 26
+  checked-in raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 46 scheduler
+  tests in `framework/scheduler/tests/`, and 14 scheduling wire tests in
   `framework/tests/tests/scheduling.rs`.
 - An earlier raw-socket end-to-end probe against a release build: 86/86 checks covering framing,
   HEAD, routing, 405/Allow, Arabic percent-decoding, JSON errors, compression, CORS,
@@ -42,16 +42,18 @@ row was exercised by tests or a live server check.
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 53 crate tests; fuzz target |
+| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 86 crate tests; fuzz target |
 | Strict header/request-target validation | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `httparse` + hostile-input tests |
 | Content-Length framing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Exact consumed-offset and partial-read tests |
 | Chunked request decoding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Single/multi chunk, extensions, trailers, pipelining tests; live upload |
+| Chunked decode is incremental (resumes per read) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `ChunkedBodyDecoder`; resume-at-every-slice tests and a live body split across reads. hyper and actix-web likewise decode chunked framing as bytes arrive rather than re-reading the buffer |
 | Chunked size/trailer bounds | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1024-byte line limit, body budget, trailer count/byte budgets |
 | Reject dual `Content-Length` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Parser tests and live smuggling probes |
 | Reject `Content-Length` + `Transfer-Encoding` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Parser tests; unsupported codings rejected |
+| `Expect: 100-continue` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `HTTP/1.1 100 Continue` written on a complete head with the body still pending; refused for HTTP/1.0; one interim response per request |
 | Keep-alive | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection loop, idle timeout; live multi-request connection |
 | Pipelining (exact consumed-byte accounting) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Two-request pipeline test; live pipelined GETs |
-| HTTP/1.0 request handling | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse, but every response is written as `HTTP/1.1` and 1.0 close-by-default semantics are not applied |
+| HTTP/1.0 request handling | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse; close-by-default, explicit keep-alive opt-in (advertised on the response) and chunked-on-1.0 rejection are implemented and wire-tested. Deviation: the status line always says `HTTP/1.1` — permitted (it is the greatest version the server supports, RFC 9110 §9.6) but not an echo of the request version |
 | Response body streaming / chunked responses | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Every response is buffered and sent with `Content-Length` |
 | HTTP/2 | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No `h2`/hyper integration |
 | HTTP/3 | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED | NOT_IMPLEMENTED | Axum only via ecosystem; no QUIC anywhere in Aether |
@@ -181,9 +183,9 @@ row was exercised by tests or a live server check.
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 258 workspace tests |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 12 cross-crate tests plus 13 checked-in raw-socket server tests |
-| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies, duplicate headers, multipart, static ranges, CORS, limits, panic isolation, timeout, shutdown, and WebSocket upgrade/echo/close |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 219 in-crate tests, re-measured 2026-10-20 (`cargo test --workspace`: 353 passed / 0 failed, incl. 131 integration + 3 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 131 tests across 12 checked-in targets, largest being `tests/http_e2e.rs` (26 raw-socket wire tests), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default, panic isolation, timeout, shutdown, and WebSocket upgrade/echo/close |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
 | Property-based tests | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No proptest integration |
