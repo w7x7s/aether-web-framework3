@@ -15,3 +15,4 @@
 {"time": "2026-10-20T01:32:45Z", "action": "new_problem", "id": "PROB-0005", "title": "RequestContext still owns header field lines twice"}
 {"time": "2026-10-20T01:32:46Z", "action": "new_problem", "id": "PROB-0006", "title": "Known deferred HTTP/1.x protocol gaps"}
 {"time": "2026-10-20T01:32:46Z", "action": "new_problem", "id": "PROB-0007", "title": "Router merges cross-named path params silently"}
+{"time": "2026-10-20T12:03:36Z", "action": "done_and_deleted", "id": "PROB-0002", "from": "problems"}

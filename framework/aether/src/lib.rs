@@ -32,7 +32,7 @@ pub use handler::Handler;
 pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SliceProgress, SchedulingLayer};
 pub use test_client::{TestClient, TestRequest, TestResponse};
 pub use aether_scheduler::{
-    PolicyKind, ResourceConfig as SchedulingResourceConfig, SchedulerMetrics as SchedulingMetrics,
+    NewJob, PolicyKind, ResourceConfig as SchedulingResourceConfig, SchedulerMetrics as SchedulingMetrics,
     SchedulingConfig, Work as SchedWork,
 };
 

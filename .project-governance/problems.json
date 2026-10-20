@@ -8,14 +8,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0002",
-    "title": "QueueToken cancel-safety fix is unpinned by any test",
-    "description": "aether/src/scheduling.rs:270-291 cancels a still-queued job exactly once when the admit future is aborted, but no test aborts an admit that is still Queued: handler_timeout_releases_its_slot aborts an already-Active handler. The claim in the Actix comparison note ('wire tests assert no stranded jobs') is stronger than reality. Add a wire test that saturates capacity, aborts a queued admit, and asserts queued_len()/active handlers return to baseline.",
-    "created_at": "2026-10-20T01:32:44Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0003",
     "title": "SchedulingPolicy cannot be implemented outside the scheduler crate",
     "description": "lib.rs:33 exports SchedulingPolicy but engine.rs/SchedulerState is not re-exported, so the trait's &mut SchedulerState parameters are un-nameable downstream (verified: E0425 'cannot find type SchedulerState in crate aether_scheduler'). Any third-party policy - and any integration test of policy hooks - is impossible today. Additive fix: pub use engine::SchedulerState (widens the public surface, so left for the owner).",

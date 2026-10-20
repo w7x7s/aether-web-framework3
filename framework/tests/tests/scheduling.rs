@@ -5,7 +5,7 @@
 //! unscheduled behavior frozen.
 
 use aether::prelude::*;
-use aether::{PolicyKind, SliceProgress, SchedulingConfig, SchedulingLayer, SchedulingResourceConfig};
+use aether::{NewJob, PolicyKind, SliceProgress, SchedulingConfig, SchedulingLayer, SchedulingResourceConfig};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -216,6 +216,56 @@ async fn handler_timeout_releases_its_slot() {
     assert_eq!(server.layer.resources().active_handlers, 0, "timed-out handler leaked a slot");
     assert!(server.layer.metrics().cancelled >= 1);
     let _ = server.stop().await;
+}
+
+/// `SchedulingLayer::admit` documents that dropping the future **while still queued**
+/// is safe because a `QueueToken` cancels the job exactly once. Until now nothing
+/// proved it: `handler_timeout_releases_its_slot` aborts a handler that had already
+/// been promoted to Active, so it exercised `AdmissionGuard`'s release path, not the
+/// queue one. An orphaned `Queued` job would hold a queue slot forever (and, once the
+/// queue is full, turn every later arrival into a 503).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborting_a_queued_admit_leaves_no_stranded_job() {
+    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..Default::default() };
+    let layer = SchedulingLayer::new(base_cfg(PolicyKind::AdaptiveTree), rcfg);
+
+    // Take the only slot and keep it taken.
+    let held = layer.admit(NewJob::handler(0)).await.expect("first handler must be admitted");
+    assert_eq!(layer.resources().active_handlers, 1);
+
+    // A second arrival can only park in the queue.
+    let waiting = {
+        let layer = Arc::clone(&layer);
+        tokio::spawn(async move { layer.admit(NewJob::handler(64 * 1024)).await })
+    };
+    for _ in 0..100 {
+        if layer.queue_diag().queued == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(layer.queue_diag().queued, 1, "the second admit never reached the queue");
+
+    // Client gone: cancel the waiting task mid-queue.
+    waiting.abort();
+    let _ = waiting.await;
+    for _ in 0..100 {
+        if layer.queue_diag().queued == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let diag = layer.queue_diag();
+    assert_eq!(diag.queued, 0, "an aborted queued admit stranded its job in the queue");
+    assert_eq!(layer.resources().active_handlers, 1, "only the guard still held may be active");
+    assert_eq!(layer.metrics().cancelled, 1, "the cancelled queue job must be counted exactly once");
+
+    // The queue is usable again, and the held slot still releases normally.
+    drop(held);
+    let next = layer.admit(NewJob::handler(0)).await.expect("capacity must be reusable after the abort");
+    assert_eq!(layer.resources().active_handlers, 1);
+    next.complete();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

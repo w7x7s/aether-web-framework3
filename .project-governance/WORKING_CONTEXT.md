@@ -118,10 +118,26 @@ green, release build clean. No benchmark run: the DRR change cannot move the pub
 rows (reason above) and the memory-pressure change only acts when the budget is already
 shedding work.
 
+## Active Track 6 — `QueueToken` pin (2026-10-20, PROB-0002 closed)
+The claim "wire tests assert no stranded jobs" was stronger than reality: every existing
+abort test cancels an already-`Active` handler, so the RAII token that cancels a job still
+sitting in the queue had no regression pin. Added
+`framework/tests/tests/scheduling.rs::aborting_a_queued_admit_leaves_no_stranded_job`: one
+handler guard saturates the single slot, a second `admit` is spawned and confirmed queued via
+`queue_diag()`, its task is aborted, and the test asserts the queue drains to 0, `active_handlers`
+stays at the one legitimately held, `cancelled == 1` (exactly once, no double-release), and the
+freed slot admits a later request. To express that test at the wire layer, `NewJob` was added to
+the `pub use aether_scheduler::{...}` list in `framework/aether/src/lib.rs` — additive re-export of
+an already-public dependency type, no API removed or changed.
+Result: the mechanism held. No production code changed; the defect was the missing pin, and the
+Actix-comparison note's claim is now true.
+Suite: `cargo test --workspace` 340 passed / 0 failed (1 ignored), release build clean.
+
 ## Open defects register (2026-10-20) — recorded, deliberately NOT fixed yet
 Owner stopped the work session here. The remaining known problems are tracked in
 `problems.json` (PROB-0001 … PROB-0007) rather than in prose:
-unwired-but-documented crates, the unpinning `QueueToken` test, `SchedulingPolicy`
+unwired-but-documented crates, ~~the unpinning `QueueToken` test~~ (fixed, track 6),
+`SchedulingPolicy`
 being un-implementable outside the crate, the historical comparison tables, the second
 owned header store, the deferred HTTP/1.x protocol gaps, and the silent cross-name router
 param merge (owner decision needed on the last three).
@@ -135,8 +151,8 @@ param merge (owner decision needed on the last three).
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (scheduler batch E fixed + simulation honesty fixed, both with tests: workspace
-339 passed / 0 failed, release build clean; remaining known defects recorded in
-`problems.json` PROB-0001…0007 at the owner's request rather than fixed. Perf campaign
-stays paused — no new benchmark campaigns, resume only for a specific unresolved technical
-cause.)
+2026-10-20 (PROB-0002 closed: `QueueToken` cancel-safety is now pinned by a wire test that aborts
+a still-queued admit; the mechanism was already correct, so no production change beyond the
+additive `NewJob` re-export. Workspace 340 passed / 0 failed, release build clean. Next: PROB-0001
+— stop documenting the four unwired crates as shipped. Perf campaign stays paused — no new
+benchmark campaigns, resume only for a specific unresolved technical cause.)
