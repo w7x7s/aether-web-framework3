@@ -35,6 +35,10 @@ pub trait SchedulingPolicy: Send {
     fn on_arrive(&mut self, _st: &mut SchedulerState, _id: JobId) {}
     fn on_slice(&mut self, _st: &mut SchedulerState, _id: JobId, _work: Work, _elapsed: Duration) {}
     fn on_complete(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration) {}
+    /// Terminal counterpart of [`Self::on_complete`] for a cancelled job: the job is
+    /// gone and can never complete, so per-job state a policy banks for it must be
+    /// dropped here or it leaks (JobIds are never reused).
+    fn on_cancel(&mut self, _st: &mut SchedulerState, _id: JobId) {}
 
     /// Current stable baseline, for metrics; plain policies report `None`.
     fn baseline(&self) -> Option<Work> {
@@ -116,18 +120,26 @@ impl SchedulingPolicy for DeficitRoundRobin {
     }
 
     fn on_slice(&mut self, st: &mut SchedulerState, id: JobId, work: Work, _elapsed: Duration) {
+        // Deficit round robin carries the *unused part of the grant that was just
+        // made*, not a debt added on top of it. The banked quantum is already inside
+        // `last_grant`, so accumulating would re-bill the same credit every round and
+        // a job that once under-used a quantum would receive `quantum + owed`
+        // permanently — which is why this policy used to behave exactly like RR.
         let granted = st.job(id).map(|j| j.last_grant).unwrap_or(0);
-        if granted > work {
-            *self.deficit.entry(id).or_insert(0) += granted - work;
+        let unused = granted.saturating_sub(work);
+        if unused == 0 {
+            self.deficit.remove(&id);
         } else {
-            let surplus = work - granted;
-            if let Some(d) = self.deficit.get_mut(&id) {
-                *d = d.saturating_sub(surplus);
-            }
+            self.deficit.insert(id, unused);
         }
     }
 
     fn on_complete(&mut self, st: &mut SchedulerState, id: JobId, _now: Duration) {
+        let _ = st;
+        self.deficit.remove(&id);
+    }
+
+    fn on_cancel(&mut self, st: &mut SchedulerState, id: JobId) {
         let _ = st;
         self.deficit.remove(&id);
     }
@@ -249,5 +261,59 @@ impl SchedulingPolicy for AdaptiveTree {
 
     fn baseline(&self) -> Option<Work> {
         Some(self.baseline.value())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ResourceConfig;
+    use crate::job::{JobRecord, NewJob};
+
+    /// A state holding one active divisible job with a large declared total, so the
+    /// round budget never binds and only the policy's own arithmetic is under test.
+    fn state(total: Work) -> (SchedulerState, JobId) {
+        let mut st = SchedulerState::new(SchedulingConfig::default(), ResourceConfig::default());
+        let id = JobId(0);
+        let req = NewJob::divisible(Some(total), 0);
+        st.jobs.insert(id, JobRecord::new(id, 0, &req, Duration::ZERO));
+        (st, id)
+    }
+
+    /// One round the way the engine runs it: ask for a quota, record it as the
+    /// grant, then report how much of it the driver actually executed.
+    fn round(p: &mut DeficitRoundRobin, st: &mut SchedulerState, id: JobId, used: Work) -> Work {
+        let q = p.quota(st, id, Duration::ZERO, Work::MAX / 8);
+        st.job_mut(id).unwrap().last_grant = q;
+        p.on_slice(st, id, used, Duration::ZERO);
+        q
+    }
+
+    #[test]
+    fn deficit_round_robin_repays_the_banked_credit_instead_of_re_billing_it() {
+        let mut p = DeficitRoundRobin::default();
+        let (mut st, id) = state(10_000);
+        let quantum = st.cfg.default_baseline;
+
+        assert_eq!(round(&mut p, &mut st, id, quantum), quantum, "no debt yet");
+        // Use 20 of 100: the 80 it could not spend is owed back once.
+        assert_eq!(round(&mut p, &mut st, id, 20), quantum, "the previous grant was fully used, so nothing is owed");
+        assert_eq!(round(&mut p, &mut st, id, quantum + 80), quantum + 80, "quantum + deficit");
+        // The round above spent the whole credit, so the debt is settled: a job that
+        // fully uses its enlarged grant must fall back to one plain quantum, not
+        // accumulate `quantum + owed` forever (which made this policy behave exactly
+        // like plain round robin).
+        assert_eq!(round(&mut p, &mut st, id, quantum), quantum, "settled debt is not re-billed");
+        assert!(p.deficit.is_empty(), "a fully served grant banks nothing");
+    }
+
+    #[test]
+    fn deficit_round_robin_drops_state_when_a_job_is_cancelled() {
+        let mut p = DeficitRoundRobin::default();
+        let (mut st, id) = state(10_000);
+        round(&mut p, &mut st, id, 20);
+        assert_eq!(p.deficit.len(), 1, "the under-used grant banked a deficit");
+        p.on_cancel(&mut st, id);
+        assert!(p.deficit.is_empty(), "cancelled jobs never complete, so their debt must be dropped");
     }
 }

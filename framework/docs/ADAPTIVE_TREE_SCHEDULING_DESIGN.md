@@ -158,8 +158,11 @@ job is guaranteed ≥ `quota_min × q0` per round while capacity exists (tested)
 - `Fifo` — strict arrival order, run-to-completion, no preemption, no quota.
 - `RoundRobin` — active jobs rotate one fixed share (`B`), arrival order preserved
   between equal-status jobs; indivisible jobs still run-to-completion.
-- `Deficit` (fair comparator) — deficit round-robin: each job gets `quantum +
-  accrued deficit`; unused quantum accrues, surplus is carried.
+- `Deficit` (fair comparator) — deficit round-robin: each job gets `quantum + banked
+  deficit`, and the bank becomes the part of *that* grant the driver did not use
+  (cleared when the credit is fully spent). It is not an accumulating surplus: the
+  banked amount is already inside the grant it is being repaid from, so adding to it
+  would bill the same credit every round.
 - `AdaptiveTree` — §4.
 
 All four share admission, queue bounds, rejection and resource caps, so the only

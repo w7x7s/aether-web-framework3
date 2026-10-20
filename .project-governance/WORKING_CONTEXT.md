@@ -69,14 +69,51 @@ connection count. CPU/req and rps unchanged within noise.
 Not done (owner decision): collapsing the two stores into one would require replacing the
 public `pub headers` field with an accessor — breaking for downstream readers.
 
+## Active Track 4 — Scheduler batch E correctness (2026-10-20)
+Four defects in `framework/scheduler`, all verified against code first, none on the
+bench hot path by default (`AdaptiveTree` is the shipped policy):
+1. **Deficit round robin re-billed its own credit.** `on_slice` did `deficit += granted
+   − used` while `granted` already contained the banked deficit, so a job that once
+   under-used a quantum got `quantum + owed` every round forever and the debt was never
+   repaid — the advertised algorithm was not deficit round robin. `on_slice` now sets the
+   bank to the unused part of the grant just made and clears it when the credit is spent
+   (`policy.rs`, regression `deficit_round_robin_repays_the_banked_credit_instead_of_re_billing_it`).
+   `SCHEDULING_COMPARISON.md` §"what the data shows" item 4 and `ADAPTIVE_TREE_SCHEDULING_DESIGN.md` §5
+   corrected; the published tables stand unchanged, because that generator always consumes
+   its full grant, which is exactly why the bug never showed there.
+2. **Per-job policy state leaked on cancel.** The trait had no cancel hook and
+   `finish()` only notified on completion, while cancel is the *most common* terminal
+   transition (disconnect, timeout, shutdown drain). Added `SchedulingPolicy::on_cancel`
+   (default no-op, so no existing implementation breaks), wired it into `finish()`, and
+   `DeficitRoundRobin` now drops its entry there. Regression pins both that every terminal
+   transition notifies the policy once and that a repeat call on a terminal job does not
+   double-release.
+3. **Memory shedding never reached the adaptive signal.** `rejected_in_window` is the only
+   rejection term of pressure, and only queue-full rejections entered it: over-ceiling
+   arrivals bumped `rejected_memory` alone and a refused `adjust_memory` grow bumped
+   `memory_shed` alone, so a memory-bound server kept its full handler ceiling — the load
+   that consumes the budget. Both now feed the window. `skipped_unfit` (ordinary slot
+   backpressure, which fires constantly and is not a rejection) deliberately does not.
+4. **`complete()` billed never-run work.** The public `complete()` had no state guard, so
+   finishing a job still in `Queued` credited its whole declared hint into
+   `work_executed` and into the baseline sample the policy learns from. Implicit remainder
+   is now credited only for a job that was actually admitted; the intended
+   completion-accounts-the-whole-total path is unchanged (`run_slices`/guards only ever
+   complete Active jobs).
+Suite: `cargo test -p aether-scheduler` 54 passed / 0 failed (6 new), `cargo test --workspace`
+green, release build clean. No benchmark run: the DRR change cannot move the published sim
+rows (reason above) and the memory-pressure change only acts when the budget is already
+shedding work.
+
 ## Next Candidate Tracks (user priority order TBD)
 - Security: rate limiting, CSRF, Host validation
 - Streaming request/response bodies
 - HTTP/2 (via h2), TLS termination
 - Remaining DX: request-scoped extensions, dedicated per-route middleware API
-- Scheduler batch E (DRR deficit never repaid, deficit rows leak on cancel, memory rejections
-  missing from the pressure window) and batch D honesty items
+- Batch D honesty: the algebraically unfailable assertion in `scheduler/tests/sim.rs`, the
+  four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (header materialisation fixed; perf campaign paused per owner instruction — no new
+2026-10-20 (scheduler batch E fixed: DRR deficit repayment, cancel hook, memory pressure
+signal, queued-complete guard; perf campaign paused per owner instruction — no new
 benchmark campaigns, resume only for a specific unresolved technical cause)

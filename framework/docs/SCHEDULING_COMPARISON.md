@@ -127,6 +127,16 @@ fewer context switches (19.9 vs 27.4 slices/large) and a marginally better tail
    bank only changes outcomes when a job stops mid-quantum voluntarily; this generator's
    jobs always consume their full grant (driver grants `min(quota, remaining)`), so the
    banked deficit never accumulated. Reported as observed, not hidden.
+   **Update 2026-10-20:** a second, real defect was found here by audit — a banked
+   deficit was *added to itself* every round (`on_slice` did `deficit += granted − used`
+   while `granted` already contained that deficit), so a job that once under-used a
+   quantum received `quantum + owed` permanently and was never reset. `on_slice` now
+   replaces the bank with the unused part of the grant just made and clears it once the
+   credit is spent (regression:
+   `deficit_round_robin_repays_the_banked_credit_instead_of_re_billing_it`). The tables
+   above are unaffected: under this generator every grant is fully consumed, so the bank
+   stays empty either way — which is exactly why the bug was invisible here and the
+   equivalence in this item stands.
 
 ## Limitations (read before drawing conclusions)
 

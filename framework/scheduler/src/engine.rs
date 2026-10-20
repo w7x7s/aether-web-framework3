@@ -302,6 +302,12 @@ impl SchedulerEngine {
             let add = delta as u64;
             if !self.st.resources.grow_memory(add) {
                 self.st.metrics.memory_shed += 1;
+                // A refused grow is the caller shedding real work, so it counts toward
+                // the pressure window like a rejection. Without it, a memory-bound
+                // server sheds connections forever while `handler_slots` stays at the
+                // ceiling — `rejected_in_window` was the only rejection term feeding
+                // the adaptation, and memory never entered it.
+                self.rejected_in_window += 1;
                 return false;
             }
             if let Some(job) = self.st.job_mut(id) {
@@ -333,6 +339,7 @@ impl SchedulerEngine {
         self.st.now = now;
         if self.st.resources.over_ceiling(req.memory_bytes) {
             self.st.metrics.rejected_memory += 1;
+            self.rejected_in_window += 1;
             let id = JobId(self.st.seq_next);
             self.st.log(id, DecisionKind::RejectedMemory);
             return Err(RejectReason::MemoryBudget);
@@ -509,7 +516,14 @@ impl SchedulerEngine {
                 // so the unreported remainder *is* the whole remaining total —
                 // subtracting `executed_work` again here would double-count it
                 // and silently under-report completed work and baseline samples.
-                if completed { j.remaining_work.unwrap_or(0) } else { 0 },
+                // Only an admitted job can have executed anything: `complete()` is
+                // public, and crediting a Queued job's declared hint here would
+                // bill never-performed work into `work_executed` and the baseline.
+                if completed && j.state == JobState::Active {
+                    j.remaining_work.unwrap_or(0)
+                } else {
+                    0
+                },
             ),
             None => return false,
         };
@@ -533,6 +547,7 @@ impl SchedulerEngine {
             self.st.metrics.completed += 1;
             self.st.log(id, DecisionKind::Completed);
         } else {
+            self.policy.on_cancel(&mut self.st, id);
             self.st.metrics.cancelled += 1;
             self.st.log(id, DecisionKind::Cancelled);
         }
@@ -608,5 +623,142 @@ mod tests {
 
         // An id that is not in the index must be refused, never shift a neighbour.
         assert!(!e.st.tree.remove_divisible(b));
+    }
+
+    /// A policy banks per-job state (deficits, learning) against a `JobId`, and ids are
+    /// never reused, so the only thing that releases it is a terminal hook. `on_complete`
+    /// was the sole one: cancel is the *most common* terminal transition a server has
+    /// (disconnect, timeout, shutdown drain), so every cancelled job leaked its entry.
+    #[test]
+    fn every_terminal_transition_notifies_the_policy() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Hooks {
+            cancels: Arc<AtomicUsize>,
+            completions: Arc<AtomicUsize>,
+        }
+        impl SchedulingPolicy for Hooks {
+            fn name(&self) -> &'static str {
+                "hooks"
+            }
+            fn pick_execution(&mut self, _st: &mut SchedulerState, _now: Duration) -> Option<JobId> {
+                None
+            }
+            fn quota(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration, _budget: Work) -> Work {
+                0
+            }
+            fn on_cancel(&mut self, _st: &mut SchedulerState, _id: JobId) {
+                self.cancels.fetch_add(1, Ordering::SeqCst);
+            }
+            fn on_complete(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration) {
+                self.completions.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let cancels = Arc::new(AtomicUsize::new(0));
+        let completions = Arc::new(AtomicUsize::new(0));
+        let mut e = SchedulerEngine::with_policy(
+            SchedulingConfig::default(),
+            ResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..ResourceConfig::default() },
+            Box::new(Hooks { cancels: Arc::clone(&cancels), completions: Arc::clone(&completions) }),
+        );
+        let t = Duration::from_millis(1);
+        let active = e.admit(NewJob::handler(0), t).unwrap();
+        let queued = e.admit(NewJob::handler(0), t).unwrap();
+        e.pump(t);
+        assert_eq!(e.job_state(active), Some(JobState::Active));
+        assert_eq!(e.job_state(queued), Some(JobState::Queued));
+
+        assert!(e.complete(active, t));
+        assert_eq!(completions.load(Ordering::SeqCst), 1);
+        assert_eq!(cancels.load(Ordering::SeqCst), 0);
+
+        // A job that never left the queue still has policy state to release.
+        assert!(e.cancel(queued, t));
+        assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+        // Terminal states are sticky, so a repeated call must not double-release.
+        assert!(!e.cancel(queued, t));
+        assert!(!e.complete(active, t));
+        assert_eq!((cancels.load(Ordering::SeqCst), completions.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    /// `complete()` is public and takes no driver proof: a caller may finish a job the
+    /// engine never admitted. Its declared hint must not then be billed as work that
+    /// ran — that inflates `work_executed` and feeds a never-executed size into the
+    /// adaptive baseline, which is exactly the sample the whole policy learns from.
+    #[test]
+    fn completing_a_queued_job_credits_no_never_executed_work() {
+        let mut e = engine();
+        let t = Duration::from_millis(1);
+        let never_started = e.admit(NewJob::divisible(Some(500), 0), t).unwrap();
+        assert_eq!(e.job_state(never_started), Some(JobState::Queued));
+        assert!(e.complete(never_started, t));
+        assert_eq!(e.metrics().work_executed, 0, "a job that never ran executed nothing");
+        assert_eq!(e.metrics().completed, 1);
+
+        // The intended path is untouched: an admitted job with a declared total that
+        // completes normally has, by definition, now executed all of it.
+        let ran = e.admit(NewJob::divisible(Some(500), 0), t).unwrap();
+        e.pump(t);
+        assert_eq!(e.job_state(ran), Some(JobState::Active));
+        assert!(e.complete(ran, t));
+        assert_eq!(e.metrics().work_executed, 500, "the declared remainder of a finished job still counts");
+    }
+
+    fn memory_tight() -> ResourceConfig {
+        ResourceConfig { memory_budget_bytes: 1_000, max_active_handlers: Some(8), ..ResourceConfig::default() }
+    }
+
+    /// Handler slots only shrink through `rejected_in_window`, and memory rejections
+    /// never entered it — so a server shedding work on the memory budget kept running
+    /// the full handler ceiling, which is the load that consumes the budget.
+    #[test]
+    fn sustained_memory_rejection_shrinks_adaptive_slots() {
+        let mut e = SchedulerEngine::new(
+            SchedulingConfig { max_queue: 256, ..SchedulingConfig::default() },
+            memory_tight(),
+        );
+        // Real queued work, so the queue term alone cannot explain the pressure.
+        for _ in 0..64 {
+            e.admit(NewJob::handler(0), Duration::ZERO).unwrap();
+        }
+        let before = e.handler_slots();
+        for round in 0..2u64 {
+            let t = Duration::from_millis(1_500 * round + 1);
+            for _ in 0..150 {
+                // Each arrival asks for more than the entire registered budget.
+                assert_eq!(e.admit(NewJob::handler(5_000), t), Err(RejectReason::MemoryBudget));
+            }
+            e.pump(t);
+        }
+        assert_eq!(e.metrics().rejected_memory, 300);
+        assert_eq!(e.handler_slots(), before / 2, "memory shedding must reach the pressure signal");
+    }
+
+    /// Same signal, other path: a running job re-priced beyond what the budget has left
+    /// is shed by the caller. `memory_shed` was a diagnostic only, so sustained shedding
+    /// of growing read buffers never reduced concurrency.
+    #[test]
+    fn refused_memory_growth_shrinks_adaptive_slots() {
+        let mut e = SchedulerEngine::new(
+            SchedulingConfig::default(),
+            ResourceConfig { high_pressure: 0.5, ..memory_tight() },
+        );
+        let t = Duration::from_millis(1);
+        let conn = e.admit(NewJob::connection(100), t).unwrap();
+        e.pump(t);
+        assert_eq!(e.job_state(conn), Some(JobState::Active));
+        let before = e.handler_slots();
+        for round in 0..2u64 {
+            let t = Duration::from_millis(1_500 * round + 1);
+            for _ in 0..150 {
+                assert!(!e.adjust_memory(conn, 2_000), "900 bytes left cannot cover a 2000-byte grow");
+            }
+            e.pump(t);
+        }
+        assert_eq!(e.metrics().memory_shed, 300);
+        assert_eq!(e.handler_slots(), before / 2, "shedding real work is pressure, whatever its cause");
     }
 }
