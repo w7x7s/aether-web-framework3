@@ -107,6 +107,28 @@ Current, per test target:
 
 ---
 
+## Rate-limiter toggle A/B (2026-10-20, inconclusive — recorded so it is not re-run blindly)
+
+Question: what does the newly wired `AetherApp::enable_rate_limit` decision path cost per
+request? Harness: `aether-bench-compare/rl_toggle_ab.py`, release-vs-release, same plaintext
+route, compiled `rlbench` client, `GET /plaintext`, per_conn=4000, 3 reps per arm with the
+arm order rotated, one server process per run, fresh allocator-counter state per run. The
+limiter arm used a burst no client could exhaust, so the run prices the per-request decision
+(peer lookup + lock + bucket advance), not 429 retry behaviour.
+
+- Noise floor (same arm ×5 @ 8 conns): **9.4%** rps spread.
+- 8 conns: off 17 247 rps (16 241–17 772) vs on 16 399 (14 638–17 815) → +4.9%, ranges overlap.
+- 64 conns: off 15 768 (12 421–17 188) vs on 16 622 (13 572–16 637) → −5.4% (sign flipped).
+- allocs/req: 28–38 on both arms; failures 0 on both arms in every cell.
+
+The ±5% deltas sit inside the 9.4% noise floor and flip sign between cells, so no cost number
+is claimed. The only solid facts: the enabled path serves correctly under load (0 failures,
+0 refused — burst was never tripped) and adds no visible allocation change. A real number
+needs a quieter machine or far longer runs; per the perf protocol this measurement is closed
+as inconclusive rather than repeated.
+
+---
+
 ## Dependencies
 
 ### Workspace Dependencies
