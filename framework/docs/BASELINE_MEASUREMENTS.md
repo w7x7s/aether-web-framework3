@@ -107,6 +107,27 @@ Current, per test target:
 
 ---
 
+## Aether vs Actix quick re-check (2026-10-20, same-session A/B, one solid cell + one open)
+
+Question: does the current tree still hold the parity recorded in
+`docs/ACTIX_FAIR_COMPARISON.md` on the plain-text path? Harness: `aether-bench-compare/rl_actix_ab.py`,
+release-vs-release under one profile (fat LTO, codegen-units=1), identical route work
+(`GET /plaintext` -> the same 13 body bytes), compiled `rlbench` client, per_conn=4000,
+3 reps per arm with rotated order, one server process per run. Actix carries no allocator
+counter, so allocs/req is Aether-only.
+
+- Noise floor (aether ×5 @ 8 conns): **23.4%** — a burst on the laptop during the check.
+- 8 conns: Aether 16 618 (16 476–16 649) vs Actix 16 804 (16 452–17 261) → delta 1.1%, both
+  ranges tight and overlapping → **parity, resolvable and confirmed** for this cell.
+- 64 conns: Aether 16 782 (12 594–16 905, one low outlier) vs Actix 15 226 (14 100–16 560)
+  → Aether median +10.2%, but the ranges overlap and Aether's spread carries an outlier, so
+  this cell is **suggestive, not claimed**. A quiet rerun is needed before anyone cites it.
+
+Only the 8-conns parity is asserted; the 64-conns delta stays unclaimed by design. Consistent
+with the standing conclusion (≈ parity); it does not reopen PROB-0004.
+
+---
+
 ## Rate-limiter toggle A/B (2026-10-20, inconclusive — recorded so it is not re-run blindly)
 
 Question: what does the newly wired `AetherApp::enable_rate_limit` decision path cost per
