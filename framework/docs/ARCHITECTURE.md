@@ -61,3 +61,21 @@ Aether borrows directly from the socket read ring buffer:
 - Unlike Python FastAPI's dynamic runtime reflection on every request, Aether analyzes all handlers, singletons, database pools, and request-scoped services at application boot.
 - Performs topological cycle validation (Kahn's algorithm).
 - Generates an inlined DAG execution vector, resolving dependencies in deterministic $O(1)$ index accesses.
+
+## 5. One Serving Core, Several Protocol Frontends
+`framework/aether/src/serve.rs` holds the protocol-independent half of request handling —
+routing, security rejections, CORS preflight, handler dispatch under the scheduling layer, and
+response post-processing. `ServiceCore` is built once at `serve` and cloned per connection.
+
+- A frontend only parses framing and writes bytes. It hands the core a `RequestParts`, and
+  `RequestContext::from_parts` is the only way to reach a handler, so HTTP/1.1 and HTTP/2 cannot
+  disagree about header dedup, parameter decoding or guard ordering.
+- Version-specific wire semantics stay in the frontend: the HTTP/1 `Connection` header, HEAD body
+  suppression, status-line version echo, keep-alive draining and the WebSocket raw-stream handoff.
+- `Connection`-based close decisions are HTTP/1.x only. An HTTP/2 client cannot close a
+  multiplexed connection it does not own (RFC 7540 §8.1 forbids the field anyway).
+
+## 6. Algorithm & data-structure strategy
+See [`adr/ADR-001-algorithm-strategy.md`](adr/ADR-001-algorithm-strategy.md): what is already
+implemented, what is evidence-gated (and therefore parked until a measurement justifies it), and
+what is rejected outright.

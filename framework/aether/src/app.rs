@@ -1,15 +1,15 @@
-﻿use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
+use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
 use aether_core::error::AetherError;
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::response::Response;
-use aether_http::url::{form_decode, percent_decode, percent_decode_cow};
+use aether_http::url::{form_decode, percent_decode_cow};
 use aether_middleware::{
-    CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitDecision,
-    RateLimiter, SecurityHeadersMiddleware,
+    CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimiter,
+    SecurityHeadersMiddleware,
 };
-use aether_router::trie::{MatchResult, RadixRouter};
-use aether_websocket::{HandshakeError, WebSocket};
+use aether_router::trie::RadixRouter;
+use aether_websocket::WebSocket;
 use bytes::{Bytes, BytesMut};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -132,6 +132,40 @@ impl AppStateContainer {
 /// same data structure.
 type HeaderLines = smallvec::SmallVec<[String; 2]>;
 
+/// The protocol-independent request fields, exactly the shape [`RequestContext`] owns.
+///
+/// A protocol frontend builds one from its own framing (HTTP/1.1 bytes, HTTP/2 headers)
+/// and the serving core turns it into a `RequestContext` through
+/// [`RequestContext::from_parts`]. That is the single place the two frontends are
+/// guaranteed to agree: same case-insensitive first-line dedup, same lowercase multi
+/// store, same parameter decoding, so a handler cannot see a different request depending
+/// on which protocol carried it.
+pub(crate) struct RequestParts {
+    pub raw_uri: String,
+    pub path: String,
+    pub query_str: Option<String>,
+    pub method: Method,
+    /// Captured path parameters, already percent-decoded. The core fills this from the
+    /// router match, which is why [`Self::with_params`] replaces rather than merges.
+    pub param_map: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub header_multi: HashMap<String, HeaderLines>,
+    pub body: Bytes,
+    pub request_id: String,
+    pub peer_addr: Option<SocketAddr>,
+}
+
+impl RequestParts {
+    pub(crate) fn with_params(mut self, param_map: HashMap<String, String>) -> Self {
+        self.param_map = param_map;
+        self
+    }
+}
+
+/// The per-handler execution guard owned by a serving task. `dispatch` takes it out of
+/// the scheduler and completes it when the handler returns.
+pub(crate) type HandlerGuard = Option<crate::scheduling::AdmissionGuard>;
+
 /// سياق الطلب (`RequestContext`) الممرر لكل معالج مسار (Route Handler).
 ///
 /// يحتوي على جميع بيانات الطلب المنقاة مع ملكية منضبطة تمنع تسريبات الذاكرة (No `Box::leak`).
@@ -164,6 +198,26 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
+    /// Build the handler-visible request from protocol-independent parts.
+    ///
+    /// `state` is not part of [`RequestParts`]: it belongs to the server, not to the
+    /// request, so the serving core supplies it.
+    pub(crate) fn from_parts(parts: RequestParts, state: &Arc<AppStateContainer>) -> Self {
+        RequestContext {
+            raw_uri: parts.raw_uri,
+            path: parts.path,
+            query_str: parts.query_str,
+            method: parts.method,
+            params: parts.param_map,
+            headers: parts.headers,
+            header_multi: parts.header_multi,
+            body: parts.body,
+            request_id: parts.request_id,
+            state: Arc::clone(state),
+            peer_addr: parts.peer_addr,
+        }
+    }
+
     /// The peer address of the TCP connection that carried this request.
     ///
     /// `None` only for requests synthesized outside the listener (the in-process test
@@ -995,19 +1049,28 @@ impl AetherServer {
         };
         println!("{}", banner.render());
 
-        let router = Arc::new(app.router);
-        let handlers = Arc::new(app.handlers);
-        let ws_handlers = Arc::new(app.ws_handlers);
         let limits = Arc::new(app.limits);
         let ws_limits = app.websocket_limits;
-        let state = Arc::new(app.state);
-        let cors = app.cors.map(Arc::new);
-        let compression = app.compression.map(Arc::new);
-        let security = app.security.map(Arc::new);
-        let host_validation = app.host_validation.map(Arc::new);
-        let rate_limit = app.rate_limit.clone();
         let logger = Arc::new(app.logger);
         let layer = app.scheduling.clone();
+        // The protocol-independent serving state. HTTP/1.1 and (later) HTTP/2 both call
+        // into this, so a request gets the same routing, guards and post-processing
+        // whichever protocol carried it.
+        let core = Arc::new(crate::serve::ServiceCore {
+            router: app.router,
+            handlers: app.handlers,
+            ws_handlers: app.ws_handlers,
+            state: Arc::new(app.state),
+            limits: Arc::clone(&limits),
+            cors: app.cors.map(Arc::new),
+            compression: app.compression.map(Arc::new),
+            security: app.security.map(Arc::new),
+            host_validation: app.host_validation.map(Arc::new),
+            rate_limit: app.rate_limit.clone(),
+            logger: Arc::clone(&logger),
+            scheduling: app.scheduling.clone(),
+            websocket_limits: ws_limits,
+        });
         // With the scheduling layer active, connection admission is its job
         // (bounded queue + 503 overflow); the semaphore stays as the plain
         // blocking limiter only on the default path.
@@ -1064,17 +1127,12 @@ impl AetherServer {
                     }
                 },
             };
-            let router_clone = Arc::clone(&router);
-            let handlers_clone = Arc::clone(&handlers);
-            let ws_handlers_clone = Arc::clone(&ws_handlers);
             let limits_clone = Arc::clone(&limits);
-            let state_clone = Arc::clone(&state);
-            let cors_clone = cors.clone();
-            let security_clone = security.clone();
-            let hostv_clone = host_validation.clone();
-            let rl_clone = rate_limit.clone();
-            let compression_clone = compression.clone();
             let logger_clone = Arc::clone(&logger);
+            // One clone per connection of the whole shared serving state: the HTTP/1.1 loop
+            // and the HTTP/2 frontend call the same `ServiceCore`, so routing, security and
+            // dispatch cannot diverge between protocols.
+            let core = Arc::clone(&core);
             let mut conn_shutdown = shutdown_rx.clone();
             let sched_conn = layer.clone();
 
@@ -1220,428 +1278,212 @@ impl AetherServer {
                                 body_bytes,
                                 consumed,
                             ))) => {
-                                let start_time = logger_clone.start();
-                                let req_id_num = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-                                let req_id_str = format!("req_{:012x}", req_id_num);
-
-                                let accept_encoding = header_value_multi(&header_multi, "accept-encoding");
-                                let origin = header_first(&header_multi, "origin");
-                                let close_requested = connection_has_token(&header_multi, "close");
-                                // RFC 9112 §6.1 / RFC 9110 §9.6: HTTP/1.0 connections are
-                                // closed after one response unless the client explicitly
-                                // asked for keep-alive; HTTP/1.1 persists unless close.
-                                let keepalive_requested =
-                                    version_minor == 0 && connection_has_token(&header_multi, "keep-alive");
-                                let mut close_after_response = close_requested
-                                    || (version_minor == 0 && !keepalive_requested);
-
-                                // 2. مطابقة المسار عبر محرك الـ Radix Router في زمن O(K)
-                                let mut match_result = router_clone.find(method_enum, &path_str);
-
-                                // RFC 9110 §9.3.2 requires every general-purpose server to
-                                // support HEAD. When no HEAD route is registered, serve the GET
-                                // handler and drop the payload below, preserving its headers.
-                                if method_enum == Method::Head
-                                    && !matches!(match_result, MatchResult::Found { .. })
-                                {
-                                    let get_result = router_clone.find(Method::Get, &path_str);
-                                    if matches!(get_result, MatchResult::Found { .. }) {
-                                        match_result = get_result;
-                                    }
-                                }
-
-                                // 3. Security rejections. Both run before routing, so a request
-                                // they refuse never reaches a handler, a static file, or the
-                                // WebSocket upgrade path, and never pays for router work.
-                                // Host first: it is a pure header comparison, while the limiter
-                                // takes a lock, and the cheapest refusal should be the one that
-                                // an off-list host gets.
-                                let host_header = header_first(&header_multi, "host");
-                                let rejection: Option<Response> = match &hostv_clone {
-                                    Some(hv) if !hv.accepts(host_header.as_deref()) => {
-                                        hv.reject(host_header.as_deref())
-                                    }
-                                    _ => None,
-                                }
-                                .or_else(|| match &rl_clone {
-                                    Some(rl) => match rl.check(peer.ip(), Instant::now()) {
-                                        RateLimitDecision::Allowed => None,
-                                        RateLimitDecision::Limited { retry_after } => {
-                                            // Never a zero: a client told to wait gets a real
-                                            // interval, so round up rather than truncate.
-                                            let secs = retry_after
-                                                .as_secs()
-                                                .saturating_add(u64::from(
-                                                    retry_after.subsec_nanos() != 0,
-                                                ))
-                                                .max(1);
-                                            let mut res =
-                                                Response::status(429, "Too Many Requests");
-                                            res.add_header("Retry-After", secs.to_string());
-                                            Some(res)
-                                        }
-                                    },
-                                    None => None,
-                                });
-
-                                // 4. CORS preflight. Only when the application has not
-                                // registered its own OPTIONS route for this path — the previous
-                                // blanket 204 made user-registered OPTIONS handlers unreachable.
-                                let mut preflight: Option<Response> = None;
-                                if method_enum == Method::Options
-                                    && !matches!(match_result, MatchResult::Found { .. })
-                                {
-                                    if let Some(ref cors_mw) = cors_clone {
-                                        let requested_method =
-                                            header_first(&header_multi, "access-control-request-method");
-                                        let requested_headers =
-                                            header_first(&header_multi, "access-control-request-headers");
-
-                                        if origin.is_some() && requested_method.is_some() {
-                                            // A preflight only succeeds if the actual request
-                                            // would have been routable.
-                                            let routable = requested_method
-                                                .as_deref()
-                                                .and_then(|m| Method::from_bytes(m.as_bytes()))
-                                                .map(|m| {
-                                                    matches!(
-                                                        router_clone.find(m, &path_str),
-                                                        MatchResult::Found { .. }
-                                                    )
-                                                })
-                                                .unwrap_or(false);
-
-                                            let mut r = if routable {
-                                                Response::status(204, "No Content")
-                                            } else {
-                                                Response::status(403, "Forbidden")
-                                            };
-                                            let allowed = routable
-                                                && cors_mw.apply_preflight(
-                                                    &mut r,
-                                                    origin.as_deref(),
-                                                    requested_method.as_deref(),
-                                                    requested_headers.as_deref(),
-                                                );
-                                            preflight = Some(if allowed {
-                                                r
-                                            } else {
-                                                Response::status(403, "Forbidden")
-                                            });
-                                        }
-                                    }
-                                }
-
-                                let is_preflight = preflight.is_some();
-                                let mut response = if let Some(r) = rejection.or(preflight) {
-                                    r
-                                } else {
-                                    match match_result {
-                                    MatchResult::Found { handler_id, params } => {
-                                        if let Some(ws_handler_ref) = ws_handlers_clone.get(&handler_id) {
-                                            if method_enum != Method::Get {
-                                                let mut res = Response::status(405, "Method Not Allowed");
-                                                res.add_header("Allow", "GET");
-                                                res
-                                            } else {
-                                                let mut param_map = HashMap::with_capacity(params.len());
-                                                for p in params {
-                                                    param_map.insert(p.key.to_string(), percent_decode(p.value));
-                                                }
-                                                let ctx = RequestContext {
-                                                    raw_uri,
-                                                    path: path_str.clone(),
-                                                    query_str,
-                                                    method: method_enum,
-                                                    params: param_map,
-                                                    headers: header_map,
-                                                    header_multi,
-                                                    body: body_bytes,
-                                                    request_id: req_id_str.clone(),
-                                                    state: Arc::clone(&state_clone),
-                                                    peer_addr: Some(peer),
-                                                };
-
-                                                let upgrade = ctx.header_values("upgrade").join(", ");
-                                                let connection = ctx.header_values("connection").join(", ");
-                                                let version = ctx.header("sec-websocket-version").map(str::to_string);
-                                                let key = ctx.header("sec-websocket-key").map(str::to_string);
-
-                                                match aether_websocket::validate_handshake(
-                                                    "GET",
-                                                    if upgrade.is_empty() { None } else { Some(&upgrade) },
-                                                    if connection.is_empty() { None } else { Some(&connection) },
-                                                    version.as_deref(),
-                                                    key.as_deref(),
-                                                ) {
-                                                    Ok(accept) => {
-                                                        // A WS session keeps its reassembly buffers
-                                                        // for the whole negotiated life (default
-                                                        // 16 MiB message + 16 MiB frame), an order
-                                                        // of magnitude above the HTTP charge. The
-                                                        // socket's own registration is re-priced to
-                                                        // cover them — admitting a second job for
-                                                        // the same TCP connection would halve
-                                                        // `max_connections` and double-count it.
-                                                        // Re-pricing before the 101 is what keeps
-                                                        // the budget enforceable: once the protocol
-                                                        // has switched there is no HTTP status left
-                                                        // to refuse with.
-                                                        let ws_mem = ws_limits.max_message_bytes as u64
-                                                            + ws_limits.max_frame_bytes as u64
-                                                            + 16 * 1024;
-                                                        if let Some(g) = &conn_guard {
-                                                            if !g.adjust_memory(ws_mem as i64) {
-                                                                let mut r =
-                                                                    Response::status(503, "Service Unavailable");
-                                                                r.headers.push(("Retry-After", "1".to_string()));
-                                                                let mut rej_buf = BytesMut::new();
-                                                                // The upgrade request parsed fine, so
-                                                                // its version is known and the 503
-                                                                // answers with it.
-                                                                r.write_http1_to_for_request_version(
-                                                                    &mut rej_buf,
-                                                                    version_minor,
-                                                                    true,
-                                                                );
-                                                                let _ = tokio::time::timeout(
-                                                                    limits_clone.write_timeout,
-                                                                    stream.write_all(&rej_buf),
-                                                                )
-                                                                .await;
-                                                                let _ = stream.shutdown().await;
-                                                                return;
-                                                            }
-                                                        }
-                                                        let handshake = format!(
-                                                            "HTTP/1.1 101 Switching Protocols\r\n\
-                                                             Upgrade: websocket\r\n\
-                                                             Connection: Upgrade\r\n\
-                                                             Sec-WebSocket-Accept: {accept}\r\n\r\n"
-                                                        );
-                                                        let handshake_write = async {
-                                                            stream.write_all(handshake.as_bytes()).await?;
-                                                            stream.flush().await
-                                                        };
-                                                        if tokio::time::timeout(
-                                                            limits_clone.write_timeout,
-                                                            handshake_write,
-                                                        )
-                                                        .await
-                                                        .map_or(true, |result| result.is_err())
-                                                        {
-                                                            let _ = stream.shutdown().await;
-                                                            return;
-                                                        }
-
-                                                        // Anything after the request head is already
-                                                        // WebSocket framing (or garbage) and must not
-                                                        // be parsed as HTTP.
-                                                        let _ = conn_buf.split_to(consumed);
-                                                        let initial = conn_buf.to_vec();
-                                                        let socket = WebSocket::from_parts(
-                                                            stream,
-                                                            initial,
-                                                            ws_limits,
-                                                        );
-                                                        logger_clone.log("GET", &path_str, 101, start_time);
-
-                                                        let handler = Arc::clone(ws_handler_ref);
-                                                        let mut session = tokio::spawn(handler(ctx, socket));
-                                                        tokio::select! {
-                                                            biased;
-                                                            outcome = &mut session => {
-                                                                // The WebSocket handler returned on its
-                                                                // own terms: the connection finished its
-                                                                // negotiated life, so report completion.
-                                                                // Without this the guard releases via Drop
-                                                                // and the job is tallied as a cancellation,
-                                                                // skewing the adaptive baselines.
-                                                                // A panicking session is NOT a clean
-                                                                // completion (mirrors the HTTP JoinError
-                                                                // mapping on the request path): the guard
-                                                                // is left so Drop records the cancellation
-                                                                // instead of feeding a crashed handler to
-                                                                // the baseline.
-                                                                if outcome.is_ok() {
-                                                                    if let Some(g) = conn_guard.take() {
-                                                                        g.complete();
-                                                                    }
-                                                                }
-                                                            }
-                                                            _ = conn_shutdown.changed() => {
-                                                                // Drain aborts a live session: leave the
-                                                                // guard so Drop records the cancellation,
-                                                                // mirroring the HTTP close path.
-                                                                session.abort();
-                                                            }
-                                                        }
-                                                        return;
-                                                    }
-                                                    Err(HandshakeError::UnsupportedVersion) => {
-                                                        let mut res = Response::status(426, "Upgrade Required");
-                                                        res.add_header("Sec-WebSocket-Version", "13");
-                                                        res
-                                                    }
-                                                    Err(_) => Response::status(400, "Bad Request"),
-                                                }
-                                            }
-                                        } else if let Some(handler_ref) = handlers_clone.get(&handler_id) {
-                                            let handler = Arc::clone(handler_ref);
-                                            let mut param_map = HashMap::with_capacity(params.len());
-                                            for p in params {
-                                                // Routing stays on the raw path so `%2F`
-                                                // cannot change segment boundaries; only the
-                                                // captured value is decoded.
-                                                param_map.insert(p.key.to_string(), percent_decode(p.value));
-                                            }
-
-                                            let ctx = RequestContext {
-                                                raw_uri,
-                                                path: path_str.clone(),
-                                                query_str,
-                                                method: method_enum,
-                                                params: param_map,
-                                                headers: header_map,
-                                                header_multi,
-                                                body: body_bytes,
-                                                request_id: req_id_str.clone(),
-                                                state: Arc::clone(&state_clone),
-                                                peer_addr: Some(peer),
-                                            };
-                                            // Handler execution admission (opt-in scheduling):
-                                            // bounded concurrent handlers, 503 on overflow.
-                                            // Handlers are indivisible — never preempted.
-                                            let ctx_body_mem = ctx.body.len() as u64 + 16_384;
-                                            let admission = match &sched_conn {
-                                                Some(l) => l.admit(aether_scheduler::NewJob::handler(ctx_body_mem)).await.map(Some),
-                                                None => Ok(None),
-                                            };
-                                            match admission {
-                                                Err(_) => {
-                                                    let mut r = Response::status(503, "Service Unavailable");
-                                                    r.headers.push(("Retry-After", "1".to_string()));
-                                                    r
-                                                }
-                                                Ok(guard) => {
-                                                    let task_handle = tokio::spawn(async move {
-                                                        // Success must count as completed so handler
-                                                        // runs feed the adaptive baselines; on panic
-                                                        // or abort the guard still releases via Drop.
-                                                        let result = handler(ctx).await;
-                                                        if let Some(g) = guard {
-                                                            g.complete();
-                                                        }
-                                                        result
-                                                    });
-                                                    let abort_handle = task_handle.abort_handle();
-                                                    match tokio::time::timeout(limits_clone.request_timeout, task_handle).await {
-                                                        Ok(Ok(r)) => r,
-                                                        Ok(Err(_)) => Response::status(500, "Internal Server Error"),
-                                                        Err(_) => {
-                                                            abort_handle.abort();
-                                                            let mut r = Response::status(504, "Gateway Timeout");
-                                                            r.headers.push(("Connection", "close".to_string()));
-                                                            r
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            Response::status(500, "Internal Server Error")
-                                        }
-                                    }
-                                    MatchResult::MethodNotAllowed { allowed_bitmask } => {
-                                        let allow_header = aether_router::trie::RadixRouter::bitmask_to_allow_header(allowed_bitmask);
-                                        let mut res = Response::status(405, "Method Not Allowed");
-                                        res.add_header("Allow", allow_header);
-                                        res
-                                    }
-                                    MatchResult::NotFound => {
-                                        Response::status(404, "Not Found")
-                                    }
-                                }
-                                };
-
-                                response.headers.push(("X-Request-ID", req_id_str));
-
-                                if !is_preflight {
-                                    if let Some(ref c) = cors_clone {
-                                        c.apply_for_origin(&mut response, origin.as_deref());
-                                    }
-                                }
-                                if let Some(ref s) = security_clone {
-                                    s.apply(&mut response);
-                                }
-                                if let Some(ref comp) = compression_clone {
-                                    comp.apply(&mut response, accept_encoding.as_deref());
-                                }
-                                // A handler or framework error can advertise `Connection: close`
-                                // itself (e.g. the 504 that aborts a timed-out handler). The close
-                                // decision was computed from the *request* alone, so without this
-                                // the server would emit `Connection: close` and then keep reading on
-                                // a socket it just told the client to abandon — a framing split.
-                                if !close_after_response && response.headers.iter().any(|(k, v)| {
-                                    k.eq_ignore_ascii_case("connection")
-                                        && v.split(',')
-                                            .map(|t| t.trim_matches(|c| c == ' ' || c == '\t'))
-                                            .any(|t| t.eq_ignore_ascii_case("close"))
-                                }) {
-                                    close_after_response = true;
-                                }
-                                if !response.headers.iter().any(|(k, _)| {
-                                    k.eq_ignore_ascii_case("connection")
-                                }) {
-                                    if close_after_response {
-                                        response.add_header("Connection", "close".to_string());
-                                    } else if version_minor == 0 {
-                                        // A persisted HTTP/1.0 connection must advertise it.
-                                        response.add_header("Connection", "keep-alive".to_string());
-                                    }
-                                }
-
-                                if logger_clone.enabled {
-                                    logger_clone.log(
-                                        &format!("{:?}", method_enum),
-                                        &path_str,
-                                        response.status,
-                                        start_time,
-                                    );
-                                }
-
-                                // HEAD carries the GET headers (including Content-Length) but
-                                // no payload, whether the route was explicit or fell back.
-                                // The status line echoes the request version: a 1.0 client that
-                                // read `HTTP/1.1` would assume persistence the server has
-                                // already decided against (RFC 9110 §9.6 permits either, so this
-                                // is the interoperable choice, not a legality fix).
-                                write_buf.clear();
-                                response.write_http1_to_for_request_version(
-                                    &mut write_buf,
-                                    version_minor,
-                                    method_enum != Method::Head,
+                                let req_id_str = format!(
+                                    "req_{:012x}",
+                                    REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)
                                 );
-                                let write_future = async {
-                                    stream.write_all(&write_buf).await?;
-                                    stream.flush().await
+                                let parts = RequestParts {
+                                    raw_uri,
+                                    path: path_str.clone(),
+                                    query_str,
+                                    method: method_enum,
+                                    param_map: HashMap::new(),
+                                    headers: header_map,
+                                    header_multi,
+                                    body: body_bytes,
+                                    request_id: req_id_str,
+                                    peer_addr: Some(peer),
                                 };
-                                // A mid-write IO error (client gone) must end the
-                                // keep-alive loop; continuing would silently swallow
-                                // later pipelined responses on a dead socket.
-                                if tokio::time::timeout(limits_clone.write_timeout, write_future)
-                                    .await
-                                    .map_or(true, |result| result.is_err())
-                                {
-                                    return;
+                                let version = match version_minor {
+                                    0 => crate::serve::Version::Http10,
+                                    _ => crate::serve::Version::Http11,
+                                };
+                                let outcome = core
+                                    .serve(crate::serve::Head {
+                                        parts,
+                                        version,
+                                        peer,
+                                        allows_upgrade: true,
+                                    })
+                                    .await;
+                                match outcome {
+                                    crate::serve::ServeOutcome::Response {
+                                        mut response,
+                                        close_after_response,
+                                    } => {
+                                        // HTTP/1 keeps the socket's fate in a header, so the
+                                        // frontend — not the core — states it. A response that
+                                        // already carries a `Connection` field (a 504 from the
+                                        // handler timeout, the 1.0 rejection path) keeps its
+                                        // own wording; the check is on the wire casing the
+                                        // emitter used, matching what the client reads.
+                                        if !response
+                                            .headers
+                                            .iter()
+                                            .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
+                                        {
+                                            if close_after_response {
+                                                response.add_header("Connection", "close");
+                                            } else if version == crate::serve::Version::Http10 {
+                                                // A persisted HTTP/1.0 connection must advertise it.
+                                                response.add_header("Connection", "keep-alive");
+                                            }
+                                        }
+                                        write_buf.clear();
+                                        // HEAD carries the GET headers (including
+                                        // Content-Length) but no payload, whether the route
+                                        // was explicit or fell back. The status line echoes
+                                        // the request version: a 1.0 client that read
+                                        // `HTTP/1.1` would assume persistence the server has
+                                        // already decided against (RFC 9110 §9.6 permits
+                                        // either, so this is the interoperable choice, not a
+                                        // legality fix).
+                                        response.write_http1_to_for_request_version(
+                                            &mut write_buf,
+                                            version.minor(),
+                                            method_enum != Method::Head,
+                                        );
+                                        let write_future = async {
+                                            stream.write_all(&write_buf).await?;
+                                            stream.flush().await
+                                        };
+                                        // A mid-write IO error (client gone) must end the
+                                        // keep-alive loop; continuing would silently swallow
+                                        // later pipelined responses on a dead socket.
+                                        if tokio::time::timeout(
+                                            limits_clone.write_timeout,
+                                            write_future,
+                                        )
+                                        .await
+                                        .map_or(true, |result| result.is_err())
+                                        {
+                                            return;
+                                        }
+                                        if close_after_response {
+                                            // The connection finished its negotiated life;
+                                            // count it complete before leaving the task.
+                                            if let Some(g) = conn_guard.take() {
+                                                g.complete();
+                                            }
+                                            // Graceful FIN: pipelined bytes may still sit
+                                            // unread in the receive buffer, and a bare close
+                                            // would make Windows RST and discard the response
+                                            // just written.
+                                            let _ = stream.shutdown().await;
+                                            return;
+                                        }
+                                    }
+                                    crate::serve::ServeOutcome::WebSocketUpgrade {
+                                        accept,
+                                        ctx,
+                                        handler,
+                                        ws_memory,
+                                    } => {
+                                        // A WS session keeps its reassembly buffers for the
+                                        // whole negotiated life, an order of magnitude above
+                                        // the HTTP charge. Re-pricing before the 101 is what
+                                        // keeps the budget enforceable: once the protocol has
+                                        // switched there is no HTTP status left to refuse
+                                        // with, so a socket that cannot be covered must not
+                                        // be upgraded at all.
+                                        if let Reprice::OverBudget = reprice_conn_memory(
+                                            &conn_guard,
+                                            conn_charged,
+                                            conn_buf.len(),
+                                            ws_memory,
+                                        ) {
+                                            let mut r = Response::status(503, "Service Unavailable");
+                                            r.headers.push(("Retry-After", "1".to_string()));
+                                            let mut rej_buf = BytesMut::new();
+                                            r.write_http1_to_for_request_version(
+                                                &mut rej_buf,
+                                                version.minor(),
+                                                true,
+                                            );
+                                            let _ = tokio::time::timeout(
+                                                limits_clone.write_timeout,
+                                                stream.write_all(&rej_buf),
+                                            )
+                                            .await;
+                                            let _ = stream.shutdown().await;
+                                            return;
+                                        }
+                                        let handshake = format!(
+                                            "HTTP/1.1 101 Switching Protocols\r\n\
+                                             Upgrade: websocket\r\n\
+                                             Connection: Upgrade\r\n\
+                                             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                                        );
+                                        let handshake_write = async {
+                                            stream.write_all(handshake.as_bytes()).await?;
+                                            stream.flush().await
+                                        };
+                                        if tokio::time::timeout(
+                                            limits_clone.write_timeout,
+                                            handshake_write,
+                                        )
+                                        .await
+                                        .map_or(true, |result| result.is_err())
+                                        {
+                                            let _ = stream.shutdown().await;
+                                            return;
+                                        }
+
+                                        // Anything after the request head is already
+                                        // WebSocket framing (or garbage) and must not be
+                                        // parsed as HTTP.
+                                        let _ = conn_buf.split_to(consumed);
+                                        let initial = conn_buf.to_vec();
+                                        let socket = WebSocket::from_parts(
+                                            stream,
+                                            initial,
+                                            core.websocket_limits,
+                                        );
+                                        logger_clone.log("GET", &path_str, 101, Instant::now());
+
+                                        let mut session = tokio::spawn(handler(ctx, socket));
+                                        tokio::select! {
+                                            biased;
+                                            outcome = &mut session => {
+                                                // The WebSocket handler returned on its own
+                                                // terms: the connection finished its
+                                                // negotiated life, so report completion.
+                                                // Without this the guard releases via Drop and
+                                                // the job is tallied as a cancellation,
+                                                // skewing the adaptive baselines.
+                                                // A panicking session is NOT a clean
+                                                // completion (mirrors the HTTP JoinError
+                                                // mapping on the request path): the guard is
+                                                // left so Drop records the cancellation
+                                                // instead of feeding a crashed handler to the
+                                                // baseline.
+                                                if outcome.is_ok() {
+                                                    if let Some(g) = conn_guard.take() {
+                                                        g.complete();
+                                                    }
+                                                }
+                                            }
+                                            _ = conn_shutdown.changed() => {
+                                                // Drain aborts a live session: leave the guard
+                                                // so Drop records the cancellation, mirroring
+                                                // the HTTP close path.
+                                                session.abort();
+                                            }
+                                        }
+                                        return;
+                                    }
                                 }
 
                                 // Advance the buffer by the exact number of consumed bytes
                                 let _ = conn_buf.split_to(consumed);
                                 // Give back the bytes this request no longer holds: an idle
                                 // keep-alive socket must not keep its peak charge reserved.
-                                if let Reprice::Updated(value) =
-                                    reprice_conn_memory(&conn_guard, conn_charged, conn_buf.len())
-                                {
+                                if let Reprice::Updated(value) = reprice_conn_memory(
+                                    &conn_guard,
+                                    conn_charged,
+                                    conn_buf.len(),
+                                    0,
+                                ) {
                                     conn_charged = value;
                                 }
                                 served_any = true;
@@ -1655,19 +1497,6 @@ impl AetherServer {
                                 } else {
                                     Some(Instant::now())
                                 };
-
-                                if close_after_response {
-                                    // The connection finished its negotiated life; count
-                                    // it complete before leaving the task.
-                                    if let Some(g) = conn_guard.take() {
-                                        g.complete();
-                                    }
-                                    // Graceful FIN: pipelined bytes may still sit unread
-                                    // in the receive buffer, and a bare close would make
-                                    // Windows RST and discard the response just written.
-                                    let _ = stream.shutdown().await;
-                                    return;
-                                }
                             }
                             Ok(None) => {
                                 // Need more data from the network
@@ -1799,7 +1628,8 @@ impl AetherServer {
                             match reprice_conn_memory(
                                 &conn_guard,
                                 conn_charged,
-                                conn_buf.len() + chunked_body.body_bytes(),
+                                conn_buf.len(),
+                                chunked_body.body_bytes() as u64,
                             ) {
                                 Reprice::Updated(value) => conn_charged = value,
                                 Reprice::OverBudget => {
@@ -1992,7 +1822,7 @@ impl<'a> RouteGroup<'a> {
 
 /// First field-line value for `name`, in wire order. Keys of the multi map are stored
 /// ASCII-lowercase, so `name` must be given lowercase.
-fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
+pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
     headers.get(name).and_then(|values| values.first().cloned())
 }
 
@@ -2011,7 +1841,9 @@ enum Reprice {
 }
 
 /// Keep a live connection's memory registration equal to `CONN_BASE_MEMORY` plus the bytes
-/// it currently holds. Reserving `max_header_bytes + max_body_bytes` for the whole life of
+/// it currently holds, plus `extra` — per-request headroom the socket does not hold yet but
+/// the next phase (e.g. a WebSocket session's reassembly buffers) will.
+/// Reserving `max_header_bytes + max_body_bytes` for the whole life of
 /// every socket made the memory budget the real connection ceiling — a 256 MiB budget
 /// admitted 126 sockets while `max_connections` said 10 000, and 99 % of them were idle
 /// keep-alive sockets holding a few hundred bytes.
@@ -2019,11 +1851,14 @@ fn reprice_conn_memory(
     guard: &Option<crate::scheduling::AdmissionGuard>,
     charged: u64,
     buffered: usize,
+    extra: u64,
 ) -> Reprice {
     let Some(g) = guard else {
         return Reprice::Unchanged;
     };
-    let want = CONN_BASE_MEMORY.saturating_add(buffered as u64);
+    let want = CONN_BASE_MEMORY
+        .saturating_add(buffered as u64)
+        .saturating_add(extra);
     if want == charged {
         return Reprice::Updated(charged);
     }
@@ -2040,7 +1875,7 @@ fn reprice_conn_memory(
 }
 
 /// Combine repeated field lines for a list-valued header (RFC 9110 §5.3).
-fn header_value_multi(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
+pub(crate) fn header_value_multi(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
     headers
         .get(&name.to_ascii_lowercase())
         .map(|values| values.join(", "))
@@ -2052,7 +1887,7 @@ fn header_value_multi(headers: &HashMap<String, HeaderLines>, name: &str) -> Opt
 /// silently miss the `close` directive, wrongly keeping the socket alive. The token match is
 /// case-insensitive with surrounding OWS trimmed, exactly as the ABNF `connection = #token`
 /// grammar requires.
-fn connection_has_token(
+pub(crate) fn connection_has_token(
     headers_multi: &HashMap<String, HeaderLines>,
     token: &str,
 ) -> bool {

@@ -14,6 +14,7 @@ pub mod extract;
 pub mod handler;
 mod static_dir;
 pub mod scheduling;
+pub(crate) mod serve;
 pub mod test_client;
 
 pub use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};

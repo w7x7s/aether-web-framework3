@@ -327,6 +327,45 @@ header-budget rows, BASELINE per-target table and the stale "missing tests for m
 claim (both crates have tests), PRODUCTION_READINESS §4.1. PROB-0006 is closed; the register keeps
 PROB-0004, PROB-0005, PROB-0008, PROB-0009 and PROP-0001 — all owner decisions.
 
+## Active Track 13 — Shared serving core, pre-HTTP/2 (2026-10-20)
+Owner picked the next front: **HTTP/2 + TLS on the same port**, using proven `h2` + `rustls`
+(not a bespoke protocol stack). Stage 1 of 4 is the prerequisite refactor, delivered here.
+`framework/aether/src/serve.rs` now owns everything protocol-independent that used to be
+inlined in the HTTP/1.1 connection task: radix match (+ HEAD fallback to GET), Host-validation
+and rate-limit rejections before routing, CORS preflight routability rule, handler dispatch
+with scheduler admission / `request_timeout` / panic→500 / timeout→504+abort, and the shared
+post-processing (`X-Request-ID`, CORS, security headers, compression, the response-derived
+close decision). A `ServiceCore` is built once in `serve_with_shutdown` and cloned per
+connection; the frontend builds a `RequestParts` (new `pub(crate)` type, the single shape both
+protocols must agree on — same case-insensitive first-line dedup, same lowercase multi store,
+same percent-decoded params) and `RequestContext::from_parts` is the only way in, with `state`
+supplied by the core instead of smuggled through a thread-local.
+Two behaviours moved with intent, not accident:
+- **WebSocket upgrade** now surfaces as `ServeOutcome::WebSocketUpgrade { accept, ctx, handler,
+  ws_memory }`. The core validates the handshake and hands the transport the handler plus the
+  session's *extra* memory headroom; the frontend re-prices and only then writes the `101`,
+  because after the switch there is no HTTP status left to refuse with. `reprice_conn_memory`
+  gained an `extra` parameter for exactly this (it also makes the old
+  `conn_buf.len() + decoder.body_bytes()` charge explicit instead of arithmetic).
+- **`Connection: close` semantics are version-scoped.** The core decides close only for
+  HTTP/1.x; on HTTP/2 a `Connection` field is invalid (RFC 7540 §8.1) and honouring it would
+  let one client drop a multiplexed connection carrying other live streams, so `Version::Http2`
+  never sets it and a response cannot close an h2 connection either. Emitting the `Connection`
+  header itself stays in the HTTP/1.1 frontend, which is where the wire syntax belongs.
+Falsifiability: three wire tests failed on the first run (`http10_requests_close_after_one_response_by_default`,
+`http10_explicit_keepalive_persists_and_is_advertised`, `repeated_connection_lines_still_signal_close`)
+because the extraction had dropped the HTTP/1 `Connection` header emission — restored, then green.
+Suite: `cargo test --workspace` **376 passed / 0 failed**, identical to the pre-refactor count,
+`cargo build --release -p aether` clean with 0 warnings. No benchmark: this change moves code
+between modules, adds no allocations to the hot path, and the HTTP/2 track is what needs
+measuring (it will need a fresh baseline, not a comparison against these numbers).
+Also recorded: `framework/docs/adr/ADR-001-algorithm-strategy.md`, answering the owner's
+algorithm-strategy advisory against real code — what Aether already does, what stays
+evidence-gated (direct-match vs radix, SIMD head scan, mutex sharding, bespoke allocator),
+and what is rejected (per-component protocol reinvention; "1–2 cycle dispatch" as a criterion).
+Stages 2–4 pending: transport abstraction + same-port sniffing (TLS record `0x16` / h2 preface
+/ else HTTP/1.1), TLS termination with ALPN, then the h2→core bridge.
+
 ## Open defects register (2026-10-20) — what is left
 Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
 PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
@@ -343,14 +382,15 @@ rules against the blanket `Result<T, E: Display + Send>` impl, so the status map
 decision). Track 11 (rate limiting + Host validation) is delivered and wired, so it is not an open
 defect.
 
-## Next Candidate Tracks (user priority order TBD)
-- Security: CSRF, authentication middleware, a signed forwarded-client identity so per-client
-  limiting works behind a proxy
-- Streaming request/response bodies
-- HTTP/2 (via h2), TLS termination
-- Remaining DX: request-scoped extensions, dedicated per-route middleware API
-- Batch D honesty: the algebraically unfailable assertion in `scheduler/tests/sim.rs`, the
-  four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
+## Next Candidate Tracks
+Current front (owner decision 2026-10-20, `h2` + `rustls`, no bespoke protocol stack):
+- Stage 2: transport abstraction + same-port protocol sniffing (see Track 13 stages)
+- Stage 3: TLS termination with ALPN (`h2,http/1.1`), Windows/Linux/macOS compile+test parity
+- Stage 4: h2 → `ServiceCore` bridge (multiplexed streams, hop-by-hop header stripping, upgrade
+  refused on h2, GOAWAY/abort cleanup with no leaked tasks, limits from `ServerLimits`)
+After that, previously listed: streaming request/response bodies, signed forwarded-client
+identity (so rate limiting works behind a proxy), CSRF/auth middleware, request-scoped
+extensions, per-route middleware API.
 
 ## Last Update
 2026-10-20 (track 11): the token-bucket limiter and the Host allow-list became reachable features —
