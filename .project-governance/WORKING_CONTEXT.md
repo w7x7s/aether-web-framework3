@@ -259,25 +259,41 @@ a gap found while wiring the charge: memory is priced on buffer *length* while t
 holds *capacity*, which doubles as a body grows, so a large-body connection is under-priced by
 up to roughly 2x.
 
-## Parked Track 11 — rate limiting + Host validation implemented, not wired (2026-10-20)
-Interrupted by "أكمل PROB-0006" and parked cleanly: the partial `app.rs` wiring was reverted, and
-the two modules stay as library code only. `framework/middleware/src/rate_limit.rs` is a
-per-client token bucket (`RateLimiter::check(IpAddr, Instant)`) that refills in whole periods,
+## Track 11 — rate limiting + Host validation wired into `AetherApp` (2026-10-20, delivered)
+Both started as library code and are now reachable opt-in features. `framework/middleware/src/rate_limit.rs`
+is a per-client token bucket (`RateLimiter::check(IpAddr, Instant)`) that refills in whole periods,
 advances a slot's `last` by exactly `granted × per` so fractional time is not lost, does not bank
-idle time, sweeps dead clients at `max_clients` and fails *open* (counted in `RateLimitCounters`)
-rather than refusing all traffic when its map is still full; 10 tests.
-`framework/middleware/src/host_validation.rs` normalises a `Host` value (lowercase, one trailing
-root dot, port stripped, `@`/`?`/`#`/`://`/slash and bracketless multi-colon authorities refused)
-and matches an allow-list where `*.example.com` means sub-at-any-depth and never the apex; a
-rejection is a 400 with a fixed body — the offending host is never reflected. 7 tests.
-Two real bugs the new tests caught before any wiring: a config entry carrying a scheme
-(`http://good.com`) was silently accepted, and `*.` was accepted as a pattern that no client can
-ever present.
-**What is NOT done:** the app-level integration — `AetherApp` still has no limiter or allow-list,
-`RequestContext` exposes no peer address, and the FEATURE matrix row therefore stays honest.
-Wiring needs a `peer_addr` on the request context; because `RequestContext` already has private
-fields, external code cannot build one with a struct literal, so a private field plus a
-`peer_addr()` accessor is the non-breaking shape.
+idle time, sweeps dead clients at `max_clients` and fails *open* (counted) rather than refusing all
+traffic when its map is still full; 10 tests. `host_validation.rs` normalises a `Host` value
+(lowercase, one trailing root dot, port stripped, `@`/`?`/`#`/`://`/slash and bracketless multi-colon
+authorities refused) and matches an allow-list where `*.example.com` means sub-at-any-depth and never
+the apex; a rejection is a 400 with a fixed body — the offending host is never reflected. 7 tests.
+Two real bugs those tests caught before any wiring: a config entry carrying a scheme
+(`http://good.com`) was silently accepted, and `*.` was accepted as a pattern no client can present.
+
+**Wiring.** `AetherApp::enable_host_validation(&[…])` (panics on an unparsable entry, so a typo in a
+security allow-list cannot degrade into "protects less than intended") and
+`AetherApp::enable_rate_limit(RateLimitConfig)`, with `AetherApp::rate_limiter()` handing out an
+`Arc<RateLimiter>` *before* `serve` moves the app so a metrics route can read the counters afterwards.
+`RequestContext` gained a **private** `peer_addr` and a `pub fn peer_addr()` accessor: the struct
+already had private fields, so no external caller could construct it with a literal, which is why
+this is non-breaking where a public field would have been breaking. The decision runs after the head
+parses and before routing, so a refused request never reaches a handler, a static file, the WebSocket
+upgrade path, or the router's 404/405 work; Host is checked first because it is a header comparison
+while the limiter takes a lock. A 429 carries a rounded-up, never-zero `Retry-After` and keeps the
+connection open. Both default to off, so the recorded benchmark path is untouched.
+Known limit, documented on the accessor: the key is the *transport* peer, so behind a proxy every
+end client shares one bucket — signing a forwarded identity is not implemented.
+
+Tests: 4 new raw-socket wire tests (off-list host → 400 with the handler counter still at zero and the
+host absent from the body, on-list host → 200; burst 2 → third request 429 + `Retry-After ≥ 1` and a
+fourth on the same connection still answered; counters == 2 refusals for 3 requests at burst 1;
+`peer_addr()` returns the accepted loopback peer). Suite: `cargo test --workspace` **376 passed /
+0 failed / 1 ignored** (31 in `http_e2e`), release build clean with 0 warnings, no benchmark run.
+The FEATURE matrix rate-limiting and Host-validation rows moved to VERIFIED_IMPLEMENTED and the
+PRODUCTION_READINESS status table was recounted mechanically from the matrix column (86 verified /
+11 partial / 24 not implemented / 3 unwired / 2 not applicable) — its previous 78/12/30 snapshot had
+already drifted, including a `UNWIRED_IMPLEMENTATION` status it did not list at all.
 
 ## Active Track 12 — PROB-0006 closed (2026-10-20)
 The last two items Track 10 left. **Status-line version echo:** `Response` is an all-public-field
@@ -324,12 +340,12 @@ what the memory budget prices — needs a decision because charging capacity als
 `write_buf`/`temp_buf` and changes admitted connection counts), PROB-0009 (every handler `Err` answers
 400 while the JSON body claims `E5002`; a non-breaking specialization is impossible under coherence
 rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
-decision). Track 11's limiter/Host allow-list is implemented and unit-tested but not wired, so it is
-not a fixed defect and is recorded above as parked work, not shipped capability.
+decision). Track 11 (rate limiting + Host validation) is delivered and wired, so it is not an open
+defect.
 
 ## Next Candidate Tracks (user priority order TBD)
-- Security: finish wiring the existing `RateLimiter` + `HostValidation` into `AetherApp` (track 11),
-  CSRF, authentication middleware
+- Security: CSRF, authentication middleware, a signed forwarded-client identity so per-client
+  limiting works behind a proxy
 - Streaming request/response bodies
 - HTTP/2 (via h2), TLS termination
 - Remaining DX: request-scoped extensions, dedicated per-route middleware API
@@ -337,14 +353,19 @@ not a fixed defect and is recorded above as parked work, not shipped capability.
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
+2026-10-20 (track 11): the token-bucket limiter and the Host allow-list became reachable features —
+`AetherApp::enable_rate_limit` / `enable_host_validation`, both applied after the head parses and
+before any routing, upgrade or static-file work, with 429 + non-zero `Retry-After` on a connection
+that stays open and a 400 whose body never echoes the refused host. `RequestContext::peer_addr()` is
+the non-breaking shape (private field + accessor). Defaults are unchanged: neither runs unless asked.
+Workspace **376 passed / 0 failed / 1 ignored** (31 wire tests in `http_e2e`), release build clean
+with 0 warnings, no benchmark run. The PRODUCTION_READINESS status table was recounted mechanically
+from the matrix (86/11/24/3/2) because its 78/12/30 snapshot had drifted.
 2026-10-20 (track 12): PROB-0006 closed. The response status line now echoes the request version at
 the two sites where the head parsed (main response + the WebSocket reprice 503) — interoperability,
 not legality, since RFC 9110 §9.6 permitted the old always-`HTTP/1.1` — and `max_headers_count`
 defaults to 100 field lines (hyper's ceiling) instead of 64. Interim/error responses emitted before
-a head parses still claim 1.1, as does a WebSocket `101`. Workspace **372 passed / 0 failed / 1
-ignored**, release build clean, no benchmark run. Parked track 11 holds a tested token-bucket
-`RateLimiter` and `HostValidation` in `aether-middleware` with **no** app wiring, so the matrix rows
-for those capabilities stay not-shipped. Newly recorded: PROB-0009 (handler errors collapse to 400
-with a contradictory `E5002` body). Registry: PROB-0004, PROB-0005, PROB-0008, PROB-0009, PROP-0001 —
-all owner decisions. Perf campaign stays paused — no new benchmark campaigns, resume only for a
-specific unresolved technical cause.)
+a head parses still claim 1.1, as does a WebSocket `101`. Newly recorded: PROB-0009 (handler errors
+collapse to 400 with a contradictory `E5002` body). Registry: PROB-0004, PROB-0005, PROB-0008,
+PROB-0009, PROP-0001 — all owner decisions. Perf campaign stays paused — no new benchmark campaigns,
+resume only for a specific unresolved technical cause.)

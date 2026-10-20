@@ -71,7 +71,7 @@
 
 ### Test Breakdown
 
-> Re-measured 2026-10-20 with `cargo test --workspace` (372 passed / 0 failed / 1 ignored). The
+> Re-measured 2026-10-20 with `cargo test --workspace` (376 passed / 0 failed / 1 ignored). The
 > original snapshot below predates most of the framework and contradicted the per-crate counts
 > elsewhere in these docs, so it is replaced rather than kept as a second source of truth.
 >
@@ -95,7 +95,7 @@ Current, per test target:
 | `aether` (lib) | 6 + 3 doc tests |
 | `aether-dependency` (lib) | 4 |
 | `aether-tests` (lib) | 12 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 27, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 132 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 31, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 136 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
 
 **Analysis**:

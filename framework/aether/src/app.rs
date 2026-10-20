@@ -4,7 +4,10 @@ use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::response::Response;
 use aether_http::url::{form_decode, percent_decode, percent_decode_cow};
-use aether_middleware::{CorsMiddleware, LoggerMiddleware, SecurityHeadersMiddleware};
+use aether_middleware::{
+    CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitDecision,
+    RateLimiter, SecurityHeadersMiddleware,
+};
 use aether_router::trie::{MatchResult, RadixRouter};
 use aether_websocket::{HandshakeError, WebSocket};
 use bytes::{Bytes, BytesMut};
@@ -154,9 +157,23 @@ pub struct RequestContext {
     pub body: Bytes,
     pub request_id: String,
     state: Arc<AppStateContainer>,
+    /// The TCP peer that opened the connection, kept private so adding it did not break
+    /// construction: this struct already holds private fields, so no caller outside this
+    /// module could build one with a literal in the first place.
+    peer_addr: Option<SocketAddr>,
 }
 
 impl RequestContext {
+    /// The peer address of the TCP connection that carried this request.
+    ///
+    /// `None` only for requests synthesized outside the listener (the in-process test
+    /// helpers), which is why rate limiting keys off it rather than a `Host`-derived identity.
+    /// This is the *transport* peer: behind a proxy it is the proxy, not the end client, so a
+    /// deployment that terminates elsewhere must forward the real address itself.
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.peer_addr
+    }
+
     /// استخراج قيمة معلمة مسار ديناميكية (Dynamic Route Parameter) مثل `:id` أو `{id}`
     pub fn param(&self, key: &str) -> Option<&str> {
         self.params.get(key).map(|s| s.as_str())
@@ -389,6 +406,8 @@ pub struct AetherApp {
     cors: Option<CorsMiddleware>,
     compression: Option<aether_middleware::CompressionMiddleware>,
     security: Option<SecurityHeadersMiddleware>,
+    host_validation: Option<HostValidation>,
+    rate_limit: Option<Arc<RateLimiter>>,
     logger: LoggerMiddleware,
     user_middleware: Vec<MiddlewareEntry>,
     config: AetherConfig,
@@ -427,6 +446,8 @@ impl AetherApp {
             cors: None,
             compression: None,
             security: None,
+            host_validation: None,
+            rate_limit: None,
             logger: LoggerMiddleware::new(),
             user_middleware: Vec::new(),
             config,
@@ -489,6 +510,50 @@ impl AetherApp {
     pub fn enable_compression(&mut self) -> &mut Self {
         self.compression = Some(aether_middleware::CompressionMiddleware::default());
         self
+    }
+
+    /// Answer only requests whose `Host` matches one of `allowed`; anything else gets a 400
+    /// with a fixed body, before routing, so a hostile host never reaches a handler, a static
+    /// file, or the cache/redirect logic that trusts this header.
+    ///
+    /// Panics on an entry it cannot parse (a scheme, a path, an empty name, `*.`) rather than
+    /// silently keeping a shorter list: a typo in a security allow-list must not degrade into
+    /// "protects less than you meant". `*.example.com` matches a sub-domain at any depth and
+    /// never the apex; ports and a trailing root dot are ignored. Behind a proxy the `Host`
+    /// still comes from the client, so this works regardless of where TLS terminated.
+    pub fn enable_host_validation<I, S>(&mut self, allowed: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        match HostValidation::new(allowed) {
+            Ok(h) => self.host_validation = Some(h),
+            Err(e) => panic!("invalid Host allow-list: {e}"),
+        }
+        self
+    }
+
+    /// Enable the per-client token bucket. Keyed by the TCP peer address
+    /// ([`RequestContext::peer_addr`]), so behind a proxy every request shares one bucket —
+    /// that is a property of transport identity, not a bug to paper over.
+    ///
+    /// A client that exhausts its budget gets 429 with a non-zero `Retry-After` and the
+    /// connection stays open; the limiter fails *open* (counted on the handle from
+    /// [`Self::rate_limiter`]) when it hits its tracked-client ceiling, because rejecting
+    /// everyone is worse than not mitigating.
+    pub fn enable_rate_limit(&mut self, config: RateLimitConfig) -> &mut Self {
+        self.rate_limit = Some(Arc::new(RateLimiter::new(config)));
+        self
+    }
+
+    /// A handle to the shared limiter, or `None` when rate limiting is disabled.
+    ///
+    /// Take this *before* `serve` moves the app: `RateLimiter::counters()` then reports
+    /// refusals and fail-opens for the life of the server, which is what a metrics route or an
+    /// operator endpoint needs. Cloning the `Arc` is how the same bucket is read while the
+    /// listener keeps writing to it.
+    pub fn rate_limiter(&self) -> Option<Arc<RateLimiter>> {
+        self.rate_limit.clone()
     }
 
     /// Enable per-request access logging to stdout (disabled by default so benchmarks
@@ -939,6 +1004,8 @@ impl AetherServer {
         let cors = app.cors.map(Arc::new);
         let compression = app.compression.map(Arc::new);
         let security = app.security.map(Arc::new);
+        let host_validation = app.host_validation.map(Arc::new);
+        let rate_limit = app.rate_limit.clone();
         let logger = Arc::new(app.logger);
         let layer = app.scheduling.clone();
         // With the scheduling layer active, connection admission is its job
@@ -980,7 +1047,7 @@ impl AetherServer {
                 },
             };
 
-            let (mut stream, _) = tokio::select! {
+            let (mut stream, peer) = tokio::select! {
                 biased;
                 _ = shutdown_rx.changed() => break,
                 r = listener.accept() => match r {
@@ -1004,6 +1071,8 @@ impl AetherServer {
             let state_clone = Arc::clone(&state);
             let cors_clone = cors.clone();
             let security_clone = security.clone();
+            let hostv_clone = host_validation.clone();
+            let rl_clone = rate_limit.clone();
             let compression_clone = compression.clone();
             let logger_clone = Arc::clone(&logger);
             let mut conn_shutdown = shutdown_rx.clone();
@@ -1181,7 +1250,41 @@ impl AetherServer {
                                     }
                                 }
 
-                                // 3. CORS preflight. Only when the application has not
+                                // 3. Security rejections. Both run before routing, so a request
+                                // they refuse never reaches a handler, a static file, or the
+                                // WebSocket upgrade path, and never pays for router work.
+                                // Host first: it is a pure header comparison, while the limiter
+                                // takes a lock, and the cheapest refusal should be the one that
+                                // an off-list host gets.
+                                let host_header = header_first(&header_multi, "host");
+                                let rejection: Option<Response> = match &hostv_clone {
+                                    Some(hv) if !hv.accepts(host_header.as_deref()) => {
+                                        hv.reject(host_header.as_deref())
+                                    }
+                                    _ => None,
+                                }
+                                .or_else(|| match &rl_clone {
+                                    Some(rl) => match rl.check(peer.ip(), Instant::now()) {
+                                        RateLimitDecision::Allowed => None,
+                                        RateLimitDecision::Limited { retry_after } => {
+                                            // Never a zero: a client told to wait gets a real
+                                            // interval, so round up rather than truncate.
+                                            let secs = retry_after
+                                                .as_secs()
+                                                .saturating_add(u64::from(
+                                                    retry_after.subsec_nanos() != 0,
+                                                ))
+                                                .max(1);
+                                            let mut res =
+                                                Response::status(429, "Too Many Requests");
+                                            res.add_header("Retry-After", secs.to_string());
+                                            Some(res)
+                                        }
+                                    },
+                                    None => None,
+                                });
+
+                                // 4. CORS preflight. Only when the application has not
                                 // registered its own OPTIONS route for this path — the previous
                                 // blanket 204 made user-registered OPTIONS handlers unreachable.
                                 let mut preflight: Option<Response> = None;
@@ -1230,7 +1333,7 @@ impl AetherServer {
                                 }
 
                                 let is_preflight = preflight.is_some();
-                                let mut response = if let Some(r) = preflight {
+                                let mut response = if let Some(r) = rejection.or(preflight) {
                                     r
                                 } else {
                                     match match_result {
@@ -1256,6 +1359,7 @@ impl AetherServer {
                                                     body: body_bytes,
                                                     request_id: req_id_str.clone(),
                                                     state: Arc::clone(&state_clone),
+                                                    peer_addr: Some(peer),
                                                 };
 
                                                 let upgrade = ctx.header_values("upgrade").join(", ");
@@ -1403,6 +1507,7 @@ impl AetherServer {
                                                 body: body_bytes,
                                                 request_id: req_id_str.clone(),
                                                 state: Arc::clone(&state_clone),
+                                                peer_addr: Some(peer),
                                             };
                                             // Handler execution admission (opt-in scheduling):
                                             // bounded concurrent handlers, 503 on overflow.

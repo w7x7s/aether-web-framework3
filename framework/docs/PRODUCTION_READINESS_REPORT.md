@@ -68,17 +68,23 @@ Status counts (122 audited rows):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 78 |
-| PARTIALLY_IMPLEMENTED | 12 |
-| NOT_IMPLEMENTED | 30 |
+| VERIFIED_IMPLEMENTED | 86 |
+| PARTIALLY_IMPLEMENTED | 11 |
+| NOT_IMPLEMENTED | 24 |
+| UNWIRED_IMPLEMENTATION | 3 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | NOT_APPLICABLE | 2 |
 
-The 30 missing rows include HTTP/2, HTTP/3, response streaming, streaming request bodies,
-typed extractors, custom/per-route middleware, rate limiting, authentication middleware, TLS
-termination, WebSocket compression/subprotocol negotiation/graceful-close-on-shutdown,
-directory listing, a test client, host validation, and CSRF.
+Counted mechanically from the `FEATURE_COMPLETENESS_MATRIX.md` Aether column on 2026-10-20
+(the previous snapshot said 78/12/30 and had no `UNWIRED_IMPLEMENTATION` row, so it predated both
+the dead-crate honesty pass and the rate-limiting/Host-validation work).
+
+The 24 missing rows include HTTP/2, HTTP/3, response streaming, streaming request bodies,
+typed extractors, custom/per-route middleware, authentication middleware, TLS termination,
+WebSocket compression/subprotocol negotiation/graceful-close-on-shutdown, directory listing,
+and CSRF. Rate limiting and Host validation left this list on 2026-10-20: they are now opt-in
+`AetherApp` methods with unit and wire tests.
 
 ---
 
@@ -374,9 +380,12 @@ build took 44.26 s.
 
 1. **TLS is not built in.** Deploy behind a TLS terminator; verify forwarded-header handling
    there.
-2. **No `Host` header validation/allow-list.**
+2. **`Host` allow-list is opt-in, not on by default** (`enable_host_validation`). A deployment
+   that never calls it still answers any `Host`, which is what every other framework here does
+   too — but the redirect/cache decisions that trust this header are then unprotected.
 3. **No CSRF protection.**
-4. **No rate limiting or authentication middleware** (JWT is a library, not middleware).
+4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer, so one bucket per
+   proxy). **No authentication middleware** (JWT is a library, not middleware).
 5. **Generic handler errors map to 400, not 500** (`E5002` body), masking server faults.
 6. **Graceful shutdown aborts WebSocket sessions** rather than sending a close frame; HTTP
    connections drain properly, and `SIGTERM`/programmatic shutdown now exist.
@@ -438,8 +447,9 @@ lockfile. No dependency was removed.
 5. Typed extractors and request extensions.
 6. HTTP/2 (new connection engine; not a small patch); HTTP/3 after that.
 7. WebSocket permessage-deflate, subprotocol negotiation, and graceful close on shutdown.
-8. TLS termination (or documented proxy-only deployment), Host validation, CSRF, rate
-   limiting, and authentication middleware.
+8. TLS termination (or documented proxy-only deployment), CSRF, and authentication middleware.
+   (Host validation and rate limiting landed on 2026-10-20; signing/verifying a forwarded
+   client identity for per-client limiting behind a proxy is still open.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
 10. Run the fuzz target for a sustained period.

@@ -20,7 +20,7 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **372 tests, 0 failed** (re-measured 2026-10-20), including 27
+- `cargo test --workspace` — **376 tests, 0 failed** (re-measured 2026-10-20), including 31
   checked-in raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 46 scheduler
   tests in `framework/scheduler/tests/`, and 14 scheduling wire tests in
   `framework/tests/tests/scheduling.rs`.
@@ -125,8 +125,8 @@ row was exercised by tests or a live server check.
 | Deterministic pipeline order | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Fixed order: security → CORS → compression → log |
 | User-defined middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherApp::use_middleware` / `RouteGroup::use_middleware`: `Fn(RequestContext, Next) -> Future<Response>`; registration-order execution, short-circuit support; 8 wire tests in `tests/tests/user_middleware.rs` |
 | Per-route middleware | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Group-scoped only; no dedicated single-route API (empty-prefix group is the workaround) |
-| Rate limiting | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No limiter reachable from `AetherApp` in any of the three. `aether-middleware::RateLimiter` (per-client token bucket, `Retry-After`, dead-client sweep, fail-open under map pressure; 10 unit tests) exists as library code with **no** app wiring, so it is not a framework capability yet |
-| Host validation | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Same status: `aether-middleware::HostValidation` (allow-list with `*.domain` meaning sub-at-any-depth, refuses the apex, normalises ports/trailing root dot, rejects scheme/path/userinfo, 400 with a body that never echoes the host; 7 unit tests) is library code with no app wiring |
+| Rate limiting | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_rate_limit(RateLimitConfig)`: per-client token bucket keyed on the TCP peer, applied before routing, 429 with a non-zero `Retry-After` and the connection kept; dead-client sweep, fail-open (counted on `AetherApp::rate_limiter()`) at the tracked-client ceiling. 10 unit + 2 wire tests. Behind a proxy one bucket covers every client |
+| Host validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_host_validation(&[…])`: allow-list where `*.example.com` is sub-at-any-depth and never the apex, ports/trailing root dot normalised, scheme/path/userinfo refused, 400 with a body that never echoes the host, applied before routing. Panics on an unparsable entry so a typo cannot silently widen the list. 7 unit + 1 wire test |
 | Authentication middleware | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | JWT **validator** exists, but no middleware integration |
 
 ## Security
@@ -184,9 +184,9 @@ row was exercised by tests or a live server check.
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 237 in-crate tests, re-measured 2026-10-20 (`cargo test --workspace`: 372 passed / 0 failed, incl. 132 integration + 3 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 132 tests across 12 checked-in targets, largest being `tests/http_e2e.rs` (27 raw-socket wire tests), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
-| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default, panic isolation, timeout, shutdown, and WebSocket upgrade/echo/close |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 237 in-crate tests, re-measured 2026-10-20 (`cargo test --workspace`: 376 passed / 0 failed, incl. 136 integration + 3 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 136 tests across 12 checked-in targets, largest being `tests/http_e2e.rs` (31 raw-socket wire tests), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, and WebSocket upgrade/echo/close |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
 | Property-based tests | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No proptest integration |
@@ -257,9 +257,8 @@ The totals are the literal row counts in the tables above. They are not a qualit
    `max_request_time` (also the handler timeout), so a legitimately slow large upload and a
    slow handler share one budget. A dedicated header/body timeout setting is preferable.
 3. **Client-disconnect cancellation.** A handler is not cancelled when its client goes away.
-4. **Host validation, CSRF, rate limiting, authentication middleware, TLS.** All remain
-   unreachable from `AetherApp`; a tested limiter and Host allow-list now exist in
-   `aether-middleware` but nothing wires them into the connection loop — see the security table.
+4. **CSRF, authentication middleware, TLS.** Rate limiting and Host validation are now opt-in
+   features of `AetherApp` (see the security table); these three remain external/absent.
 
 ### Feature completeness
 5. HTTP/2 and HTTP/3 (a new connection engine, not a patch to the HTTP/1.1 loop).

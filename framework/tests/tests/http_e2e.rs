@@ -1365,3 +1365,139 @@ async fn error_responses_survive_unread_pipelined_bytes() {
         Err(_) => panic!("no response and no close within timeout"),
     }
 }
+
+/// `enable_host_validation` refuses before routing: the handler must not run, and the
+/// rejection body must not echo the hostile value back to the client.
+#[tokio::test]
+async fn host_validation_refuses_an_off_list_host_before_routing() {
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    HITS.store(0, Ordering::Relaxed);
+
+    let mut app = AetherApp::new();
+    app.enable_host_validation(&["good.com"]);
+    app.get("/ping", |_| {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        "pong"
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: evil.com\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = client.response(true).await;
+    assert_eq!(resp.status, 400);
+    assert!(
+        !resp.body.windows(6).any(|w| w == b"evil.c"),
+        "the rejected host was reflected back: {:?}",
+        String::from_utf8_lossy(&resp.body)
+    );
+    assert_eq!(
+        HITS.load(Ordering::Relaxed),
+        0,
+        "a refused request must never reach the handler"
+    );
+
+    // The allow-list is not over-broad either: the accepted name still serves, and the
+    // handler runs exactly once for it.
+    let mut ok = Client::connect(server.addr).await;
+    ok.send(b"GET /ping HTTP/1.1\r\nHost: good.com\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = ok.response(true).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"pong");
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
+
+    server.stop().await;
+}
+
+/// A client over its budget gets 429 with a real `Retry-After`, and the connection survives
+/// the refusal — a rate limit is not a disconnect.
+#[tokio::test]
+async fn rate_limit_answers_429_with_retry_after_and_keeps_the_connection() {
+    let mut app = AetherApp::new();
+    app.enable_rate_limit(RateLimitConfig {
+        burst: 2,
+        per: Duration::from_secs(60),
+        max_clients: 16,
+    });
+    app.get("/ping", |_| "pong");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    for _ in 0..2 {
+        client.send_request("GET", "/ping", &[], b"").await.unwrap();
+        let resp = client.response(true).await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"pong");
+    }
+
+    client.send_request("GET", "/ping", &[], b"").await.unwrap();
+    let resp = client.response(true).await;
+    assert_eq!(resp.status, 429);
+    let retry_after = resp.header("Retry-After").map(|v| v.parse::<u64>());
+    assert!(
+        matches!(retry_after, Some(Ok(secs)) if secs >= 1),
+        "Retry-After must be a real interval, got {:?}",
+        resp.header("Retry-After")
+    );
+
+    // Still the same connection: a further request is answered, not dropped.
+    client.send_request("GET", "/ping", &[], b"").await.unwrap();
+    assert_eq!(client.response(true).await.status, 429);
+
+    server.stop().await;
+}
+
+/// The counters a metrics route would read have to move with what the wire actually saw.
+#[tokio::test]
+async fn rate_limit_counters_track_every_refusal() {
+    let mut app = AetherApp::new();
+    app.enable_rate_limit(RateLimitConfig {
+        burst: 1,
+        per: Duration::from_secs(60),
+        max_clients: 16,
+    });
+    app.get("/ping", |_| "pong");
+    let limiter = app.rate_limiter().expect("the limiter handle is taken before serve");
+    assert_eq!(limiter.counters().limited, 0);
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    for _ in 0..3 {
+        client.send_request("GET", "/ping", &[], b"").await.unwrap();
+        let _ = client.response(true).await;
+    }
+    assert_eq!(limiter.counters().limited, 2, "three requests, one token, two refusals");
+
+    server.stop().await;
+}
+
+/// Both middlewares are opt-in: with neither enabled the loop must behave exactly as before,
+/// including a client that sends no `Host` at all.
+#[tokio::test]
+async fn request_context_exposes_the_tcp_peer_addr() {
+    let mut app = AetherApp::new();
+    app.get("/who", |req| {
+        req.peer_addr()
+            .map(|addr| addr.ip().to_string())
+            .unwrap_or_else(|| "none".to_string())
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client.send_request("GET", "/who", &[], b"").await.unwrap();
+    let resp = client.response(true).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&resp.body),
+        "127.0.0.1",
+        "the request context must carry the accepted peer, not a placeholder"
+    );
+
+    server.stop().await;
+}

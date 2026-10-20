@@ -48,6 +48,6 @@ pub mod prelude {
     pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
     pub use aether_http::response::Response;
     pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
-    pub use aether_middleware::{CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware, SecurityHeadersMiddleware};
+    pub use aether_middleware::{CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitCounters, RateLimitDecision, RateLimiter, SecurityHeadersMiddleware};
     pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 }
