@@ -46,14 +46,37 @@ work `admit()` does inside the section. Instruments: `scheduler/examples/pump_co
 Not proven: attribution of the residual scheduled-vs-plain gap at 256 connections (8 reps,
 sign test p ≈ 0.29) and whether a Tokio worker is descheduled while holding the engine lock.
 
+## Active Track 3 — Header materialisation (2026-10-20)
+The L0→L6 ladder found the first layer where allocations rise is **header materialisation**
+(22.00 allocs/req, 56 % of all framework-path allocations). `RequestContext` owned two copies
+of every field line — the public `headers: HashMap<String, String>` plus the private
+`header_multi: HashMap<String, Vec<String>>` — and the public map deduplicated by *wire
+casing*, so `X-Dup` and `x-dup` could both appear in it while `header()` reported only the
+first line, and its doc comment claimed "last-value-wins", which the code never did.
+Delivered (public API and HTTP semantics preserved): vacancy of the public map is now decided
+on the lowercased key, so it can never contradict `header()`; `header_multi` values are
+`SmallVec<[String; 2]>`, removing the per-field `Vec` allocation; `header()` reads the store
+directly instead of building a `Vec<&str>` just to take element 0; lowercase query names skip
+the `to_ascii_lowercase()` allocation; the stale docs in `app.rs`, `docs/05`,
+`docs/09_api_reference.md`, `FEATURE_COMPLETENESS_MATRIX.md` and `PRODUCTION_READINESS_REPORT.md`
+are corrected. Tests: 3 new E2E (mixed-case dedup vs `header()`, repeated `Connection` lines
+still signal close, CORS preflight first-line rule) + 1 unit (lines past the inline capacity).
+Suite: `cargo test --workspace` 332 passed / 0 failed / 1 ignored; release build clean.
+Measured: ladder L2 rung 23.01 → 19.03 allocs/req (−4.00, spread 0.00); production binary A/B
+at 8 connections 52.55 → 46.55 allocs/req (−6.00) and −96 B/req; at 128 connections the same
+difference reads −24.00/−384 because the counter is per-request but the surplus scales with
+connection count. CPU/req and rps unchanged within noise.
+Not done (owner decision): collapsing the two stores into one would require replacing the
+public `pub headers` field with an accessor — breaking for downstream readers.
+
 ## Next Candidate Tracks (user priority order TBD)
-- **Layer ablation ladder L0→L5** (current step): raw_accept → +parse → +route → +headers →
-  +middleware → full app → +scheduling, with a counting `#[global_allocator]` cross-check on
-  the production binary, to find the first layer where CPU/req or allocations rise.
 - Security: rate limiting, CSRF, Host validation
 - Streaming request/response bodies
 - HTTP/2 (via h2), TLS termination
 - Remaining DX: request-scoped extensions, dedicated per-route middleware API
+- Scheduler batch E (DRR deficit never repaid, deficit rows leak on cancel, memory rejections
+  missing from the pressure window) and batch D honesty items
 
 ## Last Update
-2026-10-20 (rotation-index fix + mutex hypothesis refuted; next: L0→L5 ablation ladder)
+2026-10-20 (header materialisation fixed; perf campaign paused per owner instruction — no new
+benchmark campaigns, resume only for a specific unresolved technical cause)

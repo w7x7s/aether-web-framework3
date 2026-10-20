@@ -23,6 +23,7 @@ dependencies = [
  "bytes",
  "serde",
  "serde_json",
+ "smallvec",
  "tokio",
 ]
 

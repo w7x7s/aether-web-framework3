@@ -400,6 +400,113 @@ async fn duplicate_request_header_fields_are_preserved() {
     server.stop().await;
 }
 
+/// The public `headers` map and `header()` must never disagree, and the map must not hold
+/// two entries for one field name just because the client changed its casing.
+#[tokio::test]
+async fn public_headers_map_deduplicates_case_insensitively() {
+    let mut app = AetherApp::new();
+    app.get("/probe", |req| {
+        Response::json(
+            Bytes::from(
+                json!({
+                    "map": req.headers,
+                    "header_upper": req.header("X-DUP"),
+                    "header_lower": req.header("x-dup"),
+                    "values": req.header_values("X-Dup"),
+                    "mixed_case_lookup": req.header("Content-Type"),
+                    "plain_lookup": req.header("content-type"),
+                    "missing": req.header("x-nope"),
+                })
+                .to_string(),
+            ),
+        )
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /probe HTTP/1.1\r\nHost: test\r\nX-Dup: one\r\nx-dup: two\r\nX-DUP: three\r\n\
+                content-type: text/plain\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(response.status, 200);
+    let json = response.json();
+    // One entry per field, keyed by the casing it first arrived with, valued by the first line.
+    assert_eq!(
+        json["map"],
+        json!({ "Host": "test", "X-Dup": "one", "content-type": "text/plain" })
+    );
+    assert_eq!(json["header_upper"], "one");
+    assert_eq!(json["header_lower"], "one");
+    assert_eq!(json["values"], json!(["one", "two", "three"]));
+    // `header()` is case-insensitive whatever the wire casing was.
+    assert_eq!(json["mixed_case_lookup"], "text/plain");
+    assert_eq!(json["plain_lookup"], "text/plain");
+    assert_eq!(json["missing"], Value::Null);
+
+    server.stop().await;
+}
+
+/// `Connection` is a list field: a `close` directive on any line ends the connection, even
+/// when an earlier line asked to keep it alive (RFC 9110 §5.3, §7.3.1).
+#[tokio::test]
+async fn repeated_connection_lines_still_signal_close() {
+    let mut app = AetherApp::new();
+    app.get("/ping", |_| "pong");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ping HTTP/1.1\r\nHost: test\r\nConnection: keep-alive\r\nconnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("Connection"), Some("close"));
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// A preflight reads the first `Access-Control-Request-Method` line, so a client that
+/// repeats the field cannot make a non-routable method look routable.
+#[tokio::test]
+async fn cors_preflight_reads_the_first_request_method_line() {
+    let mut app = AetherApp::new();
+    app.enable_cors(CorsMiddleware::new(CorsConfig::default()));
+    app.post("/submit", |_| "submitted");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"OPTIONS /submit HTTP/1.1\r\nHost: test\r\nOrigin: https://example.com\r\n\
+                Access-Control-Request-Method: POST\r\naccess-control-request-method: DELETE\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let preflight = client.response(true).await;
+    assert_eq!(preflight.status, 204);
+    assert_eq!(preflight.header("Access-Control-Allow-Origin"), Some("*"));
+
+    // With only the non-routable method on the first line the preflight is refused.
+    client
+        .send(
+            b"OPTIONS /submit HTTP/1.1\r\nHost: test\r\nOrigin: https://example.com\r\n\
+                Access-Control-Request-Method: DELETE\r\naccess-control-request-method: POST\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 403);
+
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn multipart_form_data_is_parsed_end_to_end() {
     let mut app = AetherApp::new();

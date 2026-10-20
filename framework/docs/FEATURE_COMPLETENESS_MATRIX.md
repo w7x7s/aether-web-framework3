@@ -80,7 +80,7 @@ row was exercised by tests or a live server check.
 | Query parameters (raw) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `query`, `queries` |
 | Query parameters (percent/form-decoded) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `query_decoded`, Arabic `%D9%85` live check |
 | Headers, case-insensitive | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `header()` |
-| Duplicate / multi-value headers | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Repeated field lines are retained per name in wire order and exposed via `header_values()`; `header()` returns the first line and the legacy `headers` map remains last-value-wins. E2E duplicate-cookie test |
+| Duplicate / multi-value headers | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Repeated field lines are retained per name in wire order and exposed via `header_values()`; `header()` returns the first line and the public `headers` map resolves a duplicated field to that same first line, keyed by the casing the field first arrived with. E2E tests: duplicate cookie/`X-Dup` lines, mixed-case dedup against `header()`, repeated `Connection` lines, CORS preflight first-line rule |
 | Cookies | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | `cookie()` parser; no signed/encrypted cookies |
 | JSON body parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `json()` via serde; size bounded by parser; no `Content-Type` enforcement |
 | `application/x-www-form-urlencoded` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `form_data()` |

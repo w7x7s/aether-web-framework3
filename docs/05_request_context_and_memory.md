@@ -27,10 +27,14 @@ pub struct RequestContext {
     pub query_str: Option<String>,
     pub method: Method,
     pub params: HashMap<String, String>,
+    /// كل حقل يظهر مرة واحدة بمفتاحه كما وصل على السلك، وقيمته أول سطر منه.
+    /// القراءة من هذه الخريطة حساسة لحالة الأحرف، لذا تفضّل `header()` / `header_values()`.
     pub headers: HashMap<String, String>,
+    /// المخزن الخاص: اسم الحقل بعد التحويل إلى أحرف صغيرة → كل أسطره بترتيب الشبكة.
+    header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     pub request_id: String,
-    pub state: Arc<AppState>,
+    state: Arc<AppStateContainer>,
 }
 
 impl RequestContext {
@@ -49,12 +53,16 @@ impl RequestContext {
         self.params.get(key).map(|s| s.as_str())
     }
 
-    /// قراءة ترويسة
+    /// قراءة ترويسة بشكل مستقل عن حالة الأحرف (RFC 9110 §4.2)، تعيد أول سطر (RFC 9110 §5.2)
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(|s| s.as_str())
+        self.lines_for(name).and_then(|values| values.first()).map(String::as_str)
     }
 }
 ```
+
+> `header_multi` هو مصدر الحقيقة الوحيد لكل من `header()` و`header_values()`، وهو أيضاً ما
+> تقرأه طبقات الإطار (CORS، ضغط المحتوى، قرار `Connection: close`). خريطة `headers` العامة
+> تُبنى من نفس الحلقة ولكن بحقل واحد لكل اسم، ولا يقرأ منها أي منطق داخلي.
 
 ---
 

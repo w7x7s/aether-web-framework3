@@ -121,7 +121,7 @@ pub trait IntoResponse: Send {
 * `ctx.method: Method` - نوع أسلوب الطلب (`Method::Get`, `Method::Post`, إلخ).
 * `ctx.body: Bytes` - بايتات جسم الطلب كـ Zero-Copy slice.
 * `ctx.request_id: String` - معرّف فريد لكل طلب لتتبعه (مثل `req_000000000001`).
-* `ctx.headers: HashMap<String, String>` - ترويسات الطلب المنقاة.
+* `ctx.headers: HashMap<String, String>` - ترويسات الطلب، حقل واحد لكل اسم (بمقارنة غير حساسة لحالة الأحرف) محتفظاً بشكل الاسم كما وصل أول مرة، وقيمته هي **أول** سطر للحقل. الفهرسة هنا حساسة لحالة الأحرف، لذا استخدم `ctx.header()` / `ctx.header_values()` للقراءة. كل أسطر الحقل المكرر موجودة عبر `ctx.header_values()`.
 * `ctx.params: HashMap<String, String>` - معلمات المسار الديناميكية المستخرجة.
 
 ---

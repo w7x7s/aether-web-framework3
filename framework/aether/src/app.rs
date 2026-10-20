@@ -122,6 +122,13 @@ impl AppStateContainer {
     }
 }
 
+/// Field lines received for one header name. Two are inline because a single line is the
+/// overwhelming norm and a doubled field (`Cookie`, `Connection`) is the common exception,
+/// so materialising a request head allocates per line rather than per line plus one `Vec`
+/// per distinct name. `aether-http` already uses `SmallVec` for the borrowed side of the
+/// same data structure.
+type HeaderLines = smallvec::SmallVec<[String; 2]>;
+
 /// سياق الطلب (`RequestContext`) الممرر لكل معالج مسار (Route Handler).
 ///
 /// يحتوي على جميع بيانات الطلب المنقاة مع ملكية منضبطة تمنع تسريبات الذاكرة (No `Box::leak`).
@@ -132,12 +139,18 @@ pub struct RequestContext {
     pub query_str: Option<String>,
     pub method: Method,
     pub params: HashMap<String, String>,
-    /// Header lookup with last-value-wins semantics, kept for compatibility.
+    /// Header lookup keyed by the exact case the client sent, holding the **first** field
+    /// line of each field.
     ///
-    /// Duplicate fields are all retained in `header_values`; use that method whenever
-    /// repeated field lines are meaningful (`Cookie`, `X-Forwarded-For`, `Via`, …).
+    /// A field name is case-insensitive on the wire (RFC 9110 §4.2), so this map keeps one
+    /// entry per field — compared case-insensitively — under the casing it first arrived
+    /// with. That makes it impossible for this map and [`Self::header`] to disagree about a
+    /// duplicated `Origin`. Prefer [`Self::header`] / [`Self::header_values`] for lookups:
+    /// indexing this map by a name whose case differs from the client's is a miss, not a
+    /// match. Every repeated line is retained in the private multi store used by
+    /// [`Self::header_values`].
     pub headers: HashMap<String, String>,
-    header_multi: HashMap<String, Vec<String>>,
+    header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     pub request_id: String,
     state: Arc<AppStateContainer>,
@@ -256,8 +269,12 @@ impl RequestContext {
     }
 
     /// Retrieve an HTTP header case-insensitively, returning the first field line.
+    ///
+    /// RFC 9110 §5.2 keeps the wire order of repeated lines, so the first one is the value
+    /// every layer of the server must agree on: middleware, handler, and the public
+    /// [`Self::headers`] map all resolve a duplicated field to this line.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.header_values(name).into_iter().next()
+        self.lines_for(name).and_then(|values| values.first()).map(String::as_str)
     }
 
     /// Every field line received for `name`, in wire order.
@@ -268,10 +285,19 @@ impl RequestContext {
     /// not split on commas, because a comma may legitimately be data (for example inside
     /// a cookie value or a quoted string).
     pub fn header_values(&self, name: &str) -> Vec<&str> {
-        self.header_multi
-            .get(&name.to_ascii_lowercase())
+        self.lines_for(name)
             .map(|values| values.iter().map(String::as_str).collect())
             .unwrap_or_default()
+    }
+
+    /// Keys of the multi store are ASCII-lowercase, so a query that is already lowercase
+    /// hits directly; only a mixed-case name needs a lowercased `String` to look up.
+    fn lines_for(&self, name: &str) -> Option<&HeaderLines> {
+        if name.bytes().all(|b| !b.is_ascii_uppercase()) {
+            self.header_multi.get(name)
+        } else {
+            self.header_multi.get(&name.to_ascii_lowercase())
+        }
     }
 
     /// Parse the body as an RFC 7578 `multipart/form-data` payload.
@@ -1045,7 +1071,7 @@ impl AetherServer {
                                 let method = req.method;
                                 let version_minor = req.version_minor;
                                 let mut header_map = HashMap::with_capacity(req.headers.len());
-                                let mut header_multi: HashMap<String, Vec<String>> =
+                                let mut header_multi: HashMap<String, HeaderLines> =
                                     HashMap::with_capacity(req.headers.len());
                                 for h in req.headers.iter() {
                                     // A field value holding a non-UTF-8 byte must stay
@@ -1054,23 +1080,30 @@ impl AetherServer {
                                     // the `Origin` the CORS decision is made on.
                                     let val = String::from_utf8_lossy(h.value);
                                     let name = h.name.to_string();
+                                    // `into_owned` reserves exactly the value's length. The
+                                    // `Display` path that `to_string()` takes on a `Cow`
+                                    // starts from a zero-capacity `String` and grows, which
+                                    // charges one or two extra allocations to every header
+                                    // line for the same bytes.
+                                    let owned = val.into_owned();
                                     // Repeated field lines share one lowercase key, so
                                     // `Cookie` and `cookie` are correctly merged.
-                                    header_multi
+                                    let entry = header_multi
                                         .entry(name.to_ascii_lowercase())
-                                        .or_default()
-                                        .push(val.to_string());
+                                        .or_default();
+                                    let is_first_line = entry.is_empty();
                                     // First line wins, matching `RequestContext::header`
                                     // and RFC 9110 §5.2's order-preserving combination, so
                                     // middleware and handler never disagree about a
-                                    // duplicated single-value field such as `Origin`.
-                                    use std::collections::hash_map::Entry::{Occupied, Vacant};
-                                    match header_map.entry(name) {
-                                        Occupied(_) => {}
-                                        Vacant(e) => {
-                                            e.insert(val.to_string());
-                                        }
+                                    // duplicated single-value field such as `Origin`. The
+                                    // vacancy is decided on the lowercased key, not the
+                                    // wire casing, otherwise `X-Dup` and `x-dup` would both
+                                    // appear in `headers` with different values while
+                                    // `header()` reports only the first.
+                                    if is_first_line {
+                                        header_map.insert(name, owned.clone());
                                     }
+                                    entry.push(owned);
                                 }
                                 // Chunked bodies are decoded into an owned buffer; framed
                                 // bodies are copied out of the reused connection buffer.
@@ -1793,7 +1826,7 @@ impl<'a> RouteGroup<'a> {
 
 /// First field-line value for `name`, in wire order. Keys of the multi map are stored
 /// ASCII-lowercase, so `name` must be given lowercase.
-fn header_first(headers: &HashMap<String, Vec<String>>, name: &str) -> Option<String> {
+fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
     headers.get(name).and_then(|values| values.first().cloned())
 }
 
@@ -1841,7 +1874,7 @@ fn reprice_conn_memory(
 }
 
 /// Combine repeated field lines for a list-valued header (RFC 9110 §5.3).
-fn header_value_multi(headers: &HashMap<String, Vec<String>>, name: &str) -> Option<String> {
+fn header_value_multi(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
     headers
         .get(&name.to_ascii_lowercase())
         .map(|values| values.join(", "))
@@ -1854,7 +1887,7 @@ fn header_value_multi(headers: &HashMap<String, Vec<String>>, name: &str) -> Opt
 /// case-insensitive with surrounding OWS trimmed, exactly as the ABNF `connection = #token`
 /// grammar requires.
 fn connection_has_token(
-    headers_multi: &HashMap<String, Vec<String>>,
+    headers_multi: &HashMap<String, HeaderLines>,
     token: &str,
 ) -> bool {
     let Some(values) = headers_multi.get("connection") else {
@@ -1996,8 +2029,8 @@ mod tests {
         assert!(apply_listen_addr(&mut c, "127.0.0.1:70000").is_err());
     }
 
-    fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
-        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, HeaderLines> {
+        let mut map: HashMap<String, HeaderLines> = HashMap::new();
         for (name, values) in pairs {
             map.insert((*name).to_string(), values.iter().map(|v| (*v).to_string()).collect());
         }
@@ -2023,6 +2056,25 @@ mod tests {
         ));
         assert!(!connection_has_token(
             &multi(&[("connection", &["keep-alive"])]),
+            "close"
+        ));
+    }
+
+    /// More field lines than the inline capacity must spill to the heap without losing one:
+    /// a list-valued field is comma-joined across *every* line (RFC 9110 §5.3).
+    #[test]
+    fn lines_beyond_the_inline_capacity_are_still_all_read() {
+        let headers = multi(&[
+            ("accept-encoding", &["gzip", "br", "zstd", "deflate", "identity"]),
+            ("cookie", &["a=1", "b=2", "c=3", "d=4", "e=5", "f=6"]),
+        ]);
+        assert_eq!(
+            header_value_multi(&headers, "accept-encoding").as_deref(),
+            Some("gzip, br, zstd, deflate, identity")
+        );
+        assert_eq!(header_first(&headers, "cookie").as_deref(), Some("a=1"));
+        assert!(connection_has_token(
+            &multi(&[("connection", &["keep-alive", "Upgrade", "close"])]),
             "close"
         ));
     }

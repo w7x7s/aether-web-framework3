@@ -209,8 +209,9 @@ directory listing, a test client, host validation, and CSRF.
 ### 4.11 Duplicate headers and checked-in end-to-end tests
 
 - `RequestContext` retains all values of repeated field lines in wire order
-  (`header_values()`), while `header()` returns the first line and the public `headers` map
-  keeps its last-value-wins compatibility behavior.
+  (`header_values()`), while `header()` returns the first line. The public `headers` map
+  holds one entry per field, compared case-insensitively, keyed by the casing the field
+  first arrived with and valued by its first line — so it can never contradict `header()`.
 - `Accept-Encoding` is negotiated across repeated field lines per RFC 9110 §5.3.
 - Added `framework/tests/tests/http_e2e.rs`: 13 raw-TCP tests that bind port 0, read the real
   address, and exercise the wire protocol, including multipart, ranges, CORS, limits, 408,
@@ -394,8 +395,9 @@ Behavioral changes (not signature breaks) that embedders must know:
 - `AETHER_MAX_HEADER_BYTES`, `AETHER_WORKERS`, and the two time variables are now read by
   `from_env`; `AETHER_WORKERS` is still **not applied** to the Tokio runtime.
 - Response `Connection: close` is emitted once, not twice.
-- `RequestContext::header()` returns the first field line; the legacy `headers` map remains
-  last-value-wins. Use `header_values()` when repeats matter.
+- `RequestContext::header()` returns the first field line; the legacy `headers` map is keyed
+  by the wire casing and resolves a duplicated field to that same first line. Use
+  `header_values()` when repeats matter.
 - Static handlers now answer satisfiable `Range` requests with 206 and unsatisfiable ones with
   416 instead of always returning 200.
 - `framework/middleware/src/timeout.rs` (unreferenced, uncompilable dead file) was deleted
