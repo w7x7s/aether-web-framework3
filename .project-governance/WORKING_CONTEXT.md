@@ -181,14 +181,33 @@ Suite: `cargo test -p aether-router` 20 passed (was 19), `cargo test --workspace
 release build clean. No benchmark: routing cost is a per-node `Vec` scan over the methods actually
 registered on that one dynamic level (normally 1-2), and the change adds nothing to the static path.
 
+## Active Track 9 — Scheduler extension point made implementable (2026-10-20, PROB-0003 closed)
+`aether_scheduler` exported the `SchedulingPolicy` trait while `SchedulerState` — the first parameter
+of every hook — stayed crate-private, so no third-party policy could be written at all (the failure
+was a compile-time `E0425`, not a design limitation). Fixed by adding `SchedulerState` to the
+`pub use engine::{...}` list in `framework/scheduler/src/lib.rs:29`. Compatibility: purely additive —
+no signature, method or existing export changed, nothing was removed; it makes an already-public
+trait's own parameter name reachable, which is the least disruptive option (the alternative was
+un-exporting `SchedulingPolicy`, which would break the documented pluggable-policy design instead).
+`framework/scheduler/tests/policy_extension.rs` is the proof and lives *outside* the crate on purpose:
+one external policy observes `on_arrive`/`on_slice`/`on_complete`/`on_cancel` through shared counters
+(2 admits, 1 completion, 1 cancellation → exactly one hook each, also re-pinning batch E's
+`on_cancel` from downstream), and a second overrides the defaulted `admission_order` and
+`round_budget` to show the defaults are callable on the re-exported state.
+Falsifiability is structural here and needs no revert: `git show HEAD:framework/scheduler/src/lib.rs`
+still lacks `SchedulerState` in the export list while the new test names it in two signatures, so the
+test could only ever compile after this change.
+Suite: `cargo test --workspace` 344 passed / 0 failed, release build clean.
+
 ## Open defects register (2026-10-20) — what is left
 Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
-PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8).
-Still in `problems.json`, all four needing an owner decision rather than a routine fix: PROB-0003
-(`SchedulingPolicy` cannot be implemented outside the crate), PROB-0004 (published comparison tables
-are historical; re-sweeping means the paused benchmark campaign), PROB-0005 (the second owned header
-store — true single ownership is a breaking accessor change), PROB-0006 (deferred HTTP/1.x protocol
-gaps: always-`HTTP/1.1` status line, quadratic chunked re-decode, no `Expect: 100-continue`,
+PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
+PROB-0003 (`SchedulerState` re-export + external policy tests, track 9).
+Still in `problems.json`, all three needing an owner decision rather than a routine fix: PROB-0004
+(published comparison tables are historical; re-sweeping means resuming the paused benchmark
+campaign), PROB-0005 (the second owned header store — true single ownership means a breaking
+accessor), PROB-0006 (deferred HTTP/1.x protocol gaps: always-`HTTP/1.1` status line, 1.0
+close-by-default not applied, quadratic chunked re-decode, no `Expect: 100-continue`,
 `max_headers_count` 64).
 
 ## Next Candidate Tracks (user priority order TBD)
@@ -200,11 +219,9 @@ gaps: always-`HTTP/1.1` status line, quadratic chunked re-decode, no `Expect: 10
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (three registry items closed in this pass: PROB-0002 — `QueueToken` cancel-safety pinned
-by a wire test (a10ef41); PROB-0001 — the four zero-dependent crates and the false
-`sonic-rs`/`subtle`/HTTP-2 claims documented as unwired, per-crate counts re-measured (c8a009f);
-PROB-0007 — the router now binds each path parameter's declared name to the method that registered
-it, so `/users/{id}` GET and `/users/{user}` POST no longer shadow each other in `ctx.param()`.
-Workspace 342 passed / 0 failed, release build clean. Registry: PROB-0003…0006 + PROP-0001 need owner
-decisions. Perf campaign stays paused — no new benchmark campaigns, resume only for a specific
-unresolved technical cause.)
+2026-10-20 (four registry items closed in this pass: PROB-0002 `QueueToken` pin (a10ef41), PROB-0001
+dead-crate/false-dependency docs (c8a009f), PROB-0007 per-method path param names (43f4124),
+PROB-0003 `SchedulerState` re-export with an outside-the-crate policy proof (this commit).
+Workspace 344 passed / 0 failed, release build clean. Registry left with PROB-0004/0005/0006 +
+PROP-0001, all owner decisions. Perf campaign stays paused — no new benchmark campaigns, resume only
+for a specific unresolved technical cause.)

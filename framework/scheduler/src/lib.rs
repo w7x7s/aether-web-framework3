@@ -27,7 +27,8 @@ mod tree;
 pub use baseline::Baseline;
 pub use config::{PolicyKind, ResourceConfig, SchedulingConfig};
 pub use engine::{
-    ADMISSION_SCAN_WINDOW, Decision, DecisionKind, Grant, RejectReason, RoundOutcome, SchedulerEngine, SchedulerMetrics,
+    ADMISSION_SCAN_WINDOW, Decision, DecisionKind, Grant, RejectReason, RoundOutcome, SchedulerEngine,
+    SchedulerMetrics, SchedulerState,
 };
 pub use job::{JobClass, JobId, JobKind, JobRecord, JobState, NewJob, Work};
 pub use policy::{AdaptiveTree, DeficitRoundRobin, Fifo, RoundRobin, SchedulingPolicy};

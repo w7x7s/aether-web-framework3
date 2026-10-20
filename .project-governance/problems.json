@@ -1,13 +1,5 @@
 [
   {
-    "id": "PROB-0003",
-    "title": "SchedulingPolicy cannot be implemented outside the scheduler crate",
-    "description": "lib.rs:33 exports SchedulingPolicy but engine.rs/SchedulerState is not re-exported, so the trait's &mut SchedulerState parameters are un-nameable downstream (verified: E0425 'cannot find type SchedulerState in crate aether_scheduler'). Any third-party policy - and any integration test of policy hooks - is impossible today. Additive fix: pub use engine::SchedulerState (widens the public surface, so left for the owner).",
-    "created_at": "2026-10-20T01:32:45Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0004",
     "title": "Published scheduler comparison tables are historical",
     "description": "SCHEDULING_COMPARISON.md rows were generated 2026-10-19, before the rotation-index fix and while thr. work/s counted generated work (now served work, commit da2b547). The tables are annotated as historical; regenerating them requires the comparison sweep the owner paused. Resume only with pre-declared confirm/refute criteria.",
