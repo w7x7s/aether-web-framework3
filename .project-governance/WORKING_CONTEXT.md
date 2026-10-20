@@ -69,6 +69,19 @@ connection count. CPU/req and rps unchanged within noise.
 Not done (owner decision): collapsing the two stores into one would require replacing the
 public `pub headers` field with an accessor — breaking for downstream readers.
 
+## Active Track 5 — Simulation honesty (2026-10-20, commit da2b547)
+`SimResult.throughput_work_per_s` was generated workload ÷ makespan while
+`SCHEDULING_COMPARISON.md` called it "work units finished", and the invariant test
+guarding it could not fail (it recomputed the same product, and skipped its body whenever
+any policy rejected — which every 200-job scenario does). Throughput is now derived from
+engine `work_executed` (`SimResult.served_work`, also printed as its own column), the test
+asserts its no-shed precondition instead of assuming it, a second test pins that shed work
+is never counted as served, and `SimResult.scenario` — hardcoded `""` — is set from the
+`Scenario` now passed to `run()`. **API impact:** `run()` gained a parameter (bench
+harness only: 10 call sites, no serve-path or downstream use); the published tables are
+annotated as historical instead of regenerated, because re-sweeping is the campaign the
+owner paused.
+
 ## Active Track 4 — Scheduler batch E correctness (2026-10-20)
 Four defects in `framework/scheduler`, all verified against code first, none on the
 bench hot path by default (`AdaptiveTree` is the shipped policy):
@@ -105,6 +118,14 @@ green, release build clean. No benchmark run: the DRR change cannot move the pub
 rows (reason above) and the memory-pressure change only acts when the budget is already
 shedding work.
 
+## Open defects register (2026-10-20) — recorded, deliberately NOT fixed yet
+Owner stopped the work session here. The remaining known problems are tracked in
+`problems.json` (PROB-0001 … PROB-0007) rather than in prose:
+unwired-but-documented crates, the unpinning `QueueToken` test, `SchedulingPolicy`
+being un-implementable outside the crate, the historical comparison tables, the second
+owned header store, the deferred HTTP/1.x protocol gaps, and the silent cross-name router
+param merge (owner decision needed on the last three).
+
 ## Next Candidate Tracks (user priority order TBD)
 - Security: rate limiting, CSRF, Host validation
 - Streaming request/response bodies
@@ -114,6 +135,8 @@ shedding work.
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (scheduler batch E fixed: DRR deficit repayment, cancel hook, memory pressure
-signal, queued-complete guard; perf campaign paused per owner instruction — no new
-benchmark campaigns, resume only for a specific unresolved technical cause)
+2026-10-20 (scheduler batch E fixed + simulation honesty fixed, both with tests: workspace
+339 passed / 0 failed, release build clean; remaining known defects recorded in
+`problems.json` PROB-0001…0007 at the owner's request rather than fixed. Perf campaign
+stays paused — no new benchmark campaigns, resume only for a specific unresolved technical
+cause.)

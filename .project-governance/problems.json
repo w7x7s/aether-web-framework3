@@ -1,1 +1,58 @@
-[]
+[
+  {
+    "id": "PROB-0001",
+    "title": "Four unwired crates are documented as shipped capabilities",
+    "description": "aether-security, aether-observability, aether-serialization, aether-openapi have zero dependents (cargo tree -i), yet FULL_FRAMEWORK_DOCUMENTATION_AR.md:46,48,51,52,330,340-345 presents them as available (incl. a false sonic-rs claim: it appears only in framework/Cargo.toml:39 [workspace.dependencies] and no member references it), AETHER_CORE_CAPABILITIES.md:57 lists JWT Constant-Time as PROTECTED, FEATURE_COMPLETENESS_MATRIX.md:143 says VERIFIED_IMPLEMENTED, and test counts contradict (BASELINE_MEASUREMENTS.md:77 says 2 vs 7 elsewhere). Fix = mark them planned/unwired in docs, or wire aether-security. Not a defect in the defence code itself (desync is wired+tested).",
+    "created_at": "2026-10-20T01:32:44Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0002",
+    "title": "QueueToken cancel-safety fix is unpinned by any test",
+    "description": "aether/src/scheduling.rs:270-291 cancels a still-queued job exactly once when the admit future is aborted, but no test aborts an admit that is still Queued: handler_timeout_releases_its_slot aborts an already-Active handler. The claim in the Actix comparison note ('wire tests assert no stranded jobs') is stronger than reality. Add a wire test that saturates capacity, aborts a queued admit, and asserts queued_len()/active handlers return to baseline.",
+    "created_at": "2026-10-20T01:32:44Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0003",
+    "title": "SchedulingPolicy cannot be implemented outside the scheduler crate",
+    "description": "lib.rs:33 exports SchedulingPolicy but engine.rs/SchedulerState is not re-exported, so the trait's &mut SchedulerState parameters are un-nameable downstream (verified: E0425 'cannot find type SchedulerState in crate aether_scheduler'). Any third-party policy - and any integration test of policy hooks - is impossible today. Additive fix: pub use engine::SchedulerState (widens the public surface, so left for the owner).",
+    "created_at": "2026-10-20T01:32:45Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0004",
+    "title": "Published scheduler comparison tables are historical",
+    "description": "SCHEDULING_COMPARISON.md rows were generated 2026-10-19, before the rotation-index fix and while thr. work/s counted generated work (now served work, commit da2b547). The tables are annotated as historical; regenerating them requires the comparison sweep the owner paused. Resume only with pre-declared confirm/refute criteria.",
+    "created_at": "2026-10-20T01:32:45Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0005",
+    "title": "RequestContext still owns header field lines twice",
+    "description": "app.rs keeps the public pub headers: HashMap<String,String> plus the private header_multi store. Duplicate-casing and first-line semantics are now consistent (commit 462472d) and values use SmallVec, but true single ownership means replacing the public field with an accessor - breaking for downstream readers, so it needs an owner decision.",
+    "created_at": "2026-10-20T01:32:45Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0006",
+    "title": "Known deferred HTTP/1.x protocol gaps",
+    "description": "Deliberately deferred, not undiscovered: status line is always HTTP/1.1 regardless of the request version; chunked re-decode is quadratic on re-read; no Expect: 100-continue support; max_headers_count is 64 vs hyper's 100. Each needs a decision + test before a production-readiness claim.",
+    "created_at": "2026-10-20T01:32:46Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0007",
+    "title": "Router merges cross-named path params silently",
+    "description": "router/src/trie.rs:101-106 keeps one Param(String) per segment, so /users/{id} GET plus /users/{user} POST collapse and ctx.param(\"user\") is None; first-registered name wins. Test-pinned as intended behaviour (trie.rs:631) but undocumented to callers. Options: keep and document loudly, make it a registration-time error, or store param names per method.",
+    "created_at": "2026-10-20T01:32:46Z",
+    "status": "open",
+    "type": "problem"
+  }
+]

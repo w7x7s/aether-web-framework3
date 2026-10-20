@@ -8,3 +8,10 @@
 {"time": "2026-10-18T16:31:29Z", "action": "map_refreshed"}
 {"time": "2026-10-18T17:11:49Z", "action": "new_requirement", "id": "REQ-0001", "title": "Execute full Aether re-engineering mission per attached vision doc: 10 phases (audit, feature matrix, baselines, algorithm review, prototypes, implementation, security verification, binary optimization, competitive benchmarks, final audit) to bring Aether to production-ready state competing with Axum/Actix"}
 {"time": "2026-10-19T23:45:27Z", "action": "map_refreshed"}
+{"time": "2026-10-20T01:32:44Z", "action": "new_problem", "id": "PROB-0001", "title": "Four unwired crates are documented as shipped capabilities"}
+{"time": "2026-10-20T01:32:44Z", "action": "new_problem", "id": "PROB-0002", "title": "QueueToken cancel-safety fix is unpinned by any test"}
+{"time": "2026-10-20T01:32:45Z", "action": "new_problem", "id": "PROB-0003", "title": "SchedulingPolicy cannot be implemented outside the scheduler crate"}
+{"time": "2026-10-20T01:32:45Z", "action": "new_problem", "id": "PROB-0004", "title": "Published scheduler comparison tables are historical"}
+{"time": "2026-10-20T01:32:45Z", "action": "new_problem", "id": "PROB-0005", "title": "RequestContext still owns header field lines twice"}
+{"time": "2026-10-20T01:32:46Z", "action": "new_problem", "id": "PROB-0006", "title": "Known deferred HTTP/1.x protocol gaps"}
+{"time": "2026-10-20T01:32:46Z", "action": "new_problem", "id": "PROB-0007", "title": "Router merges cross-named path params silently"}
