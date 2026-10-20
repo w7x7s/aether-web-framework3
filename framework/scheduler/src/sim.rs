@@ -126,6 +126,11 @@ pub struct SimResult {
     pub max_start_wait_ms: u64,
     pub starvation_promotions: u64,
     pub makespan_ms: u64,
+    /// Abstract work units actually finished (slice reports plus the unreported
+    /// remainder of completed jobs). `throughput_work_per_s` is derived from this,
+    /// never from the generated workload — otherwise a rejected or stalled job would
+    /// still be billed as served.
+    pub served_work: Work,
     pub throughput_work_per_s: f64,
     pub capacity_changes: u64,
     pub class_promotions: u64,
@@ -144,8 +149,14 @@ struct SimJobState {
 
 /// Run one policy over one workload. Fixed resources for every policy:
 /// 3 divisible execution slots, queue bound 64, virtual millisecond ticks.
+///
+/// `scenario` labels the result: it is the workload the caller passed to
+/// [`workload`], taken here rather than guessed so a printed table or a failed
+/// assertion names the scene it came from. (`run` gained this parameter on
+/// 2026-10-20; its `SimResult.scenario` field had been hardcoded to `""`, i.e. a
+/// result that could never say what it measured.)
 #[must_use]
-pub fn run(policy: PolicyKind, jobs: &[JobSpec]) -> SimResult {
+pub fn run(policy: PolicyKind, jobs: &[JobSpec], scenario: Scenario) -> SimResult {
     let scfg = SchedulingConfig {
         policy,
         max_queue: 64,
@@ -271,13 +282,13 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec]) -> SimResult {
     small.sort_unstable();
     let mut large: Vec<u64> = tats.iter().filter(|(_, w)| *w >= LARGE_WORK).map(|(x, _)| *x).collect();
     large.sort_unstable();
-    let total_work: Work = jobs.iter().map(|j| j.work).sum();
+    let m = e.metrics();
+    let served_work = m.work_executed;
     let makespan = now_ms.max(1);
     let res = e.resources();
-    let m = e.metrics();
     SimResult {
         policy: e.policy_name(),
-        scenario: "",
+        scenario: scenario.name(),
         completed,
         rejected,
         tat_mean_ms: mean,
@@ -289,7 +300,8 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec]) -> SimResult {
         max_start_wait_ms: max_start_wait,
         starvation_promotions: m.starvation_promotions,
         makespan_ms: makespan,
-        throughput_work_per_s: total_work as f64 * 1000.0 / makespan as f64,
+        served_work,
+        throughput_work_per_s: served_work as f64 * 1000.0 / makespan as f64,
         capacity_changes: res.capacity_changes as u64,
         class_promotions: m.class_promotions,
         peak_queue: m.peak_queue,

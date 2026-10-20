@@ -34,12 +34,12 @@ fn main() {
     for (scenario, seed) in SCENARIOS {
         let jobs = workload(seed, scenario, jobs_count);
         println!("## scenario: {} (seed {})\n", scenario.name(), seed);
-        println!("| policy | done | rej | TAT mean ms | p50 | p95 | p99 | small p99 | large p99 | max start wait ms | starv. promos | makespan ms | thr. work/s | cap. changes | class promos | peak queue | slices/large |");
-        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        println!("| policy | done | rej | TAT mean ms | p50 | p95 | p99 | small p99 | large p99 | max start wait ms | starv. promos | makespan ms | work served | thr. work/s | cap. changes | class promos | peak queue | slices/large |");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for (policy, label) in POLICIES {
-            let r = run(policy, &jobs);
+            let r = run(policy, &jobs, scenario);
             println!(
-                "| {} | {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {:.0} | {} | {} | {} | {:.1} |",
+                "| {} | {} | {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.0} | {} | {} | {} | {:.1} |",
                 label,
                 r.completed,
                 r.rejected,
@@ -52,6 +52,7 @@ fn main() {
                 r.max_start_wait_ms,
                 r.starvation_promotions,
                 r.makespan_ms,
+                r.served_work,
                 r.throughput_work_per_s,
                 r.capacity_changes,
                 r.class_promotions,

@@ -2,7 +2,7 @@
 //! These do not judge which policy is better (that is the benchmark's job);
 //! they prove the comparison itself is fair and reproducible.
 
-use aether_scheduler::{JobSpec, PolicyKind, Scenario, LARGE_WORK, run, workload};
+use aether_scheduler::{JobSpec, PolicyKind, Scenario, Work, LARGE_WORK, run, workload};
 
 const POLICIES: [PolicyKind; 4] = [PolicyKind::Fifo, PolicyKind::RoundRobin, PolicyKind::Deficit, PolicyKind::AdaptiveTree];
 const SCENARIOS: [Scenario; 4] = [Scenario::MixedSteady, Scenario::Burst, Scenario::LargeHeavy, Scenario::UnknownHeavy];
@@ -25,7 +25,7 @@ fn every_job_is_accounted_for_exactly_once() {
     for scenario in SCENARIOS {
         let jobs = workload(7, scenario, 250);
         for policy in POLICIES {
-            let r = run(policy, &jobs);
+            let r = run(policy, &jobs, scenario);
             assert_eq!(
                 r.completed + r.rejected,
                 jobs.len() as u64,
@@ -39,24 +39,52 @@ fn every_job_is_accounted_for_exactly_once() {
 
 #[test]
 fn all_policies_do_identical_total_work_when_nothing_is_rejected() {
+    // The sim resources are fixed (3 divisible slots, queue bound 64), so a load
+    // below what they can serve must finish every job it accepted — regardless of
+    // which policy chose the order.
+    //
+    // This used to be an unfailable assertion: it recomputed `throughput × makespan`,
+    // i.e. the very quantity the harness had just derived from the *generated*
+    // workload, so it equalled `expected` by algebra, and it `continue`d whenever any
+    // policy rejected — which happens at the 200-job load it ran at, so the body never
+    // executed. The no-shed precondition is now asserted rather than assumed, and the
+    // work is read from the engine's own accounting.
+    let jobs = workload(11, Scenario::MixedSteady, 40);
+    let expected: Work = jobs.iter().map(|j| j.work).sum();
+    for policy in POLICIES {
+        let r = run(policy, &jobs, Scenario::MixedSteady);
+        assert_eq!(r.rejected, 0, "{:?} shed work in the no-shed scene, which cannot test the invariant", policy);
+        assert_eq!(r.served_work, expected, "{:?} did not finish exactly the work it accepted", policy);
+    }
+}
+
+/// The harness's headline number has to mean what `SCHEDULING_COMPARISON.md` says it
+/// means ("work units finished"), so it may only ever count work the engine reported.
+#[test]
+fn throughput_reports_finished_work_not_generated_work() {
     for scenario in SCENARIOS {
         let jobs = workload(11, scenario, 200);
-        let results: Vec<_> = POLICIES.iter().map(|p| run(*p, &jobs)).collect();
-        let any_rejected = results.iter().any(|r| r.rejected > 0);
-        if any_rejected {
-            // When work is shed, throughput legitimately differs; skip this run.
-            continue;
-        }
-        let expected: f64 = jobs.iter().map(|j| j.work as f64).sum();
-        for r in &results {
-            // throughput * makespan ~= total work for every policy.
-            let served = r.throughput_work_per_s * r.makespan_ms as f64 / 1000.0;
+        let generated: Work = jobs.iter().map(|j| j.work).sum();
+        for policy in POLICIES {
+            let r = run(policy, &jobs, scenario);
+            assert_eq!(r.scenario, scenario.name(), "result does not know which scene it came from");
+            assert!(r.served_work <= generated, "{:?} / {} served {:.0} of {:.0} generated work", r.policy, scenario.name(), r.served_work, generated);
+            if r.rejected > 0 {
+                assert!(
+                    r.served_work < generated,
+                    "{:?} / {} rejected {} jobs yet still served every work unit generated",
+                    r.policy,
+                    scenario.name(),
+                    r.rejected
+                );
+            }
+            let round_trip = r.throughput_work_per_s * r.makespan_ms as f64 / 1000.0;
             assert!(
-                (served - expected).abs() / expected < 0.01,
-                "{:?} served {:.0} of {:.0}",
+                (round_trip - r.served_work as f64).abs() < 1.0,
+                "{:?} / {} throughput is not derived from served work ({round_trip:.1} vs {})",
                 r.policy,
-                served,
-                expected
+                scenario.name(),
+                r.served_work
             );
         }
     }
@@ -65,8 +93,8 @@ fn all_policies_do_identical_total_work_when_nothing_is_rejected() {
 #[test]
 fn adaptive_tree_slices_large_jobs_instead_of_running_them_to_completion() {
     let jobs = workload(3, Scenario::LargeHeavy, 200);
-    let fifo = run(PolicyKind::Fifo, &jobs);
-    let adaptive = run(PolicyKind::AdaptiveTree, &jobs);
+    let fifo = run(PolicyKind::Fifo, &jobs, Scenario::LargeHeavy);
+    let adaptive = run(PolicyKind::AdaptiveTree, &jobs, Scenario::LargeHeavy);
     // FIFO hands a slot to one divisible job until it finishes: one slice each.
     assert!(fifo.avg_slices_per_large < 1.5, "fifo avg slices {}", fifo.avg_slices_per_large);
     // Adaptive Tree must break large jobs into many quota slices.
@@ -76,8 +104,8 @@ fn adaptive_tree_slices_large_jobs_instead_of_running_them_to_completion() {
 #[test]
 fn adaptive_tree_limits_the_head_start_wait_of_small_jobs_under_a_burst() {
     let jobs = workload(5, Scenario::Burst, 250);
-    let fifo = run(PolicyKind::Fifo, &jobs);
-    let adaptive = run(PolicyKind::AdaptiveTree, &jobs);
+    let fifo = run(PolicyKind::Fifo, &jobs, Scenario::Burst);
+    let adaptive = run(PolicyKind::AdaptiveTree, &jobs, Scenario::Burst);
     // Rotating large jobs must reduce the worst-case time a ready job waits
     // before its first slice. If this fails, the benchmark section has to
     // report it honestly instead of asserting it here.
@@ -94,7 +122,7 @@ fn adaptive_tree_limits_the_head_start_wait_of_small_jobs_under_a_burst() {
 fn admission_rejection_never_loses_or_invents_work() {
     // A tiny queue with more jobs than it can hold must reject the excess.
     let jobs: Vec<JobSpec> = workload(9, Scenario::Burst, 400);
-    let r = run(PolicyKind::AdaptiveTree, &jobs);
+    let r = run(PolicyKind::AdaptiveTree, &jobs, Scenario::Burst);
     assert!(r.rejected > 0, "expected queue-full rejections with 400 jobs");
     assert!(r.completed > 0);
     assert_eq!(r.completed + r.rejected, jobs.len() as u64);
@@ -104,8 +132,8 @@ fn admission_rejection_never_loses_or_invents_work() {
 fn simulation_is_deterministic_across_runs() {
     let jobs = workload(21, Scenario::MixedSteady, 200);
     for policy in POLICIES {
-        let a = run(policy, &jobs);
-        let b = run(policy, &jobs);
+        let a = run(policy, &jobs, Scenario::MixedSteady);
+        let b = run(policy, &jobs, Scenario::MixedSteady);
         assert_eq!(a.completed, b.completed);
         assert_eq!(a.tat_p99_ms, b.tat_p99_ms);
         assert_eq!(a.max_start_wait_ms, b.max_start_wait_ms);

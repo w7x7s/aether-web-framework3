@@ -44,6 +44,17 @@ latency under real requests), real CPU/RAM usage, and network effects.
 - **max start wait** — worst-case time from arrival to a job's first granted slice.
 - **starv. promos** — admissions forced early by the starvation guard.
 - **thr. work/s** — abstract work units finished per simulated second over the makespan.
+  **Read this before using the column:** the tables below were generated on 2026-10-19,
+  when the harness computed this as *generated workload ÷ makespan*, i.e. it billed the
+  work of rejected and never-started jobs as if it had run. With the `rej` column
+  non-zero in every scenario, those `thr.` figures are inflated and are not comparable to
+  a served-work measurement. Since 2026-10-20 the harness reports the real thing
+  (`SimResult.served_work` = engine `work_executed`, and `thr. work/s` is derived from it,
+  pinned by `throughput_reports_finished_work_not_generated_work`), and
+  `sched_compare` prints a separate **work served** column. Re-running the tables is
+  deliberately **not** done here: the engine also changed after 2026-10-19 (the
+  rotation-index fix), so a fresh sweep would be a new comparison campaign, which the
+  owner has paused. Until that sweep happens these tables are historical.
 - **cap. changes** — resource-capacity adaptations performed during the run (0 here: the
   divisible-slot pool is intentionally static, see Limitations).
 - **class promos** — jobs whose classification changed (Unknown→Large, Large→…) as the
