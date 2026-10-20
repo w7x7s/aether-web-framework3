@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::signal;
 
 use crate::config::AetherConfig;
@@ -419,7 +419,7 @@ impl RequestContext {
 pub type BoxFutureResponse = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
 pub type AsyncHandlerFn = Arc<dyn Fn(RequestContext) -> BoxFutureResponse + Send + Sync + 'static>;
 pub type WsHandlerFn = Arc<
-    dyn Fn(RequestContext, WebSocket<TcpStream>) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>
+    dyn Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>
         + Send
         + Sync
         + 'static,
@@ -467,6 +467,7 @@ pub struct AetherApp {
     config: AetherConfig,
     websocket_limits: aether_websocket::WebSocketLimits,
     scheduling: Option<Arc<crate::scheduling::SchedulingLayer>>,
+    tls: Option<crate::tls::TlsAcceptor>,
 }
 
 impl Default for AetherApp {
@@ -507,6 +508,7 @@ impl AetherApp {
             config,
             websocket_limits: aether_websocket::WebSocketLimits::default(),
             scheduling: None,
+            tls: None,
         }
     }
 
@@ -795,7 +797,7 @@ impl AetherApp {
     /// handler is invoked. Generic HTTP middleware does not apply to the upgraded session.
     pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
     where
-        F: Fn(RequestContext, WebSocket<TcpStream>) -> Fut + Send + Sync + 'static,
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let id = self.next_id;
@@ -905,6 +907,61 @@ impl AetherApp {
     pub fn with_websocket_limits(mut self, limits: aether_websocket::WebSocketLimits) -> Self {
         self.websocket_limits = limits;
         self
+    }
+
+    /// Serve TLS on the same port as plaintext HTTP/1.1, using an acceptor the application
+    /// built (SNI sets, ALPN, reload policy).
+    ///
+    /// The port is not switched to "https only": a connection whose first bytes are a TLS
+    /// record is handed to rustls and every other connection keeps being served as HTTP/1.1,
+    /// which is what lets one listener serve `https://` and `http://` while `h2c` and the
+    /// HTTP/2 frontend are still absent. Call [`AetherApp::require_tls`] to refuse plaintext
+    /// instead of serving it.
+    #[must_use]
+    pub fn tls(mut self, acceptor: crate::tls::TlsAcceptor) -> Self {
+        self.tls = Some(acceptor);
+        self
+    }
+
+    /// Serve TLS from a certificate bundle and key on disk (PEM, leaf first).
+    pub fn tls_from_files(
+        mut self,
+        cert_path: &str,
+        key_path: &str,
+    ) -> Result<Self, crate::tls::TlsError> {
+        let set = crate::tls::TlsCertSet::from_files(cert_path, key_path)?;
+        self.tls = Some(crate::tls::TlsAcceptor::new(set)?);
+        Ok(self)
+    }
+
+    /// Serve TLS from PEM bytes in memory.
+    pub fn tls_from_pem(
+        mut self,
+        cert_pem: &[u8],
+        key_pem: &[u8],
+    ) -> Result<Self, crate::tls::TlsError> {
+        let set = crate::tls::TlsCertSet::from_pem(cert_pem, key_pem)?;
+        self.tls = Some(crate::tls::TlsAcceptor::new(set)?);
+        Ok(self)
+    }
+
+    /// Refuse connections that arrive as plaintext once TLS is configured. Without an
+    /// acceptor this changes nothing: there is no TLS to require.
+    #[must_use]
+    pub fn require_tls(mut self, require: bool) -> Self {
+        if let Some(acceptor) = &mut self.tls {
+            acceptor.set_require_tls(require);
+        }
+        self
+    }
+
+    /// The live TLS acceptor, for reloading certificates while the server runs.
+    ///
+    /// Cloning is cheap and correct here: the acceptor shares the certificate table through an
+    /// `Arc`, so [`crate::tls::TlsAcceptor::replace_certificates`] on this handle changes what
+    /// the listening server serves.
+    pub fn tls_acceptor(&self) -> Option<crate::tls::TlsAcceptor> {
+        self.tls.clone()
     }
 
     /// Start the server, listening on `addr` (for example `127.0.0.1:3000` or `[::1]:3000`).
@@ -1043,7 +1100,13 @@ impl AetherServer {
         let routes_count = app.handlers.len() + app.ws_handlers.len();
         let banner = ServerBanner {
             env: if app.config.is_production() { "production" } else { "development" },
-            address: format!("http://{}", local_addr),
+            // The scheme the port actually answers, not the one the operator wishes it had:
+            // with TLS configured the same listener also still serves plaintext, which the
+            // `+ http` below makes visible rather than hidden.
+            address: match app.tls {
+                Some(_) => format!("https://{local_addr} (+ plaintext http)"),
+                None => format!("http://{local_addr}"),
+            },
             routes_count,
             workers: app.config.workers,
         };
@@ -1053,6 +1116,10 @@ impl AetherServer {
         let ws_limits = app.websocket_limits;
         let logger = Arc::new(app.logger);
         let layer = app.scheduling.clone();
+        // TLS is per-connection state, not per-listener: the same port answers plaintext
+        // HTTP/1.1, TLS, and (once the frontend lands) h2c, so the acceptor travels into each
+        // connection task and decides nothing until the first bytes arrive.
+        let tls = app.tls.clone();
         // The protocol-independent serving state. HTTP/1.1 and (later) HTTP/2 both call
         // into this, so a request gets the same routing, guards and post-processing
         // whichever protocol carried it.
@@ -1110,7 +1177,7 @@ impl AetherServer {
                 },
             };
 
-            let (mut stream, peer) = tokio::select! {
+            let (tcp, peer) = tokio::select! {
                 biased;
                 _ = shutdown_rx.changed() => break,
                 r = listener.accept() => match r {
@@ -1135,41 +1202,85 @@ impl AetherServer {
             let core = Arc::clone(&core);
             let mut conn_shutdown = shutdown_rx.clone();
             let sched_conn = layer.clone();
+            let tls_conn = tls.clone();
 
             // معالجة كل مقبس (Socket Connection) بشكل غير متزامن داخل Tokio Task مستقلة
             connections.spawn(async move {
                 let _permit = permit; // تصريح الـ RAII يتحرر تلقائياً عند إغلاق الاتصال
                 // Adaptive scheduling: connection admission with a bounded queue.
                 // Overflow/timeout gets a protocol-valid 503 before any state exists.
+                // Admission comes *before* the transport is established on purpose: the
+                // connection's `CONN_BASE_MEMORY` registration is what bounds how many sockets
+                // may exist, so a socket that has not spoken yet still has to be counted.
                 let mut conn_guard = if let Some(l) = &sched_conn {
                     // Charge the socket's overhead, not the largest body it could ever
                     // buffer; the bytes actually read are charged as they arrive.
                     match l.admit(aether_scheduler::NewJob::connection(CONN_BASE_MEMORY)).await {
                         Ok(g) => Some(g),
                         Err(_) => {
-                            let mut r = Response::status(503, "Service Unavailable");
-                            r.headers.push(("Retry-After", "1".to_string()));
-                            r.headers.push(("Connection", "close".to_string()));
-                            let mut rej_buf = BytesMut::new();
-                            r.write_http1_to(&mut rej_buf);
-                            // Bound the rejection write: a client that opens the socket but
-                            // never reads would otherwise pin this task and its concurrency
-                            // permit forever, exhausting the connection budget.
-                            let _ = tokio::time::timeout(
-                                limits_clone.write_timeout,
-                                stream.write_all(&rej_buf),
-                            )
-                            .await;
-                            // The client's request bytes are still unread in the receive
-                            // buffer here. Closing without a graceful FIN makes Windows
-                            // send an RST, which discards the just-written 503 — shutdown
-                            // flushes the response and closes cleanly instead.
-                            let _ = stream.shutdown().await;
+                            // What this connection *is* is decided by its first bytes, not by
+                            // the port. Shedding has to know that too: a `503` in plaintext
+                            // would be garbage to a client mid-ClientHello. So classify (a peek
+                            // costs nothing) and answer only a connection already known to be
+                            // HTTP/1.x; every other one is closed, because completing a TLS
+                            // handshake in order to refuse a client is exactly the work that
+                            // overload shedding exists to avoid.
+                            let plaintext = matches!(
+                                tokio::time::timeout(limits_clone.read_timeout, crate::transport::classify(&tcp)).await,
+                                Ok(Ok(crate::transport::Greeting::Http1))
+                            ) && !tls_conn
+                                .as_ref()
+                                .is_some_and(|acceptor| acceptor.requires_tls());
+                            if plaintext {
+                                let mut stream = tcp;
+                                let mut r = Response::status(503, "Service Unavailable");
+                                r.headers.push(("Retry-After", "1".to_string()));
+                                r.headers.push(("Connection", "close".to_string()));
+                                let mut rej_buf = BytesMut::new();
+                                r.write_http1_to(&mut rej_buf);
+                                // Bound the rejection write: a client that opens the socket but
+                                // never reads would otherwise pin this task and its concurrency
+                                // permit forever, exhausting the connection budget.
+                                let _ = tokio::time::timeout(
+                                    limits_clone.write_timeout,
+                                    stream.write_all(&rej_buf),
+                                )
+                                .await;
+                                // The client's request bytes are still unread in the receive
+                                // buffer here. Closing without a graceful FIN makes Windows
+                                // send an RST, which discards the just-written 503 — shutdown
+                                // flushes the response and closes cleanly instead.
+                                let _ = stream.shutdown().await;
+                            }
+                            // TLS, h2c, silent, or plaintext-on-a-tls-only-port: dropping the
+                            // socket closes it. `establish` would have shut down gracefully, and
+                            // a shed connection has no response the client is still reading.
                             return;
                         }
                     }
                 } else {
                     None
+                };
+                // The same port answers plaintext HTTP/1.1, TLS, and (once refused, later
+                // served) an h2c preface; the first bytes pick which.
+                let mut stream = match crate::transport::establish(
+                    tcp,
+                    tls_conn.as_ref(),
+                    limits_clone.read_timeout,
+                    limits_clone.tls_handshake_timeout,
+                )
+                .await
+                {
+                    Ok(stream) => stream,
+                    Err(_) => {
+                        // A connection that went away before it could be served is finished,
+                        // not leaked: say so, or the scheduler keeps charging a socket that is
+                        // already closed.
+                        if let Some(g) = conn_guard.take() {
+                            g.complete();
+                        }
+                        return;
+                    }
                 };
                 let mut conn_buf = BytesMut::with_capacity(8192);
                 // Carries the in-flight `Transfer-Encoding: chunked` body between reads so a
@@ -1811,7 +1922,7 @@ impl<'a> RouteGroup<'a> {
     /// Register a WebSocket endpoint under the group prefix. See [`AetherApp::ws`].
     pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
     where
-        F: Fn(RequestContext, WebSocket<TcpStream>) -> Fut + Send + Sync + 'static,
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);

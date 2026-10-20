@@ -3,6 +3,9 @@
 > **ملاحظة تدقيق (2026-10-18):** الجسم يُقرأ كـ `Bytes` مملوك وليس شريحة مستعارة؛ معاملات
 > المسار تُفكّ إلى `String`؛ و`RequestArena` غير مستخدمة في مسار الخادم الافتراضي. الخادم
 > يدعم HTTP/1.1 فقط. راجع [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
+> **تحديث (2026-10-20):** أُضيف إنهاء TLS داخل العملية على نفس المنفذ (`aether::tls` فوق rustls)
+> مع SNI وإعادة تحميل بدون إعادة تشغيل؛ ما زال HTTP/2 وHTTP/3 غير مُنفَّذين (ALPN يعلن
+> `http/1.1` فقط لهذا السبب). انظر §5د.
 
 ### دليل المطور الكامل لبناء خوادم الويب وتطبيقات الـ APIs فائقة الأداء
 
@@ -186,6 +189,26 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
 ### ج) مسجل الطلبات المدمج (Microsecond Logger):
 يقوم بطباعة زمن استجابة كل طلب بدقة الميكروثانية (`µs`) في شاشة الخادم تلقائياً:
 `⚡ [Aether] Get /api/products -> 200 (42µs)`
+
+### د) TLS على نفس المنفذ (In-process HTTPS/WSS):
+الطبقة مبنية على `rustls` مع مزوّد `ring`، والقرار نص أم TLS يُتَّخذ **لكل اتصال** من أول
+بايتاته (`0x16 0x03` = سجل TLS)، فلا حاجة لمستمع منفذ أو proxy لفك التشفير:
+```rust
+let mut app = AetherApp::new();
+app.get("/ping", |_| "pong");
+let app = app.tls_from_files("leaf.pem", "leaf.key")?  // السلسلة أولاً ثم المفتاح
+             .require_tls(false);                       // true = ارفض النص بدل أن يجيبه
+```
+- الشهادة غير المطابقة للمفتاح، أو المفتاح المُشفَّر، تُرفض في وقت البناء بخطأ `TlsError`،
+  لا عند أول عميل.
+- أسماء إضافية عبر `TlsAcceptor::builder().insert(TlsIdentity::for_name(..)?)` مع catch-all
+  واحد إلزامي؛ اسم غير معروف يأخذ الـ catch-all بدل إفشال المصافحة.
+- تجديد الشهادة بدون إعادة تشغيل: `app.tls_acceptor()` ثم `replace_certificates(..)` — التبديل
+  ذرّي (`Arc` واحد) والفشل يترك الشهادة الحيّة كما هي.
+- WebSocket يشتغل فوق TLS أيضاً (`WSS`)؛ لاحظ أن توقيع المعالج صار
+  `WebSocket<aether::transport::Stream>` بدل `WebSocket<tokio::net::TcpStream>`.
+- HTTP/2 غير مُنفَّذ بعد، وALPN يعلن `http/1.1` فقط حتى يُنفَّذ؛ اتصال يفتح ببادئة `PRI * HTTP/2.0`
+  يُغلَق بأدب بدل أن يُجاب بترميز لا يحلله العميل. لا CRL/OCSP مُطبَّق.
 
 ---
 

@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-10-19T23:45:26Z by 4.1-clean-en_
+_Generated: 2026-10-20T19:43:39Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 
 ## 🧰 Detected Stack
@@ -7,7 +7,7 @@ _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 - JavaScript/TypeScript
 
 ## ⚡ Source & Config Files
-Total Files Scanned: 106
+Total Files Scanned: 113
 
 | Path | Summary | Description |
 |---|---|---|
@@ -45,8 +45,11 @@ Total Files Scanned: 106
 | `framework/aether/src/handler.rs` | Rust Code | framework/aether/src | Key functions: call, call, call, call |
 | `framework/aether/src/lib.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/scheduling.rs` | Rust Code | framework/aether/src | Key functions: progressed, finished |
+| `framework/aether/src/serve.rs` | Rust Code | framework/aether/src | Key functions: minor |
 | `framework/aether/src/static_dir.rs` | Rust Code | framework/aether/src | Key functions: serve_from_dir |
 | `framework/aether/src/test_client.rs` | Rust Code | framework/aether/src | Key functions: example, start, addr, url |
+| `framework/aether/src/tls.rs` | Rust Code | framework/aether/src | Key functions: fmt |
+| `framework/aether/src/transport.rs` | Rust Code | framework/aether/src | Key functions: peer_addr, negotiated_alpn, poll_read, poll_write |
 | `framework/benchmarks/benches/router_bench.rs` | Rust Code | framework/benchmarks/benches | Key functions: bench_radix_router |
 | `framework/core/src/arena.rs` | Rust Code | framework/core/src | Key functions: with_capacity, alloc |
 | `framework/core/src/bitset.rs` | Rust Code | framework/core/src | Key functions: new, set, clear, contains |
@@ -70,8 +73,10 @@ Total Files Scanned: 106
 | `framework/http/src/url.rs` | Rust Code | framework/http/src | Key functions: hex_val, percent_decode_cow, percent_decode, form_decode |
 | `framework/middleware/src/compression.rs` | Rust Code | framework/middleware/src | Key functions: default, new, default, apply |
 | `framework/middleware/src/cors.rs` | Rust Code | framework/middleware/src | Key functions: default, new, apply, apply_for_origin |
+| `framework/middleware/src/host_validation.rs` | Rust Code | framework/middleware/src | Key functions: new, accepts |
 | `framework/middleware/src/lib.rs` | Rust Code | framework/middleware/src | Source executable |
 | `framework/middleware/src/logger.rs` | Rust Code | framework/middleware/src | Key functions: default, new, enabled, start |
+| `framework/middleware/src/rate_limit.rs` | Rust Code | framework/middleware/src | Key functions: default, new |
 | `framework/middleware/src/security.rs` | Rust Code | framework/middleware/src | Key functions: default, new, apply |
 | `framework/observability/src/lib.rs` | Rust Code | framework/observability/src | Key functions: start, elapsed_micros |
 | `framework/openapi/src/lib.rs` | Rust Code | framework/openapi/src | Key functions: new, to_json |
@@ -95,8 +100,9 @@ Total Files Scanned: 106
 | `framework/scheduler/src/tree.rs` | Rust Code | framework/scheduler/src | Key functions: new, queue, is_queued, unqueue |
 | `framework/scheduler/tests/engine.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, cfg_with, res_with, engine |
 | `framework/scheduler/tests/memory_reprice.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, engine, activate, growth_beyond_the_budget_is_refused_and_changes_nothing |
+| `framework/scheduler/tests/policy_extension.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, slots, new, bump |
 | `framework/scheduler/tests/pump_head_of_line.rs` | Rust Code | framework/scheduler/tests | Key functions: ms, engine, tree, state |
-| `framework/scheduler/tests/sim.rs` | Rust Code | framework/scheduler/tests | Key functions: workload_is_reproducible_byte_for_byte, every_job_is_accounted_for_exactly_once, all_policies_do_identical_total_work_when_nothing_is_rejected, adaptive_tree_slices_large_jobs_instead_of_running_them_to_completion |
+| `framework/scheduler/tests/sim.rs` | Rust Code | framework/scheduler/tests | Key functions: workload_is_reproducible_byte_for_byte, every_job_is_accounted_for_exactly_once, all_policies_do_identical_total_work_when_nothing_is_rejected, throughput_reports_finished_work_not_generated_work |
 | `framework/scheduler/tests/stress.rs` | Rust Code | framework/scheduler/tests | Key functions: next, below, engine, stress_mixed_kinds_5000_jobs_no_leaks |
 | `framework/security/src/constant_time.rs` | Rust Code | framework/security/src | Key functions: constant_time_eq, test_constant_time |
 | `framework/security/src/jwt.rs` | Rust Code | framework/security/src | Key functions: default, new, verify_signature |
@@ -105,11 +111,12 @@ Total Files Scanned: 106
 | `framework/serialization/src/json.rs` | Rust Code | framework/serialization/src | Key functions: from_slice, to_bytes |
 | `framework/serialization/src/lib.rs` | Rust Code | framework/serialization/src | Source executable |
 | `framework/tests/src/lib.rs` | Rust Code | framework/tests/src | Key functions: test_error_codes_and_diagnostics, test_server_banner, test_static_mime_and_etag, test_request_arena_zero_copy |
-| `framework/tests/tests/extractors.rs` | Rust Code | framework/tests/tests | Key functions: extractor_app, path_primitive, path_string, path_struct_with_multiple_params |
+| `framework/tests/tests/extractors.rs` | Rust Code | framework/tests/tests | Key functions: extractor_app, path_primitive, path_string |
 | `framework/tests/tests/handler_exec_semantics.rs` | Rust Code | framework/tests/tests | Key functions: start, signal_shutdown, finish_shutdown, stop |
 | `framework/tests/tests/http_e2e.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, header, json |
 | `framework/tests/tests/scheduling.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, get_raw, status_of |
 | `framework/tests/tests/test_client.rs` | Rust Code | framework/tests/tests | Key functions: echo_app, get_text_roundtrip, url_points_at_bound_port, path_params_and_decoded_query |
+| `framework/tests/tests/tls_e2e.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, pki |
 | `framework/tests/tests/user_middleware.rs` | Rust Code | framework/tests/tests | Key functions: middleware_modifies_response, middleware_runs_in_registration_order, middleware_can_short_circuit, middleware_applies_only_to_routes_registered_after |
 | `framework/validation/src/lib.rs` | Rust Code | framework/validation/src | Source executable |
 | `framework/validation/src/simd.rs` | Rust Code | framework/validation/src | Key functions: validate_ascii_fast, validate_email_format |

@@ -23,3 +23,7 @@
 {"time": "2026-10-20T14:36:51Z", "action": "new_problem", "id": "PROB-0007", "title": "Connection memory is charged on buffer length, not capacity"}
 {"time": "2026-10-20T15:15:24Z", "action": "new_problem", "id": "PROB-0009", "title": "Handler errors always answer 400, including internal failures"}
 {"time": "2026-10-20T16:29:30Z", "action": "done_and_deleted", "id": "PROB-0006", "from": "problems"}
+{"time": "2026-10-20T19:43:39Z", "action": "map_refreshed"}
+{"time": "2026-10-20T19:44:21Z", "action": "new_problem", "id": "PROB-0010", "title": "Build cache is version-controlled: framework/target has 10,101 tracked files (8.3 GB) and no .gitignore exists"}
+{"time": "2026-10-20T19:53:31Z", "action": "new_problem", "id": "PROB-0011", "title": "AetherApp mixes &mut-self route registration with by-value builders, so no configuration can be chained"}
+{"time": "2026-10-20T19:59:34Z", "action": "new_problem", "id": "PROB-0012", "title": "Cross-platform parity is a stated requirement but only Windows has actually been built and tested"}

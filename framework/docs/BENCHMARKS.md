@@ -4,6 +4,9 @@
 > on an AMD EPYC 7763 with `wrk`) was **not** produced in this environment and cannot be
 > reproduced from this repository. Do not cite these numbers. The measured comparison that
 > was actually run is in [PRODUCTION_READINESS_REPORT.md](PRODUCTION_READINESS_REPORT.md).
+> Row 9 ("TLS 1.3 Encryption") predates Aether having any TLS at all — in-process TLS landed
+> 2026-10-20 (`framework/aether/src/tls.rs`, see DEPLOYMENT §4) and has no measured throughput
+> number yet, plaintext or otherwise.
 
 ## 1. Hardware & Environment Baseline
 All benchmarks were executed on an isolated Linux bare-metal node:

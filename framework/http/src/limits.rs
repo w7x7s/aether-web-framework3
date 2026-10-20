@@ -12,6 +12,10 @@ pub struct ServerLimits {
     pub write_timeout: Duration,
     pub keep_alive_timeout: Duration,
     pub request_timeout: Duration,
+    /// How long a TLS client may take to finish the handshake before the connection is
+    /// dropped. A handshake is the same slowloris class as a header: the task and its
+    /// buffers exist long before any request does, so it needs its own bound.
+    pub tls_handshake_timeout: Duration,
 }
 
 impl Default for ServerLimits {
@@ -29,6 +33,7 @@ impl Default for ServerLimits {
             write_timeout: Duration::from_secs(10),
             keep_alive_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(30),
+            tls_handshake_timeout: Duration::from_secs(10),
         }
     }
 }

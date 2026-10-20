@@ -4,7 +4,10 @@
 > `aether-http` لا يدعم HTTP/2 (الخادم HTTP/1.1 فقط)؛ `RequestArena` موجودة ومُختبرة لكنها غير
 > مستخدمة في مسار الخادم؛ معاملات المسارات تُفكّ وتُنسخ إلى `String`، والجسم يُنسخ إلى `Bytes`
 > قبل تنفيذ المعالج. أُضيف لاحقاً دعم WebSocket كامل (handshake + connection driver +
-> `app.ws`)، ومحلل `multipart/form-data`، ودعم `Range` للملفات الثابتة. راجع
+> `app.ws`)، ومحلل `multipart/form-data`، ودعم `Range` للملفات الثابتة.
+> **تحديث (2026-10-20):** إنهاء TLS أصبح مُنفَّذاً ومُختَبَراً داخل العملية (`aether::tls` على
+> rustls)، على نفس المنفذ الذي يخدم `http://`، مع SNI وإعادة تحميل الشهادات بدون إعادة تشغيل
+> (§18). ما زال HTTP/2 وHTTP/3 غير مُنفَّذين، ولهذا ي advertise ALPN قيمة `http/1.1` فقط. راجع
 > [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
 ### المرجع الكامل لكافة عناصر، مكونات، وصناديق إطار العمل مع أمثلة عملية شاملة
@@ -28,6 +31,7 @@
 14. [محرك المراقبة والتشخيص الذكي (Observability & Terminal Diagnostics)](#14-محرك-المراقبة-والتشخيص-الذكي)
 15. [خدمة الملفات الثابتة و ETag (Static Files & Asset Serving)](#15-خدمة-الملفات-الثابتة-و-etag)
 16. [مشروع إنتاجي متكامل شامل لجميع العناصر (Full Production Blueprint)](#16-مشروع-إنتاجي-متكامل-شامل-لجميع-العناصر)
+17. [إنهاء TLS على نفس المنفذ (aether::tls, SNI, live reload)](#18-إنهاء-tls-على-نفس-المنفذ-aethertls-)
 
 ---
 
@@ -701,6 +705,83 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     app.listen("0.0.0.0:3000").await
 }
 ```
+
+---
+
+## 18. إنهاء TLS على نفس المنفذ (`aether::tls`) 🔒
+
+الطبقة مبنية على `rustls` + `tokio-rustls` مع مزوّد التشفير `ring` (تُجنَّب `aws-lc-rs` لأنها
+تُصرِّف شيفرة C عبر cmake، وهذا يجعل دعم Windows يعتمد على سلسلة أدوات خارجية). القرار بشأن
+التشفير يُتَّخذ **لكل اتصال** لا لكل مستمع: أول ثلاث بايتات إن كانت `0x16 0x03` فالاتصال TLS،
+وإلا فهو HTTP/1.1، لهذا يخدم المنفذ الواحد `http://` و`https://` معاً.
+
+```rust
+use aether::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // تسجيل المسارات يأخذ `&mut self`، أما بنائات TLS فتستهلك وتُرجع `Self`:
+    // لا يمكن سلسلتهما في تعبير واحد.
+    let mut app = AetherApp::new();
+    app.get("/ping", |_| "pong");
+
+    // الشهادة أولاً ثم المفتاح الخاص؛ المفتاح المُشفَّر أو غير المطابق لسلسلة الشهادات
+    // يُرفض هنا في وقت البناء، لا عند أول client hello.
+    let app = app.tls_from_files("/etc/ssl/leaf.pem", "/etc/ssl/leaf.key")?;
+
+    // اختياري: ارفض الاتصالات النصية بدل أن تجيبها على نفس المنفذ
+    let app = app.require_tls(false);
+
+    app.listen("0.0.0.0:3000").await?;
+    Ok(())
+}
+```
+
+### أ) أسماء متعددة على منفذ واحد (SNI)
+```rust
+use aether::{TlsAcceptor, TlsCertSet, TlsIdentity};
+
+let base = TlsCertSet::from_files("default.pem", "default.key")?;
+let api  = TlsCertSet::from_files("api.pem", "api.key")?;
+
+let acceptor = TlsAcceptor::builder()
+    .insert(TlsIdentity::default_identity(base))          // الـ catch-all: مطلوب واحد بالضبط
+    .insert(TlsIdentity::for_name("api.example.com", api)?)
+    .require_tls(true)
+    .build()?;
+```
+اسم المضيف يُطبَّع (حروف صغيرة، نقطة الجذر النهائية تُزال، رُفوض عنوان IP)، و`client hello`
+باسم غير معروف أو بدون SNI يأخذ الـ catch-all بدل أن يفشل المصافحة. إذا لم تكن المائدة تحتوي
+catch-all فإن `build()` يُرجع خطأً بدل أن يبني خادماً يُسقط اتصالات عملاء لا يعرفهم.
+
+### ب) إعادة تحميل الشهادات بدون إعادة تشغيل
+```rust
+if let Some(acceptor) = app.tls_acceptor() {
+    let fresh = TlsCertSet::from_files("new-leaf.pem", "new-leaf.key")?;
+    acceptor.replace_certificates(vec![TlsIdentity::default_identity(fresh)])?;
+}
+```
+`replace_certificates` يتحقق من المائدة الجديدة كاملةً ثم يُبدّل `Arc` واحداً: الفشل يترك
+الشهادة الحيّة كما هي، والاتصال الذي بدأ المصافحة قبل التبديل يبقى على النسخة التي أخذها.
+
+### ج) حدود هذه الطبقة (لا تُوصف كميزة موجودة)
+- **ALPN يُعلن `http/1.1` فقط.** الرخصة `advertise_h2` موجودة ومُطفأة، لأن إعلان `h2` يعني أن
+  يختار العميل ترميز HTTP/2 الذي لا يستطيع هذا البناء الرد عليه — إفساد صامت للاتصال بلا خطأ.
+  تنقلب هذه الرخصة مع Stage 4 (جسر `h2` فوق `ServiceCore`).
+- **بادئة h2c تُغلَق ولا تُجاب:** اتصال يفتح بـ `PRI * HTTP/2.0` يحصل على FIN نظيف، لأن سطر حالة
+  HTTP/1 هناك شيء لا يستطيع العميل تحليله.
+- **لا تنفيذ للإبطال:** لا CRL ولا OCSP؛ `TlsCertSet::with_ocsp` يُلصق استجابة تجلبها أنت.
+- **التحقق من الشهادة مسؤوليته العميل**: هذه الطبقة تحمّل مادة الخادم فقط، ولا تثق بأي عميل
+  (no client auth).
+- **المفاتيح الخاصة:** تُقرأ من القرص أو من بايتات في الذاكرة؛ لا شيء منها يُخزَّن في المستودع،
+  واختبارات `tls_e2e` تولد CA وورقة كل تشغيل بـ `rcgen` (اعتماد تطويري فقط).
+- **`WebSocket<TcpStream>` → `WebSocket<aether::transport::Stream>`:** كسر في الواجهة العامة
+  لأن الجلسة المُرقَّاة قد تجري فوق مقبس TLS؛ الإصلاح اسمُ نوع واحد، و`Stream` مُصدَّر من
+  جذر الصناديق ومن `prelude`.
+
+الأدلة: 9 اختبارات وحدة في `framework/aether/src/tls.rs` و9 اختبارات أسلاك حقيقية في
+`framework/tests/tests/tls_e2e.rs` تشغّل مصافحة فعلية مقابل `AetherServer` حيّ: نص + TLS على
+منفذ واحد، SNI، إعادة تحميل، رفض النص عند `require_tls`، وWSS حتى إطار الإغلاق.
 
 ---
 

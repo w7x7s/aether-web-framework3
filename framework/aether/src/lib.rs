@@ -3,10 +3,16 @@
 //! High-performance Rust web framework with a Tokio multi-threaded runtime, zero-copy
 //! request parsing, chunked and Content-Length body framing, and rich developer diagnostics.
 //!
-//! HTTP/1.1 only: HTTP/2 and HTTP/3 are not implemented. Request bodies are copied into
-//! owned buffers before handlers run (the parser itself borrows from the connection buffer).
-//! `aether_core::RequestArena` is available for request-scoped allocation but is not used by
-//! the default server path.
+//! HTTP/1.1 over plaintext and over TLS; HTTP/2 and HTTP/3 are not implemented yet. One listener
+//! decides a connection's framing from its first bytes ([`transport::classify`]): a TLS record is
+//! terminated with rustls ([`tls`]) and everything else is served as HTTP/1.1, so a port can carry
+//! `http://` and `https://` at the same time and a WebSocket upgrade works on either. A connection
+//! that opens with the HTTP/2 preface is closed rather than answered, because this build cannot
+//! serve it — see the ALPN note in [`tls`].
+//!
+//! Request bodies are copied into owned buffers before handlers run (the parser itself borrows
+//! from the connection buffer). `aether_core::RequestArena` is available for request-scoped
+//! allocation but is not used by the default server path.
 
 pub mod app;
 pub mod config;
@@ -16,6 +22,8 @@ mod static_dir;
 pub mod scheduling;
 pub(crate) mod serve;
 pub mod test_client;
+pub mod transport;
+pub mod tls;
 
 pub use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
 pub use aether_core::error::AetherError;
@@ -28,10 +36,12 @@ pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 pub use app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn};
 pub use config::AetherConfig;
+pub use transport::Stream;
 pub use extract::{Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;
 pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SliceProgress, SchedulingLayer};
 pub use test_client::{TestClient, TestRequest, TestResponse};
+pub use tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
 pub use aether_scheduler::{
     NewJob, PolicyKind, ResourceConfig as SchedulingResourceConfig, SchedulerMetrics as SchedulingMetrics,
     SchedulingConfig, Work as SchedWork,
@@ -43,6 +53,8 @@ pub mod prelude {
     pub use crate::extract::{Form, FromRequest, FromRequestParts, Json, Path, Query, State};
     pub use crate::handler::Handler;
     pub use crate::test_client::{TestClient, TestRequest, TestResponse};
+    pub use crate::tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
+    pub use crate::transport::Stream;
     pub use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
     pub use aether_core::error::AetherError;
     pub use aether_http::method::Method;

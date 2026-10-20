@@ -745,7 +745,8 @@ mod tests {
         ));
     }
 
-    /// Exceeding the header byte budget must yield 431 whether or not the head is complete.    #[test]
+    /// Exceeding the header byte budget must yield 431 whether or not the head is complete.
+    #[test]
     fn test_header_byte_budget_enforced() {
         let mut limits = ServerLimits::default();
         limits.max_header_bytes = 128;

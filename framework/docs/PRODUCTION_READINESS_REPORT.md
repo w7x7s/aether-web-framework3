@@ -27,6 +27,11 @@ comparable with published framework benchmarks.
 
 ## 2. Executive summary
 
+> **Re-measured 2026-10-20:** `cargo test --workspace` now passes **395 tests, 0 failures,
+> 1 ignored**, and `cargo build --workspace --release` finishes with no warnings. The counts in
+> the bullets below are the 2026-10-18 snapshot and are deliberately left as written; §3 and §5
+> carry the current state.
+
 - **Correctness/security work is verified.** `cargo test --workspace` passes **182 tests, 0
   failures**, including **13 checked-in raw-socket end-to-end tests** in
   `framework/tests/tests/http_e2e.rs` (routing, pipelining, chunked bodies, duplicate headers,
@@ -56,7 +61,8 @@ comparable with published framework benchmarks.
   pre-WebSocket build. Switching from `panic = "unwind"` to `"abort"` saved ~266–333 KB but
   was rejected because it turns a handler panic into a process-wide abort. The 2.8 GB
   `target/` directory is build artifacts, not executable size.
-- **Aether remains HTTP/1.1 only.** HTTP/2 and HTTP/3 are not implemented and are not claimed.
+- **Aether speaks HTTP/1.1, over plaintext and over TLS.** HTTP/2 and HTTP/3 are not implemented
+  and are not claimed; TLS is terminated in-process by `aether::tls` on the same listener.
 
 ---
 
@@ -64,27 +70,29 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (122 audited rows):
+Status counts (131 audited rows):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 86 |
-| PARTIALLY_IMPLEMENTED | 11 |
-| NOT_IMPLEMENTED | 24 |
+| VERIFIED_IMPLEMENTED | 92 |
+| PARTIALLY_IMPLEMENTED | 12 |
+| NOT_IMPLEMENTED | 22 |
 | UNWIRED_IMPLEMENTATION | 3 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | NOT_APPLICABLE | 2 |
 
-Counted mechanically from the `FEATURE_COMPLETENESS_MATRIX.md` Aether column on 2026-10-20
-(the previous snapshot said 78/12/30 and had no `UNWIRED_IMPLEMENTATION` row, so it predated both
-the dead-crate honesty pass and the rate-limiting/Host-validation work).
+Counted mechanically from the `FEATURE_COMPLETENESS_MATRIX.md` Aether column on 2026-10-20, after
+the TLS work added rows (the previous 86/11/24/3/2 snapshot of 122–126 rows predated the
+transport/TLS stage).
 
-The 24 missing rows include HTTP/2, HTTP/3, response streaming, streaming request bodies,
-typed extractors, custom/per-route middleware, authentication middleware, TLS termination,
-WebSocket compression/subprotocol negotiation/graceful-close-on-shutdown, directory listing,
-and CSRF. Rate limiting and Host validation left this list on 2026-10-20: they are now opt-in
-`AetherApp` methods with unit and wire tests.
+The 22 missing rows include HTTP/2, HTTP/3, response streaming, streaming request bodies,
+custom/per-route middleware, authentication middleware, directory listing, CSRF, and WebSocket
+compression/subprotocol negotiation/graceful-close-on-shutdown.
+Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
+opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
+reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
+list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 
 ---
 
@@ -269,7 +277,11 @@ compression negotiation, and traversal probes.
 
 **Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
 a real TLS proxy, WebSocket compression/subprotocols (not implemented), and any HTTP/2 or
-HTTP/3 behavior (not implemented).
+HTTP/3 behavior (not implemented). **Platform:** every result in this report, including the TLS
+stage, was produced on Windows 10.0.26200 x64 (MSVC). Linux and macOS were not built or tested
+here — this host has no WSL and no container runtime — so cross-platform parity for `aether::tls`
+is an argument (rustls + `ring` + `tokio-rustls`, no `#[cfg(windows)]` anywhere in the new layer),
+not a verified result.
 
 ---
 
@@ -378,8 +390,12 @@ build took 44.26 s.
 
 ### Remaining security gaps
 
-1. **TLS is not built in.** Deploy behind a TLS terminator; verify forwarded-header handling
-   there.
+1. **TLS is in-process, but revocation is not.** `aether::tls` terminates TLS 1.3/1.2 with SNI and
+   live reload; it enforces no CRL/OCSP and validates nothing about the peer (server-side only, as
+   for every public web server). `TlsCertSet::with_ocsp` can attach a response an operator obtains
+   elsewhere. Self-signed/CA material is the operator's to supply, and `require_tls(true)` is
+   opt-in — a listener with a certificate still answers plaintext HTTP/1.1 on the same port unless
+   asked not to.
 2. **`Host` allow-list is opt-in, not on by default** (`enable_host_validation`). A deployment
    that never calls it still answers any `Host`, which is what every other framework here does
    too — but the redirect/cache decisions that trust this header are then unprotected.
@@ -447,9 +463,10 @@ lockfile. No dependency was removed.
 5. Typed extractors and request extensions.
 6. HTTP/2 (new connection engine; not a small patch); HTTP/3 after that.
 7. WebSocket permessage-deflate, subprotocol negotiation, and graceful close on shutdown.
-8. TLS termination (or documented proxy-only deployment), CSRF, and authentication middleware.
-   (Host validation and rate limiting landed on 2026-10-20; signing/verifying a forwarded
-   client identity for per-client limiting behind a proxy is still open.)
+8. CSRF and authentication middleware. TLS termination landed on 2026-10-20 (`aether::tls`,
+   rustls, same-port SNI, live reload); OCSP/CRL enforcement and a signed forwarded-client
+   identity (so rate limiting works behind a proxy) are still open. (Host validation and rate
+   limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
 10. Run the fuzz target for a sustained period.

@@ -20,9 +20,10 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **376 tests, 0 failed** (re-measured 2026-10-20), including 31
-  checked-in raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 46 scheduler
-  tests in `framework/scheduler/tests/`, and 14 scheduling wire tests in
+- `cargo test --workspace` — **395 tests, 0 failed** (re-measured 2026-10-20), including 31
+  checked-in raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 9 TLS handshake
+  tests in `framework/tests/tests/tls_e2e.rs`, 9 TLS unit tests in `framework/aether/src/tls.rs`,
+  46 scheduler tests in `framework/scheduler/tests/`, and 14 scheduling wire tests in
   `framework/tests/tests/scheduling.rs`.
 - An earlier raw-socket end-to-end probe against a release build: 86/86 checks covering framing,
   HEAD, routing, 405/Allow, Arabic percent-decoding, JSON errors, compression, CORS,
@@ -34,7 +35,10 @@ row was exercised by tests or a live server check.
   Actix Web 4.x as of the audit date. They were not independently re-tested here, and
   first-party external crates are called out rather than counted as built-in.
 
-**Aether claims no HTTP/2 or HTTP/3.** The server implements HTTP/1.1 only.
+**Aether claims no HTTP/2 or HTTP/3.** The server speaks HTTP/1.1, over plaintext and over TLS on
+the same port; an h2c preface is closed rather than answered in HTTP/1.1 framing, and TLS ALPN
+advertises `http/1.1` only, because advertising `h2` would let a client pick framing this build
+cannot serve.
 
 ---
 
@@ -42,7 +46,7 @@ row was exercised by tests or a live server check.
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 87 crate tests; fuzz target |
+| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 88 crate tests; fuzz target |
 | Strict header/request-target validation | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `httparse` + hostile-input tests |
 | Content-Length framing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Exact consumed-offset and partial-read tests |
 | Chunked request decoding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Single/multi chunk, extensions, trailers, pipelining tests; live upload |
@@ -55,7 +59,8 @@ row was exercised by tests or a live server check.
 | Pipelining (exact consumed-byte accounting) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Two-request pipeline test; live pipelined GETs |
 | HTTP/1.0 request handling | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse; close-by-default, explicit keep-alive opt-in (advertised on the response), chunked-on-1.0 rejection and a status line that echoes `HTTP/1.0` are all implemented and wire-tested (including HEAD over 1.0: version echoed, `Content-Length` kept, no payload). Remaining deviation: a WebSocket 101 still claims `HTTP/1.1`, which is unreachable for a 1.0 client in practice |
 | Response body streaming / chunked responses | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Every response is buffered and sent with `Content-Length` |
-| HTTP/2 | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No `h2`/hyper integration |
+| Connection framing decided per connection, not per listener | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `aether/src/transport.rs::classify` peeks the first bytes (`0x16 0x03` → TLS, 24-byte h2c preface → closed, anything else → HTTP/1.1) under `read_timeout`, so one listener answers `http://` and `https://` (`one_port_answers_plaintext_and_tls`, `an_h2c_preface_is_closed_not_answered_in_http1`). Axum/Actix bind one protocol per listener |
+| HTTP/2 | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No `h2`/hyper integration yet; `h2` is the chosen dependency and `ServiceCore` (see `serve.rs`) is the protocol-independent surface it will be bridged onto. The `TlsAcceptor` already carries an `advertise_h2` flag, deliberately off until that bridge exists |
 | HTTP/3 | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED | NOT_IMPLEMENTED | Axum only via ecosystem; no QUIC anywhere in Aether |
 
 ## Routing
@@ -89,7 +94,7 @@ row was exercised by tests or a live server check.
 | `application/x-www-form-urlencoded` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `form_data()` |
 | Raw body bytes | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `RequestContext::body: Bytes` |
 | Multipart / file uploads | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | RFC 7578 parser (`http/src/multipart.rs`): borrowed parts, strict boundary/header grammar, quoted parameters, part/header/size bounds; 11 unit tests + E2E |
-| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>` on the `*_async` methods (0–4 args); 17 wire tests in `tests/tests/extractors.rs` |
+| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>` on the `*_async` methods (0–4 args); 18 wire tests in `tests/tests/extractors.rs` |
 | Streaming request bodies | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Entire body buffered before the handler runs |
 | Request-scoped extensions/state | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No per-request typed extension bag |
 
@@ -142,8 +147,11 @@ row was exercised by tests or a live server check.
 | CSRF protection | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No token middleware |
 | CSP | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Static opt-in header only; no nonce/hash generation |
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
-| TLS termination | NOT_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | Aether serves plaintext only; run behind a TLS proxy or terminate in-process |
-| `Host` header validation | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | No host allow-list; relevant when absolute-form targets or vhosts are used |
+| TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 9 wire tests in `tests/tls_e2e.rs`, plus a live run against clients that are not rustls: Windows curl/Schannel and Python/OpenSSL both negotiated ALPN `http/1.1` over TLS 1.3 and received `HTTP/1.1 200 OK` through the TLS record (untrusted CA ⇒ curl exit 60; h2c preface ⇒ immediate EOF) |
+| SNI / multiple certificates on one port | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | A `ResolvesServerCert` picks the identity per handshake from a name table; names are normalised (lowercase, trailing root dot, length, IP literals refused) and a hello with an unknown or absent name gets the catch-all rather than a failed handshake. Exactly one catch-all is required at build time, so a table that cannot answer every client hello is refused with an error instead of silently aborting. webpki exposes no public SAN accessor, so names are operator-supplied, never parsed out of the DER (`sni_chooses_the_named_identity_and_unknown_names_use_the_default`) |
+| Live certificate reload (no restart) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE (ecosystem) | NOT_APPLICABLE (ecosystem) | `TlsAcceptor::replace_certificates` validates a complete new table first and then swaps one `Arc` under a lock: success is visible to the next handshake, failure leaves the currently-served chain byte-identical (asserted by `Arc::ptr_eq` before/after a rejected reload). A cert renewed by a cron job therefore needs no restart, and a bad reload cannot take TLS down. For Axum/Actix this is the TLS library's job, not a framework feature |
+| OCSP stapling / revocation | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | `TlsCertSet::with_ocsp` attaches a response to the served `CertifiedKey`, but this build neither fetches nor verifies one and enforces no CRL/OCSP — stated as a limit, not implied by the type existing |
+| `Host` header validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Same feature as the middleware table row: opt-in `AetherApp::enable_host_validation`, applied after the head parses and before routing, static-file work or upgrade; 400 whose body never echoes the refused host. This row was stale (it still said "no host allow-list") while the feature and its wire test existed |
 | JWT validation (HS256) | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether-security` (standalone crate, zero dependents; `aether` does not depend on it): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check; 7 tests in that crate only |
 | Constant-time comparison | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `constant_time_eq` in `aether-security` + `ring::hmac::verify` in its JWT path; not exported through `aether` |
 | Secret management | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Environment variables only |
@@ -200,6 +208,7 @@ row was exercised by tests or a live server check.
 | HTTP upgrade handshake | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `validate_handshake` (GET, `Upgrade`, `Connection` tokens, version 13, canonical 16-byte key, RFC sample accept vector); `AetherApp::ws` writes 101; 400/426/405 E2E |
 | Message loop / connection driver | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Bounded `WebSocket`: fragmentation, interleaved control frames, auto-pong, close echo, UTF-8 and close-code validation, 16 MiB default message/frame caps; 10 driver tests + E2E |
 | Message-size and buffer bounds | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Declared frame length rejected before payload is buffered; reassembled message cap; tests |
+| TLS transport (WSS) | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | VERIFIED_IMPLEMENTED | `WebSocket<S>` is generic over the transport and the server hands it the type-erased `aether::transport::Stream`, so an upgraded session runs over a rustls socket: TLS handshake, `101`, the RFC accept vector, an echoed frame and a close frame are all verified on one live WSS connection (`websocket_upgrade_and_echo_run_over_tls`). **Breaking API consequence:** the handler signature changed from `WebSocket<tokio::net::TcpStream>` to `WebSocket<aether::transport::Stream>` — explicit annotations are rare and nothing in-workspace or in the downstream probe annotates it, but embedders that do must update the type |
 | Subprotocol negotiation | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED | `Sec-WebSocket-Protocol` is not negotiated |
 | Streaming / permessage-deflate | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No compression or streaming API |
 | Graceful close on server shutdown | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Upgraded sessions are aborted when `serve_with_shutdown` begins |
@@ -233,16 +242,18 @@ row was exercised by tests or a live server check.
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 80 |
-| PARTIALLY_IMPLEMENTED | 11 |
-| NOT_IMPLEMENTED | 30 |
+| VERIFIED_IMPLEMENTED | 92 |
+| PARTIALLY_IMPLEMENTED | 12 |
+| NOT_IMPLEMENTED | 22 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
+| UNWIRED_IMPLEMENTATION | 3 |
 | NOT_APPLICABLE | 2 |
 
-Total: 123 rows.
+Total: 131 rows.
 
-The totals are the literal row counts in the tables above. They are not a quality score: a
+The totals are the literal row counts in the tables above (recounted mechanically 2026-10-20,
+not by hand). They are not a quality score: a
 `NOT_APPLICABLE` row (database pool, Redis) is not a deficiency, and several
 `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too.
 
@@ -257,8 +268,9 @@ The totals are the literal row counts in the tables above. They are not a qualit
    `max_request_time` (also the handler timeout), so a legitimately slow large upload and a
    slow handler share one budget. A dedicated header/body timeout setting is preferable.
 3. **Client-disconnect cancellation.** A handler is not cancelled when its client goes away.
-4. **CSRF, authentication middleware, TLS.** Rate limiting and Host validation are now opt-in
-   features of `AetherApp` (see the security table); these three remain external/absent.
+4. **CSRF and authentication middleware.** TLS termination is now in-process (see the security
+   table); rate limiting and Host validation are opt-in `AetherApp` features. These two remain
+   absent.
 
 ### Feature completeness
 5. HTTP/2 and HTTP/3 (a new connection engine, not a patch to the HTTP/1.1 loop).

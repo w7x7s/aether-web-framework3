@@ -32,6 +32,13 @@ extractors, `use_middleware`.
 unannotated `|_|` to `get_async` and fails `cargo check` with E0283 — pre-existing, not caused
 by track 13 (which adds nothing to the public API). `../aether-bench-compare` checks clean.
 
+`WebSocket<tokio::net::TcpStream>` → `WebSocket<aether::transport::Stream>` (track 14): a second
+breaking signature, because the transport an upgraded session runs on is no longer always a raw
+TCP socket. Only embedders that *annotate* the type are affected; nothing in the workspace
+annotates it, `../aether-probe` fails with the same single pre-existing E0283 as before and no
+new error, and `../aether-bench-compare` still checks clean against the changed `aether`.
+`Stream` is re-exported at the crate root and in `prelude`, so the fix is one type name.
+
 ## Active Track 2 — Scheduling performance campaign (2026-10-19 → 2026-10-20)
 Goal: find where Aether's measured cost vs Actix/axum comes from, one variable at a time.
 Delivered: (1) connection-memory cliff fixed — per-socket reservation is re-priced live
@@ -369,6 +376,115 @@ and what is rejected (per-component protocol reinvention; "1–2 cycle dispatch"
 Stages 2–4 pending: transport abstraction + same-port sniffing (TLS record `0x16` / h2 preface
 / else HTTP/1.1), TLS termination with ALPN, then the h2→core bridge.
 
+## Active Track 14 — Transport, TLS, one port (2026-10-20)
+Stages 2 and 3 of the owner's HTTP/2 + TLS choice, delivered together because neither is
+testable alone: TLS without a transport abstraction cannot reach the serving loop, and a
+transport abstraction with nothing to terminate is untestable by construction.
+
+**Stage 2 — `framework/aether/src/transport.rs`.** `Stream` is an enum, not a `Box<dyn>`:
+`Plain(TcpStream)` or `Tls(tokio_rustls TlsStream<TcpStream>)`, with `AsyncRead`/`AsyncWrite`
+delegated per arm, plus `peer_addr()` (always the transport peer — a TLS-terminating proxy is
+still the peer rate limiting sees) and `negotiated_alpn()`, which exists because the HTTP/2
+frontend must key close semantics off the handshake, not off a header. `classify()` `peek`s up
+to 24 bytes without consuming them: `0x16 0x03` → TLS, the full RFC 9113 preface → h2c, anything
+else → HTTP/1.1. HTTP/1 is the **fallback**, not a method-name match, deliberately: a method-list
+classifier would hang up on clients that deserve a real 400. `establish()` bounds the first byte
+by `read_timeout` and the handshake by the new `ServerLimits::tls_handshake_timeout` (10 s),
+because a client that completes the TCP handshake and then trickles pins a task, a permit and a
+socket buffer — the same slowloris class the header path already defends, moved one layer down.
+Refusals close with `shutdown()`, never a bare drop: on Windows an unread receive buffer turns a
+drop into an RST that discards bytes the client has not read yet.
+
+**Stage 3 — `framework/aether/src/tls.rs`** (rewritten after a first draft invented API surface;
+every call below is against vendored rustls 0.23.46 / tokio-rustls 0.26.6 source). rustls pinned
+to the **ring** provider — aws-lc-rs compiles C through cmake and would make Windows support
+depend on an external toolchain. SNI resolves through a `ResolvesServerCert` reading a
+`Mutex<Arc<SharedCerts>>`; unknown or absent name falls back to the catch-all instead of aborting
+the handshake, and a table with no catch-all is refused at build time. `replace_certificates`
+validates a complete new table before swapping the one `Arc`, so a failed reload leaves the live
+chain untouched (asserted by `Arc::ptr_eq`) while an in-flight handshake keeps its snapshot.
+`TlsCertSet::from_pem` refuses an absent key, an encrypted key (checked before rustls-pemfile
+silently skips the block) and a key whose SPKI differs from the certificate — `InconsistentKeys::
+KeyMismatch` is matched as an enum variant, not by `to_string().contains(...)`. webpki 0.103.16
+exposes no public SAN accessor, so SNI names are operator-supplied (`TlsIdentity::for_name`); no
+hand-rolled DER walker was added to work around that.
+
+**Two decisions that look like gaps and are not.** ALPN advertises `http/1.1` alone: `advertise_h2`
+exists and defaults to off, because offering `h2` before the frontend exists makes a client start
+HTTP/2 framing on a server that can only answer HTTP/1.1 — silent corruption, no error anyone can
+see. A h2c preface gets a closed connection rather than an HTTP/1 status line, for the same
+reason. Both are the honest interim contract, and both are tested.
+
+**Public API consequence (breaking, and now documented):** handlers that name the transport
+changed from `WebSocket<tokio::net::TcpStream>` to `WebSocket<aether::transport::Stream>`
+(`WsHandlerFn` and both `ws(...)` bounds). Nothing in the workspace or in the downstream probe
+annotates the type, and `aether-probe` still fails only with its pre-existing `E0283` at
+`../aether-probe/src/main.rs:98` — no new downstream breakage. Root + prelude now re-export
+`TlsAcceptor`, `TlsAcceptorBuilder`, `TlsCertSet`, `TlsError`, `TlsIdentity`, `Stream`.
+
+**Caught by the suite, not by reasoning:** the first wiring classified *before* scheduler
+admission, so `scheduling::idle_sockets_are_charged_what_they_hold_not_what_they_could_reach`
+failed — a silent socket registered 0 bytes instead of `CONN_BASE_MEMORY`. Admission is first
+again; the shed path only classifies (peek, no handshake) and writes its plaintext 503 when the
+greeting is `Greeting::Http1` and TLS is not required, and the guard is completed if `establish`
+later fails. That regression is the argument for running the suite rather than trusting the
+design.
+
+Falsifiable fixtures, not committed secrets: `tests/tests/tls_e2e.rs` mints a throwaway CA + leaf
+per run with `rcgen` (dev-only), so there is no PEM in the repo, nothing expires, and no openssl
+dependency for cross-platform CI.
+
+**Interop with clients that are not rustls.** The wire suite speaks rustls on both ends, which
+proves the framework's logic but not the wire format against a foreign stack, so a live server on
+a fixed port (throwaway harness, deleted after the run) was driven by two third-party clients:
+Windows `curl` (Schannel) negotiated **`ALPN: server accepted http/1.1`** over TLS 1.3 and
+returned `HTTP/1.1 200 OK … pong` (with `-k`; without trusting the minted CA it exits 60, which is
+the correct refusal), and a Python 3.14 / OpenSSL client offering `h2, http/1.1` reported
+`selected_alpn_protocol() == "http/1.1"`, `TLSv1.3`, and the same 200. The same client sending the
+24-byte h2c preface got an immediate EOF with no bytes back — the documented refusal, observed from
+the outside.
+
+**Also found and fixed while measuring the suite:** `framework/http/src/parser.rs` had a doc
+comment and `#[test]` collapse onto one line, so `test_header_byte_budget_enforced` was commented
+out of existence — it reported "never used" as dead code while the row it covers stayed green.
+Restored (88 crate tests). Swept the whole workspace for the same pattern: no other hit.
+
+**Docs re-measured against this, not pasted forward:** FEATURE matrix gained framing-per-
+connection, TLS termination, SNI, live reload, OCSP-as-limit and WSS rows, and its "no host
+allow-list" security row was corrected to point at the delivered `enable_host_validation` (it
+contradicted the middleware table in the same file). Status counts recounted *mechanically* from
+the Aether column: **92 verified / 12 partial / 22 not implemented / 3 unwired / 2 n/a = 131
+rows**; the 86/11/24/3/2 snapshot had drifted again. ARCHITECTURE §5.1 records the transport
+layer and its three load-bearing consequences. DEPLOYMENT §4 documents TLS for real — including
+that ALPN does not advertise `h2`, that revocation is not enforced, and that renewal is an
+operator-side fetch. Its `rust:1.80-alpine` line was corrected to 1.98 with a note that edition
+2024 makes the old image unbuildable, and flagged as not executed here.
+PRODUCTION_READINESS §2 keeps its 2026-10-18 snapshot intact and carries a dated re-measure line
+instead of being quietly rewritten. Every TLS snippet in those three guides is in statement form
+on purpose: `AetherApp::new().get(..).tls_from_files(..)?` does not compile, because route
+registration is `&mut self -> &mut Self` while the builders consume `Self` (registered as
+PROB-0011 — found by writing the docs, not by reading them).
+
+**Review method, stated because the mandate requires it:** no independent reviewer agent was used
+for this increment. The feasibility/security/correctness pass was done by reading the vendored
+rustls, tokio-rustls, rustls-pemfile, webpki and rcgen sources for every API touched, then by
+running the suites; performance was deliberately not claimed. The one design error the review
+caught was in my own first draft of `tls.rs` (a `resolve()` that would have aborted every
+handshake without SNI), and the one behavioural error the suite caught was the admission-order
+regression above — which is why neither was shipped on reasoning alone.
+
+Suite: `cargo test --workspace --no-fail-fast` **395 passed / 0 failed / 1 ignored**, `cargo
+build --workspace --release` clean with 0 warnings. No benchmark: TLS was not measured against
+plaintext throughput — that claim needs a same-session A/B and belongs with the HTTP/2 stage,
+where the handshake cost is no longer the only new variable. Platform caveat, because Windows/Linux
+parity is a standing requirement and this host has no WSL and no container runtime: every number
+above is Windows MSVC. The new layer carries no platform `#[cfg]` at all (the only one in
+`tls.rs`/`transport.rs` is `#[cfg(test)]`) and depends only on rustls + `ring` + tokio-rustls, which
+is an argument for portability, not a Linux test result — the first Linux run is still owed
+(recorded as PROB-0012, alongside the two other open items this stage produced: PROB-0010 for the
+version-controlled `framework/target`, and PROB-0011 for the builder-chaining asymmetry that broke
+the first draft of the TLS documentation snippets).
+
 ## Open defects register (2026-10-20) — what is left
 Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
 PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
@@ -382,20 +498,51 @@ what the memory budget prices — needs a decision because charging capacity als
 `write_buf`/`temp_buf` and changes admitted connection counts), PROB-0009 (every handler `Err` answers
 400 while the JSON body claims `E5002`; a non-breaking specialization is impossible under coherence
 rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
-decision). Track 11 (rate limiting + Host validation) is delivered and wired, so it is not an open
+decision), and PROB-0010 (added 2026-10-20: `framework/target` is version-controlled — 10,101 tracked
+files, 8.3 GB, no `.gitignore` — and the Windows `os error 1224` / `LNK1104` build failures recur
+while it is scanned; untracking it is an owner decision because it changes repository contents),
+and PROB-0011 (added 2026-10-20, found while writing the TLS docs: `get`/`post`/`*_async` take
+`&mut self -> &mut Self` while `tls*`/`require_tls`/`listen` consume `Self`, so `AetherApp::new().get(..).tls_from_files(..)?`
+is E0507 and no configuration can be chained — unifying the builder style is a breaking API
+decision, and it is the reason three doc snippets in `DEPLOYMENT.md`, `GETTING_STARTED_AR.md` and
+`FULL_FRAMEWORK_DOCUMENTATION_AR.md` had to be rewritten into statement form), and PROB-0012
+(added 2026-10-20: cross-platform parity is required by the vision but every result in this
+repository is Windows/MSVC — Linux has never run the suite here and macOS never at all; this is an
+open verification gap, not a reported failure).
+Track 11 (rate limiting + Host validation) is delivered and wired, so it is not an open
 defect.
 
 ## Next Candidate Tracks
 Current front (owner decision 2026-10-20, `h2` + `rustls`, no bespoke protocol stack):
-- Stage 2: transport abstraction + same-port protocol sniffing (see Track 13 stages)
-- Stage 3: TLS termination with ALPN (`h2,http/1.1`), Windows/Linux/macOS compile+test parity
 - Stage 4: h2 → `ServiceCore` bridge (multiplexed streams, hop-by-hop header stripping, upgrade
-  refused on h2, GOAWAY/abort cleanup with no leaked tasks, limits from `ServerLimits`)
+  refused on h2, GOAWAY/abort cleanup with no leaked tasks, limits from `ServerLimits`), then flip
+  `TlsAcceptorBuilder::advertise_h2(true)` — which is the *only* place that flag may be turned on,
+  because until the bridge exists advertising `h2` means serving HTTP/1.1 framing to a client that
+  was told otherwise. `Stream::negotiated_alpn()` is the hook the frontend reads.
+- Untracked-h2c follow-up for the same stage: h2c (HTTP/2 without TLS) needs a decision — today a
+  preface is refused; `Upgrade: h2c` over HTTP/1.1 is the other option and is not implemented.
 After that, previously listed: streaming request/response bodies, signed forwarded-client
 identity (so rate limiting works behind a proxy), CSRF/auth middleware, request-scoped
 extensions, per-route middleware API.
+Repo hygiene, awaiting owner decision and now interfering with builds: `framework/target` is
+**tracked in git** — `git ls-files framework/target` counts **10,101 files**, 8.3 GB in the working
+copy, 111 of them reported modified by an ordinary `cargo test` run, and there is no `.gitignore`
+anywhere in the repository. The Windows file-mapping conflicts that recur during builds
+(`os error 1224` writing `.d`/fingerprint files, `LNK1104` on the output exe) were each cleared by
+moving the stale artifact aside — possible only because those files are regenerable.
+`git rm -r --cached framework/target` plus a `.gitignore` is the fix; it changes what the
+repository tracks, so it stays an owner decision.
 
 ## Last Update
+2026-10-20 (track 14): stages 2 and 3 of the HTTP/2 + TLS front landed together — a peek-based
+per-connection classifier and type-erased `Stream` (`transport.rs`), rustls termination with SNI,
+live certificate reload and a bounded handshake on one port (`tls.rs`, `tls_handshake_timeout`),
+ALPN deliberately advertising `http/1.1` only until the h2 bridge exists. Public API break:
+`WebSocket<tokio::net::TcpStream>` → `WebSocket<aether::transport::Stream>`, documented in
+ARCHITECTURE §5.1 and the feature matrix. Workspace **395 passed / 0 failed / 1 ignored** (after
+restoring a `#[test]` that had been swallowed by a doc comment in `http/src/parser.rs`), release
+build clean with 0 warnings, no benchmark. Matrix recount is mechanical again:
+92/12/22/3/2 over 131 rows.
 2026-10-20 (track 11): the token-bucket limiter and the Host allow-list became reachable features —
 `AetherApp::enable_rate_limit` / `enable_host_validation`, both applied after the head parses and
 before any routing, upgrade or static-file work, with 429 + non-zero `Retry-After` on a connection

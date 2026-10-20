@@ -14,3 +14,10 @@ tokio.workspace = true
 bytes.workspace = true
 serde.workspace = true
 serde_json = "1.0"
+
+[dev-dependencies]
+# The TLS wire tests need a *client*: rustls to shake hands with the server, and rcgen to mint
+# a throwaway CA so no key material is committed.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
