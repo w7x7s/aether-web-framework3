@@ -71,7 +71,7 @@
 
 ### Test Breakdown
 
-> Re-measured 2026-10-20 with `cargo test --workspace` (353 passed / 0 failed / 1 ignored). The
+> Re-measured 2026-10-20 with `cargo test --workspace` (372 passed / 0 failed / 1 ignored). The
 > original snapshot below predates most of the framework and contradicted the per-crate counts
 > elsewhere in these docs, so it is replaced rather than kept as a second source of truth.
 >
@@ -85,8 +85,8 @@ Current, per test target:
 
 | Crate / target | Tests |
 |---|---|
-| `aether-http` (lib) | 86 |
-| `aether-middleware` (lib) | 42 |
+| `aether-http` (lib) | 87 |
+| `aether-middleware` (lib) | 59 |
 | `aether-websocket` (lib) | 23 |
 | `aether-router` (lib) | 20 |
 | `aether-core` (lib) | 8 |
@@ -95,13 +95,14 @@ Current, per test target:
 | `aether` (lib) | 6 + 3 doc tests |
 | `aether-dependency` (lib) | 4 |
 | `aether-tests` (lib) | 12 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 26, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 131 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 27, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 132 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
 
 **Analysis**:
-- Test coverage is partial (~50% of crates have tests)
+- Test coverage is partial: the crates that the framework actually runs on are covered, while
+  `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime` and
+  `aether-validation` still have 0 tests (see the table above)
 - Critical security tests exist (smuggling, path traversal)
-- Missing tests for: middleware, validation, websocket, serialization, openapi, runtime
 - Need to add integration tests for full request lifecycle
 
 ---

@@ -21,3 +21,5 @@
 {"time": "2026-10-20T12:25:53Z", "action": "done_and_deleted", "id": "PROB-0007", "from": "problems"}
 {"time": "2026-10-20T12:39:19Z", "action": "done_and_deleted", "id": "PROB-0003", "from": "problems"}
 {"time": "2026-10-20T14:36:51Z", "action": "new_problem", "id": "PROB-0007", "title": "Connection memory is charged on buffer length, not capacity"}
+{"time": "2026-10-20T15:15:24Z", "action": "new_problem", "id": "PROB-0009", "title": "Handler errors always answer 400, including internal failures"}
+{"time": "2026-10-20T16:29:30Z", "action": "done_and_deleted", "id": "PROB-0006", "from": "problems"}

@@ -714,8 +714,38 @@ mod tests {
         ));
     }
 
-    /// Exceeding the header byte budget must yield 431 whether or not the head is complete.
+    /// The *default* budget is 100 field lines — the ceiling hyper's `httparse`
+    /// configuration uses. The old default of 64 rejected legitimate clients (gRPC metadata,
+    /// large cookie jars, JWT-heavy headers) without making the per-line work it protects
+    /// against any cheaper; `max_header_bytes` is what actually bounds that.
     #[test]
+    fn test_default_header_budget_is_a_hundred_field_lines() {
+        let limits = ServerLimits::default();
+        assert_eq!(limits.max_headers_count, 100);
+
+        let build = |n: usize| {
+            let mut raw = String::from("GET / HTTP/1.1\r\n");
+            for i in 0..n {
+                raw.push_str(&format!("X-H{i}: v\r\n"));
+            }
+            raw.push_str("\r\n");
+            raw.into_bytes()
+        };
+
+        // Within the default 8 KiB byte budget, so only the count can be deciding here.
+        let hundred = build(100);
+        let (req, _) = RequestView::parse(&hundred, &limits)
+            .unwrap()
+            .expect("100 field lines must parse with the default limits");
+        assert_eq!(req.headers.len(), 100);
+
+        assert!(matches!(
+            RequestView::parse(&build(101), &limits),
+            Err(AetherError::HeaderTooLarge)
+        ));
+    }
+
+    /// Exceeding the header byte budget must yield 431 whether or not the head is complete.    #[test]
     fn test_header_byte_budget_enforced() {
         let mut limits = ServerLimits::default();
         limits.max_header_bytes = 128;

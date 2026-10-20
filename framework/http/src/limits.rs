@@ -19,7 +19,11 @@ impl Default for ServerLimits {
         Self {
             max_header_bytes: 8 * 1024,          // 8 KB max header budget
             max_body_bytes: 2 * 1024 * 1024,     // 2 MB max body
-            max_headers_count: 64,               // 64 max headers
+            // 100 field lines, the same ceiling hyper's `httparse` configuration uses. The
+            // real bound on a header section is `max_header_bytes` above; this one exists to
+            // stop a per-line work amplification attack, and 64 rejected legitimate clients
+            // (gRPC, large cookies, signed JWT headers) without making that cheaper.
+            max_headers_count: 100,
             max_connections: 10_000,             // 10k concurrent connections limit
             read_timeout: Duration::from_secs(5), // Slowloris mitigation
             write_timeout: Duration::from_secs(10),

@@ -259,20 +259,77 @@ a gap found while wiring the charge: memory is priced on buffer *length* while t
 holds *capacity*, which doubles as a body grows, so a large-body connection is under-priced by
 up to roughly 2x.
 
+## Parked Track 11 — rate limiting + Host validation implemented, not wired (2026-10-20)
+Interrupted by "أكمل PROB-0006" and parked cleanly: the partial `app.rs` wiring was reverted, and
+the two modules stay as library code only. `framework/middleware/src/rate_limit.rs` is a
+per-client token bucket (`RateLimiter::check(IpAddr, Instant)`) that refills in whole periods,
+advances a slot's `last` by exactly `granted × per` so fractional time is not lost, does not bank
+idle time, sweeps dead clients at `max_clients` and fails *open* (counted in `RateLimitCounters`)
+rather than refusing all traffic when its map is still full; 10 tests.
+`framework/middleware/src/host_validation.rs` normalises a `Host` value (lowercase, one trailing
+root dot, port stripped, `@`/`?`/`#`/`://`/slash and bracketless multi-colon authorities refused)
+and matches an allow-list where `*.example.com` means sub-at-any-depth and never the apex; a
+rejection is a 400 with a fixed body — the offending host is never reflected. 7 tests.
+Two real bugs the new tests caught before any wiring: a config entry carrying a scheme
+(`http://good.com`) was silently accepted, and `*.` was accepted as a pattern that no client can
+ever present.
+**What is NOT done:** the app-level integration — `AetherApp` still has no limiter or allow-list,
+`RequestContext` exposes no peer address, and the FEATURE matrix row therefore stays honest.
+Wiring needs a `peer_addr` on the request context; because `RequestContext` already has private
+fields, external code cannot build one with a struct literal, so a private field plus a
+`peer_addr()` accessor is the non-breaking shape.
+
+## Active Track 12 — PROB-0006 closed (2026-10-20)
+The last two items Track 10 left. **Status-line version echo:** `Response` is an all-public-field
+struct, so adding a `version` field would break every construction site; the version is instead a
+parameter of serialisation — `write_http1_to_for_request_version(out, minor, include_body)` with
+the old `write_http1_to`/`write_http1_to_with_body` kept as thin 1.1 wrappers, and anything other
+than minor 0 or 1 clamped to 1.1 rather than emitting a token no client parses. Wiring is at the
+two sites where the request actually parsed: the main response (`app.rs:1507`, body suppressed for
+HEAD) and the WebSocket memory-reprice 503 (`app.rs:1295`). Sites that fire *before* a head parses
+— the scheduler's pre-read 503, 408, the 431/413/400 parse failures, the buffer-limit 413, and the
+`HTTP/1.1 100 Continue` interim — still claim 1.1, which is what they know.
+Honesty about severity: answering an HTTP/1.0 request with `HTTP/1.1` was **not** illegal (RFC 9110
+§9.6 only forbids exceeding the greatest supported version), so this is an interoperability fix —
+a 1.0 client keys persistence off the version token and would hold a connection the server already
+decided to close. It stays recorded as a deviation that a WebSocket `101` still claims `HTTP/1.1`,
+which is unreachable for a 1.0 client in practice.
+**Header budget default:** `max_headers_count` 64 → 100, hyper's `httparse` ceiling. The count limit
+exists to cap per-line work amplification; `max_header_bytes` (8 KiB) is what actually bounds it, so
+the old default only rejected legitimate clients (gRPC metadata, large cookie jars, JWT headers).
+Falsifiable without a revert: `test_default_header_budget_is_a_hundred_field_lines` asserts the
+default *is* 100 and that 101 returns 431, so pre-change it could not compile-and-pass; the e2e
+harness now captures the status-line version as `HttpResponse::version`, so the three `http10_*` /
+`http11_*` wire tests assert `HTTP/1.0` / `HTTP/1.1` where they previously asserted only framing,
+and `http10_head_echoes_the_version_and_sends_no_body` pins the echo × HEAD interaction (version
+echoed, `Content-Length: 4` kept, no payload, connection closed).
+Suite: `cargo test --workspace` **372 passed / 0 failed / 1 ignored** (was 353; 87 in `aether-http`,
+59 in `aether-middleware` incl. the parked modules, 27 raw-socket tests in `http_e2e`, 132
+integration, 3 doc), release build clean with 0 warnings, no benchmark run.
+Docs re-measured against this: FEATURE matrix header/evidence lines, its parsing + HTTP/1.0 +
+header-budget rows, BASELINE per-target table and the stale "missing tests for middleware/websocket"
+claim (both crates have tests), PRODUCTION_READINESS §4.1. PROB-0006 is closed; the register keeps
+PROB-0004, PROB-0005, PROB-0008, PROB-0009 and PROP-0001 — all owner decisions.
+
 ## Open defects register (2026-10-20) — what is left
 Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-crate docs, track 7 →
 PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
-PROB-0003 (`SchedulerState` re-export + external policy tests, track 9), and two of PROB-0006's four
-items (`Expect: 100-continue`, resumable chunked decode — track 10).
+PROB-0003 (`SchedulerState` re-export + external policy tests, track 9), and all four PROB-0006 items
+(`Expect: 100-continue` + resumable chunked decode in track 10, status-line version echo + the
+100-field-line header budget in track 12 — closed).
 Still in `problems.json`: PROB-0004 (published comparison tables are historical; re-sweeping means
 resuming the paused benchmark campaign — owner decision), PROB-0005 (the second owned header store;
-true single ownership means a breaking accessor — owner decision), PROB-0006 (what remains is the
-always-`HTTP/1.1` status line and the `max_headers_count` 64 default — both choices, not gaps),
-PROB-0008 (buffer capacity is not what the memory budget prices — needs a decision because
-charging capacity also re-prices `write_buf`/`temp_buf` and changes admitted connection counts).
+true single ownership means a breaking accessor — owner decision), PROB-0008 (buffer capacity is not
+what the memory budget prices — needs a decision because charging capacity also re-prices
+`write_buf`/`temp_buf` and changes admitted connection counts), PROB-0009 (every handler `Err` answers
+400 while the JSON body claims `E5002`; a non-breaking specialization is impossible under coherence
+rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
+decision). Track 11's limiter/Host allow-list is implemented and unit-tested but not wired, so it is
+not a fixed defect and is recorded above as parked work, not shipped capability.
 
 ## Next Candidate Tracks (user priority order TBD)
-- Security: rate limiting, CSRF, Host validation
+- Security: finish wiring the existing `RateLimiter` + `HostValidation` into `AetherApp` (track 11),
+  CSRF, authentication middleware
 - Streaming request/response bodies
 - HTTP/2 (via h2), TLS termination
 - Remaining DX: request-scoped extensions, dedicated per-route middleware API
@@ -280,11 +337,14 @@ charging capacity also re-prices `write_buf`/`temp_buf` and changes admitted con
   four dead crates presented as shipped in the docs, and an unpinning test for `QueueToken`
 
 ## Last Update
-2026-10-20 (track 10): PROB-0006 narrowed to real gaps and closed for two of them — `Expect:
-100-continue` interim responses and a resumable chunked body decoder (the ~130x re-decode
-amplification on split uploads), with the decoded bytes now charged to the connection's memory
-reservation. Workspace 353 passed / 0 failed, release build clean, no benchmark run. Newly
-registered: PROB-0008 (capacity vs length in the memory charge). Registry left with PROB-0004,
-PROB-0005, PROB-0006 (status-line echo + header-count default) and PROP-0001, all owner decisions.
-Perf campaign stays paused — no new benchmark campaigns, resume only for a specific unresolved
-technical cause.)
+2026-10-20 (track 12): PROB-0006 closed. The response status line now echoes the request version at
+the two sites where the head parsed (main response + the WebSocket reprice 503) — interoperability,
+not legality, since RFC 9110 §9.6 permitted the old always-`HTTP/1.1` — and `max_headers_count`
+defaults to 100 field lines (hyper's ceiling) instead of 64. Interim/error responses emitted before
+a head parses still claim 1.1, as does a WebSocket `101`. Workspace **372 passed / 0 failed / 1
+ignored**, release build clean, no benchmark run. Parked track 11 holds a tested token-bucket
+`RateLimiter` and `HostValidation` in `aether-middleware` with **no** app wiring, so the matrix rows
+for those capabilities stay not-shipped. Newly recorded: PROB-0009 (handler errors collapse to 400
+with a contradictory `E5002` body). Registry: PROB-0004, PROB-0005, PROB-0008, PROB-0009, PROP-0001 —
+all owner decisions. Perf campaign stays paused — no new benchmark campaigns, resume only for a
+specific unresolved technical cause.)

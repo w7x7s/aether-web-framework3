@@ -97,7 +97,7 @@ directory listing, a test client, host validation, and CSRF.
 - Preserved and regression-tested smuggling defenses: dual `Content-Length`, `CL`+`TE`,
   malformed/overflowing lengths, unsupported codings, header count (including heap fallback
   above 64 slots) and header-byte budgets.
-- 53 crate tests at the time of this change (86 now), including every-prefix partial input,
+- 53 crate tests at the time of this change (87 now), including every-prefix partial input,
   pipelining offsets, exact-limit behavior, and hostile input.
 - 2026-10-20: chunked decoding became resumable. `ChunkedBodyDecoder` holds the validated
   offset and the decoded bytes between reads, so a body arriving in pieces is decoded once
@@ -106,6 +106,15 @@ directory listing, a test client, host validation, and CSRF.
   added `Expect: 100-continue` (`HTTP/1.1 100 Continue` on a complete head with the body still
   pending, HTTP/1.0 refused) and made the connection charge the decoder's held bytes to the
   connection's memory reservation.
+- 2026-10-20: the response status line now carries the version of the request it answers
+  (`Response::write_http1_to_for_request_version`, wired at the main response site), so a
+  HTTP/1.0 client no longer reads `HTTP/1.1` and assume persistence the server has already
+  ruled out. Answering 1.0 with 1.1 was legal (RFC 9110 §9.6 — a server must not *exceed* the
+  greatest version it supports), so this is an interoperability fix, not a legality one. The
+  default `max_headers_count` moved 64 → 100 field lines (hyper's ceiling); `max_header_bytes`
+  is the budget that actually bounds per-line work, and the old default rejected legitimate
+  clients without buying anything. Interim/error responses written before the request version
+  is known (`100 Continue`, 408, 431/413/400, the scheduler's 503) still claim `HTTP/1.1`.
 
 ### 4.2 Server (`aether/src/app.rs`, new `aether/src/static_dir.rs`)
 

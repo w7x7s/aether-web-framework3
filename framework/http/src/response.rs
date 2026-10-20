@@ -204,7 +204,7 @@ impl Response {
     /// carry caller- or client-derived data, and RFC 9110 §5.5 forbids CR, LF and NUL inside a
     /// field value — a value containing them would let an attacker inject whole response headers.
     pub fn write_http1_to(&self, out: &mut BytesMut) {
-        self.write_http1_to_with_body(out, true);
+        self.write_http1_response(out, 1, true);
     }
 
     /// As [`Self::write_http1_to`], but optionally omits the body bytes.
@@ -213,10 +213,33 @@ impl Response {
     /// the equivalent `GET` would have produced, while sending no content (RFC 9110 §9.3.2).
     /// Passing `false` preserves the framing headers and drops only the payload.
     pub fn write_http1_to_with_body(&self, out: &mut BytesMut, include_body: bool) {
+        self.write_http1_response(out, 1, include_body);
+    }
+
+    /// Serialise the response with the version token of the request it answers.
+    ///
+    /// `minor` is the `HTTP/1.<minor>` of the *request*. RFC 9110 §9.6 permits answering an
+    /// HTTP/1.0 request with `HTTP/1.1` (1.1 is the greatest version this server supports),
+    /// so nothing here is illegal either way — but the version token is what a client keys
+    /// its own framing and persistence assumptions off, and every mainstream implementation
+    /// echoes the request. A 1.0 client that reads `HTTP/1.1` may hold a connection the
+    /// server already decided to close, so the echo is the interoperable choice.
+    pub fn write_http1_to_for_request_version(
+        &self,
+        out: &mut BytesMut,
+        minor: u8,
+        include_body: bool,
+    ) {
+        // Only 1.0 and 1.1 exist on this listener; anything else is clamped to 1.1 rather
+        // than emitting a version token no client can parse.
+        self.write_http1_response(out, if minor == 0 { 0 } else { 1 }, include_body);
+    }
+
+    fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool) {
         use std::io::Write;
         {
             let mut writer = bytes::BufMut::writer(&mut *out);
-            let _ = write!(writer, "HTTP/1.1 {} {}\r\n", self.status, self.status_text);
+            let _ = write!(writer, "HTTP/1.{} {} {}\r\n", minor, self.status, self.status_text);
 
             let mut has_date = false;
             for (k, v) in &self.headers {
@@ -439,6 +462,44 @@ fn write_http_date_to(out: &mut BytesMut) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The status line must carry the version of the request being answered, while the
+    /// version-agnostic entry points keep claiming 1.1.
+    #[test]
+    fn test_status_line_echoes_the_request_version() {
+        let res = Response::status(200, "OK");
+
+        let mut v0 = BytesMut::new();
+        res.write_http1_to_for_request_version(&mut v0, 0, true);
+        assert!(
+            v0.starts_with(b"HTTP/1.0 200 OK\r\n"),
+            "HTTP/1.0 request answered with {:?}",
+            String::from_utf8_lossy(&v0[..24])
+        );
+
+        let mut v1 = BytesMut::new();
+        res.write_http1_to_for_request_version(&mut v1, 1, true);
+        assert!(v1.starts_with(b"HTTP/1.1 200 OK\r\n"));
+
+        // A version this server does not speak is clamped to 1.1 rather than emitting a
+        // token no client can parse.
+        let mut weird = BytesMut::new();
+        res.write_http1_to_for_request_version(&mut weird, 9, true);
+        assert!(weird.starts_with(b"HTTP/1.1 200 OK\r\n"));
+
+        let mut plain = BytesMut::new();
+        res.write_http1_to(&mut plain);
+        assert!(plain.starts_with(b"HTTP/1.1 200 OK\r\n"));
+
+        // Echoing 1.0 changes only the version token: framing stays Content-Length and a
+        // HEAD answer still carries no payload.
+        let mut head = BytesMut::new();
+        res.write_http1_to_for_request_version(&mut head, 0, false);
+        let text = String::from_utf8_lossy(&head).into_owned();
+        assert!(text.starts_with("HTTP/1.0 200 OK\r\n"), "{text}");
+        assert!(text.ends_with("\r\n\r\n"), "{text}");
+        assert!(!text.contains("Transfer-Encoding"), "{text}");
+    }
 
     #[test]
     fn test_http_date_matches_known_fixtures() {

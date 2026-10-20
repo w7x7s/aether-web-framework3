@@ -1292,7 +1292,14 @@ impl AetherServer {
                                                                     Response::status(503, "Service Unavailable");
                                                                 r.headers.push(("Retry-After", "1".to_string()));
                                                                 let mut rej_buf = BytesMut::new();
-                                                                r.write_http1_to(&mut rej_buf);
+                                                                // The upgrade request parsed fine, so
+                                                                // its version is known and the 503
+                                                                // answers with it.
+                                                                r.write_http1_to_for_request_version(
+                                                                    &mut rej_buf,
+                                                                    version_minor,
+                                                                    true,
+                                                                );
                                                                 let _ = tokio::time::timeout(
                                                                     limits_clone.write_timeout,
                                                                     stream.write_all(&rej_buf),
@@ -1499,8 +1506,16 @@ impl AetherServer {
 
                                 // HEAD carries the GET headers (including Content-Length) but
                                 // no payload, whether the route was explicit or fell back.
+                                // The status line echoes the request version: a 1.0 client that
+                                // read `HTTP/1.1` would assume persistence the server has
+                                // already decided against (RFC 9110 §9.6 permits either, so this
+                                // is the interoperable choice, not a legality fix).
                                 write_buf.clear();
-                                response.write_http1_to_with_body(&mut write_buf, method_enum != Method::Head);
+                                response.write_http1_to_for_request_version(
+                                    &mut write_buf,
+                                    version_minor,
+                                    method_enum != Method::Head,
+                                );
                                 let write_future = async {
                                     stream.write_all(&write_buf).await?;
                                     stream.flush().await

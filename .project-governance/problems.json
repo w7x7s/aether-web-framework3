@@ -16,18 +16,18 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0006",
-    "title": "Known deferred HTTP/1.x protocol gaps",
-    "description": "Deliberately deferred, not undiscovered. CLOSED 2026-10-20: chunked re-decode is now resumable per connection (ChunkedBodyDecoder + parse_request_incremental, pinned by slice tests and a live split-read upload), and Expect: 100-continue answers a complete head with the body still pending (HTTP/1.0 refused, one interim response per request). STILL OPEN, each needs an owner decision: the status line is always HTTP/1.1 regardless of the request version (permitted by RFC 9110 9.6 since 1.1 is the greatest version supported, but it does not echo the request), and max_headers_count defaults to 64 where hyper allows 100.",
-    "created_at": "2026-10-20T01:32:46Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0008",
     "title": "Connection memory is charged on buffer length, not capacity",
     "description": "reprice_conn_memory charges CONN_BASE_MEMORY (32 KiB) + conn_buf.len(), but the allocator hands out conn_buf.capacity(), which doubles as a body grows: a 2 MiB request can hold ~4 MiB reserved while ~2 MiB is charged. Same for the chunked decoder Vec (body_bytes() is len, not capacity). Idle and small connections are covered by the 32 KiB base, so this only under-prices large-body connections - up to roughly 2x. Needs a decision on charging capacity (which also prices write_buf/temp_buf, both fixed) plus a test that the budget still admits the same connection count at the default limits.",
     "created_at": "2026-10-20T14:36:51Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0009",
+    "title": "Handler errors always answer 400, including internal failures",
+    "description": "framework/aether/src/app.rs:68-93 implements IntoResponse for Result<T, E: Display + Send> and hardcodes status 400 / 'Bad Request' while the JSON body claims code E5002 (internal server error). A handler that fails because its database, filesystem or downstream call errored therefore tells the client the request was malformed: wrong status class, self-contradictory body, and monitoring that cannot see 5xx at all. The honest fix is to require the error type to decide its own status (E: IntoResponse or E: Into<AetherError>), which is a breaking change for every handler returning a Display-only error, so it needs an owner decision; coherence rules out a non-breaking specialization for AetherError alone (a second impl on Result<T, AetherError> overlaps the blanket). Least-disruptive interim option: keep the blanket but stop emitting the contradictory E5002 code for a 400.",
+    "created_at": "2026-10-20T15:15:24Z",
     "status": "open",
     "type": "problem"
   }

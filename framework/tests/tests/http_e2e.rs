@@ -59,6 +59,9 @@ impl TestServer {
 
 #[derive(Debug)]
 struct HttpResponse {
+    /// The version token exactly as it arrived on the status line, because "which version
+    /// did the server claim to answer with" is a separately testable fact from the status.
+    version: String,
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -128,7 +131,10 @@ impl Client {
         let header_end = find_subslice(&self.buffered, b"\r\n\r\n")?;
         let header_text = std::str::from_utf8(&self.buffered[..header_end]).ok()?;
         let mut lines = header_text.split("\r\n");
-        let status = lines.next()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
+        let status_line = lines.next()?;
+        let mut status_fields = status_line.split_whitespace();
+        let version = status_fields.next()?.to_string();
+        let status = status_fields.next()?.parse::<u16>().ok()?;
         let headers: Vec<(String, String)> = lines
             .filter_map(|line| {
                 let (name, value) = line.split_once(':')?;
@@ -152,6 +158,7 @@ impl Client {
         let body = self.buffered[header_end + 4..total].to_vec();
         self.buffered.drain(..total);
         Some(HttpResponse {
+            version,
             status,
             headers,
             body,
@@ -706,10 +713,39 @@ async fn http10_requests_close_after_one_response_by_default() {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body, b"pong");
     assert_eq!(
+        resp.version, "HTTP/1.0",
+        "the status line must carry the version of the request it answers"
+    );
+    assert_eq!(
         resp.header("Connection"),
         Some("close"),
         "HTTP/1.0 has no implicit persistence (RFC 9112 §9)"
     );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The version echo and the HEAD body suppression interact: a 1.0 HEAD must still say
+/// `HTTP/1.0`, keep the `Content-Length` the equivalent GET would send, and carry no payload.
+#[tokio::test]
+async fn http10_head_echoes_the_version_and_sends_no_body() {
+    let mut app = AetherApp::new();
+    app.get("/ping", |_| "pong");
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send(b"HEAD /ping HTTP/1.0\r\nHost: t\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = client.response(false).await;
+    assert_eq!(resp.version, "HTTP/1.0");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("Content-Length").map(|v| v.parse::<usize>()), Some(Ok(4)));
+    assert!(resp.body.is_empty(), "a HEAD response carries no payload");
+    // Nothing may follow the head: the connection closes, so stray bytes would be a
+    // desynchronised next-response boundary rather than a second message.
     client.expect_closed().await;
 
     server.stop().await;
@@ -726,6 +762,10 @@ async fn http10_explicit_keepalive_persists_and_is_advertised() {
     client.send(request).await.unwrap();
     let first = client.response(true).await;
     assert_eq!(first.status, 200);
+    assert_eq!(
+        first.version, "HTTP/1.0",
+        "a persisted 1.0 connection is still an HTTP/1.0 exchange"
+    );
     assert_eq!(
         first.header("Connection"),
         Some("keep-alive"),
@@ -747,7 +787,9 @@ async fn http11_default_persistence_is_unchanged() {
 
     for _ in 0..2 {
         client.send_request("GET", "/ping", &[], b"").await.unwrap();
-        assert_eq!(client.response(true).await.body, b"pong");
+        let resp = client.response(true).await;
+        assert_eq!(resp.version, "HTTP/1.1");
+        assert_eq!(resp.body, b"pong");
     }
     // No implicit close on 1.1: the connection is still open for a third request.
     client.send_request("GET", "/ping", &[], b"").await.unwrap();
