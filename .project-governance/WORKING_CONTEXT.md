@@ -28,6 +28,9 @@ extractors, `use_middleware`.
 `get_async`/`route_async`/group `*_async` now take `Handler<Args>`: closures taking
 `RequestContext` directly must annotate: `|req: RequestContext| async { .. }`. Sync
 `get`/`post`/... unchanged.
+**Still unfixed downstream (verified 2026-10-20):** `../aether-probe/src/main.rs:98` passes an
+unannotated `|_|` to `get_async` and fails `cargo check` with E0283 — pre-existing, not caused
+by track 13 (which adds nothing to the public API). `../aether-bench-compare` checks clean.
 
 ## Active Track 2 — Scheduling performance campaign (2026-10-19 → 2026-10-20)
 Goal: find where Aether's measured cost vs Actix/axum comes from, one variable at a time.
