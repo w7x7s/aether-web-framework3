@@ -126,8 +126,12 @@
 ## 6. بناء الاستجابات والتسلسل المباشر للذاكرة (`Response`)
 
 ### دوال إنشاء الاستجابات:
-- `Response::ok(body)`: إرجاع استجابة بحالة `200 OK`.
-- `Response::json(&data)`: تحويل الهيكل إلى JSON تلقائياً مع ترويسة `Content-Type: application/json`.
+- `Response::ok()`: استجابة `200 OK` **فارغة** — لا تقبل جسمًا؛ دوال البناء بالأسفل هي التي تضبط
+  `Content-Type` و`Content-Length`.
+- `Response::text(&'static str)` و`Response::text_dynamic(impl Into<String>)`: نص `text/plain`.
+- `Response::json(Bytes)` و`Response::json_status(u16, &'static str, impl Into<Bytes>)`: تضيف
+  `Content-Type: application/json`. **لا تُسلسل شيئًا بنفسها** — المستدعي يمرر البايتات
+  (`serde_json::to_string(&data).unwrap().into()`)، ولهذا لا وجود لدالة `Response::json(&serializable)`.
 - `Response::status(code, text)`: إنشاء استجابة برمز حالة مخصص (مثل `201 Created` أو `404 Not Found`).
 
 ### التحويل المباشر للبافر (`write_http1_to`):
@@ -137,21 +141,26 @@
 
 ## 7. حقن التبعيات وإدارة الحالة المشتركة (`AppStateContainer` / DI DAG)
 
-يوفر Aether حاوية حقن تبعيات آمنة للـ Threads تعتمد على `TypeId` لاسترجاع الخدمات في $O(1)$:
+يوفر Aether حاوية حقن تبعيات آمنة للـ Threads تعتمد على `TypeId` لاسترجاع الخدمات في $O(1)$.
+التسجيل عبر `app.manage(...)` والقراءة داخل أي معالج عبر `ctx.state::<T>()` الذي يعيد `Arc<T>`:
 
 ```rust
 let mut app = AetherApp::new();
 
 // تسجيل الخدمات
-app.state_container.insert(DatabaseConnectionPool::new());
-app.state_container.insert(RedisCacheClient::new());
+app.manage(DatabaseConnectionPool::new());
+app.manage(RedisCacheClient::new());
 
 // استدعاؤها داخل أي Handler
-app.get("/items", |ctx: RequestContext| async move {
+app.get_async("/items", |ctx: RequestContext| async move {
     let db = ctx.state::<DatabaseConnectionPool>().unwrap();
-    Response::ok("Items fetched")
+    let _ = db;
+    Response::text("Items fetched")
 });
 ```
+
+لا وجود لحقل عام باسم `app.state_container` ولا لدالة `AetherApp::with_state(..)`؛ `manage` هي طريق
+التسجيل الوحيدة.
 
 ---
 
@@ -194,9 +203,7 @@ pub struct ServerLimits {
 ## 11. أمثلة برمجية شاملة للمطورين (Production Examples)
 
 ```rust
-use aether::app::AetherApp;
-use aether::context::RequestContext;
-use http::response::Response;
+use aether::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -213,32 +220,38 @@ struct CreateProductDto {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. مسار استعلام بسيط
-    app.get("/", |_ctx| async move {
-        Response::ok("محرك Aether يعمل بكفاءة قصوى ⚡")
-    });
+    app.get("/", |_ctx| Response::text("محرك Aether يعمل بكفاءة قصوى"));
 
     // 2. مسار ديناميكي مع معلمة مسار
-    app.get("/products/:id", |ctx: RequestContext| async move {
+    app.get_async("/products/{id}", |ctx: RequestContext| async move {
         let product_id = ctx.param_parse::<u64>("id").unwrap_or(0);
-        Response::json(&Product {
+        let product = Product {
             id: product_id,
             name: format!("Product #{}", product_id),
             price: 49.99,
-        })
+        };
+        Response::json(serde_json::to_string(&product).unwrap().into())
     });
 
     // 3. مسار استقبال وفك تشفير JSON
-    app.post("/products", |ctx: RequestContext| async move {
+    app.post_async("/products", |ctx: RequestContext| async move {
         match ctx.json::<CreateProductDto>() {
-            Ok(dto) => Response::status(201, "Created").with_json(&Product {
-                id: 101,
-                name: dto.name,
-                price: dto.price,
-            }),
+            Ok(dto) => {
+                let product = Product {
+                    id: 101,
+                    name: dto.name,
+                    price: dto.price,
+                };
+                Response::json_status(
+                    201,
+                    "Created",
+                    serde_json::to_string(&product).unwrap(),
+                )
+            }
             Err(_) => Response::status(400, "Bad Request: Invalid JSON Body"),
         }
     });
@@ -248,3 +261,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+حُصّر هذا المثال بالـ `cargo check` بتاريخ 2026-10-22 داخل مشروع مؤقت يعتمد على `aether` بالمسار
+(معه `serde` و`serde_json` و`tokio`)، وخرج بنتيجة exit 0 بلا تحذيرات. كان المثال السابق لا يُصرَّف
+ولا يمكن أن يُصرَّف: `aether::context` و`http::response::Response` ليستا مساراتنا (الـ prelude يعيد
+تصدير `aether_http::response::Response`)، و`Response::ok(body)` لا تقبل جسمًا، ولا وجود لـ
+`Response::json(&serializable)` ولا لـ `Response::status(..).with_json(..)`، وأن `/products/:id`
+مقطع **حرفي** لأن الـ trie يعتبر `{name}` فقط معلمة، و`app.get` مع `async move` مرفوضة —
+الصيغتان غير المتزامنتين هما `get_async` و`post_async`. نوع خطأ `main` هو
+`Box<dyn Error + Send + Sync>` لأن `listen` تُرجعه؛ `Box<dyn Error>` وحدها لا تُصرَّف مع `?`.

@@ -128,8 +128,13 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 ## 6. Response Construction & Zero-Allocation Serialization (`Response`)
 
 ### Response Constructors:
-- `Response::ok(body)`: Returns status `200 OK`.
-- `Response::json(&data)`: Serializes `data` to JSON and attaches `Content-Type: application/json`.
+- `Response::ok()`: an empty `200 OK`. It takes no body — the body-carrying constructors below set
+  `Content-Type` and `Content-Length` themselves.
+- `Response::text(&'static str)` / `Response::text_dynamic(impl Into<String>)`: `text/plain`.
+- `Response::json(Bytes)` / `Response::json_status(u16, &'static str, impl Into<Bytes>)`: attaches
+  `Content-Type: application/json`. **It does not serialize anything** — the caller passes the bytes
+  (`serde_json::to_string(&data).unwrap().into()`), which is why the type the argument resolves to
+  has to be `Bytes` and no `Response::json(&Serializable)` exists.
 - `Response::status(code, text)`: Creates a custom status response (e.g. `201 Created`, `404 Not Found`).
 
 ### Direct Buffer Serialization (`write_http1_to`):
@@ -139,18 +144,23 @@ Writes headers and body directly into `BytesMut` using `bytes::BufMut::writer`, 
 
 ## 7. Dependency Injection & Shared Application State (`AppStateContainer`)
 
-Aether includes a thread-safe DI container keyed by `TypeId`:
+Aether includes a thread-safe DI container keyed by `TypeId`. The registration method on the app is
+`manage`, and a handler reads the value back by type through `ctx.state::<T>()` (an `Arc<T>`):
 
 ```rust
 let mut app = AetherApp::new();
-app.state_container.insert(DatabasePool::new("postgres://..."));
-app.state_container.insert(RedisCache::new("redis://..."));
+app.manage(DatabasePool::new("postgres://..."));
+app.manage(RedisCache::new("redis://..."));
 
-app.get("/data", |ctx| async move {
+app.get_async("/data", |ctx: RequestContext| async move {
     let db = ctx.state::<DatabasePool>().expect("DatabasePool registered");
-    Response::ok("Data fetched")
+    let _ = db;
+    Response::text("Data fetched")
 });
 ```
+
+There is no public `app.state_container` field and no `AetherApp::with_state(..)`; `manage` is the
+registration path.
 
 ---
 
@@ -193,9 +203,7 @@ pub struct ServerLimits {
 ## 11. End-to-End Developer Examples
 
 ```rust
-use aether::app::AetherApp;
-use aether::context::RequestContext;
-use http::response::Response;
+use aether::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -210,25 +218,33 @@ struct CreateUserDto {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
-    app.get("/", |_ctx| async move {
-        Response::ok("Aether Core Engine Running ⚡")
-    });
+    app.get("/", |_ctx| Response::text("Aether Core Engine Running"));
 
-    app.get("/users/:id", |ctx: RequestContext| async move {
+    app.get_async("/users/{id}", |ctx: RequestContext| async move {
         let user_id = ctx.param_parse::<u64>("id").unwrap_or(0);
-        Response::json(&UserProfile {
+        let profile = UserProfile {
             id: user_id,
             username: format!("user_{}", user_id),
-        })
+        };
+        Response::json(serde_json::to_string(&profile).unwrap().into())
     });
 
-    app.post("/users", |ctx: RequestContext| async move {
+    app.post_async("/users", |ctx: RequestContext| async move {
         match ctx.json::<CreateUserDto>() {
-            Ok(dto) => Response::status(201, "Created")
-                .with_json(&UserProfile { id: 101, username: dto.username }),
+            Ok(dto) => {
+                let profile = UserProfile {
+                    id: 101,
+                    username: dto.username,
+                };
+                Response::json_status(
+                    201,
+                    "Created",
+                    serde_json::to_string(&profile).unwrap(),
+                )
+            }
             Err(_) => Response::status(400, "Bad Request"),
         }
     });
@@ -237,3 +253,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+This block was compile-checked on 2026-10-22: `cargo check` in a throwaway crate whose only
+dependency is `aether` by path, with `serde`, `serde_json` and `tokio` alongside it — exit 0, no
+warnings. It replaces an example that did not compile and could not have: `aether::context` and
+`http::response::Response` are not our paths (the prelude re-exports `aether_http::response::Response`),
+`Response::ok(body)` takes no body, `Response::json(&serializable)` and
+`Response::status(..).with_json(..)` do not exist, `/users/:id` is a *literal* segment because the
+trie only treats `{name}` as a parameter, and `app.get` with an `async move` closure is rejected —
+`get_async`/`post_async` are the async forms. `main` returns `Box<dyn Error + Send + Sync>` because
+that is what `listen` fails with; `Box<dyn Error>` alone does not compile with `?`.

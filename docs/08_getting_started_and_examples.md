@@ -7,9 +7,7 @@
 ## 1. تطبيق بسيط (Hello World & JSON API)
 
 ```rust
-use aether::app::AetherApp;
-use aether::context::RequestContext;
-use http::response::Response;
+use aether::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -24,34 +22,35 @@ struct CreateUserRequest {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
-    // 1. مسار نصي بسيط
-    app.get("/", |_ctx: RequestContext| async move {
-        Response::ok("Hello from Aether Fast Framework! ⚡")
-    });
+    // 1. مسار نصي بسيط (المعالج غير المتزامن يُسجَّل بـ get_async)
+    app.get("/", |_ctx| Response::text("Hello from Aether Fast Framework! ⚡"));
 
-    // 2. مسار ديناميكي مع معلمة مسار (Path Parameter)
-    app.get("/users/:id", |ctx: RequestContext| async move {
+    // 2. مسار ديناميكي مع معلمة مسار (Path Parameter) — الصيغة `{id}` لا `:id`
+    app.get_async("/users/{id}", |ctx: RequestContext| async move {
         let user_id = ctx.param("id").unwrap_or("0");
         let response_data = User {
             id: user_id.parse().unwrap_or(0),
             name: "John Doe".to_string(),
         };
-        Response::json(&response_data)
+        Response::json(serde_json::to_string(&response_data).unwrap().into())
     });
 
     // 3. مسار POST لاستقبال وفك تشفير JSON
-    app.post("/users", |ctx: RequestContext| async move {
+    app.post_async("/users", |ctx: RequestContext| async move {
         match ctx.json::<CreateUserRequest>() {
             Ok(payload) => {
                 let new_user = User {
                     id: 101,
                     name: payload.name,
                 };
-                Response::status(201, "Created")
-                    .with_json(&new_user)
+                Response::json_status(
+                    201,
+                    "Created",
+                    serde_json::to_string(&new_user).unwrap(),
+                )
             }
             Err(_) => Response::status(400, "Bad Request: Invalid JSON"),
         }
@@ -64,33 +63,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+`Response::json` لا تُسلسل شيئًا بنفسها ولا تقبل `&serializable`؛ هي تأخذ `Bytes`، و`json_status`
+تأخذ أي `Into<Bytes>`. ولا وجود لدالة `.with_json(..)` على الاستجابة — الحالة والـ JSON يُختاران
+بدوال البناء نفسها.
+
 ---
 
 ## 2. إدارة الحالة المشتركة (Shared State)
 
 ```rust
-use aether::app::AetherApp;
-use aether::context::RequestContext;
-use http::response::Response;
+use aether::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 struct AppState {
     counter: AtomicU64,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let state = Arc::new(AppState {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut app = AetherApp::new();
+
+    // التسجيل بـ manage؛ القيمة تُقرأ داخل المعالج بالـ Type عبر ctx.state::<T>()
+    app.manage(AppState {
         counter: AtomicU64::new(0),
     });
 
-    let mut app = AetherApp::with_state(state);
-
-    app.get("/hits", |ctx: RequestContext| async move {
+    app.get_async("/hits", |ctx: RequestContext| async move {
         // الوصول للحالة المشتركة بأمان فائق دون أقفال ثقيلة
-        let hits = ctx.state.counter.fetch_add(1, Ordering::Relaxed) + 1;
-        Response::ok(format!("Total Hits: {}", hits))
+        let state = ctx.state::<AppState>().expect("AppState registered");
+        let hits = state.counter.fetch_add(1, Ordering::Relaxed) + 1;
+        Response::text_dynamic(format!("Total Hits: {}", hits))
     });
 
     app.listen("0.0.0.0:3000").await?;
@@ -120,7 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ..AetherConfig::default()
     };
 
-    let mut app = AetherApp::with_config(config);
+    let app = AetherApp::with_config(config);
     // تسجيل المسارات...
     app.listen("0.0.0.0:3000").await?;
     Ok(())

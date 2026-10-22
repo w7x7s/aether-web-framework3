@@ -669,6 +669,42 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-22 (track 25 — the doc-honesty sweep extended from counts to code examples, docs-only):
+**four user-facing docs taught an API that does not exist; every example block that forms a
+`fn main` program is now extracted from the markdown and compile-verified against the crate it
+documents.**
+
+- Register: **B12 recorded and closed**, following B11. B11 fixed stale *numbers*; B12 is the same
+  drift class one level down, in the *code*.
+- Phantom APIs removed (`docs/00_framework_specification_en.md`, `docs/00_framework_specification_ar.md`,
+  `docs/06_middleware_and_performance.md`, `docs/08_getting_started_and_examples.md`):
+  `aether::context` / `aether_http::response::Response` imports (the prelude is the only public path),
+  `Response::json(&serializable)` (it takes `Bytes` and serializes nothing), `Response::ok(body)`,
+  `.with_json`, `app.state_container`, `AetherApp::with_state`, `ctx.state.counter` (the handle is
+  `Option<Arc<T>>`), `with_logger(LoggerMiddleware::new().enabled(true))`, async closures on the sync
+  `app.get`, `/users/:id` (the router only recognises `{name}`) and `Box<dyn Error>` without
+  `Send + Sync`. Replacements use the real surface: `app.manage::<T>()` + `ctx.state::<T>()`,
+  `app.enable_request_logging(bool)`, `get_async`/`post_async`, `Response::json(Bytes)` /
+  `json_status` / `text` / `text_dynamic` / `status`.
+- Verification method, which is the point of this track: each block was extracted **from the doc file
+  itself**, compiled with `cargo check` in a scratch crate depending on `aether` by path
+  (`C:\tmp\t24\excheck`, `CARGO_TARGET_DIR` on the gitignored `framework/target`), the doc corrected
+  to the compiling text, then **re-extracted and re-checked** — exit 0, no warnings. Three defects
+  came from the compiler rather than from reading: handler arity (E0593), `.into()` on `Vec<u8>`
+  being ambiguous across `bytes`/`rustls`/`rustls_pki_types` (E0283, solved by `String` from
+  `serde_json::to_string`), and `bytes::Bytes::from` needing a dependency the example must not add
+  (E0433). An `unused_mut` warning from an example added in the C1 commit is also gone.
+- Honest scope limits: only whole-`fn main` blocks were compiled. Non-`main` fragments and
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md` / `GETTING_STARTED_AR.md` were name-scanned only (they use
+  `Response::ok()` and `{id}` correctly) — not extract-and-compiled. A repo-wide phantom-name grep now
+  returns only std/`bytes` helper names plus the sentences that say those APIs do not exist.
+- Gate re-run after the edits: `cargo test --workspace` exit 0, 50 `test result:` lines,
+  **462 passed / 0 failed / 1 ignored** (log: `C:/tmp/t24/test2.log`). The first aggregation of this
+  run printed `ignored 0`; that was my regex, not the suite — re-derived from the same log with
+  `test result: [a-z]+\. N passed; M failed; K ignored`.
+- Files changed: 4 docs + 2 governance files, all markdown. No code, test or config touched.
+  **Linux and macOS remain untested; PROB-0012 stays open.** No independent agent was used.
+
 2026-10-22 (track 24 — the register's remaining `DOCUMENT` items closed, docs-only): **every
 current-tense test count in the docs now comes from the file it names, and one of them turned out to
 be un-reproducible rather than merely stale.**

@@ -14,11 +14,16 @@
 ### الحل المطبق:
 1. تعطيل الطباعة على الـ Hot Path افتراضياً في بيئة الإنتاج واختبارات الـ Benchmarks.
 2. إضافة ترويسة `#[inline(always)]` لضمان أن استدعاء الـ Logger لا يضيف أي Overhead في حالة التعطيل (Zero-Cost Abstraction).
-3. إمكانية تفعيل السجلات في بيئة التطوير عبر:
+3. إمكانية تفعيل السجلات في بيئة التطوير عبر `enable_request_logging` (لا وجود لدالة `with_logger`،
+   و`LoggerMiddleware` لا يُمرَّر إلى التطبيق يدويًا):
    ```rust
-   let app = AetherApp::new()
-       .with_logger(LoggerMiddleware::new().enabled(true));
+   let mut app = AetherApp::new();
+   // السجلّات معطّلة افتراضيًا؛ هذه هي الطريق العامة لتفعيلها.
+   // الوسيطة `true` تضيف زمن المعالج بالميكروثانية إلى سطر السجل.
+   app.enable_request_logging(true);
    ```
+   (تم التحقق من هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 في مشروع مؤقت يعتمد على `aether`
+   بالمسار — exit 0 بلا تحذيرات.)
 
 ---
 

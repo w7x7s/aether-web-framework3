@@ -329,6 +329,45 @@ number the tree no longer supported:
   swallowed the file-local helpers and mislabelled the preface test; the corrected slice is what the
   numbers above come from.
 
+### B12. The user-facing docs taught an API that does not exist — **CLOSED 2026-10-22**
+B11 fixed *counts*; the same class existed one level down in the *code examples*. Four docs
+(`docs/00_framework_specification_en.md`, `docs/00_framework_specification_ar.md`,
+`docs/06_middleware_and_performance.md`, `docs/08_getting_started_and_examples.md`) showed calls that
+cannot compile against the crate they document:
+- `use aether::context::RequestContext` / `use aether_http::response::Response` — no `aether::context`
+  module exists; both types come from `aether::prelude::*` (`framework/aether/src/lib.rs:56-75`).
+- `Response::json(&serializable)` and `Response::ok(body)` — `Response::json` takes `Bytes` and
+  serializes nothing; `Response::ok()` takes no body (`framework/http/src/response.rs:49-136`).
+  There is no `.with_json`.
+- `app.state_container.insert(..)` and `AetherApp::with_state(..)` — neither is public; state is
+  `app.manage::<T>(state)` plus `ctx.state::<T>() -> Option<Arc<T>>` (`framework/aether/src/app.rs:626`,
+  `:484`), and `ctx.state.counter` is wrong because the handle is an `Option<Arc<_>>`.
+- `app.with_logger(LoggerMiddleware::new().enabled(true))` — no `with_logger`; the switch is
+  `app.enable_request_logging(bool)` (`framework/aether/src/app.rs:694-700`).
+- `app.get("/x", |ctx| async move { .. })` — the sync `get` requires a non-async handler taking one
+  argument (E0593); async closures belong to `get_async`/`post_async` (`:703`, `:735`).
+- `/users/:id` — the router only treats `{name}` as a parameter (`framework/router/src/trie.rs:84`).
+- `fn main() -> Result<(), Box<dyn std::error::Error>>` — `listen` returns a
+  `Box<dyn Error + Send + Sync>` (E0277).
+- Method (this is why the item is closed and not merely edited): each example block was extracted
+  *from the markdown file itself*, not retyped, into a scratch crate that depends on `aether` by
+  path, then `cargo check`-ed (`CARGO_TARGET_DIR` pointed at the gitignored `framework/target`).
+  Failures were fixed in the doc, and the block was re-extracted and re-checked, so the committed
+  text is the text that compiled — exit 0, no warnings. Three fixes came from the compiler, not from
+  reading: `|_ctx|` arity, `String`-based `serde_json::to_string(..)` instead of `.into()` on
+  `Vec<u8>` (E0283 — `bytes`, `rustls` and `rustls_pki_types` all impl `From<Vec<u8>>`), and avoiding
+  `bytes::Bytes::from` so the example needs no extra dependency (E0433). One pre-existing example
+  added in the C1 commit emitted `unused_mut`; its `let mut app` became `let app`.
+- Scope limits, stated so this is not read as more than it is: only blocks that form a whole
+  `fn main` program were compiled. Non-`fn main` fragments and the two large Arabic docs
+  (`FULL_FRAMEWORK_DOCUMENTATION_AR.md`, `GETTING_STARTED_AR.md`) were only scanned for the phantom
+  names above; they use `Response::ok()` and `{id}` correctly but were not extract-and-compiled.
+  A repo-wide grep for those phantom names now returns only standard-library and `bytes` helper
+  names (`acquire_owned`, `from_utf8`, `split_to`, `writer`, …) plus my own "this does not exist"
+  sentences. `cargo test --workspace` after the edits: 462 passed / 0 failed / 1 ignored across
+  50 `test result:` lines, exit 0. No independent agent was used; no code, test, or configuration
+  file was touched — the four changed files are all markdown.
+
 ### B10. "Repeating a claim across documents is not extra evidence" — recorded as method
 The same WS sentence appears in `framework/README.md`, root `README.md`, `ARCHITECTURE.md` §5,
 `AETHER_CORE_CAPABILITIES.md`, `GETTING_STARTED_AR.md`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md`,
