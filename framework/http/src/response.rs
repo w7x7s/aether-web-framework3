@@ -285,15 +285,27 @@ impl Response {
 /// Writes a header field value, dropping the bytes that RFC 9110 §5.5 forbids inside one.
 /// The common case (a clean value) is a single `write_str` with no per-byte work.
 fn write_sanitized_field_value<W: std::io::Write>(w: &mut W, value: &str) -> std::io::Result<()> {
+    match sanitize_field_value(value) {
+        std::borrow::Cow::Borrowed(clean) => w.write_all(clean.as_bytes()),
+        std::borrow::Cow::Owned(clean) => w.write_all(clean.as_bytes()),
+    }
+}
+
+/// Strip the bytes RFC 9110 §5.5 forbids inside a field value: CR, LF and NUL.
+///
+/// Shared with the HTTP/2 frontend, which has no way to write an unsanitized value at all —
+/// `h2` rejects the whole field. One implementation means a handler cannot get a response-split
+/// byte through on one protocol and a refused stream on the other.
+pub fn sanitize_field_value(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0') {
-        return w.write_all(value.as_bytes());
+        return std::borrow::Cow::Borrowed(value);
     }
-    for &b in value.as_bytes() {
-        if b != b'\r' && b != b'\n' && b != b'\0' {
-            w.write_all(&[b])?;
-        }
-    }
-    Ok(())
+    std::borrow::Cow::Owned(
+        value
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect(),
+    )
 }
 
 /// True for status codes that must not carry a message body.
@@ -906,6 +918,24 @@ mod tests {
         assert!(
             !value.contains("; x=") && !value.starts_with("sid=evil;"),
             "name injected attributes: {value}"
+        );
+    }
+
+    /// Both frontends write field values through one sanitizer, so a handler cannot get a
+    /// response-splitting byte through on HTTP/1 and a refused stream on HTTP/2.
+    #[test]
+    fn test_sanitize_field_value_strips_the_forbidden_bytes() {
+        assert_eq!(sanitize_field_value("plain"), "plain");
+        assert_eq!(
+            sanitize_field_value("a\r\nb\0c"),
+            "abc",
+            "CR, LF and NUL must not survive into a field value"
+        );
+        // The filter runs over `char`s, so a multi-byte value stays valid UTF-8 after stripping.
+        assert_eq!(sanitize_field_value("mantiq\rsalāmًا 🌍"), "mantiqsalāmًا 🌍");
+        assert!(
+            matches!(sanitize_field_value("clean"), std::borrow::Cow::Borrowed(_)),
+            "a value with nothing to strip must not allocate"
         );
     }
 }

@@ -3,12 +3,15 @@
 //! High-performance Rust web framework with a Tokio multi-threaded runtime, zero-copy
 //! request parsing, chunked and Content-Length body framing, and rich developer diagnostics.
 //!
-//! HTTP/1.1 over plaintext and over TLS; HTTP/2 and HTTP/3 are not implemented yet. One listener
-//! decides a connection's framing from its first bytes ([`transport::classify`]): a TLS record is
-//! terminated with rustls ([`tls`]) and everything else is served as HTTP/1.1, so a port can carry
-//! `http://` and `https://` at the same time and a WebSocket upgrade works on either. A connection
-//! that opens with the HTTP/2 preface is closed rather than answered, because this build cannot
-//! serve it — see the ALPN note in [`tls`].
+//! HTTP/1.1 and HTTP/2 on one listener, over plaintext and over TLS.
+//! [`transport::establish`] decides a connection's framing from its first bytes: a TLS record is
+//! terminated with rustls ([`tls`]) and ALPN then chooses HTTP/2 (`h2`) or
+//! HTTP/1.1; on plaintext a connection is served as HTTP/1.1 unless it opens with the HTTP/2
+//! preface and [`AetherApp::enable_h2c`] opted that listener in, which is RFC 9113 §3.3
+//! *prior knowledge* — the deprecated `Upgrade: h2c` exchange is deliberately not served. A
+//! WebSocket upgrade is an HTTP/1.1 mechanism, so it works over plaintext and TLS but a WebSocket
+//! route reached over HTTP/2 answers `400` (RFC 9113 §8.1). HTTP/3 (QUIC) is not implemented.
+//! Call [`AetherApp::require_tls`] to refuse plaintext instead of serving it.
 //!
 //! Request bodies are copied into owned buffers before handlers run (the parser itself borrows
 //! from the connection buffer). `aether_core::RequestArena` is available for request-scoped
@@ -20,6 +23,7 @@ pub mod extract;
 pub mod extensions;
 pub mod handler;
 mod static_dir;
+pub(crate) mod http2;
 pub mod scheduling;
 pub(crate) mod serve;
 pub mod test_client;

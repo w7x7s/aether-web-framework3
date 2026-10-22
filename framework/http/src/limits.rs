@@ -7,6 +7,12 @@ pub struct ServerLimits {
     pub max_header_bytes: usize,
     pub max_body_bytes: usize,
     pub max_headers_count: usize,
+    /// How many streams one HTTP/2 connection may have open at once, sent as
+    /// `SETTINGS_MAX_CONCURRENT_STREAMS`. A bound the peer can violate cheaply is worth naming:
+    /// `h2` resets the overflow with `REFUSED_STREAM` before a task, a body buffer or a handler
+    /// permit exists, so the memory re-pricing per stream is the second line of defence rather
+    /// than the first.
+    pub max_concurrent_streams: u32,
     pub max_connections: usize,
     pub read_timeout: Duration,
     pub write_timeout: Duration,
@@ -28,6 +34,12 @@ impl Default for ServerLimits {
             // stop a per-line work amplification attack, and 64 rejected legitimate clients
             // (gRPC, large cookies, signed JWT headers) without making that cheaper.
             max_headers_count: 100,
+            // A deliberate choice, not a protocol default: RFC 9113 leaves this unbounded, and
+            // an unbounded setting turns one socket into as many concurrent handlers as the
+            // client likes. 100 keeps a single connection's demand inside the scheduler's memory
+            // budget while leaving room for the gRPC and browser clients that pipeline
+            // aggressively.
+            max_concurrent_streams: 100,
             max_connections: 10_000,             // 10k concurrent connections limit
             read_timeout: Duration::from_secs(5), // Slowloris mitigation
             write_timeout: Duration::from_secs(10),

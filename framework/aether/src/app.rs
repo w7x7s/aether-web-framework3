@@ -28,6 +28,18 @@ use crate::handler::Handler;
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// The identifier `X-Request-ID` and the logger both carry for one request.
+///
+/// Shared by the frontends so a request is numbered the same whichever protocol it arrived on —
+/// an HTTP/2 request that consumed a number would otherwise make the HTTP/1 log look like it
+/// skipped ids.
+pub(crate) fn next_request_id() -> String {
+    format!(
+        "req_{:012x}",
+        REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// Trait converting various types into a unified HTTP Response.
 pub trait IntoResponse: Send {
     fn into_response(self) -> Response;
@@ -130,7 +142,7 @@ impl AppStateContainer {
 /// so materialising a request head allocates per line rather than per line plus one `Vec`
 /// per distinct name. `aether-http` already uses `SmallVec` for the borrowed side of the
 /// same data structure.
-type HeaderLines = smallvec::SmallVec<[String; 2]>;
+pub(crate) type HeaderLines = smallvec::SmallVec<[String; 2]>;
 
 /// The protocol-independent request fields, exactly the shape [`RequestContext`] owns.
 ///
@@ -522,6 +534,7 @@ pub struct AetherApp {
     websocket_limits: aether_websocket::WebSocketLimits,
     scheduling: Option<Arc<crate::scheduling::SchedulingLayer>>,
     tls: Option<crate::tls::TlsAcceptor>,
+    h2c: bool,
 }
 
 impl Default for AetherApp {
@@ -563,6 +576,7 @@ impl AetherApp {
             websocket_limits: aether_websocket::WebSocketLimits::default(),
             scheduling: None,
             tls: None,
+            h2c: false,
         }
     }
 
@@ -968,9 +982,10 @@ impl AetherApp {
     ///
     /// The port is not switched to "https only": a connection whose first bytes are a TLS
     /// record is handed to rustls and every other connection keeps being served as HTTP/1.1,
-    /// which is what lets one listener serve `https://` and `http://` while `h2c` and the
-    /// HTTP/2 frontend are still absent. Call [`AetherApp::require_tls`] to refuse plaintext
-    /// instead of serving it.
+    /// which is what lets one listener serve `https://` and `http://`. Inside TLS, ALPN decides:
+    /// a client that negotiates `h2` is served by the HTTP/2 frontend, one that negotiates
+    /// `http/1.1` by this loop. Plaintext HTTP/2 needs [`AetherApp::enable_h2c`] — see
+    /// [`crate::transport`]. Call [`AetherApp::require_tls`] to refuse plaintext instead.
     #[must_use]
     pub fn tls(mut self, acceptor: crate::tls::TlsAcceptor) -> Self {
         self.tls = Some(acceptor);
@@ -1016,6 +1031,39 @@ impl AetherApp {
     /// the listening server serves.
     pub fn tls_acceptor(&self) -> Option<crate::tls::TlsAcceptor> {
         self.tls.clone()
+    }
+
+    /// Serve HTTP/2 on a plaintext connection that opens with the `PRI * HTTP/2.0` preface.
+    ///
+    /// The `h2c` in this name is cleartext HTTP/2 as RFC 9113 §3.3 defines it — *prior
+    /// knowledge*, the client arriving with the preface and nothing else. It is not the §3.1
+    /// `Upgrade: h2c` token, and this method cannot make that route exist: no request on this
+    /// server is ever switched onto HTTP/2 by a header.
+    ///
+    /// Off by default, and HTTP/2 over TLS does not need it: inside TLS, ALPN chooses. Cleartext
+    /// HTTP/2 has no negotiation at all — RFC 9113 §3.3 calls this *prior knowledge*, so the
+    /// client is trusted to have learned elsewhere that this port speaks h2. That asymmetry is
+    /// why it is an opt-in rather than a sniff-and-serve rule: a connection that starts with the
+    /// preface has no HTTP/1 framing left to fall back to if the server reads it the other way.
+    ///
+    /// A connection served this way goes through the same core as every other one — routing,
+    /// guards, compression, CORS, rate limiting, the body and header budgets, the scheduler's
+    /// per-stream memory accounting. What it cannot get is a WebSocket upgrade: HTTP/2 has no
+    /// Upgrade mechanism (RFC 9113 §8.1), so a WebSocket route answers `400` and the upgrade has
+    /// to come over a separate HTTP/1.1 connection, which this port still serves.
+    ///
+    /// `Upgrade: h2c` is deliberately **not** implemented: RFC 9113 §3.1 deprecates the `h2c`
+    /// upgrade token and `HTTP2-Settings` outright, and RFC 7540 §3.2 requires the request that
+    /// asked for the upgrade to be answered as an implicitly half-closed stream 1 — a state the
+    /// `h2` server does not synthesize.
+    ///
+    /// What it opens is cleartext HTTP/2, never cleartext in general: on an acceptor that
+    /// [`AetherApp::require_tls`] made strict, every plaintext connection is refused whichever
+    /// framing it started with, preface included.
+    #[must_use]
+    pub fn enable_h2c(mut self) -> Self {
+        self.h2c = true;
+        self
     }
 
     /// Start the server, listening on `addr` (for example `127.0.0.1:3000` or `[::1]:3000`).
@@ -1154,10 +1202,15 @@ impl AetherServer {
         let routes_count = app.handlers.len() + app.ws_handlers.len();
         let banner = ServerBanner {
             env: if app.config.is_production() { "production" } else { "development" },
-            // The scheme the port actually answers, not the one the operator wishes it had:
-            // with TLS configured the same listener also still serves plaintext, which the
-            // `+ http` below makes visible rather than hidden.
+            // The scheme the port actually answers, not the one the operator wishes it had: with
+            // TLS configured the same listener also still serves plaintext, which the
+            // `+ plaintext` below makes visible rather than hidden - unless `require_tls` is set,
+            // in which case every cleartext connection is refused and the banner must not imply
+            // otherwise.
             address: match app.tls {
+                Some(ref acceptor) if acceptor.requires_tls() => {
+                    format!("https://{local_addr} (tls required)")
+                }
                 Some(_) => format!("https://{local_addr} (+ plaintext http)"),
                 None => format!("http://{local_addr}"),
             },
@@ -1171,10 +1224,14 @@ impl AetherServer {
         let logger = Arc::new(app.logger);
         let layer = app.scheduling.clone();
         // TLS is per-connection state, not per-listener: the same port answers plaintext
-        // HTTP/1.1, TLS, and (once the frontend lands) h2c, so the acceptor travels into each
-        // connection task and decides nothing until the first bytes arrive.
+        // HTTP/1.1, TLS/HTTP-1.1 and TLS/HTTP-2, so the acceptor travels into each connection
+        // task and decides nothing until the first bytes arrive.
         let tls = app.tls.clone();
-        // The protocol-independent serving state. HTTP/1.1 and (later) HTTP/2 both call
+        // Cleartext HTTP/2 is a per-connection decision too: the same port keeps serving HTTP/1.1
+        // to every connection that does not open with the preface, so this is only a yes/no on
+        // what a `PRI * HTTP/2.0` greeting earns.
+        let h2c = app.h2c;
+        // The protocol-independent serving state. HTTP/1.1 and HTTP/2 both call
         // into this, so a request gets the same routing, guards and post-processing
         // whichever protocol carried it.
         let core = Arc::new(crate::serve::ServiceCore {
@@ -1315,17 +1372,18 @@ impl AetherServer {
                 } else {
                     None
                 };
-                // The same port answers plaintext HTTP/1.1, TLS, and (once refused, later
-                // served) an h2c preface; the first bytes pick which.
-                let mut stream = match crate::transport::establish(
+                // The same port answers plaintext HTTP/1.1, TLS, and — with `enable_h2c` — a
+                // plaintext HTTP/2 preface; the first bytes pick which.
+                let (mut stream, frontend) = match crate::transport::establish(
                     tcp,
                     tls_conn.as_ref(),
                     limits_clone.read_timeout,
                     limits_clone.tls_handshake_timeout,
+                    h2c,
                 )
                 .await
                 {
-                    Ok(stream) => stream,
+                    Ok(ok) => ok,
                     Err(_) => {
                         // A connection that went away before it could be served is finished,
                         // not leaked: say so, or the scheduler keeps charging a socket that is
@@ -1336,6 +1394,24 @@ impl AetherServer {
                         return;
                     }
                 };
+                // The transport decided the framing once, from the bytes that actually arrived:
+                // ALPN inside TLS, the preface plus the operator's h2c opt-in on a plaintext
+                // socket. Asking the stream afterwards is not a fallback but a wrong answer — a
+                // plaintext connection has no ALPN to report, so HTTP/2 over cleartext could only
+                // ever read as HTTP/1. Handing an `h2` session to the HTTP/1 framing loop would
+                // answer a valid multiplexed connection with bytes neither side can parse, so the
+                // frontend is picked before any byte of the first request is read.
+                if frontend == crate::transport::Frontend::Http2 {
+                    let conn_job = conn_guard.as_ref().map(|g| g.id());
+                    crate::http2::serve(stream, core, peer, conn_job, conn_shutdown.clone()).await;
+                    // The connection finished: served, timed out, or closed by the peer. Same
+                    // accounting rule as the HTTP/1 loop's exit — a job that ended on its own
+                    // terms completes rather than cancels.
+                    if let Some(g) = conn_guard.take() {
+                        g.complete();
+                    }
+                    return;
+                }
                 let mut conn_buf = BytesMut::with_capacity(8192);
                 // Carries the in-flight `Transfer-Encoding: chunked` body between reads so a
                 // body arriving in pieces is decoded once instead of re-decoded from the
@@ -1443,10 +1519,7 @@ impl AetherServer {
                                 body_bytes,
                                 consumed,
                             ))) => {
-                                let req_id_str = format!(
-                                    "req_{:012x}",
-                                    REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)
-                                );
+                                let req_id_str = crate::app::next_request_id();
                                 let parts = RequestParts {
                                     raw_uri,
                                     path: path_str.clone(),

@@ -212,7 +212,9 @@ async fn one_port_answers_plaintext_and_tls() {
     assert!(secure.starts_with("HTTP/1.1 200"), "{secure}");
     assert!(secure.ends_with("pong"), "{secure}");
 
-    assert_eq!(alpn, vec![b"http/1.1".to_vec()]);
+    // `h2` is offered first now that the HTTP/2 frontend is wired, and `http/1.1` stays in the
+    // list: a client that advertises only HTTP/1 must still be served on this port.
+    assert_eq!(alpn, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
     server.stop().await;
 }
 
@@ -306,8 +308,9 @@ async fn an_h2c_preface_is_closed_not_answered_in_http1() {
     let read = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut buf))
         .await
         .expect("closed within the read timeout");
-    // A 400 or a 505 here would be bytes an h2 client cannot parse as a frame. Closing is the
-    // only honest answer until the HTTP/2 frontend exists.
+    // A 400 or a 505 here would be bytes an h2 client cannot parse as a frame. HTTP/2 over TLS
+    // exists, but it is reached through ALPN, and a plaintext preface has no negotiation to
+    // consult — so closing is the only honest answer for h2c.
     assert_eq!(read.expect("io"), 0, "h2c must be closed, not answered");
     server.stop().await;
 }

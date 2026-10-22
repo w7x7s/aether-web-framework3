@@ -358,11 +358,23 @@ impl TlsAcceptor {
 }
 
 /// Accumulates identities for one listener.
-#[derive(Default)]
 pub struct TlsAcceptorBuilder {
     identities: Vec<TlsIdentity>,
     require_tls: bool,
     advertise_h2: bool,
+}
+
+impl Default for TlsAcceptorBuilder {
+    fn default() -> Self {
+        Self {
+            identities: Vec::new(),
+            require_tls: false,
+            // On, because the HTTP/2 frontend is wired and an ALPN list that hides it would
+            // hold every h2 client back to HTTP/1.1. Off is still available for an operator who
+            // wants a port that provably answers one protocol.
+            advertise_h2: true,
+        }
+    }
 }
 
 impl TlsAcceptorBuilder {
@@ -379,8 +391,12 @@ impl TlsAcceptorBuilder {
         self
     }
 
-    /// Whether to offer `h2` through ALPN. Off means a client negotiating TLS on this port is
-    /// served HTTP/1.1 — which is what a build whose HTTP/2 frontend is not wired must promise.
+    /// Whether to offer `h2` through ALPN. On by default now that the HTTP/2 frontend exists;
+    /// off pins this port to HTTP/1.1 for clients that negotiate TLS, which is a thing an
+    /// operator may want, but is not what "HTTP/2 is not wired up here" used to mean.
+    ///
+    /// Plaintext is unaffected either way: HTTP/2 over cleartext (h2c) is a separate negotiation
+    /// and is refused on this build.
     pub fn advertise_h2(mut self, advertise: bool) -> Self {
         self.advertise_h2 = advertise;
         self
@@ -512,14 +528,34 @@ mod tests {
         ));
     }
 
+    /// The order is the promise: `h2` first means a client offering both gets HTTP/2, and
+    /// `http/1.1` last means a client offering only that still gets served.
     #[test]
-    fn acceptor_advertises_http_1_alone_until_h2_is_wired() {
+    fn the_default_acceptor_offers_h2_then_http_1() {
         let pki = test_pki("localhost");
         let acceptor =
             TlsAcceptor::new(TlsCertSet::from_pem(&pki.cert_pem, &pki.key_pem).expect("loaded"))
                 .expect("configured");
-        assert_eq!(acceptor.alpn(), [b"http/1.1".to_vec()]);
+        assert_eq!(
+            acceptor.alpn(),
+            [b"h2".to_vec(), b"http/1.1".to_vec()],
+            "the HTTP/2 frontend is wired, so ALPN must offer it"
+        );
         assert!(!acceptor.requires_tls());
+    }
+
+    /// Opting out has to be real, not cosmetic: a deployment that pins the port to HTTP/1.1 must
+    /// not have an `h2` client silently handed a protocol it did not advertise.
+    #[test]
+    fn advertising_h2_can_be_turned_off_and_pins_the_port_to_http_1() {
+        let pki = test_pki("localhost");
+        let set = TlsCertSet::from_pem(&pki.cert_pem, &pki.key_pem).expect("loaded");
+        let acceptor = TlsAcceptor::builder()
+            .insert(TlsIdentity::default_identity(set))
+            .advertise_h2(false)
+            .build()
+            .expect("configured");
+        assert_eq!(acceptor.alpn(), [b"http/1.1".to_vec()]);
     }
 
     #[test]

@@ -26,6 +26,15 @@ smallvec.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# 0.4.20 is the floor, not a preference: it carries the RUSTSEC-2026-0258 fix (excessive small
+# DATA frames, patched in 0.4.16) *and* the shutdown race that a GOAWAY-on-drop server hits, plus
+# duplicate-content-length rejection. Re-implementing HPACK, flow control and the stream state
+# machine here would mean shipping an unreviewed protocol parser as the framework's public face.
+h2 = "0.4.20"
+# Named directly because it is the type vocabulary `h2` speaks (`HeaderMap`, `StatusCode`,
+# `Request`/`Response`). Depending on it transitively would make the frontend's types belong to a
+# crate the framework does not declare.
+http = "1"
 
 [features]
 default = []

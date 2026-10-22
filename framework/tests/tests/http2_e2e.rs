@@ -1,0 +1,1522 @@
+//! HTTP/2 end-to-end tests: a real rustls handshake, ALPN `h2`, a real `h2` client, real
+//! sockets, and the framework's own serving core behind it — plus the cleartext prior-knowledge
+//! path (`enable_h2c`) on a plaintext socket.
+//!
+//! These are the tests that decide whether the HTTP/2 frontend works, as opposed to whether it
+//! compiles. Each one asserts something the protocol can get wrong and HTTP/1 never could: that
+//! one socket carries many streams and a slow one must not block the rest, that a connection-
+//! specific field from a handler must not destroy a response, that `:authority` has to satisfy
+//! the same host policy a `Host` header satisfies, and that a stream that never finishes must
+//! give its memory registration back.
+//!
+//! Certificates are minted per run by `rcgen`; nothing here is secret and nothing is committed.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aether::prelude::*;
+use aether::tls::{TlsAcceptor, TlsCertSet};
+use aether::{SchedulingConfig, SchedulingLayer, SchedulingResourceConfig};
+use bytes::Bytes;
+use rustls::pki_types::CertificateDer;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+
+type TestError = Box<dyn std::error::Error + Send + Sync>;
+
+struct TestServer {
+    addr: SocketAddr,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<Result<(), TestError>>,
+}
+
+impl TestServer {
+    async fn start(app: AetherApp) -> Self {
+        let server = app.bind("127.0.0.1:0").await.expect("bind ephemeral port");
+        let addr = server.local_addr();
+        let (shutdown, wait) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            server
+                .serve_with_shutdown(async move {
+                    let _ = wait.await;
+                })
+                .await
+        });
+        Self {
+            addr,
+            shutdown: Some(shutdown),
+            task,
+        }
+    }
+
+    /// Ask the server to stop and wait for it to say it did. A drain that times out is a failure,
+    /// not a slow test.
+    async fn stop(self) {
+        let Self {
+            shutdown,
+            task,
+            addr: _,
+        } = self;
+        drop(shutdown.expect("shutdown sender"));
+        match tokio::time::timeout(Duration::from_secs(15), task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => panic!("server returned an error: {error}"),
+            Ok(Err(join)) => panic!("server task failed: {join}"),
+            Err(_) => panic!("server did not finish graceful shutdown within 15s"),
+        }
+    }
+}
+
+struct Pki {
+    chain_pem: Vec<u8>,
+    key_pem: Vec<u8>,
+    ca_der: CertificateDer<'static>,
+}
+
+fn pki(name: &str) -> Pki {
+    use rcgen::{
+        BasicConstraints, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    };
+
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Aether test CA");
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    let ca_key = KeyPair::generate().expect("ca key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("self-signed ca");
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let mut leaf_params =
+        rcgen::CertificateParams::new(vec![name.to_string()]).expect("leaf params");
+    leaf_params
+        .distinguished_name
+        .push(DnType::CommonName, name.to_string());
+    leaf_params.use_authority_key_identifier_extension = true;
+    leaf_params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    leaf_params
+        .extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ServerAuth);
+    let leaf_key = KeyPair::generate().expect("leaf key");
+    let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("signed leaf");
+
+    let mut chain_pem = leaf.pem().into_bytes();
+    chain_pem.extend_from_slice(ca_cert.pem().as_bytes());
+    Pki {
+        chain_pem,
+        key_pem: leaf_key.serialize_pem().into_bytes(),
+        ca_der: ca_cert.der().clone(),
+    }
+}
+
+fn acceptor(pki: &Pki) -> TlsAcceptor {
+    let set = TlsCertSet::from_pem(&pki.chain_pem, &pki.key_pem).expect("valid material");
+    TlsAcceptor::new(set).expect("acceptor")
+}
+
+/// One client-side HTTP/2 connection: the request sender, plus the driver task that must keep
+/// being polled for anything on the connection to make progress.
+struct H2Client {
+    send: h2::client::SendRequest<Bytes>,
+    origin: String,
+    driver: Option<tokio::task::JoinHandle<Result<(), h2::Error>>>,
+}
+
+impl H2Client {
+    /// Connect, complete TLS negotiating ALPN `h2`, and run the HTTP/2 handshake.
+    ///
+    /// The ALPN assertion is part of these tests, not a detail: a client that negotiated
+    /// `http/1.1` would be served by the other frontend, and every expectation below would then
+    /// be measuring the wrong code path.
+    async fn connect(addr: SocketAddr, domain: &str, ca: &CertificateDer<'static>) -> Self {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca.clone()).expect("trust anchor");
+        let mut config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let name =
+            rustls::pki_types::ServerName::try_from(domain.to_string()).expect("domain is a name");
+        let tls = connector.connect(name, tcp).await.expect("tls handshake");
+
+        let negotiated = tls
+            .get_ref()
+            .1
+            .alpn_protocol()
+            .expect("server must negotiate an ALPN protocol")
+            .to_vec();
+        assert_eq!(
+            negotiated, b"h2",
+            "a client offering only h2 must be negotiated onto h2"
+        );
+
+        let (send, conn) = h2::client::handshake(tls).await.expect("h2 handshake");
+        let driver = tokio::spawn(async move { conn.await });
+        Self {
+            send,
+            origin: format!("https://{domain}"),
+            driver: Some(driver),
+        }
+    }
+
+    /// Open a **prior-knowledge** h2c connection: no TLS, no ALPN, no upgrade request — the
+    /// client simply starts the connection with the HTTP/2 preface, which is the only cleartext
+    /// route HTTP/2 has (RFC 9113 §3.3).
+    ///
+    /// This client is the same `h2` crate the server uses, so what it proves is Aether's own
+    /// cleartext path end to end. Independent-implementation evidence for h2c is recorded
+    /// separately in `FEATURE_COMPLETENESS_MATRIX.md`, because no off-the-shelf cleartext HTTP/2
+    /// client ships with Node's `http2`, `curl` here, or a browser.
+    async fn connect_plain(addr: SocketAddr) -> Self {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let (send, conn) = h2::client::handshake(tcp).await.expect("h2c handshake");
+        let driver = tokio::spawn(async move { conn.await });
+        Self {
+            send,
+            origin: format!("http://{addr}"),
+            driver: Some(driver),
+        }
+    }
+
+    fn uri(&self, path: &str) -> String {
+        format!("{}{}", self.origin, path)
+    }
+
+    /// Send one request and read the whole response.
+    async fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        headers: &[(&str, &str)],
+    ) -> H2Response {
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(self.uri(path));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(()).expect("request");
+
+        let mut send = self.send.clone();
+        let (response_future, mut send_stream) = send
+            .send_request(request, body.is_none())
+            .expect("stream accepted");
+
+        if let Some(bytes) = body {
+            // One DATA frame with END_STREAM: these tests exercise the server's accounting of a
+            // complete body, not a client that trickles (that case has its own test below).
+            send_stream
+                .send_data(Bytes::from(bytes), true)
+                .expect("body accepted by flow control");
+        }
+
+        let response = response_future.await.expect("response head");
+        read_body(response).await
+    }
+
+    /// Send a request and hand back a task that resolves with its response, so several streams
+    /// can genuinely be in flight at once.
+    fn begin(&mut self, method: &str, path: &str) -> tokio::task::JoinHandle<H2Response> {
+        let mut send = self.send.clone();
+        let request = http::Request::builder()
+            .method(method)
+            .uri(self.uri(path))
+            .body(())
+            .expect("request");
+        let (response_future, _send_stream) = send
+            .send_request(request, true)
+            .expect("stream accepted");
+        tokio::spawn(async move { read_body(response_future.await.expect("response head")).await })
+    }
+
+    async fn close(mut self) {
+        if let Some(driver) = self.driver.take() {
+            drop(self.send);
+            // The driver resolves when the connection ends. Left unbounded, a connection that
+            // never closes would hang the test instead of failing it, so it is timed.
+            match tokio::time::timeout(Duration::from_secs(10), driver).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(join)) => panic!("h2 client driver failed: {join}"),
+                Err(_) => panic!("h2 client driver never finished: the connection did not close"),
+            }
+        }
+    }
+}
+
+struct H2Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl H2Response {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Poll until the layer registers `expected` bytes, then report what it holds.
+///
+/// A stream's registration is released by the stream's own task, which finishes on its own
+/// schedule, so the assertion is "it settles", with a bound so a leak fails rather than hangs.
+async fn wait_for_registration(layer: &SchedulingLayer, expected: u64) -> u64 {
+    for _ in 0..200 {
+        let now = layer.resources().registered_memory_bytes;
+        if now == expected {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    layer.resources().registered_memory_bytes
+}
+
+async fn read_body(response: http::Response<h2::RecvStream>) -> H2Response {
+    let (parts, mut body) = response.into_parts();
+    let mut payload = Vec::new();
+    while let Some(chunk) = body.data().await {
+        let len = chunk.as_ref().map(|c| c.len()).unwrap_or(0);
+        let chunk = chunk.expect("body chunk");
+        payload.extend_from_slice(&chunk);
+        drop(chunk);
+        // Same rule the server is held to, and the client has to obey it too: `h2` credits the
+        // peer only when the application releases capacity, so a harness that never releases
+        // stalls its own server after one receive window and turns a large response into a
+        // timeout. Errors here mean the stream already ended, which the loop below detects.
+        let _ = body.flow_control().release_capacity(len);
+    }
+    H2Response {
+        status: parts.status.as_u16(),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_string(),
+                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                )
+            })
+            .collect(),
+        body: String::from_utf8_lossy(&payload).into_owned(),
+    }
+}
+
+/// The application every test below runs, so a difference in outcome can only come from the
+/// protocol, not from the routes.
+fn build_app(config: Option<AetherConfig>) -> AetherApp {
+    let mut app = match config {
+        Some(config) => AetherApp::with_config(config),
+        None => AetherApp::new(),
+    };
+    app.get("/fast", |_| Response::text("fast"));
+    app.get_async("/slow", |_req: RequestContext| async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Response::text("slow")
+    });
+    app.get("/payload", |_| Response::text("hello-payload"));
+    app.post_async("/echo", |req: RequestContext| async move {
+        Response::text_dynamic(format!(
+            "method={}|path={}|query={}|x-marker={}|body={}",
+            req.method,
+            req.path,
+            req.query_str.as_deref().unwrap_or(""),
+            req.header("x-marker").unwrap_or(""),
+            String::from_utf8_lossy(&req.body),
+        ))
+    });
+    app.get("/closing", |_| {
+        let mut response = Response::text("with-connection-field");
+        // Exactly what an HTTP/1 handler may legitimately do, and what must not be able to
+        // destroy the same response on a multiplexed connection.
+        response.add_header("Connection", "close");
+        response
+    });
+    // A handler that dies. Only the panic test asks for it, and what it proves is that the panic
+    // is contained by the task boundary the dispatch already runs every handler on.
+    app.get(
+        "/boom",
+        |_| -> Response { panic!("deliberate: a panicking handler must cost one response only") },
+    );
+    app
+}
+
+fn tls_app(pki: &Pki) -> AetherApp {
+    build_app(None).tls(acceptor(pki))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h2_over_tls_answers_a_post_with_framing_and_headers() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client
+        .request(
+            "POST",
+            "/echo?flag=on",
+            Some(b"payload-bytes".to_vec()),
+            &[("x-marker", "marked")],
+        )
+        .await;
+
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        response.body,
+        "method=POST|path=/echo|query=flag=on|x-marker=marked|body=payload-bytes",
+        "the h2 frontend must produce the same request view HTTP/1 does"
+    );
+    assert_eq!(
+        response.header("content-length"),
+        Some(response.body.len().to_string().as_str()),
+        "content-length must describe the payload that was sent"
+    );
+    assert!(response.has("date"), "a response must carry a Date");
+    assert!(
+        response.header("x-request-id").is_some(),
+        "the core's request id must reach an h2 response too"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiplexed_streams_are_served_concurrently() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // One slow stream opened first, then a fast one on the same connection. If the accept loop
+    // ever awaited a handler, the fast stream could only start after the slow one finished.
+    let slow = client.begin("GET", "/slow");
+    let started = Instant::now();
+    let fast = client.request("GET", "/fast", None, &[]).await;
+    let fast_elapsed = started.elapsed();
+
+    assert_eq!(fast.status, 200);
+    assert_eq!(fast.body, "fast");
+    assert!(
+        fast_elapsed < Duration::from_millis(300),
+        "a fast stream waited {fast_elapsed:?} behind a 400ms one: something is awaiting a \
+         handler instead of returning to accept()"
+    );
+
+    let slow = slow.await.expect("slow stream");
+    assert_eq!((slow.status, slow.body.as_str()), (200, "slow"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn head_carries_the_framing_and_no_payload() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client.request("HEAD", "/payload", None, &[]).await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "", "HEAD must not carry a payload");
+    assert_eq!(
+        response.header("content-length"),
+        Some("13"),
+        "HEAD must still describe what GET would have returned"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authority_satisfies_the_host_policy_a_host_header_would() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.enable_host_validation(&["aether-h2.test"]);
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // An h2 client sends `:authority`, never a `Host` header. A frontend that did not fold one
+    // into the other would answer 421 to a perfectly valid request.
+    let response = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        response.status, 200,
+        ":authority must satisfy host validation, got {} {}",
+        response.status, response.body
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_field_from_a_handler_does_not_reset_the_stream() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client.request("GET", "/closing", None, &[]).await;
+
+    assert_eq!(response.status, 200, "the stream must still be answered");
+    assert_eq!(response.body, "with-connection-field");
+    assert!(
+        !response.has("connection"),
+        "RFC 9113 §8.2.2: a connection-specific field must not reach an h2 client"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_route_reached_over_h2_answers_400() {
+    let pki = pki("aether-h2.test");
+    // The counter is the point of this assertion, not the status. This refusal is supposed to be
+    // a *pre-chain* gate: `allows_upgrade` is false for the whole frontend, so the request never
+    // reaches a middleware. A test that only checks `400` would also pass if the chain ran and
+    // some link answered 400 — which is a different contract, and a much more expensive one.
+    let chain_runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&chain_runs);
+    let mut app = build_app(None);
+    app.use_middleware(move |req: RequestContext, next: Next| {
+        let counted = Arc::clone(&counted);
+        async move {
+            counted.fetch_add(1, Ordering::Relaxed);
+            next(req).await
+        }
+    });
+    app.ws("/live", |_ctx, _socket| async move {});
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // HTTP/2 has no Upgrade mechanism. A 101 here would be a framing lie on a multiplexed
+    // stream, so the core refuses the request instead of handing the socket over.
+    //
+    // The upgrade fields themselves are not sent: a conformant h2 client refuses to build a
+    // request carrying `connection` or `upgrade` at all (this harness's client answers
+    // `MalformedHeaders`), so the frontend's `allows_upgrade: false` is a guarantee the core
+    // enforces on a GET that reaches a WebSocket route — not a response to an upgrade attempt.
+    let response = client
+        .request(
+            "GET",
+            "/live",
+            None,
+            &[
+                ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+                ("sec-websocket-version", "13"),
+            ],
+        )
+        .await;
+
+    assert_eq!(response.status, 400, "body: {}", response.body);
+    assert_eq!(
+        chain_runs.load(Ordering::Relaxed),
+        0,
+        "the HTTP/2 refusal must come from the transport gate, before the middleware chain"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_over_the_budget_is_413_and_the_connection_still_works() {
+    let pki = pki("aether-h2.test");
+    let mut config = AetherConfig::default();
+    config.max_body_bytes = 16;
+    let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client
+        .request("POST", "/echo", Some(vec![b'x'; 64]), &[])
+        .await;
+    assert_eq!(response.status, 413, "an oversized body must be refused");
+
+    // The refusal belongs to the stream, never to the connection: the socket is still good, and
+    // so is the accounting behind it.
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(after.status, 200, "the connection survived the refusal");
+    assert_eq!(after.body, "fast");
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_larger_than_the_receive_window_arrives_whole() {
+    // h2 credits the peer for received data only when the application releases the capacity, and
+    // 256 KiB is four receive windows. Before that release existed, this is the request that never
+    // finished: the server read one window, waited for a second that flow control no longer
+    // allowed the client to send, and answered 408 at the request deadline.
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let body = vec![b'k'; 256 * 1024];
+    let response = client
+        .request("POST", "/echo", Some(body.clone()), &[("x-marker", "big-upload")])
+        .await;
+
+    assert_eq!(response.status, 200, "a whole upload must be served, not timed out");
+    assert!(response.body.contains("x-marker=big-upload"), "headers: {}", &response.body[..60.min(response.body.len())]);
+    let echoed = response.body.split_once("|body=").expect("echo shape").1;
+    assert_eq!(echoed.len(), body.len(), "the body arrived truncated");
+    assert!(echoed.bytes().all(|b| b == b'k'), "the body arrived corrupted");
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream() {
+    // The 16-byte-limit test above refuses on the first frame. This is the case a real upload
+    // hits: many accepted frames, and the limit crossed somewhere in the middle.
+    let pki = pki("aether-h2.test");
+    let mut config = AetherConfig::default();
+    config.max_body_bytes = 128 * 1024;
+    let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client
+        .request("POST", "/echo", Some(vec![b'm'; 256 * 1024]), &[])
+        .await;
+    assert_eq!(response.status, 413, "a body that crosses the budget mid-stream is refused");
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(after.status, 200, "the connection survived the refusal");
+    assert_eq!(after.body, "fast");
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_body_gets_a_response_instead_of_a_hang() {
+    let pki = pki("aether-h2.test");
+    let mut config = AetherConfig::default();
+    config.max_request_time = Duration::from_millis(300);
+    let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
+    let client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // Open a stream, send half a body, and never end it. Without a receive deadline the task,
+    // its buffer and its stream registration would live as long as the connection does.
+    let mut send = client.send.clone();
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/echo"))
+        .body(())
+        .expect("request");
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+    send_stream
+        .send_data(Bytes::from_static(b"half"), false)
+        .expect("first chunk accepted");
+
+    let started = Instant::now();
+    let response = tokio::time::timeout(Duration::from_secs(5), response_future)
+        .await
+        .expect("a stalled body must be answered, not waited on forever")
+        .expect("response head");
+    // The body of the refusal is read for real: an unread response body keeps the client's own
+    // stream open, and a connection with an open stream does not close.
+    let response = read_body(response).await;
+    assert_eq!(response.status, 408);
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "the answer came before the deadline it is supposed to be enforcing"
+    );
+
+    drop(send_stream);
+    // A `SendRequest` handle keeps the connection open: h2 closes once *every* clone is dropped,
+    // so this extra handle has to go before `close()` can see the connection end.
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plaintext_http1_still_shares_the_port_with_h2() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.get("/ping", |_| Response::text("pong"));
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+
+    // With ALPN now offering `h2` by default, a plaintext client on the same port must still get
+    // HTTP/1.1: choosing a frontend by negotiation happens on a TLS connection and nowhere else.
+    let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
+    tcp.write_all(b"GET /ping HTTP/1.1\r\nHost: aether-h2.test\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_to_string(&mut text))
+        .await
+        .expect("plaintext must be answered")
+        .expect("read response");
+    assert!(
+        text.starts_with("HTTP/1.1 200 OK"),
+        "plaintext on the same port got: {text}"
+    );
+
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+    let response = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(response.status, 200, "h2 on the same port still works");
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn graceful_shutdown_drains_streams_in_flight() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.get("/ping", |_| Response::text("pong"));
+    // `shutdown` is taken out of the server rather than dropped, so the listener is asked to
+    // drain while a stream is still inside its handler.
+    let mut server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let slow = client.begin("GET", "/slow");
+    // Let the server reach the handler, then ask it to stop while that stream is mid-flight.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    drop(server.shutdown.take().expect("shutdown sender"));
+
+    let response = tokio::time::timeout(Duration::from_secs(10), slow)
+        .await
+        .expect("an in-flight stream must be allowed to finish")
+        .expect("stream task");
+    assert_eq!((response.status, response.body.as_str()), (200, "slow"));
+
+    match tokio::time::timeout(Duration::from_secs(15), server.task)
+        .await
+        .expect("the listener must finish its drain")
+    {
+        Ok(Ok(())) => {}
+        Err(join) => panic!("serve task failed: {join}"),
+        Ok(Err(error)) => panic!("serve returned an error: {error}"),
+    }
+    client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_streams_leave_no_memory_registration_behind() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let open = layer.resources().registered_memory_bytes;
+    // The connection itself is already registered at this point, so "nothing leaked" cannot be
+    // measured against zero here. What this asserts is the stream-level charge: a finished
+    // stream gives its buffer registration back while the socket behind it stays open.
+    let mut send = client.send.clone();
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/echo"))
+        .body(())
+        .expect("request");
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+    for chunk_index in 0..4 {
+        // Trickle, then end the stream on the last frame. A POST that never sets END_STREAM has
+        // no complete body, and a server that waits for one is correct — that case is the
+        // stalled-body test above, not this one.
+        send_stream
+            .send_data(Bytes::from_static(b"1234"), chunk_index == 3)
+            .expect("chunk accepted");
+    }
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(
+        (response.status, response.body.as_str()),
+        (200, "method=POST|path=/echo|query=|x-marker=|body=1234123412341234"),
+        "a body delivered in several DATA frames must reassemble intact"
+    );
+    drop(send_stream);
+    // The extra `SendRequest` handle must go too: h2 keeps the connection open while any clone
+    // of it exists, and the registration this test measures is only released when it closes.
+    drop(send);
+
+    let served = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(served.status, 200);
+
+    // A stream's registration is given back by its own task, which ends independently of the
+    // client observing the response, so the honest question is whether it settles, not when.
+    let settled = wait_for_registration(&layer, open).await;
+    assert_eq!(
+        settled, open,
+        "a finished stream kept its buffer registration while the connection stayed open"
+    );
+
+    client.close().await;
+    server.stop().await;
+    assert_eq!(
+        layer.resources().registered_memory_bytes,
+        0,
+        "the connection's own registration survived shutdown"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_the_memory_budget_cannot_cover_is_refused_without_harming_the_other() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    // Room for one connection, one stream and its handler — and no more. Sequential streams
+    // would each succeed, because a finished stream releases its registration; the pressure only
+    // appears while two are genuinely live at once, which is what HTTP/2 makes possible on one
+    // socket and HTTP/1.1 does not.
+    let mut resources = SchedulingResourceConfig::default();
+    resources.memory_budget_bytes = 72 * 1024;
+    app.with_scheduling_resources(SchedulingConfig::default(), resources);
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let slow = client.begin("GET", "/slow");
+    // Wait for the admitted stream to be holding its charges inside the handler.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let second = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        second.status, 503,
+        "a stream the budget cannot cover must be shed, not queued onto a stalled connection"
+    );
+    assert_eq!(second.header("retry-after"), Some("1"));
+
+    // Shedding one stream must not disturb the one already running: it holds the same socket.
+    let slow = slow.await.expect("the admitted stream must still finish");
+    assert_eq!((slow.status, slow.body.as_str()), (200, "slow"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP/2 over cleartext — prior knowledge (RFC 9113 §3.3), reached only through
+// `AetherApp::enable_h2c`.
+//
+// These tests are the cleartext half of the same frontend, so they assert the properties that
+// could only be broken by the plaintext path: that the framing decision survives the loss of
+// ALPN, that `require_tls` still refuses cleartext even when HTTP/2 is offered there, that
+// enabling h2c does not disturb the HTTP/1.1 connections sharing the port, and that a client
+// that sends the preface and then stops talking is closed rather than held.
+// ---------------------------------------------------------------------------------------------
+
+/// Wait for the server to end a connection it was given too little of to serve, and fail if it
+/// ever served anything.
+///
+/// Two protocol facts shape this. First, a refusal can arrive as a clean FIN *or* as a reset: the
+/// client here has bytes the server never read, and dropping a socket with unread bytes in the
+/// receive buffer makes Windows answer an RST. Both mean the connection is over, and unlike a
+/// byte-level refusal this path has no response the client is still reading, so a reset costs
+/// nothing. Second, bytes on the wire are expected: `h2` writes its own SETTINGS as soon as the
+/// connection exists, without waiting for the peer's (RFC 9113 §3.5 permits SETTINGS at any time
+/// after the client preface). What must never appear is a DATA or HEADERS frame — that would mean
+/// a client that never finished its handshake got an answer, on a socket held open for it.
+async fn closed_without_a_response(tcp: &mut TcpStream) {
+    let mut bytes = Vec::new();
+    match tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut bytes)).await {
+        Err(_) => panic!("the connection stayed open"),
+        // Reset before anything readable: nothing was served, the connection is over.
+        Ok(Err(_)) => return,
+        Ok(Ok(_)) => {}
+    }
+    let mut offset = 0usize;
+    while offset + 9 <= bytes.len() {
+        let length =
+            (bytes[offset] as usize) << 16 | (bytes[offset + 1] as usize) << 8 | bytes[offset + 2] as usize;
+        let kind = bytes[offset + 3];
+        assert!(
+            kind != 0 && kind != 1,
+            "frame type {kind} served on a connection that never finished its handshake"
+        );
+        offset += 9 + length;
+    }
+    // Every byte accounted for, so a short buffer can never make the loop above exit early and
+    // pass without looking at a frame at all.
+    assert_eq!(
+        offset,
+        bytes.len(),
+        "the server left a partial frame on a connection it refused"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h2c_answers_a_post_on_a_plaintext_socket_when_enabled() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let response = client
+        .request(
+            "POST",
+            "/echo?flag=on",
+            Some(b"cleartext-payload".to_vec()),
+            &[("x-marker", "h2c")],
+        )
+        .await;
+
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        response.body,
+        "method=POST|path=/echo|query=flag=on|x-marker=h2c|body=cleartext-payload",
+        "a cleartext HTTP/2 request must produce the same view HTTP/1 and TLS/HTTP/2 do"
+    );
+    assert_eq!(
+        response.header("content-length"),
+        Some(response.body.len().to_string().as_str())
+    );
+    assert!(
+        response.header("x-request-id").is_some(),
+        "the core's request id must reach a cleartext h2 response too"
+    );
+
+    // HEAD on the same cleartext connection: framing without a payload.
+    let head = client.request("HEAD", "/payload", None, &[]).await;
+    assert_eq!(head.status, 200);
+    assert!(head.body.is_empty(), "HEAD must not carry a payload");
+    assert_eq!(head.header("content-length"), Some("13"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h2c_multiplexes_without_stealing_the_port_from_http1() {
+    let mut app = build_app(None);
+    app.get("/ping", |_| Response::text("pong"));
+    let server = TestServer::start(app.enable_h2c()).await;
+
+    // Enabling cleartext HTTP/2 must not change what an HTTP/1.1 client sees on the same port:
+    // the preface is the only thing that diverts a connection.
+    let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
+    tcp.write_all(b"GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_to_string(&mut text))
+        .await
+        .expect("plaintext HTTP/1 must still be answered")
+        .expect("read response");
+    assert!(
+        text.starts_with("HTTP/1.1 200 OK"),
+        "HTTP/1.1 on an h2c port got: {text}"
+    );
+
+    let mut client = H2Client::connect_plain(server.addr).await;
+    let slow = client.begin("GET", "/slow");
+    let started = Instant::now();
+    let fast = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!((fast.status, fast.body.as_str()), (200, "fast"));
+    assert!(
+        started.elapsed() < Duration::from_millis(350),
+        "a fast stream had to wait for a slow one: {:?}",
+        started.elapsed()
+    );
+    let slow = slow.await.expect("slow stream");
+    assert_eq!((slow.status, slow.body.as_str()), (200, "slow"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_route_reached_over_h2c_answers_400() {
+    // Same contract as the TLS variant, same reason: the counter is the assertion, not the status.
+    let chain_runs = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&chain_runs);
+    let mut app = build_app(None);
+    app.use_middleware(move |req: RequestContext, next: Next| {
+        let counted = Arc::clone(&counted);
+        async move {
+            counted.fetch_add(1, Ordering::Relaxed);
+            next(req).await
+        }
+    });
+    app.ws("/live", |_ctx, _socket| async move {});
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // The refusal is a property of HTTP/2, not of the transport under it: the core is told
+    // `allows_upgrade: false` for every h2 stream, cleartext included, so a WebSocket route
+    // answers 400 instead of emitting a 101 onto a multiplexed stream.
+    let response = client
+        .request(
+            "GET",
+            "/live",
+            None,
+            &[
+                ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+                ("sec-websocket-version", "13"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status, 400, "body: {}", response.body);
+    assert_eq!(
+        chain_runs.load(Ordering::Relaxed),
+        0,
+        "the cleartext HTTP/2 refusal must come from the transport gate too, before the chain"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h2c_is_still_refused_when_tls_is_required() {
+    let pki = pki("aether-h2.test");
+    let app = build_app(None)
+        .tls(acceptor(&pki))
+        .require_tls(true)
+        .enable_h2c();
+    let server = TestServer::start(app).await;
+
+    // `enable_h2c` opens cleartext HTTP/2, not cleartext in general. An operator who required TLS
+    // gets the same refusal whichever framing the plaintext connection asked for, otherwise
+    // turning h2c on would be a way to get served over `http://` on a `require_tls` port.
+    let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
+    tcp.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .expect("send preface");
+    let mut buf = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut buf))
+        .await
+        .expect("closed within the read timeout")
+        .expect("io");
+    assert_eq!(read, 0, "a required-TLS port must not serve cleartext HTTP/2");
+
+    // And the refusal is per connection: the listener is unchanged, and TLS still works.
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+    let response = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!((response.status, response.body.as_str()), (200, "fast"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleartext_connection_that_stops_at_the_preface_is_closed() {
+    // `read_timeout` is 5s and is not configurable through `AetherConfig`, so this test is slow
+    // by construction: it is waiting for the framework's own bound, not for a fixture.
+    let mut app = build_app(None);
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+    let server = TestServer::start(app.enable_h2c()).await;
+
+    let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
+    // The preface only — no SETTINGS frame. `h2`'s handshake waits for both, and without a bound
+    // it would wait for as long as the client likes: task, connection permit and the
+    // connection's memory registration all held by a socket that never said anything else.
+    tcp.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .expect("send preface");
+    closed_without_a_response(&mut tcp).await;
+
+    let settled = wait_for_registration(&layer, 0).await;
+    assert_eq!(
+        settled, 0,
+        "a connection closed during the HTTP/2 handshake kept its registration"
+    );
+
+    // The port is still healthy for the framings it did serve.
+    let mut next = TcpStream::connect(server.addr).await.expect("reconnect");
+    next.write_all(b"GET /fast HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), next.read_to_string(&mut text))
+        .await
+        .expect("answered")
+        .expect("read");
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "got: {text}");
+
+    server.stop().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The bounds HTTP/2 puts on the server, and the failures that must stay inside one stream.
+//
+// Hand-framed on purpose. A client that respects the server's SETTINGS can never produce the
+// overflow it is advertising against, and a harness built on `h2`'s own client would then be
+// measuring that library's courtesy rather than this server's bound. What these tests write is
+// bytes; what they read is frames.
+//
+// `max_concurrent_streams` and `max_headers_count` are not reachable through `AetherConfig`, so
+// what is pinned here is the default each one produces, read from `ServerLimits::default()`
+// rather than repeated as a literal.
+// ---------------------------------------------------------------------------------------------
+
+/// One HTTP/2 frame: 24-bit length, type, flags, 31-bit stream id.
+fn h2_frame(kind: u8, flags: u8, stream_id: u32, payload: &[u8]) -> Vec<u8> {
+    let length = payload.len();
+    let mut out = vec![
+        (length >> 16) as u8,
+        (length >> 8) as u8,
+        length as u8,
+        kind,
+        flags,
+    ];
+    out.extend_from_slice(&(stream_id & 0x7f_ff_ff_ff).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// HPACK "literal header field without indexing": the 0x10 pattern, then two length-prefixed
+/// strings. Every name and value below is ASCII and shorter than 128 bytes, so the 7-bit length
+/// prefix never needs a continuation byte — and no dynamic table is touched, so each block is
+/// decodable on its own.
+fn h2_field(name: &str, value: &str) -> Vec<u8> {
+    let mut out = vec![0x10, name.len() as u8];
+    out.extend_from_slice(name.as_bytes());
+    out.push(value.len() as u8);
+    out.extend_from_slice(value.as_bytes());
+    out
+}
+
+fn h2_head(fields: &[(&str, &str)]) -> Vec<u8> {
+    fields
+        .iter()
+        .flat_map(|(name, value)| h2_field(name, value))
+        .collect()
+}
+
+/// Open a cleartext HTTP/2 connection and write `frames` onto it: the client preface, an empty
+/// SETTINGS, then whatever the caller built.
+async fn handframed(addr: SocketAddr, frames: &[u8]) -> TcpStream {
+    let mut tcp = TcpStream::connect(addr).await.expect("connect");
+    let mut out = Vec::from(&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"[..]);
+    out.extend_from_slice(&h2_frame(4, 0, 0, &[]));
+    out.extend_from_slice(frames);
+    tcp.write_all(&out).await.expect("write frames");
+    tcp
+}
+
+/// Read frames until the server goes silent for two seconds.
+async fn read_frames(tcp: &mut TcpStream) -> Vec<(u8, u32, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut filled = [0u8; 16 * 1024];
+    let mut frames = Vec::new();
+    loop {
+        let read = match tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut filled)).await {
+            Err(_) | Ok(Ok(0)) | Ok(Err(_)) => break,
+            Ok(Ok(n)) => n,
+        };
+        buf.extend_from_slice(&filled[..read]);
+        while buf.len() >= 9 {
+            let length = (buf[0] as usize) << 16 | (buf[1] as usize) << 8 | buf[2] as usize;
+            if buf.len() < 9 + length {
+                break;
+            }
+            let kind = buf[3];
+            let id = u32::from_be_bytes([buf[5] & 0x7f, buf[6], buf[7], buf[8]]);
+            frames.push((kind, id, buf[9..9 + length].to_vec()));
+            buf.drain(..9 + length);
+        }
+    }
+    frames
+}
+
+/// Count what each opened stream was given back: an answer, or a reset.
+fn tally(frames: &[(u8, u32, Vec<u8>)]) -> (usize, Vec<(u32, u32)>) {
+    let answered = frames
+        .iter()
+        .filter(|(kind, _, _)| *kind == 1)
+        .map(|(_, id, _)| *id)
+        .collect::<Vec<_>>();
+    let reset = frames
+        .iter()
+        .filter(|(kind, _, payload)| *kind == 3 && payload.len() == 4)
+        .map(|(_, id, payload)| (*id, u32::from_be_bytes(payload[..4].try_into().expect("4 bytes"))))
+        .collect::<Vec<_>>();
+    (answered.len(), reset)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_over_the_advertised_concurrency_cap_are_reset_not_silently_dropped() {
+    use aether_http::limits::ServerLimits;
+    let cap = ServerLimits::default().max_concurrent_streams as usize;
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+
+    // `cap + 5` GETs opened in one write, before any of them can finish. A conformant client
+    // would queue the overflow behind its own `poll_ready` and never let the server see it, so
+    // this is the only way to ask what the advertisement is actually backed by.
+    let mut frames = Vec::new();
+    let opened = cap + 5;
+    for index in 0..opened {
+        let stream_id = 1 + 2 * index as u32;
+        frames.extend(h2_frame(
+            1,
+            0x04 | 0x01, // END_HEADERS | END_STREAM
+            stream_id,
+            &h2_head(&[
+                (":method", "GET"),
+                (":scheme", "http"),
+                (":authority", "aether-h2c.test"),
+                (":path", "/fast"),
+            ]),
+        ));
+    }
+    let mut tcp = handframed(server.addr, &frames).await;
+    let got = read_frames(&mut tcp).await;
+    let (answered, reset) = tally(&got);
+
+    assert!(
+        answered <= cap,
+        "{answered} streams were answered on a connection that advertises a cap of {cap}"
+    );
+    assert!(
+        !reset.is_empty(),
+        "the overflow was neither answered nor reset: {answered} answered of {opened} opened"
+    );
+    // REFUSED_STREAM (7) is the code that says "this stream, not this connection"; anything else
+    // would mean the server treated its own advertisement as a protocol fault.
+    for (stream_id, code) in &reset {
+        assert_eq!(
+            *code, 7,
+            "stream {stream_id} was reset with error code {code}, not REFUSED_STREAM"
+        );
+    }
+    assert_eq!(
+        answered + reset.len(),
+        opened,
+        "an over-cap stream was neither answered nor refused — it was dropped without a word"
+    );
+    assert!(
+        !got.iter().any(|(kind, _, _)| *kind == 7),
+        "refusing the overflow must not send GOAWAY: the cap belongs to streams, not connections"
+    );
+
+    // And the connection is still a connection: a stream opened after the refusal is served.
+    let follow_up = h2_frame(
+        1,
+        0x04 | 0x01,
+        1 + 2 * opened as u32,
+        &h2_head(&[
+            (":method", "GET"),
+            (":scheme", "http"),
+            (":authority", "aether-h2c.test"),
+            (":path", "/fast"),
+        ]),
+    );
+    tcp.write_all(&follow_up).await.expect("follow-up stream");
+    let after = read_frames(&mut tcp).await;
+    assert!(
+        after.iter().any(|(kind, _, _)| *kind == 1),
+        "the connection stopped serving after refusing the overflow"
+    );
+
+    // End the connection from this side before stopping the server. The refused streams are
+    // closed by the RST the server sent, but the *connection* is only driven to its end by
+    // something: a client that keeps an idle socket open after GOAWAY makes the drain run out its
+    // 30s bound first. That is the framework's bound holding, not a hang, and it is the listener's
+    // behaviour under a stuck peer rather than anything this test is asserting — so the peer does
+    // what a finished client does.
+    tcp.write_all(&h2_frame(7, 0, 0, &0u32.to_be_bytes()))
+        .await
+        .expect("GOAWAY");
+    drop(tcp);
+
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_header_list_over_the_field_line_budget_is_431() {
+    use aether_http::limits::ServerLimits;
+    let lines = ServerLimits::default().max_headers_count;
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // A list small enough to pass the byte bound `h2` enforces from the advertised
+    // MAX_HEADER_LIST_SIZE, and long enough to cross the per-line bound this frontend counts
+    // itself. Short values keep it that way: the two limits have to be shown to be different.
+    let many: Vec<(String, String)> = (0..lines + 20)
+        .map(|i| (format!("x-pad-{i}"), "1".to_string()))
+        .collect();
+    let pairs: Vec<(&str, &str)> = many
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+
+    let response = client.request("GET", "/fast", None, &pairs).await;
+    assert_eq!(
+        response.status, 431,
+        "{lines} field lines must be refused on the same bound HTTP/1 uses"
+    );
+
+    // The refusal is the stream's, and the counting is reset with it.
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!((after.status, after.body.as_str()), (200, "fast"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_method_token_this_framework_cannot_name_is_answered_400() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // `h2` hands the method through as `http::Method`, so a token the framework cannot name still
+    // reaches this frontend. HTTP/1 rejects the same token on the request line, and the router
+    // cannot hold a route for a method the framework cannot represent — so the answer is 400 on
+    // that stream, in HTTP/2 framing, not a reset and not a hang.
+    let response = client.request("WIDGET", "/fast", None, &[]).await;
+    assert_eq!(
+        response.status, 400,
+        "an unusable method token must be answered, body: {}",
+        response.body
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the request it refused"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panicking_handler_costs_one_stream_and_not_the_connection() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(tls_app(&pki)).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // The handler runs on its own task, and its `JoinError` becomes a 500. Over HTTP/1 a panic
+    // could only ever cost a request; here it must not cost the socket, which is what the other
+    // streams on it are living on.
+    let panicked = client.request("GET", "/boom", None, &[]).await;
+    assert_eq!(
+        panicked.status, 500,
+        "a panicking handler must be answered as a failure, not left unanswered"
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the panic of one stream"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_vanishes_mid_body_leaves_no_registration_behind() {
+    let mut app = build_app(None);
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+    let server = TestServer::start(app.enable_h2c()).await;
+    assert_eq!(layer.resources().registered_memory_bytes, 0, "no baseline");
+
+    // A POST whose body is never ended: one HEADERS block, four DATA bytes, no END_STREAM. Then
+    // the peer disappears at the transport instead of finishing the protocol — no RST_STREAM, no
+    // END_STREAM, just a closed socket.
+    let mut frames = Vec::new();
+    frames.extend(h2_frame(
+        1,
+        0x04, // END_HEADERS only
+        1,
+        &h2_head(&[
+            (":method", "POST"),
+            (":scheme", "http"),
+            (":authority", "aether-h2c.test"),
+            (":path", "/echo"),
+            ("content-type", "application/octet-stream"),
+        ]),
+    ));
+    frames.extend(h2_frame(0, 0, 1, b"half"));
+    let tcp = handframed(server.addr, &frames).await;
+    // Flushed and closed: the server sees the bytes and then a FIN where an END_STREAM should be.
+    drop(tcp);
+
+    // Without the transport fault reaching `accept()`, this registration would be held until
+    // `request_timeout` (30s) — and the stream task's buffer with it.
+    let settled = wait_for_registration(&layer, 0).await;
+    assert_eq!(
+        settled, 0,
+        "a connection whose peer vanished mid-body kept its registration"
+    );
+
+    // The port still serves what it always served.
+    let mut next = H2Client::connect_plain(server.addr).await;
+    let served = next
+        .request("POST", "/echo", Some(b"whole".to_vec()), &[])
+        .await;
+    assert_eq!(served.status, 200, "body: {}", served.body);
+    next.close().await;
+
+    server.stop().await;
+    assert_eq!(
+        layer.resources().registered_memory_bytes,
+        0,
+        "shutdown left a registration behind"
+    );
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Request-scoped extensions over HTTP/2.
+//
+// The type-map itself is unit-tested in `aether/src/extensions.rs` and its HTTP/1.1 wire path in
+// `tests/extensions_e2e.rs`. What is only decidable here is the shape HTTP/2 gives the question:
+// one connection carries many requests *at the same time*, so a value that leaked into shared
+// state would show up on a neighbouring stream rather than on the next request down a keep-alive
+// line. That is the property these three tests hold the h2 frontend to.
+// ---------------------------------------------------------------------------------------------
+
+/// A per-request value deliberately **not** `Clone`, so a frontend that cloned the context on the
+/// way to the handler could not pass these tests.
+struct Principal(String);
+
+/// The application the tests below run. It stamps from a header or, since `begin()` opens a
+/// stream without custom headers, from `?m=`, and then sits inside the middleware chain for
+/// 100 ms holding that value — long enough for several streams to overlap there.
+fn ext_app() -> AetherApp {
+    let mut app = AetherApp::new();
+    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+        let marker = req
+            .header("x-marker")
+            .map(str::to_string)
+            .or_else(|| marker_from_query(req.query_str.as_deref()));
+        if let Some(marker) = marker {
+            req.insert_extension(Principal(format!("mw:{marker}")));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        next(req).await
+    });
+    app.get_async("/who", |req: RequestContext| async move {
+        match req.extension::<Principal>() {
+            Some(principal) => Response::text_dynamic(principal.0.clone()),
+            None => Response::text_dynamic("none".to_string()),
+        }
+    });
+    app
+}
+
+fn marker_from_query(query: Option<&str>) -> Option<String> {
+    query?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("m="))
+        .map(str::to_string)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_extension_set_by_middleware_reaches_a_handler_over_h2() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(ext_app().tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let stamped = client
+        .request("GET", "/who", None, &[("x-marker", "alpha")])
+        .await;
+    assert_eq!(
+        (stamped.status, stamped.body.as_str()),
+        (200, "mw:alpha"),
+        "a value inserted by middleware must survive the h2 request→handler handover"
+    );
+
+    // The negative half on the same connection: the middleware ran and chose not to stamp, so an
+    // empty map — not a stale one — must reach the handler.
+    let unstamped = client.request("GET", "/who", None, &[]).await;
+    assert_eq!((unstamped.status, unstamped.body.as_str()), (200, "none"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extensions_are_per_stream_never_per_connection() {
+    let server = TestServer::start(ext_app().enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // Three streams in flight at once, all inside the middleware's 100 ms hold, plus one that was
+    // never stamped. If the map were attached to the connection, the last writer would win and
+    // the first two would report `mw:three`.
+    let started = Instant::now();
+    let one = client.begin("GET", "/who?m=one");
+    let two = client.begin("GET", "/who?m=two");
+    let three = client.begin("GET", "/who?m=three");
+    let none = client.begin("GET", "/who");
+
+    assert_eq!(one.await.expect("stream 1").body, "mw:one");
+    assert_eq!(two.await.expect("stream 2").body, "mw:two");
+    assert_eq!(three.await.expect("stream 3").body, "mw:three");
+    assert_eq!(
+        none.await.expect("unmarked stream").body,
+        "none",
+        "a stream that shares a connection with stamped streams must still see an empty map"
+    );
+    // The isolation claim is only worth what the concurrency behind it is real: three handlers
+    // each holding 100 ms inside the chain answer in ~100 ms together, or in ≥300 ms one after
+    // another. Sequential streams would make the four distinct bodies above trivially correct
+    // without proving anything about per-request state, so this test fails if they did not overlap.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(280),
+        "the four streams did not overlap ({elapsed:?} for three 100 ms holds): the isolation \
+         assertion below would have passed without concurrency"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_request_gives_the_same_extension_over_http1_and_h2c() {
+    let server = TestServer::start(ext_app().enable_h2c()).await;
+
+    // Both frontends build the same `RequestContext` in the same serving core, and extensions
+    // live on that context. So the transport must not be able to change the answer: any
+    // difference would mean one frontend drops or replaces the map on the way in.
+    let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
+    tcp.write_all(
+        b"GET /who?m=parity HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .expect("write request");
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_to_string(&mut text))
+        .await
+        .expect("HTTP/1.1 answered")
+        .expect("read response");
+    assert!(
+        text.ends_with("mw:parity"),
+        "HTTP/1.1 on an h2c port got: {text}"
+    );
+
+    let mut client = H2Client::connect_plain(server.addr).await;
+    let over_h2 = client.request("GET", "/who?m=parity", None, &[]).await;
+    assert_eq!((over_h2.status, over_h2.body.as_str()), (200, "mw:parity"));
+
+    client.close().await;
+    server.stop().await;
+}

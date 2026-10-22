@@ -21,3 +21,9 @@ serde_json = "1.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# The HTTP/2 wire tests need a client that speaks the protocol. `h2`'s client side is that, and
+# `http` is the type vocabulary it exchanges. This does not make the server's own h2 usage
+# self-confirming: every assertion in `http2_e2e.rs` is about what the *server* answers, and the
+# independent-implementation check (Node.js `http2`) is recorded separately in the docs.
+h2 = "0.4.20"
+http = "1"

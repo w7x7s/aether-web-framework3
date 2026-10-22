@@ -106,11 +106,25 @@ pub enum Refused {
     PlaintextRefused,
     /// The handshake did not complete or was rejected.
     Handshake,
-    /// The connection asked for HTTP/2 (`PRI * HTTP/2.0`), which this build cannot serve.
+    /// The connection opened with the HTTP/2 preface on a server that has not opted into
+    /// serving HTTP/2 over cleartext ([`crate::app::AetherApp::enable_h2c`]).
     ///
     /// Answering a h2c preface with an HTTP/1 status line would be a lie the client cannot
-    /// parse, so the honest response is a closed connection until the HTTP/2 frontend lands.
+    /// parse, so the honest response is a closed connection until the operator asks for h2c.
     Http2NotSupported,
+}
+
+/// Which framing loop an established connection belongs to.
+///
+/// One decision, made by the layer that actually looked at the bytes: ALPN for a TLS connection,
+/// the preface plus the operator's h2c opt-in for a plaintext one. Producing it here rather than
+/// re-deriving it from the stream is what keeps the transport and the serving loop from
+/// disagreeing about the same socket — a plaintext HTTP/2 connection has no ALPN to read, so any
+/// "is this h2?" question asked of the stream afterwards can only answer *no*.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Frontend {
+    Http1,
+    Http2,
 }
 
 /// Decide what a freshly accepted connection is, and put the right transport around it.
@@ -119,43 +133,69 @@ pub enum Refused {
 /// `handshake_timeout`. Without them a client that completes the TCP handshake and then
 /// trickles bytes holds a task, a connection permit and a socket buffer forever — the same
 /// slowloris class the header read path already defends against, moved one layer earlier.
+///
+/// `allow_h2c` is the operator's opt-in to serve the HTTP/2 preface on a plaintext socket. It is
+/// off by default because cleartext HTTP/2 has no negotiation step at all: the first 24 bytes
+/// *are* the protocol choice, so a proxy in front that rewrites or buffers them, or a client that
+/// means `Upgrade: h2c` and gets a live HTTP/2 session it did not ask for, has no handshake to
+/// catch the mistake.
 pub async fn establish(
     tcp: TcpStream,
     tls: Option<&crate::tls::TlsAcceptor>,
     first_byte_timeout: Duration,
     handshake_timeout: Duration,
-) -> Result<Stream, Refused> {
+    allow_h2c: bool,
+) -> Result<(Stream, Frontend), Refused> {
     let greeting = match tokio::time::timeout(first_byte_timeout, classify(&tcp)).await {
         Ok(Ok(g)) => g,
         Ok(Err(_)) => return refuse(tcp, Refused::Io).await,
         Err(_) => return refuse(tcp, Refused::TimedOut).await,
     };
+    // The `requires_tls` gate is about *plaintext*, not about HTTP/1: whichever framing a
+    // cleartext connection wants, an operator who required TLS refused to terminate it at all.
+    let plaintext_forbidden = tls.is_some_and(|acceptor| acceptor.requires_tls());
     match greeting {
         Greeting::Empty => refuse(tcp, Refused::Empty).await,
         Greeting::Http1 => {
-            if tls.is_some_and(|acceptor| acceptor.requires_tls()) {
+            if plaintext_forbidden {
                 return refuse(tcp, Refused::PlaintextRefused).await;
             }
-            Ok(Stream::Plain(tcp))
+            Ok((Stream::Plain(tcp), Frontend::Http1))
         }
         Greeting::Tls => {
             let Some(acceptor) = tls else {
                 return refuse(tcp, Refused::NoTlsConfigured).await;
             };
             match tokio::time::timeout(handshake_timeout, acceptor.accept(tcp)).await {
-                Ok(Ok(stream)) => Ok(Stream::Tls(stream)),
+                Ok(Ok(stream)) => {
+                    let stream = Stream::Tls(stream);
+                    let frontend = if stream.negotiated_alpn() == Some(b"h2".as_slice()) {
+                        Frontend::Http2
+                    } else {
+                        Frontend::Http1
+                    };
+                    Ok((stream, frontend))
+                }
                 // The socket went with the handshake attempt; there is nothing left to shut down.
                 Ok(Err(_)) => Err(Refused::Handshake),
                 Err(_) => Err(Refused::TimedOut),
             }
         }
-        Greeting::H2Preface => refuse(tcp, Refused::Http2NotSupported).await,
+        Greeting::H2Preface => {
+            if plaintext_forbidden {
+                return refuse(tcp, Refused::PlaintextRefused).await;
+            }
+            if !allow_h2c {
+                return refuse(tcp, Refused::Http2NotSupported).await;
+            }
+            Ok((Stream::Plain(tcp), Frontend::Http2))
+        }
     }
 }
 
 /// Close cleanly rather than letting the socket drop with unread bytes in the receive buffer:
 /// on Windows that turns into an RST, which discards anything the client may still be reading.
-async fn refuse(mut tcp: TcpStream, reason: Refused) -> Result<Stream, Refused> {
+async fn refuse(mut tcp: TcpStream, reason: Refused) -> Result<(Stream, Frontend), Refused> {
     let _ = tcp.shutdown().await;
     Err(reason)
 }
