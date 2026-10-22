@@ -649,9 +649,61 @@ take part in that chain too (track 18, PROB-0017 closed), which removes "auth mi
 gap list for everything *except* the upgrade-response limit in matrix item 18.
 Repo hygiene: **resolved 2026-10-21** — `framework/target` is untracked and a root `.gitignore`
 exists (commit `01e79ef`, PROB-0010 closed). History still holds the blobs; shrinking them is a
-history rewrite and is out of the rules.
+history rewrite and is out of the rules. The same deletion was made independently on GitHub
+(`fb6a4e8`, 1841 build-output paths, no source, no insertions); it was reviewed read-only and merged
+as `41dbe39` on 2026-10-22 with zero content change (track 22). **Whether to push `main` is still the
+owner's open decision** — `main` is 30 ahead / 0 behind, and everything it would publish is
+Windows/MSVC-only until PROB-0012 closes.
 
 ## Last Update
+2026-10-22 (track 22 — read-only divergence review, then the owner-authorized merge of `origin/main`):
+**`main` and `origin/main` diverged by 29/1 over one merge base, the remote commit was pure generated
+build output, and the merge that adopts it changes no file.**
+
+- Ground truth first, because the report's numbers were the agent's own: `git merge-base --all main
+  origin/main` → one base, `1116e1a` ("first commit", 2026-10-19 18:40 +0300); `git rev-list
+  --left-right --count main...origin/main` → `29 1`; `git rev-list --parents -n1 fb6a4e8` → its only
+  parent is that base. The remote commit was authored by the owner and **committed by GitHub**, i.e.
+  made in the web UI at 2026-10-19 21:59, three and a half hours after the base.
+- What `fb6a4e8` actually did: **1841 files, 8596 deletions, 0 insertions, and all 1841 statuses are
+  `D`**; `git diff --name-only 1116e1a origin/main` has **0 paths outside `framework/target/`**. The
+  only four `.rs` entries in it are `framework/target/{debug,release}/build/serde*/out/private.rs` —
+  build-script output, not project source. So the remote change is the hygiene fix of PROB-0010, done
+  a second time and by hand on GitHub, with no content in it.
+- Conflict analysis done by path sets, not by eye: the local `01e79ef` deleted **the same 1841 paths**
+  (`comm -23` and `comm -13` on the two sorted deletion lists both → 0), the 84 locally added or
+  modified paths have **0** intersection with the remote deletion set, **0** paths exist on the remote
+  that `main` lacks, and `.gitignore` (`/framework/target/`) is a local-only add on a branch that has
+  no `.gitignore` at all. Delete/delete with identical sets and no modify/modify overlap has only one
+  possible outcome, and that outcome was then measured instead of asserted.
+- The measurement: a `git clone --shared` into scratch (so the owner's object database stayed put —
+  `git count-objects -v` before and after, and the clone was deleted afterwards) with
+  `git merge-tree --write-tree main remote-main` → **exit 0, result tree `c3ff6719`, which is
+  byte-for-byte the tree `main` already had** (`git rev-parse main^{tree}` = the same OID).
+- Execution, after the owner read that analysis and said to merge: `git fetch --dry-run origin` (no
+  output → `origin/main` had not moved since the last fetch, so the merge target was the commit that
+  had been analysed, not an unknown one), a `backup/pre-merge-main` ref at `a7be6cb` as a rollback
+  path, then `git merge origin/main` → "Merge made by the 'ort' strategy", no `files changed` line,
+  **`41dbe39` with parents `a7be6cb` + `fb6a4e8`**, `HEAD^{tree}` = `c3ff6719` = the pre-merge tree,
+  `git diff --stat a7be6cb HEAD` empty, `git status --short` 0 lines, and
+  `git rev-list --left-right --count` now `30 0`. No history was rewritten, no commit was amended,
+  nothing was pushed, and all 29 local commits are still in `main`'s ancestry with their original OIDs.
+- **Tests were deliberately not re-run.** The reason is methodological, not convenience: a claim about
+  "does the suite pass after the merge" needs the same bytes to be present, and tree OID equality with
+  `a7be6cb` *is* that proof, so a re-run would measure the same sources again and add a log, not
+  evidence. The post-split **459 / 0 / 1** measurement is therefore still the current one. If a
+  post-merge test record is wanted for its own sake, that is a separate request.
+- Verification limits, unchanged and still declared: every result in this repository is Windows/MSVC
+  (**PROB-0012 open** — Linux and macOS have never run this suite); clippy `--workspace --all-targets`
+  is still red on the pre-existing `clippy::unused_io_amount` at `tests/tests/tls_e2e.rs:452` (lib
+  scope 39 diagnostics, none correctness); no performance claim was made or measured in this track;
+  the release build was not re-run; and no independent agent was used — the review, the merge and both
+  verifications were done by this agent with the commands quoted above.
+- Two decisions stay with the owner and were **not** taken here: whether to `git push origin main`
+  (`main` is now 30 ahead / 0 behind, so a push would be a fast-forward, but it would publish content
+  that has never been reviewed on Linux/macOS), and when to delete `backup/pre-merge-main`. Deleting
+  `framework/target` blobs from history remains out of the rules — it needs a history rewrite, and the
+  merge neither added nor removed any.
 2026-10-22 (track 21, step 5 — the commit split executed with per-stage verification): **the
 accumulated tree is now five commits on `main`, and each stage was built and tested on its actual
 staged tree before its commit was created.** The owner approved execution after the steps-2-4
