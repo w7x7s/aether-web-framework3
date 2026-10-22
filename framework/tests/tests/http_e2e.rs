@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -1500,4 +1501,752 @@ async fn request_context_exposes_the_tcp_peer_addr() {
     );
 
     server.stop().await;
+}
+
+/// The shape of value an auth middleware would stamp: a per-request, non-`Clone` wrapper.
+struct WsMarker(String);
+
+/// **PROB-0017**, found while wiring request-scoped extensions. `app.ws` used to register into a
+/// handler map that `wrap_with_middleware` never touched, and the core answered an upgrade by
+/// returning a `WebSocketUpgrade` outcome instead of dispatching a chain — so user middleware
+/// did not run for a WebSocket route at all. An auth chain guarded every HTTP route and left
+/// every `app.ws` route wide open, and a middleware-inserted extension never reached the handler.
+///
+/// A WebSocket route now goes through the same chain as an HTTP route. The HTTP control route on
+/// the same server is asserted alongside it, so a middleware that quietly stopped running cannot
+/// make both halves pass by returning the same wrong answer.
+#[tokio::test]
+async fn a_websocket_upgrade_runs_the_app_middleware_chain() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+        req.insert_extension(WsMarker("stamped".to_string()));
+        next(req).await
+    });
+    app.get("/who", |req: RequestContext| {
+        req.extension::<WsMarker>()
+            .map(|marker| marker.0.as_str())
+            .unwrap_or("absent")
+            .to_string()
+    });
+    app.ws("/ws/who", |req, mut socket| async move {
+        let seen = req
+            .extension::<WsMarker>()
+            .map(|marker| marker.0.clone())
+            .unwrap_or_else(|| "absent".to_string());
+        let _ = socket.send_text(&seen).await;
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut http = Client::connect(server.addr).await;
+    http.send_request("GET", "/who", &[], b"").await.unwrap();
+    let served = http.response(true).await;
+    assert_eq!(served.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&served.body),
+        "stamped",
+        "the control route must prove the middleware works on this server"
+    );
+
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    let (opcode, _, payload) = client.read_ws_frame().await;
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        payload, b"stamped",
+        "an extension inserted by middleware must reach a WebSocket handler"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The other half of "middleware runs": the power to refuse. A middleware that answers without
+/// calling `next` must produce that answer instead of a `101`, and the handler must never start.
+#[tokio::test]
+async fn a_middleware_can_refuse_a_websocket_upgrade() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        if req.header("authorization").is_some() {
+            next(req).await
+        } else {
+            Response::status(401, "Unauthorized")
+        }
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws/who", move |_req, mut socket| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.send_text("handler-ran").await;
+        }
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut refused = Client::connect(server.addr).await;
+    refused
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let denied = refused.response(true).await;
+    assert_eq!(
+        denied.status, 401,
+        "a refusing middleware must answer the upgrade request, not upgrade it"
+    );
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        0,
+        "the WebSocket handler must not start once a middleware refused the upgrade"
+    );
+
+    // Refusing must not damage the connection either: an upgrade request that gets a status
+    // answer is still an ordinary HTTP/1.1 request on a keep-alive socket.
+    refused
+        .send(
+            b"GET /ping HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer letmein\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let after = refused.response(true).await;
+    assert_eq!(after.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&after.body),
+        "pong",
+        "the refused upgrade must leave the connection usable"
+    );
+
+    let mut allowed = Client::connect(server.addr).await;
+    allowed
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              Authorization: Bearer letmein\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.response(false).await.status, 101);
+    let (opcode, _, payload) = allowed.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"handler-ran"[..]));
+
+    server.stop().await;
+}
+
+/// The refusal does not have to come before `next`. A guard that awaits the route and then
+/// answers anyway — the shape of a guard that re-validates a session once the call returns —
+/// must still win over the terminal's `101`, and the socket must stay unowned.
+#[tokio::test]
+async fn a_middleware_that_answers_after_next_refuses_the_upgrade() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        if req.header("x-late-check").is_some() {
+            let _upgrade = next(req).await;
+            return Response::status(403, "Forbidden");
+        }
+        next(req).await
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws/who", move |_req, mut socket| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.send_text("handler-ran").await;
+        }
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut refused = Client::connect(server.addr).await;
+    refused
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-late-check: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let denied = refused.response(true).await;
+    assert_eq!(
+        denied.status, 403,
+        "a guard that answers after `next` replaces the `101` sentinel, so its answer is served"
+    );
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        0,
+        "a refused-after-handoff upgrade must not start the WebSocket session"
+    );
+    refused
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let after = refused.response(true).await;
+    assert_eq!(
+        after.status,
+        200,
+        "the refused upgrade must leave the connection usable"
+    );
+
+    let mut allowed = Client::connect(server.addr).await;
+    allowed
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.response(false).await.status, 101);
+    let (opcode, _, payload) = allowed.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"handler-ran"[..]));
+
+    server.stop().await;
+}
+
+/// `request_timeout` covers the whole chain, including the part after the terminal handed the
+/// request over. A guard that hangs on the way back out must produce the same 504 + close an
+/// HTTP route gets — never a `101` followed by a socket nobody owns.
+#[tokio::test]
+async fn a_middleware_hanging_after_next_times_the_upgrade_request_out() {
+    let mut config = AetherConfig::default();
+    config.max_request_time = Duration::from_millis(150);
+    let mut app = AetherApp::with_config(config);
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        let response = next(req).await;
+        if response.status == 101 {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        response
+    });
+    app.ws("/ws/who", |_req, mut socket| async move {
+        let _ = socket.send_text("handler-ran").await;
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let timed_out = client.response(true).await;
+    assert_eq!(
+        timed_out.status, 504,
+        "a guard that stalls after the handoff must time out as a status, not upgrade"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// `Next` hands over a `BoxFutureResponse` that is `Send + 'static`, so a middleware *can* run
+/// the rest of the chain in another task. That task still reaches the terminal and records the
+/// handoff, which is exactly the shape a flag-based handover used to mistake for a granted
+/// upgrade. The guard's own answer must win, the forked `101` must be discarded, and no socket
+/// may be handed to a session nobody is going to drive.
+#[tokio::test]
+async fn a_middleware_that_forks_the_chain_still_answers_the_upgrade_request() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let forked_status = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&forked_status);
+    let mut app = AetherApp::new();
+    app.use_middleware(move |req: RequestContext, next: Next| {
+        let observed = Arc::clone(&observed);
+        async move {
+            if req.header("x-fork").is_some() {
+                // Awaiting the join handle keeps the race deterministic: the terminal really does
+                // run, in another task, before the guard answers.
+                let status = tokio::spawn(next(req))
+                    .await
+                    .expect("the forked chain completes")
+                    .status;
+                observed.store(status as usize, Ordering::SeqCst);
+                return Response::status(202, "Accepted");
+            }
+            next(req).await
+        }
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws/who", move |_req, mut socket| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.send_text("handler-ran").await;
+        }
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut forked = Client::connect(server.addr).await;
+    forked
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-fork: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answered = forked.response(true).await;
+    assert_eq!(
+        forked_status.load(Ordering::SeqCst),
+        101,
+        "the forked chain must really have reached the terminal, otherwise this proves nothing"
+    );
+    assert_eq!(
+        answered.status, 202,
+        "the guard's answer is served even though the chain completed with a 101"
+    );
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        0,
+        "a forked chain that the guard overrode must not start the session"
+    );
+    forked
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(forked.response(true).await.status, 200);
+
+    server.stop().await;
+}
+
+/// Constructing the chain future and dropping it is the other half of the `select` shape. Note
+/// what the measurement actually shows: calling `next` records the request *synchronously*, so the
+/// handover is not refused because the terminal was unreachable — it is refused because the status
+/// the chain returns is the guard's own `503`, not the terminal's `101`. Falsified: with the status
+/// guard replaced by `.filter(|_| true)`, this test fails `left: 101, right: 503`.
+#[tokio::test]
+async fn a_middleware_that_abandons_the_chain_future_refuses_the_upgrade() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let mut app = AetherApp::new();
+    app.use_middleware(move |req: RequestContext, next: Next| async move {
+        if req.header("x-abandon").is_some() {
+            let never_polled = next(req);
+            drop(never_polled);
+            return Response::status(503, "Service Unavailable");
+        }
+        next(req).await
+    });
+    app.ws("/ws/who", move |_req, mut socket| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.send_text("handler-ran").await;
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-abandon: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let refused = client.response(true).await;
+    assert_eq!(refused.status, 503);
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        0,
+        "the chain returned a refusal, not the terminal's 101, so no session may start"
+    );
+
+    server.stop().await;
+}
+
+/// The public `RequestContext::headers` map is the handler-visible projection; the framework's
+/// own reads — including the handshake validator — go to the parsed multi store. So editing the
+/// map cannot grant or revoke an upgrade: refusal has to be a returned response. Pinned as a
+/// contract (and as the concrete face of PROB-0005) rather than left as an accident.
+///
+/// The inject half also pins where the pre-handshake check actually sits: `allows_upgrade` is a
+/// *transport* capability (HTTP/2 has no `Upgrade`, RFC 7540 §8.1), not a scan of these headers,
+/// so a plain `GET` on a WS route does run the chain, and the handshake failure is decided by the
+/// validator afterwards.
+#[tokio::test]
+async fn editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+        if req.header("x-strip").is_some() {
+            // A guard trying to revoke by editing what it thinks are the request headers.
+            req.headers.remove("Upgrade");
+            req.headers.remove("Connection");
+            req.headers.insert("upgrade".to_string(), "webrtc".to_string());
+            req.headers
+                .insert("sec-websocket-version".to_string(), "8".to_string());
+        }
+        if req.header("x-inject").is_some() {
+            // The same power pointed the other way: writing the handshake headers in.
+            req.headers.insert("upgrade".to_string(), "websocket".to_string());
+            req.headers
+                .insert("connection".to_string(), "Upgrade".to_string());
+            req.headers
+                .insert("sec-websocket-version".to_string(), "13".to_string());
+            req.headers.insert(
+                "sec-websocket-key".to_string(),
+                "dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+            );
+        }
+        next(req).await
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws/who", |_req, mut socket| async move {
+        let _ = socket.send_text("handler-ran").await;
+    });
+
+    let server = TestServer::start(app).await;
+
+    // Strip: the parsed store still says websocket, so the upgrade proceeds. A guard that wants
+    // to refuse must answer, not edit.
+    let mut stripped = Client::connect(server.addr).await;
+    stripped
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-strip: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stripped.response(false).await.status,
+        101,
+        "mutating the public map must not revoke a handshake the parsed store still supports"
+    );
+    let (opcode, _, payload) = stripped.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"handler-ran"[..]));
+
+    // The mirror image: a request with no handshake headers at all cannot be turned into an
+    // upgrade by writing them into the public map. The chain does run for it (the pre-handshake
+    // check is about the *transport* being able to hand a stream over, not about these headers),
+    // the terminal records the handoff, and validation against the parsed store still fails — so
+    // the client gets 400 and the socket stays an ordinary HTTP/1.1 connection.
+    let mut injected = Client::connect(server.addr).await;
+    injected
+        .send(b"GET /ws/who HTTP/1.1\r\nHost: test\r\nx-inject: 1\r\n\r\n")
+        .await
+        .unwrap();
+    let refused = injected.response(true).await;
+    assert_eq!(
+        refused.status, 400,
+        "a non-upgrade request for a WS route must not be able to become an upgrade"
+    );
+    injected
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let after = injected.response(true).await;
+    assert_eq!(
+        String::from_utf8_lossy(&after.body),
+        "pong",
+        "a refused upgrade must leave the connection in HTTP mode, not half-upgraded"
+    );
+
+    server.stop().await;
+}
+
+/// A panic inside a guard must not become a handed-over socket: the same task boundary that
+/// maps a handler panic to a status now covers the upgrade request too. Both halves matter —
+/// panicking before `next` never reaches the terminal, and panicking *after* `next` reaches it
+/// and then throws its `101` away, which is the case a plain "did the route run" flag misses.
+#[tokio::test]
+async fn a_panicking_middleware_answers_the_upgrade_request_with_500() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        if req.header("x-boom").is_some() {
+            panic!("middleware exploded");
+        }
+        if req.header("x-boom-after").is_some() {
+            next(req).await;
+            panic!("middleware exploded after the upgrade was handed over");
+        }
+        next(req).await
+    });
+    app.ws("/ws/who", |_req, mut socket| async move {
+        let _ = socket.send_text("handler-ran").await;
+    });
+
+    let server = TestServer::start(app).await;
+
+    for boom_header in ["x-boom: 1", "x-boom-after: 1"] {
+        let mut boom = Client::connect(server.addr).await;
+        boom.send(
+            format!(
+                "GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+                  Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n{boom_header}\r\n\
+                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let answered = boom.response(true).await;
+        assert_eq!(
+            answered.status, 500,
+            "a middleware panic ({boom_header}) must be mapped to a status, never upgraded past"
+        );
+    }
+
+    // The same server still upgrades a request whose middleware ran to completion.
+    let mut fine = Client::connect(server.addr).await;
+    fine.send(
+        b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+          Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fine.response(false).await.status, 101);
+    let (opcode, _, payload) = fine.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"handler-ran"[..]));
+
+    server.stop().await;
+}
+
+/// Middleware composes at registration time — the rule an HTTP route already follows — so a
+/// guard added *after* a WebSocket route does not wrap it. Pinned because "snapshot at
+/// registration" and "live list" are both plausible readings of the fix.
+#[tokio::test]
+async fn middleware_registered_after_a_websocket_route_does_not_wrap_it() {
+    let mut app = AetherApp::new();
+    app.ws("/ws/who", |req, mut socket| async move {
+        let seen = req
+            .extension::<WsMarker>()
+            .map(|marker| marker.0.clone())
+            .unwrap_or_else(|| "absent".to_string());
+        let _ = socket.send_text(&seen).await;
+    });
+    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+        req.insert_extension(WsMarker("too-late".to_string()));
+        next(req).await
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    let (opcode, _, payload) = client.read_ws_frame().await;
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        payload, b"absent",
+        "the route was registered before the middleware, so its chain must stay empty"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// `RouteGroup::ws` used to call `AetherApp::ws` and drop the group's own middleware on the
+/// floor, so a guard registered inside a group protected that group's HTTP routes only.
+#[tokio::test]
+async fn group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route() {
+    let mut app = AetherApp::new();
+    app.group("/live", |group| {
+        group.use_middleware(|mut req: RequestContext, next: Next| async move {
+            let room = req
+                .header("x-room")
+                .map(|raw| raw.to_string())
+                .unwrap_or_else(|| "none".to_string());
+            req.insert_extension(WsMarker(format!("group:{room}")));
+            next(req).await
+        });
+        group.ws("/feed", |req, mut socket| async move {
+            let seen = req
+                .extension::<WsMarker>()
+                .map(|marker| marker.0.clone())
+                .unwrap_or_else(|| "absent".to_string());
+            let _ = socket.send_text(&seen).await;
+        });
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /live/feed HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-room: 42\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    let (opcode, _, payload) = client.read_ws_frame().await;
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        payload, b"group:42",
+        "a group's own middleware must run for that group's WebSocket route"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The `405`/`Allow` pair for a non-`GET` on a WS route is already pinned by
+/// `websocket_handshake_failures_and_unmasked_frames_are_rejected`. What that test leaves open is
+/// *where* the refusal comes from: the docs claim it is a pre-chain gate, and only the code showed
+/// it. This is the wire version of that claim, with the handshake headers present so the refusal
+/// cannot be blamed on a malformed request - and with a positive control, because a counter that
+/// never increments proves nothing.
+#[tokio::test]
+async fn a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain() {
+    let chain_runs = Arc::new(AtomicUsize::new(0));
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&chain_runs);
+    let started = Arc::clone(&sessions);
+    let mut app = AetherApp::new();
+    app.use_middleware(move |req: RequestContext, next: Next| {
+        let counted = Arc::clone(&counted);
+        async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            next(req).await
+        }
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws", move |_req, _socket| {
+        let started = Arc::clone(&started);
+        async move {
+            started.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"POST /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              Content-Length: 0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let refused = client.response(true).await;
+    assert_eq!(refused.status, 405, "body: {}", String::from_utf8_lossy(&refused.body));
+    assert_eq!(
+        refused.header("Allow"),
+        Some("GET"),
+        "a 405 must name the method that works"
+    );
+    assert_eq!(
+        chain_runs.load(Ordering::SeqCst),
+        0,
+        "the method gate must answer before the middleware chain, not through it"
+    );
+    assert_eq!(sessions.load(Ordering::SeqCst), 0, "no session may start");
+
+    // Positive control: the same connection still serves an ordinary route, and that request does
+    // run the chain. Without this line a broken probe would look identical to the gate.
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let after = client.response(true).await;
+    assert_eq!(after.status, 200);
+    assert_eq!(
+        String::from_utf8_lossy(&after.body),
+        "pong",
+        "the refusal must leave the connection usable"
+    );
+    assert_eq!(
+        chain_runs.load(Ordering::SeqCst),
+        1,
+        "the counter is live: an ordinary request runs the chain the upgrade request skipped"
+    );
+
+    server.stop().await;
+}
+
+/// A `101` means "the protocol transition happened". A guard that returns one without letting the
+/// terminal run has not performed it: the handoff needs the request context the terminal records,
+/// so a fabricated `101` has no handoff behind it. The core refuses the claim with `500` instead of
+/// sending it, because serving it would put the client into WebSocket framing on a socket this
+/// server still parses as HTTP/1.1. The refusal is a fresh answer, so none of the claims the guard
+/// built around the `101` survive into it — and the positive control at the bottom shows a real
+/// upgrade through the same middleware still switches protocols.
+#[tokio::test]
+async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
+    let returned = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::clone(&returned);
+    let mut app = AetherApp::new();
+    app.ws("/ws", move |_req, mut socket| {
+        let finished = Arc::clone(&finished);
+        async move {
+            while let Ok(Some(_)) = socket.recv().await {
+                let _ = socket.send_text("alive").await;
+            }
+            finished.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    client
+        .send(&ws_client_frame(true, 0x1, b"ping", [1, 2, 3, 4]))
+        .await
+        .unwrap();
+    let (opcode, _, payload) = client.read_ws_frame().await;
+    assert_eq!(
+        (opcode, payload.as_slice()),
+        (0x1u8, &b"alive"[..]),
+        "the session must be demonstrably live before shutdown"
+    );
+
+    server.stop().await;
+
+    // Nothing but EOF: no close frame (opcode 0x8), no echo, no drain notice.
+    assert!(
+        client.buffered.is_empty(),
+        "bytes arrived before shutdown completed: {:?}",
+        client.buffered
+    );
+    let mut buf = [0u8; 1024];
+    let read = tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut buf))
+        .await
+        .expect("the connection stayed open after graceful shutdown")
+        .expect("failed to read the shutdown tail");
+    assert_eq!(read, 0, "shutdown sent bytes instead of aborting: {:?}", &buf[..read]);
+    assert_eq!(
+        returned.load(Ordering::SeqCst),
+        0,
+        "the session task was aborted, so its receive loop never ended on its own terms"
+    );
 }

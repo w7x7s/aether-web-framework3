@@ -535,6 +535,10 @@ async fn live_websocket_session_holds_its_buffer_registration() {
 /// away the JoinHandle result and called `complete()` either way, which both hides crashes
 /// and feeds a crashed session into the adaptive baselines. The HTTP path already maps
 /// JoinError to a 500.
+///
+/// The upgrade request itself is now a dispatched unit of work (its middleware chain runs
+/// before the handshake is validated), so exactly one completion is expected — and it belongs
+/// to the request, not to the session. A session that panics must not add a second one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn panicking_websocket_session_is_tallied_as_cancelled() {
     let mut app = AetherApp::new();
@@ -548,7 +552,10 @@ async fn panicking_websocket_session_is_tallied_as_cancelled() {
     assert!(head.starts_with("HTTP/1.1 101"), "the panic happens after a valid upgrade: {head}");
 
     let metrics = wait_connections(&server, 0).await;
-    assert_eq!(metrics.completed, 0, "a panicking session must never count as completed: {metrics:?}");
+    assert_eq!(
+        metrics.completed, 1,
+        "the upgrade request's chain is the only completion a panicking session may leave: {metrics:?}"
+    );
     assert!(metrics.cancelled >= 1, "the socket job carrying the buffers cancels: {metrics:?}");
     assert_eq!(server.layer.resources().registered_memory_bytes, 0, "panic released no capacity");
     let _ = server.stop().await;

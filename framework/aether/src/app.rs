@@ -200,10 +200,19 @@ pub struct RequestContext {
     /// A field name is case-insensitive on the wire (RFC 9110 §4.2), so this map keeps one
     /// entry per field — compared case-insensitively — under the casing it first arrived
     /// with. That makes it impossible for this map and [`Self::header`] to disagree about a
-    /// duplicated `Origin`. Prefer [`Self::header`] / [`Self::header_values`] for lookups:
-    /// indexing this map by a name whose case differs from the client's is a miss, not a
-    /// match. Every repeated line is retained in the private multi store used by
-    /// [`Self::header_values`].
+    /// duplicated `Origin` as the request arrives. Prefer [`Self::header`] /
+    /// [`Self::header_values`] for lookups: indexing this map by a name whose case differs
+    /// from the client's is a miss, not a match. Every repeated line is retained in the
+    /// private multi store used by [`Self::header_values`].
+    ///
+    /// **Writes are handler-visible, not framework-visible.** A middleware mutating this map
+    /// changes what a later handler reads *here*, but not what the framework decides:
+    /// [`Self::header`], [`Self::header_values`], the WebSocket handshake validator and the
+    /// CORS / `Host` / rate-limit checks all resolve against that parsed store. So a guard
+    /// cannot grant or revoke an upgrade, or redirect an origin decision, by editing this map
+    /// — refusal has to be a returned response
+    /// (`editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`).
+    /// Merging the two stores into one write-through surface is `PROB-0005`.
     pub headers: HashMap<String, String>,
     header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
@@ -501,7 +510,7 @@ pub type MiddlewareEntry = Arc<dyn Fn(RequestContext, Next) -> BoxFutureResponse
 
 /// Build the dispatch chain for one route: wrap `handler` with `middleware` so that the
 /// first middleware in the list runs first on the request path.
-fn wrap_with_middleware(handler: AsyncHandlerFn, middleware: &[MiddlewareEntry]) -> AsyncHandlerFn {
+pub(crate) fn wrap_with_middleware(handler: AsyncHandlerFn, middleware: &[MiddlewareEntry]) -> AsyncHandlerFn {
     let mut next = handler;
     for mw in middleware.iter().rev() {
         let mw = Arc::clone(mw);
@@ -520,6 +529,10 @@ pub struct AetherApp {
     router: RadixRouter,
     handlers: HashMap<u32, AsyncHandlerFn>,
     ws_handlers: HashMap<u32, WsHandlerFn>,
+    /// The middleware chain a WebSocket route must clear before its handshake is validated.
+    /// Stored per route and unfolded at serve time, because the chain's terminal here hands the
+    /// request to the socket instead of answering it, so it cannot be pre-bound at registration.
+    ws_middleware: HashMap<u32, Arc<Vec<MiddlewareEntry>>>,
     next_id: u32,
     limits: ServerLimits,
     state: AppStateContainer,
@@ -562,6 +575,7 @@ impl AetherApp {
             router: RadixRouter::new(),
             handlers: HashMap::new(),
             ws_handlers: HashMap::new(),
+            ws_middleware: HashMap::new(),
             next_id: 1,
             limits,
             state: AppStateContainer::new(),
@@ -862,8 +876,64 @@ impl AetherApp {
     /// use [`WebSocket::recv`] and the send methods. Only `GET` requests are upgraded. The
     /// handshake is validated by the framework (method, `Upgrade`, `Connection`, version 13,
     /// and a canonical 16-byte key), and failures are answered with 400 or 426 before the
-    /// handler is invoked. Generic HTTP middleware does not apply to the upgraded session.
+    /// handler is invoked.
+    ///
+    /// Middleware registered before this call runs around the upgrade request on the same
+    /// execution path an HTTP route uses: it can stamp [`Extensions`](crate::Extensions) the
+    /// handler then reads, and its panics and the configured request timeout are mapped to 500
+    /// and 504 for the upgrade request too. The upgrade only proceeds when the chain hands the
+    /// terminal's `101` back untouched; a middleware that answers with anything else — whether
+    /// it refuses before calling `next` (401 for an auth chain) or replaces the answer after
+    /// awaiting it — gets that answer sent and no socket is handed over.
+    ///
+    /// The chain's *shape* is constrained the same way as for an HTTP route, and nothing about a
+    /// WebSocket handover loosens it: `next` consumes the [`RequestContext`], which is neither
+    /// `Clone` nor constructible outside this crate, so a guard cannot run the terminal twice for
+    /// one request. It can run the chain in another task or race it against its own future — in
+    /// both cases the rule is unchanged, and the recorded handoff is only honoured if what the
+    /// guard finally returns is the terminal's `101`
+    /// (`a_middleware_that_forks_the_chain_still_answers_the_upgrade_request`,
+    /// `a_middleware_that_abandons_the_chain_future_refuses_the_upgrade`).
+    ///
+    /// What differs from an HTTP route: the `101` itself is synthesized by the protocol
+    /// frontend, so middleware cannot edit the handshake response, and it cannot revoke an
+    /// upgrade by mutating headers either, because the validator reads the parsed header store
+    /// rather than the public map ([`RequestContext::headers`]). A refusal has to be a returned
+    /// response. Once the socket is handed over, the session is not wrapped by anything.
+    ///
+    /// Chain shapes are settled by the same rule, and the rule is only ever one thing: the client
+    /// gets **the response the chain returns**. `next` cannot run twice — it takes the
+    /// [`RequestContext`] by value, and that type is neither `Clone` nor constructible outside this
+    /// crate, so a second call is a compile error rather than an untested case. `next` *can* be
+    /// moved into `tokio::spawn` or raced with `select!`: if the forked chain completes with the
+    /// terminal's `101` while the guard answers 202, the client gets 202 and no socket is handed
+    /// over (`a_middleware_that_forks_the_chain_still_answers_the_upgrade_request`). A guard that
+    /// drops the chain future also gets its own answer served
+    /// (`a_middleware_that_abandons_the_chain_future_refuses_the_upgrade`).
+    ///
+    /// What a refusal does **not** do is cancel work the guard already started. Dropping the
+    /// `JoinHandle` of a spawned chain does not abort that task, and a `select!` the guard wins
+    /// leaves the chain running to completion: the client has been answered, the socket has not been
+    /// handed over, and no session can start — but the forked middleware keeps executing, including
+    /// whatever it does next (a query, a write, a log). Authorising the handoff is a decision about
+    /// the *response*, not a kill switch for the *task*; a guard that needs the spawned work stopped
+    /// has to abort it itself.
+    ///
+    /// Note for existing apps: WebSocket routes used to run no middleware at all, so an
+    /// auth chain that guarded HTTP routes left every `app.ws` route open. Registering the
+    /// guard now genuinely guards those routes as well.
     pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.ws_scoped(path, handler, &[])
+    }
+
+    /// `ws` with the extra middleware a [`RouteGroup`] contributes, in the same order as
+    /// [`route_sync_scoped`](Self::route_sync_scoped) composes it: app middleware first, then
+    /// group middleware.
+    fn ws_scoped<F, Fut>(&mut self, path: &str, handler: F, scoped: &[MiddlewareEntry]) -> &mut Self
     where
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -871,6 +941,10 @@ impl AetherApp {
         let id = self.next_id;
         self.next_id += 1;
         self.router.add_route(Method::Get, path, id);
+        let mut chain = Vec::with_capacity(self.user_middleware.len() + scoped.len());
+        chain.extend(self.user_middleware.iter().map(Arc::clone));
+        chain.extend(scoped.iter().map(Arc::clone));
+        self.ws_middleware.insert(id, Arc::new(chain));
         let handler = Arc::new(handler);
         self.ws_handlers.insert(
             id,
@@ -1238,6 +1312,7 @@ impl AetherServer {
             router: app.router,
             handlers: app.handlers,
             ws_handlers: app.ws_handlers,
+            ws_middleware: app.ws_middleware,
             state: Arc::new(app.state),
             limits: Arc::clone(&limits),
             cors: app.cors.map(Arc::new),
@@ -1932,8 +2007,9 @@ pub struct RouteGroup<'a> {
 
 impl<'a> RouteGroup<'a> {
     /// Register middleware that runs around every route registered **inside this group after
-    /// this call**, in addition to the app-wide middleware stack. WebSocket routes do not
-    /// participate in middleware.
+    /// this call**, in addition to the app-wide middleware stack. A WebSocket route registered
+    /// here gets the same treatment: app middleware first, then this group's, around its
+    /// upgrade request. See [`AetherApp::ws`] for what a `101` does and does not expose.
     pub fn use_middleware<F, Fut, R>(&mut self, middleware: F) -> &mut Self
     where
         F: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
@@ -2054,7 +2130,7 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.ws(&full_path, handler);
+        self.app.ws_scoped(&full_path, handler, &self.middleware);
         self
     }
 }

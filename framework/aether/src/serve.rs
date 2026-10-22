@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use aether_http::limits::ServerLimits;
@@ -26,8 +27,9 @@ use aether_router::trie::{MatchResult, RadixRouter};
 use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
-    connection_has_token, header_first, header_value_multi, AppStateContainer, AsyncHandlerFn,
-    HandlerGuard, RequestParts, RequestContext, WsHandlerFn,
+    connection_has_token, header_first, header_value_multi, wrap_with_middleware,
+    AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestParts,
+    RequestContext, WsHandlerFn,
 };
 
 /// Everything a protocol frontend needs to serve a request, shared across connections.
@@ -35,6 +37,8 @@ pub(crate) struct ServiceCore {
     pub router: RadixRouter,
     pub handlers: HashMap<u32, AsyncHandlerFn>,
     pub ws_handlers: HashMap<u32, WsHandlerFn>,
+    /// The middleware each registered WebSocket route carries, in app-then-group order.
+    pub ws_middleware: HashMap<u32, Arc<Vec<MiddlewareEntry>>>,
     pub state: Arc<AppStateContainer>,
     pub limits: Arc<ServerLimits>,
     pub cors: Option<Arc<CorsMiddleware>>,
@@ -233,6 +237,13 @@ impl ServiceCore {
                         param_map.insert(p.key.to_string(), percent_decode(p.value));
                     }
                     if let Some(ws_handler_ref) = self.ws_handlers.get(&handler_id) {
+                        // Two layers with two responsibilities, deliberately not merged:
+                        // the *router* decides which methods a registered route accepts, and
+                        // `app.ws` registers `GET` only, so a non-`GET` is answered `405` +
+                        // `Allow` before this branch ever runs. This guard is the *serving
+                        // core's* own promise that nothing which slipped past an earlier check
+                        // reaches the upgrade path. It is not decorative: with the route also
+                        // registered for `POST`, removing it handed the `POST` a `101`.
                         if method_enum != Method::Get {
                             let mut res = Response::status(405, "Method Not Allowed");
                             res.add_header("Allow", "GET");
@@ -241,48 +252,86 @@ impl ServiceCore {
                             Response::status(400, "Bad Request")
                         } else {
                             let ws = self.websocket_limits;
-                            let ctx =
-                                RequestContext::from_parts(parts.with_params(param_map), &self.state);
-                            let upgrade = ctx.header_values("upgrade").join(", ");
-                            let connection = ctx.header_values("connection").join(", ");
-                            let sec_version =
-                                ctx.header("sec-websocket-version").map(str::to_string);
-                            let key = ctx.header("sec-websocket-key").map(str::to_string);
+                            // An upgrade request is still a request, so the route's middleware
+                            // has to run for it: otherwise an auth chain that guards every HTTP
+                            // route leaves every `app.ws` route wide open.
+                            let handed_off = Arc::new(Mutex::new(None::<RequestContext>));
+                            // The terminal cannot answer — the `101` is synthesized by the
+                            // frontend — so it takes the request out of the response path and
+                            // returns the one status that means "the chain let me through".
+                            let terminal: AsyncHandlerFn = {
+                                let handed_off = Arc::clone(&handed_off);
+                                Arc::new(move |ctx| {
+                                    *handed_off.lock().unwrap() = Some(ctx);
+                                    Box::pin(async { Response::status(101, "Switching Protocols") })
+                                })
+                            };
+                            let middleware =
+                                self.ws_middleware.get(&handler_id).cloned().unwrap_or_default();
+                            let guard = if middleware.is_empty() {
+                                terminal
+                            } else {
+                                wrap_with_middleware(terminal, middleware.as_slice())
+                            };
+                            let chain_response = self
+                                .dispatch(&guard, parts.with_params(param_map), &self.state)
+                                .await;
+                            // Identity is the sentinel's status, not a flag set inside the
+                            // terminal: a guard that calls `next` and then replaces its answer
+                            // (a post-check refusal, a panic after `next`, a timeout after
+                            // `next`) produces something other than `101`, and that answer is
+                            // the response. A bare flag would have upgraded the socket anyway
+                            // and thrown the guard's answer away.
+                            let handoff = handed_off
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .filter(|_| chain_response.status == 101);
+                            match handoff {
+                                None => chain_response,
+                                Some(ctx) => {
+                                    let upgrade = ctx.header_values("upgrade").join(", ");
+                                    let connection = ctx.header_values("connection").join(", ");
+                                    let sec_version =
+                                        ctx.header("sec-websocket-version").map(str::to_string);
+                                    let key = ctx.header("sec-websocket-key").map(str::to_string);
 
-                            match aether_websocket::validate_handshake(
-                                "GET",
-                                if upgrade.is_empty() { None } else { Some(&upgrade) },
-                                if connection.is_empty() { None } else { Some(&connection) },
-                                sec_version.as_deref(),
-                                key.as_deref(),
-                            ) {
-                                Ok(accept) => {
-                                    // A WS session keeps its reassembly buffers for the
-                                    // whole negotiated life (default 16 MiB message + 16 MiB
-                                    // frame), an order of magnitude above the HTTP charge.
-                                    // This is the session's own headroom on top of what the
-                                    // connection already holds; the frontend adds it to its
-                                    // re-pricing.
-                                    let ws_memory = ws.max_message_bytes as u64
-                                        + ws.max_frame_bytes as u64
-                                        + 16 * 1024;
-                                    return ServeOutcome::WebSocketUpgrade {
-                                        accept,
-                                        ctx,
-                                        // `WsHandlerFn` already *is* an `Arc<dyn Fn..>` and the
-                                        // map holds one per route, so the entry is
-                                        // `&Arc<WsHandlerFn>` and cloning it is the cheap
-                                        // refcount bump the frontend needs.
-                                        handler: ws_handler_ref.clone(),
-                                        ws_memory,
-                                    };
+                                    match aether_websocket::validate_handshake(
+                                        "GET",
+                                        if upgrade.is_empty() { None } else { Some(&upgrade) },
+                                        if connection.is_empty() { None } else { Some(&connection) },
+                                        sec_version.as_deref(),
+                                        key.as_deref(),
+                                    ) {
+                                        Ok(accept) => {
+                                            // A WS session keeps its reassembly buffers for the
+                                            // whole negotiated life (default 16 MiB message + 16
+                                            // MiB frame), an order of magnitude above the HTTP
+                                            // charge. This is the session's own headroom on top
+                                            // of what the connection already holds; the frontend
+                                            // adds it to its re-pricing.
+                                            let ws_memory = ws.max_message_bytes as u64
+                                                + ws.max_frame_bytes as u64
+                                                + 16 * 1024;
+                                            return ServeOutcome::WebSocketUpgrade {
+                                                accept,
+                                                ctx,
+                                                // `WsHandlerFn` already *is* an `Arc<dyn Fn..>` and
+                                                // the map holds one per route, so the entry is
+                                                // `&Arc<WsHandlerFn>` and cloning it is the cheap
+                                                // refcount bump the frontend needs.
+                                                handler: ws_handler_ref.clone(),
+                                                ws_memory,
+                                            };
+                                        }
+                                        Err(HandshakeError::UnsupportedVersion) => {
+                                            let mut res = Response::status(426, "Upgrade Required");
+                                            res.add_header("Sec-WebSocket-Version", "13");
+                                            res
+                                        }
+                                        Err(_) => Response::status(400, "Bad Request"),
+                                    }
                                 }
-                                Err(HandshakeError::UnsupportedVersion) => {
-                                    let mut res = Response::status(426, "Upgrade Required");
-                                    res.add_header("Sec-WebSocket-Version", "13");
-                                    res
-                                }
-                                Err(_) => Response::status(400, "Bad Request"),
                             }
                         }
                     } else if let Some(handler_ref) = self.handlers.get(&handler_id) {
