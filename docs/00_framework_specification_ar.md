@@ -169,11 +169,14 @@ app.get("/items", |ctx: RequestContext| async move {
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // الحد الأقصى للترويسات (8 KB افتراضياً)
     pub max_body_bytes: usize,       // الحد الأقصى للجسم (2 MB افتراضياً)
-    pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (64 ترويسة)
+    pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (100 ترويسة)
+    pub max_concurrent_streams: u32, // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (100)
     pub max_connections: usize,      // سقف الاتصالات المتزامنة (10,000 اتصال)
     pub read_timeout: Duration,      // مهلة قراءة الحزمة (5 ثوانٍ لمكافحة Slowloris)
     pub write_timeout: Duration,     // مهلة كتابة الاستجابة (10 ثوانٍ)
     pub keep_alive_timeout: Duration,// مهلة إبقاء الاتصال (60 ثانية)
+    pub request_timeout: Duration,   // مهلة تنفيذ المعالج (30 ثانية)
+    pub tls_handshake_timeout: Duration, // مهلة إتمام مصافحة TLS (10 ثوانٍ)
 }
 ```
 

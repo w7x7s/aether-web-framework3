@@ -104,24 +104,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```rust
 use aether::app::AetherApp;
-use http::limits::ServerLimits;
+use aether::config::AetherConfig;
 use std::time::Duration;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let custom_limits = ServerLimits {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let config = AetherConfig {
         max_header_bytes: 16 * 1024,          // 16 KB
         max_body_bytes: 10 * 1024 * 1024,     // 10 MB
-        max_headers_count: 100,
-        max_connections: 20_000,              // دعم حتى 20 ألف اتصال متزامن
-        read_timeout: Duration::from_secs(3),
-        write_timeout: Duration::from_secs(5),
+        max_headers_count: 100,               // عدد أسطر الترويسة المسموح بها لكل طلب
+        max_concurrent_streams: 100,          // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال
+        max_request_time: Duration::from_secs(3),
+        max_response_time: Duration::from_secs(5),
         keep_alive_timeout: Duration::from_secs(30),
+        ..AetherConfig::default()
     };
 
-    let mut app = AetherApp::with_limits(custom_limits);
+    let mut app = AetherApp::with_config(config);
     // تسجيل المسارات...
     app.listen("0.0.0.0:3000").await?;
     Ok(())
 }
 ```
+
+> `AetherConfig` هو الواجهة العامة للحدود: كل حقل فيه يُترجَم إلى `ServerLimits` التي ينفذها
+> المحلّل وطبقة HTTP/2. أما `max_connections` و`read_timeout` و`tls_handshake_timeout` فلا تزال
+> قيم ثابتة على `ServerLimits::default()` ولا تُضبط من `AetherConfig`.

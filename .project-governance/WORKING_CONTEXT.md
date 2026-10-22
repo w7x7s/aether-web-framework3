@@ -20,8 +20,9 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-22: **459 tests, 0 failures, 1 ignored** — 262 unit +
-192 integration + 5 doc; the 2026-10-21 tree measured 455 and §14's behaviour tests took it to 458.
+Release build clean. (Current tree, 2026-10-22: **462 tests, 0 failures, 1 ignored** — 263 unit +
+194 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
+and track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -622,9 +623,12 @@ repository is Windows/MSVC — Linux has never run the suite here and macOS neve
 open verification gap, not a reported failure).
 Track 11 (rate limiting + Host validation) is delivered and wired, so it is not an open
 defect.
-Later additions, still open: **PROB-0014** (`max_concurrent_streams` and `max_headers_count` are
-advertised and enforced but not settable through `AetherConfig`, so their tests can only pin the
-defaults), **PROB-0015** (the HTTP/2 response side hands a whole payload to
+Later additions: **PROB-0014** (`max_concurrent_streams` and `max_headers_count` are
+advertised and enforced but not settable through `AetherConfig`, so their tests could only pin the
+defaults) was **closed 2026-10-22 in track 23** — both are `AetherConfig` fields and `AETHER_*`
+environment variables, `with_config` and `apply_config` now share one derivation, and each bound is
+pinned at a configured value as well as at the default. **PROB-0015** (the HTTP/2 response side hands
+a whole payload to
 `h2` in one `send_data`, so a slow peer buffers it and nothing charges it to the memory budget —
 chunked writes are also the prerequisite for streaming responses) and **PROB-0016** (extension
 payloads are not priced by the memory budget; an owner decision, since an arbitrary

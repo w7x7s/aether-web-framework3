@@ -1063,9 +1063,10 @@ async fn a_cleartext_connection_that_stops_at_the_preface_is_closed() {
 // measuring that library's courtesy rather than this server's bound. What these tests write is
 // bytes; what they read is frames.
 //
-// `max_concurrent_streams` and `max_headers_count` are not reachable through `AetherConfig`, so
-// what is pinned here is the default each one produces, read from `ServerLimits::default()`
-// rather than repeated as a literal.
+// `max_concurrent_streams` and `max_headers_count` are reachable through `AetherConfig`, so each
+// bound is pinned twice below: once as the default it produces, read from `ServerLimits::default()`
+// rather than repeated as a literal, and once as a number that only a wired configuration field
+// can produce.
 // ---------------------------------------------------------------------------------------------
 
 /// One HTTP/2 frame: 24-bit length, type, flags, 31-bit stream id.
@@ -1153,11 +1154,26 @@ fn tally(frames: &[(u8, u32, Vec<u8>)]) -> (usize, Vec<(u32, u32)>) {
     (answered.len(), reset)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn streams_over_the_advertised_concurrency_cap_are_reset_not_silently_dropped() {
-    use aether_http::limits::ServerLimits;
-    let cap = ServerLimits::default().max_concurrent_streams as usize;
-    let server = TestServer::start(build_app(None).enable_h2c()).await;
+/// A SETTINGS parameter as it was advertised on the wire: the connection-setting pair (0x3,
+/// value) read out of the server's SETTINGS frames, not out of the config object the app was
+/// built from. Padding is ignored per RFC 9113 §6.5.2, so only full 6-byte pairs are read.
+fn advertised_setting(frames: &[(u8, u32, Vec<u8>)], setting: u16) -> Option<u32> {
+    frames
+        .iter()
+        .filter(|(kind, stream_id, _)| *kind == 4 && *stream_id == 0)
+        .find_map(|(_, _, payload)| {
+            payload.chunks(6).filter(|pair| pair.len() == 6).find_map(|pair| {
+                (u16::from_be_bytes([pair[0], pair[1]]) == setting)
+                    .then(|| u32::from_be_bytes([pair[2], pair[3], pair[4], pair[5]]))
+            })
+        })
+}
+
+/// Open `cap + 5` streams at a server configured with a concurrency cap of `cap`, and assert what
+/// comes back. Shared by the two tests below because the wire behaviour is the same either way;
+/// only the number and how it was set differ.
+async fn streams_over_a_cap_are_reset(cap: usize, app: AetherApp) {
+    let server = TestServer::start(app.enable_h2c()).await;
 
     // `cap + 5` GETs opened in one write, before any of them can finish. A conformant client
     // would queue the overflow behind its own `poll_ready` and never let the server see it, so
@@ -1180,6 +1196,15 @@ async fn streams_over_the_advertised_concurrency_cap_are_reset_not_silently_drop
     }
     let mut tcp = handframed(server.addr, &frames).await;
     let got = read_frames(&mut tcp).await;
+
+    // The cap is only a bound if the connection says so: SETTINGS_MAX_CONCURRENT_STREAMS (0x3)
+    // carries this number, so a client can be told the same thing the server then enforces.
+    assert_eq!(
+        advertised_setting(&got, 0x3),
+        Some(cap as u32),
+        "the server enforced a cap of {cap} that it did not advertise"
+    );
+
     let (answered, reset) = tally(&got);
 
     assert!(
@@ -1241,6 +1266,27 @@ async fn streams_over_the_advertised_concurrency_cap_are_reset_not_silently_drop
     server.stop().await;
 }
 
+/// What the default produces: the cap `ServerLimits` carries, advertised and enforced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_over_the_advertised_concurrency_cap_are_reset_not_silently_dropped() {
+    use aether_http::limits::ServerLimits;
+    let cap = ServerLimits::default().max_concurrent_streams as usize;
+    streams_over_a_cap_are_reset(cap, build_app(None)).await;
+}
+
+/// The same wire behaviour reached through the public configuration object. Without this, the
+/// knob `AetherConfig` now carries would be an unexercised field: the test above pins a default,
+/// and a default can be wired by luck. A cap of 4 is also the only way to see the refusal on a
+/// handful of streams rather than a hundred.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_concurrency_cap_set_through_the_config_is_advertised_and_enforced() {
+    let config = AetherConfig {
+        max_concurrent_streams: 4,
+        ..AetherConfig::default()
+    };
+    streams_over_a_cap_are_reset(4, build_app(Some(config))).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_header_list_over_the_field_line_budget_is_431() {
     use aether_http::limits::ServerLimits;
@@ -1268,6 +1314,50 @@ async fn a_header_list_over_the_field_line_budget_is_431() {
     // The refusal is the stream's, and the counting is reset with it.
     let after = client.request("GET", "/fast", None, &[]).await;
     assert_eq!((after.status, after.body.as_str()), (200, "fast"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// The field-line budget moved through `AetherConfig` must be the number the frontend counts,
+/// including at its boundary: `budget` lines still served, `budget + 1` answered 431. Pinning
+/// the default alone cannot tell a wired field from a coincidental agreement between two
+/// separately-written constants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_field_line_budget_set_through_the_config_is_the_number_it_counts() {
+    const BUDGET: usize = 8;
+    let config = AetherConfig {
+        max_headers_count: BUDGET,
+        ..AetherConfig::default()
+    };
+    let server = TestServer::start(build_app(Some(config)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let many: Vec<(String, String)> = (0..BUDGET + 1)
+        .map(|i| (format!("x-pad-{i}"), "1".to_string()))
+        .collect();
+
+    // One line over the configured budget: refused. One line under it would have passed the
+    // default of a hundred, so this response says the configuration reached the counter.
+    let over: Vec<(&str, &str)> = many
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let response = client.request("GET", "/fast", None, &over).await;
+    assert_eq!(response.status, 431, "the configured budget of {BUDGET} lines was not the bound used");
+
+    // Exactly the budget: served. `max_headers_count` means "this many lines are allowed", and a
+    // frontend that refused at the boundary would be enforcing budget-minus-one.
+    let at: Vec<(&str, &str)> = many[..BUDGET]
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let response = client.request("GET", "/fast", None, &at).await;
+    assert_eq!(
+        (response.status, response.body.as_str()),
+        (200, "fast"),
+        "a request that only fills the configured budget was refused"
+    );
 
     client.close().await;
     server.stop().await;

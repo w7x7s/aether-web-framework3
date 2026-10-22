@@ -224,13 +224,42 @@ app.static_asset(
 pub struct ServerLimits {
     pub max_header_bytes: usize,      // الحد الأقصى لحجم الترويسات بالبايت (الافتراضي: 8KB)
     pub max_body_bytes: usize,        // الحد الأقصى لحجم جسم الطلب (الافتراضي: 2MB)
-    pub max_headers_count: usize,     // أقصى عدد مسموح به من الترويسات (الافتراضي: 64)
+    pub max_headers_count: usize,     // أقصى عدد مسموح به من الترويسات (الافتراضي: 100)
+    pub max_concurrent_streams: u32,  // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (الافتراضي: 100)
     pub max_connections: usize,       // سقف الاتصالات المتزامنة المفتوحة (الافتراضي: 10,000)
     pub read_timeout: Duration,       // مهلة قراءة حزمة TCP لمنع Slowloris (الافتراضي: 5s)
     pub write_timeout: Duration,      // مهلة كتابة الاستجابة إلى المقبس (الافتراضي: 10s)
     pub keep_alive_timeout: Duration, // مهلة إبقاء المقبس مفتوحاً للطلبات التالية (الافتراضي: 60s)
+    pub request_timeout: Duration,    // مهلة تنفيذ المعالج (الافتراضي: 30s)
+    pub tls_handshake_timeout: Duration, // مهلة إتمام مصافحة TLS (الافتراضي: 10s)
 }
 ```
+
+### واجهة التشغيل: `AetherConfig`
+
+`ServerLimits` هي ما ينفذه المحلّل والطبقات النقل فعلياً، أما الواجهة العامة فهي `AetherConfig`.
+كل حقولها تُترجَم عبر دالة اشتقاق واحدة (`AetherApp::limits_for`) إلى `ServerLimits`، فلا يمكن أن
+يختلف الرقم المُعدّ عن الرقم المطبَّق:
+
+```rust
+pub struct AetherConfig {
+    pub host: String,                    // عنوان الاستماع (الافتراضي: "0.0.0.0")
+    pub port: u16,                       // المنفذ (الافتراضي: 3000)
+    pub environment: String,             // "development" | "production"
+    pub max_body_bytes: usize,           // 2MB
+    pub max_header_bytes: usize,         // 8KB
+    pub max_headers_count: usize,        // 100 سطر ترويسة لكل طلب
+    pub max_concurrent_streams: u32,     // 100 تدفقة HTTP/2 لكل اتصال
+    pub workers: usize,                  // يُقرأ ويُعرض، ولا يُطبَّق على وقت تشغيل Tokio
+    pub max_request_time: Duration,      // 30s
+    pub max_response_time: Duration,     // 10s
+    pub keep_alive_timeout: Duration,    // 60s
+    pub x_request_id: bool,              // إرسال X-Request-ID (الافتراضي: true)
+}
+```
+
+الحدود التي لا تزال خاصة بـ `ServerLimits::default()` ولا تُضبط من `AetherConfig` هي
+`max_connections` و`read_timeout` و`tls_handshake_timeout`.
 
 ---
 

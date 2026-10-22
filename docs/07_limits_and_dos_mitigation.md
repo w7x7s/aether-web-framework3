@@ -10,11 +10,14 @@
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // الحد الأقصى لحجم الترويسات (افتراضياً 8 KB)
     pub max_body_bytes: usize,       // الحد الأقصى لحجم جسم الطلب (افتراضياً 2 MB)
-    pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (افتراضياً 64)
+    pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (افتراضياً 100)
+    pub max_concurrent_streams: u32, // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (افتراضياً 100)
     pub max_connections: usize,      // الحد الأقصى للاتصالات المتزامنة (افتراضياً 10,000)
     pub read_timeout: Duration,      // مهلة قراءة حزمة TCP (افتراضياً 5 ثوانٍ)
     pub write_timeout: Duration,     // مهلة كتابة الاستجابة (افتراضياً 10 ثوانٍ)
     pub keep_alive_timeout: Duration,// مهلة الحفاظ على الاتصال (افتراضياً 60 ثانية)
+    pub request_timeout: Duration,   // مهلة تنفيذ المعالج (افتراضياً 30 ثانية)
+    pub tls_handshake_timeout: Duration, // مهلة إتمام مصافحة TLS (افتراضياً 10 ثوانٍ)
 }
 ```
 

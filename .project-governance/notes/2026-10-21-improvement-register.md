@@ -285,7 +285,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
 | `cargo check --workspace --all-targets` clean, exit 0 | VERIFIED | 2026-10-21 run on the final tree: exit 0, zero `warning`/`error` lines. Note this is *not* the clippy scope of B1: rustc does not run the `deny`-by-default clippy correctness lint, so `tls_e2e.rs:452` passes `check` and fails `clippy --all-targets` |
 | clippy, lib scope: 39 warnings, none correctness-class | VERIFIED | `cargo clippy --workspace` → exit 0, family list in B1 |
 | WS defaults 16 MiB message / 16 MiB frame | VERIFIED | `websocket/src/connection.rs:38-39`; re-priced into the scheduler at `serve.rs:306-308` |
-| `max_concurrent_streams` (100) and `max_headers_count` (100) enforced but not operator-configurable | VERIFIED | `http/src/limits.rs:15,42` vs `app.rs:567-572` (only 5 fields mapped from `AetherConfig`); no public setter takes `ServerLimits` |
+| `max_concurrent_streams` (100) and `max_headers_count` (100) enforced but not operator-configurable | CLOSED 2026-10-22 | was `http/src/limits.rs:15,42` vs `app.rs:567-572` (only 5 fields mapped from `AetherConfig`); now both are `AetherConfig` fields + `AETHER_*` env vars, and `with_config`/`apply_config` share one `AetherApp::limits_for` derivation. `max_connections`, `read_timeout` and `tls_handshake_timeout` still have no public setter |
 | `WebSocketLimits` **is** operator-configurable | VERIFIED | `app.rs:1041 with_websocket_limits` |
 | subprotocol negotiation / permessage-deflate not implemented | VERIFIED | `websocket/src/lib.rs:6`; no `sec-websocket-protocol` reference anywhere in `websocket/src` or `aether/src` |
 | TLS: OCSP attach-only, no revocation enforced | VERIFIED | `aether/src/tls.rs:19-20, 156-159`; `DEPLOYMENT.md:115` and matrix `:256` state the limit |
@@ -316,8 +316,9 @@ D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSoc
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
     client-influenced stderr write.
 D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores), PROB-0008, PROB-0009,
-    PROB-0011, PROB-0014, PROB-0015, PROB-0016 (extension pricing), PROP-0001, and the
-    `enable_h2c` naming.
+    PROB-0011, PROB-0015, PROB-0016 (extension pricing), PROP-0001, and the
+    `enable_h2c` naming. (PROB-0014 was decided and closed 2026-10-22: the configuration object was
+    chosen over a new `AetherApp::with_limits` setter.)
 D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks across 66 files
     (recounted 2026-10-22; 558 before the behaviour-test and `101` slices), all in the
     hand-formatted style the tree already uses; deliberately not run as part of any round.

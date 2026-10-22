@@ -196,6 +196,19 @@ The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 | `AETHER_WORKERS` | CPU count | **Parsed and displayed, but not applied** to the Tokio runtime |
 | `AETHER_MAX_REQUEST_TIME_SECS` | `30` | Per-handler timeout |
 | `AETHER_MAX_RESPONSE_TIME_SECS` | `10` | Response write timeout |
+| `AETHER_KEEP_ALIVE_TIMEOUT_SECS` | `60` | Idle keep-alive bound before a connection is closed |
+| `AETHER_MAX_HEADERS_COUNT` | `100` | Header **field lines** per request; HTTP/1 answers an over-budget section with 431, the HTTP/2 frontend counts the same budget. `from_env` rejects `0` |
+| `AETHER_MAX_CONCURRENT_STREAMS` | `100` | Value advertised as `SETTINGS_MAX_CONCURRENT_STREAMS` and enforced against that advertisement (over-cap streams are reset with `REFUSED_STREAM`, no GOAWAY). `from_env` rejects `0` |
+
+`from_env` is the only guard against `0`: a directly constructed `AetherConfig { max_headers_count: 0, .. }`
+reaches both frontends as 0 and every request that carries a header line is refused. The stream cap
+is the protocol-level bound; the scheduler's per-stream memory budget is a second, independent one
+that answers `503` on a stream it cannot cover.
+
+Every field above is also a field of `AetherConfig`, and one derivation (`AetherApp::limits_for`)
+turns the config into the `ServerLimits` the frontends enforce — so the number an operator sets is
+the number that bites. `max_connections`, `read_timeout` and `tls_handshake_timeout` stay on
+`ServerLimits::default()` and are not reachable from `AetherConfig`.
 
 `AetherConfig::listen_addr()` formats IPv6 hosts correctly.
 

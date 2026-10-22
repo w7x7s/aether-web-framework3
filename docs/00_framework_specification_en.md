@@ -168,11 +168,14 @@ app.get("/data", |ctx| async move {
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // 8 KB default
     pub max_body_bytes: usize,       // 2 MB default
-    pub max_headers_count: usize,    // 64 headers default
+    pub max_headers_count: usize,    // 100 header field lines default
+    pub max_concurrent_streams: u32, // 100 open HTTP/2 streams per connection
     pub max_connections: usize,      // 10,000 concurrent sockets
     pub read_timeout: Duration,      // 5s Slowloris mitigation
     pub write_timeout: Duration,     // 10s socket flush timeout
     pub keep_alive_timeout: Duration,// 60s idle timeout
+    pub request_timeout: Duration,   // 30s handler budget
+    pub tls_handshake_timeout: Duration, // 10s TLS handshake bound
 }
 ```
 

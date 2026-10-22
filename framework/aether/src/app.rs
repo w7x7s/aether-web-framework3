@@ -564,12 +564,7 @@ impl AetherApp {
 
     /// Create an application instance with custom configuration
     pub fn with_config(config: AetherConfig) -> Self {
-        let mut limits = ServerLimits::default();
-        limits.max_body_bytes = config.max_body_bytes;
-        limits.max_header_bytes = config.max_header_bytes;
-        limits.request_timeout = config.max_request_time;
-        limits.write_timeout = config.max_response_time;
-        limits.keep_alive_timeout = config.keep_alive_timeout;
+        let limits = Self::limits_for(&config);
 
         Self {
             router: RadixRouter::new(),
@@ -1211,12 +1206,25 @@ impl AetherApp {
     /// config supplied to `with_config`, so body/header limits could silently disagree with
     /// the advertised configuration.
     fn apply_config(&mut self, config: AetherConfig) {
-        self.limits.max_body_bytes = config.max_body_bytes;
-        self.limits.max_header_bytes = config.max_header_bytes;
-        self.limits.request_timeout = config.max_request_time;
-        self.limits.write_timeout = config.max_response_time;
-        self.limits.keep_alive_timeout = config.keep_alive_timeout;
+        self.limits = Self::limits_for(&config);
         self.config = config;
+    }
+
+    /// Derive the parser/serve limits from a configuration object.
+    ///
+    /// One place rather than the two it used to have: `with_config` and `apply_config` each
+    /// copied a subset of the fields by hand, so a field added to `AetherConfig` could be
+    /// silently dropped by one of them and the configured bound would not be the enforced one.
+    fn limits_for(config: &AetherConfig) -> ServerLimits {
+        let mut limits = ServerLimits::default();
+        limits.max_body_bytes = config.max_body_bytes;
+        limits.max_header_bytes = config.max_header_bytes;
+        limits.max_headers_count = config.max_headers_count;
+        limits.max_concurrent_streams = config.max_concurrent_streams;
+        limits.request_timeout = config.max_request_time;
+        limits.write_timeout = config.max_response_time;
+        limits.keep_alive_timeout = config.keep_alive_timeout;
+        limits
     }
 
     /// Enable adaptive tree scheduling: bounded connection admission (503 on
@@ -2348,6 +2356,81 @@ mod tests {
         assert_eq!(listen("::"), ("::".to_string(), dp));
         // `::1:3000` is itself a valid address, so an unbracketed port is not recoverable.
         assert_eq!(listen("::1:3000"), ("::1:3000".to_string(), dp));
+    }
+
+    /// `AetherConfig` is what an operator sets, `ServerLimits` is what the frontends enforce. The
+    /// one derivation between them must carry every configurable bound: a field dropped here is a
+    /// number that is configured, documented, and never used.
+    #[test]
+    fn config_derivation_carries_the_header_and_stream_bounds() {
+        let server_default = ServerLimits::default();
+        let from_default = AetherApp::limits_for(&AetherConfig::default());
+        // The whole struct, field by field: a default that quietly moved would fail here rather
+        // than only showing up as a changed limit in production.
+        assert_eq!(
+            from_default.max_body_bytes, server_default.max_body_bytes
+        );
+        assert_eq!(
+            from_default.max_header_bytes,
+            server_default.max_header_bytes
+        );
+        assert_eq!(
+            (
+                from_default.max_headers_count,
+                from_default.max_concurrent_streams
+            ),
+            (
+                server_default.max_headers_count,
+                server_default.max_concurrent_streams
+            ),
+            "the default configuration must not restate a bound the server already carries"
+        );
+        assert_eq!(from_default.request_timeout, server_default.request_timeout);
+        assert_eq!(from_default.write_timeout, server_default.write_timeout);
+        assert_eq!(
+            from_default.keep_alive_timeout,
+            server_default.keep_alive_timeout
+        );
+        // Fields `AetherConfig` does not carry must survive the derivation untouched.
+        assert_eq!(
+            from_default.max_connections,
+            server_default.max_connections
+        );
+        assert_eq!(from_default.read_timeout, server_default.read_timeout);
+        assert_eq!(
+            from_default.tls_handshake_timeout,
+            server_default.tls_handshake_timeout
+        );
+
+        let configured = AetherConfig {
+            max_headers_count: 7,
+            max_concurrent_streams: 3,
+            ..AetherConfig::default()
+        };
+        let from_configured = AetherApp::limits_for(&configured);
+        assert_eq!(
+            (
+                from_configured.max_headers_count,
+                from_configured.max_concurrent_streams
+            ),
+            (7, 3)
+        );
+        assert_eq!(from_configured.max_body_bytes, server_default.max_body_bytes);
+
+        // The second site, not just the first: `bind_with_config` re-derives through
+        // `apply_config`, which used to keep the limits of whichever config the app was built
+        // with. Both now go through the same function, and this is what shows it.
+        let mut app = AetherApp::new();
+        app.apply_config(configured.clone());
+        assert_eq!(
+            (
+                app.limits.max_headers_count,
+                app.limits.max_concurrent_streams
+            ),
+            (7, 3),
+            "`apply_config` left the limits it derived at construction in place"
+        );
+        assert_eq!(app.config.max_concurrent_streams, 3);
     }
 
     #[test]

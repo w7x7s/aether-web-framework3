@@ -20,22 +20,23 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **459 tests, 0 failed, 1 ignored** (re-measured 2026-10-22; the
-  2026-10-21 tree measured 455, the four behaviour tests took it to 458, and the `101` fix — which
-  replaced one pin with a contract test and added a scope test — took it to 459. Every number comes
-  from the same per-target `test result:` recount, not from a doc) split as
-  **262 unit tests** in the crates, **192 integration tests across 15 checked-in targets**
+- `cargo test --workspace` — **462 tests, 0 failed, 1 ignored** (re-measured 2026-10-22; the
+  2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
+  replaced one pin with a contract test and added a scope test — took it to 459, and PROB-0014's
+  three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462. Every
+  number comes from the same per-target `test result:` recount, not from a doc) split as
+  **263 unit tests** in the crates, **194 integration tests across 15 checked-in targets**
   (`http_e2e` 45 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
   covers a non-`GET` refused before the chain, a hand-built `101` refused with `500`, that refusal's
-  scope, and shutdown aborting a live session; `http2_e2e` 27 — 17 over TLS with ALPN `h2`, 8 over
-  cleartext h2c through the `h2` client, 2 cleartext connections written as raw frames only, of
-  which 4 frame requests by hand at the byte level and 6 also assert that a plaintext HTTP/1.1
-  peer on the same port is still served — `scheduler/tests/engine.rs` 21,
+  scope, and shutdown aborting a live session; `http2_e2e` 29, whose connections are built three
+  ways — 17 `H2Client::connect` over TLS with ALPN `h2`, 9 `H2Client::connect_plain` over cleartext
+  h2c, and hand-framed sockets for the preface-only close, the vanished peer and the two
+  concurrency-cap tests that share one overflow helper — `scheduler/tests/engine.rs` 21,
   `extractors` 18, `scheduling` 14, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
   `pump_head_of_line` 8, `handler_exec_semantics` 7, **`extensions_e2e` 6**, `memory_reprice` 4,
-  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 29-test `aether` lib total, the
+  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 30-test `aether` lib total, the
   per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `extensions.rs` 8,
-  `http2.rs` 5 HTTP/2 request-head unit tests and `app.rs` 6 — an earlier version of this line said
+  `app.rs` 7 and `http2.rs` 5 HTTP/2 request-head unit tests — an earlier version of this line said
   9 TLS unit tests, which was a stale count, not a different definition.
 - An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
   (certificate minted in memory, nothing written to disk) served to **Node.js 24.18's built-in
@@ -301,8 +302,8 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 262 in-crate tests, re-measured 2026-10-22 (`cargo test --workspace`: 459 passed / 0 failed, incl. 192 integration + 5 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 192 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (27), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 263 in-crate tests, re-measured 2026-10-22 (`cargo test --workspace`: 462 passed / 0 failed, incl. 194 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 194 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (29), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
@@ -413,11 +414,17 @@ WebSocket-middleware round (PROB-0017) is the only change since the previous rec
     coverage, but no long fuzzing campaign was run here.
 
 ### HTTP/2 follow-ups (found while verifying the protocol stage, 2026-10-21)
-13. **Two enforced limits are not operator-configurable.** `max_concurrent_streams` and
-    `max_headers_count` exist on `ServerLimits` and are both advertised and enforced, but
-    `AetherConfig`/`AetherApp` exposes no way to set them, so the wire tests can only pin the
-    defaults (100 and 100). Adding `AetherApp::with_limits` is an API decision, not a gap in the
-    enforcement, and it is left to the owner.
+13. ~~**Two enforced limits are not operator-configurable.**~~ **Closed 2026-10-22.**
+    `max_concurrent_streams` and `max_headers_count` are fields of `AetherConfig` (and env
+    variables `AETHER_MAX_CONCURRENT_STREAMS` / `AETHER_MAX_HEADERS_COUNT`), and
+    `with_config`/`apply_config` now derive `ServerLimits` from one shared function instead of two
+    hand-written field copies. The wire tests pin each bound twice: once as the default it
+    produces and once as a number only a configured field can produce
+    (`a_concurrency_cap_set_through_the_config_is_advertised_and_enforced` reads the advertised
+    `SETTINGS_MAX_CONCURRENT_STREAMS` off the wire, `a_field_line_budget_set_through_the_config_is_the_number_it_counts`
+    checks the 431 boundary at the configured line count). `AetherApp::with_limits` was not added:
+    the configuration object already is that setter, and a second one would be a second
+    derivation to keep in sync.
 14. **This server advertises receive windows and does not tune them.** `http2::builder` sets
     `MAX_CONCURRENT_STREAMS` and `MAX_HEADER_LIST_SIZE` only, so `h2`'s defaults apply: a 64 KiB
     stream window and a 64 KiB connection window. Credits are now released as bytes arrive, so

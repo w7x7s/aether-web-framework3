@@ -41,9 +41,10 @@ comparable with published framework benchmarks.
 > 452; after the handoff-edge round that settled forked chains, abandoned chains and the two
 > header stores (same day): 455; after the four behaviour tests this audit opened (§14,
 > 2026-10-22): 458; and after the `101` protocol-correctness fix that one of those tests led to
-> (§15, same day): **459 passed, 0 failed, 1 ignored**
-> (262 unit + 192 integration across 15 targets + 5 doc tests; `http_e2e.rs` 45 raw-socket tests,
-> `http2_e2e.rs` 27, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 14). The counts in
+> (§15, same day): 459; and after PROB-0014 closed — the two HTTP/2 configuration wire tests plus one
+> derivation unit test (same day): **462 passed, 0 failed, 1 ignored**
+> (263 unit + 194 integration across 15 targets + 5 doc tests; `http_e2e.rs` 45 raw-socket tests,
+> `http2_e2e.rs` 29, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 14). The counts in
 > the bullets below are the 2026-10-18 snapshot and are deliberately left as written; §3 and §5
 > carry the earlier state and §11 carries this one.
 
@@ -299,7 +300,7 @@ are left as written):
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace` | **459 passed, 0 failed, 1 ignored**, exit 0 (re-run 2026-10-22 after the `101` fix landed; the four behaviour tests took the tree to 458 and the 2026-10-21 tree measured 455) |
+| `cargo test --workspace` | **462 passed, 0 failed, 1 ignored**, exit 0 (263 unit + 194 integration across 15 targets + 5 doc; re-run 2026-10-22 after PROB-0014 closed; the `101` fix had taken the tree to 459) |
 | `cargo check --workspace --all-targets` | clean, exit 0, zero warning lines |
 | `cargo build --workspace --release` | `Finished` in 2m 38s, **zero warnings** (that is the 2026-10-21 tree; not re-run since) |
 | `cargo clippy --workspace` | exit 0, **39 lint mentions, none in the correctness group** |
@@ -571,10 +572,10 @@ cleanup of scratch files:
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
 - `framework/aether/src/http2.rs` — 5 unit tests for the request-head translation.
-- Suite as of 2026-10-22: `cargo test --workspace` — **459 passed, 0 failed, 1 ignored** (262 unit +
-  192 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
+- Suite as of 2026-10-22: `cargo test --workspace` — **462 passed, 0 failed, 1 ignored** (263 unit +
+  194 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
   figure of 182 described the tree before the TLS and HTTP/2 stages, 455 was the same tree
-  before §14's three tests and 458 before §15's `101` fix).
+  before §14's three tests, 458 before §15's `101` fix and 459 before PROB-0014's three tests).
 
 **What is scratch, and how to remake it.** Every probe/client script lives *outside* the repository,
 under `C:\tmp\` (current round) and `C:\Users\hamza\AppData\Local\Temp\` (earlier rounds), and is
@@ -671,8 +672,10 @@ HTTP/2 stage alone; **445 passed, 0 failed, 1 ignored** after §12; 452 after §
 after §13 including its review remediation.
 
 **What is still not verified, stated plainly.** Linux and macOS have never run this suite
-(`PROB-0012` stays open). `max_concurrent_streams` and `max_headers_count` are advertised and
-enforced but cannot be set through `AetherConfig`, so their tests pin the defaults only. Receive
+(`PROB-0012` stays open). `max_concurrent_streams` and `max_headers_count` were advertised and
+enforced but not settable; as of 2026-10-22 they are `AetherConfig` fields and environment
+variables, and both bounds are now pinned at a configured value as well as at the default
+(`PROB-0014` closed). Receive
 window sizes are left at `h2`'s 64 KiB defaults: no measurement justifies changing them, so they were
 not changed. Server push and the `Upgrade: h2c` exchange remain deliberate non-goals. No performance
 claim is made in this addendum — the flow-control fix changes what is servable, not a measured

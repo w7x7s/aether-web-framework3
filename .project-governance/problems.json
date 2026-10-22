@@ -48,14 +48,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0014",
-    "title": "max_concurrent_streams and max_headers_count are advertised and enforced but cannot be configured by the operator",
-    "description": "Both live on ServerLimits (framework/http/src/limits.rs, defaults 100 and 100) and both bite on HTTP/2 - the cap is sent in SETTINGS and the overflow is reset with REFUSED_STREAM, the line budget answers 431 - but AetherConfig/AetherApp exposes no way to set them, so tests/http2_e2e.rs can only pin the defaults. Adding AetherApp::with_limits is an API decision left to the owner; recorded so the gap is not mistaken for unverified enforcement.",
-    "created_at": "2026-10-20T23:53:05Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0015",
     "title": "The HTTP/2 response side has no bounded write: a whole payload is handed to h2 in one send_data call",
     "description": "aether/src/http2.rs::send() calls sender.send_data(body, true) once and never poll_reserve/reserve_capacity, so for a client that reads slowly the entire response payload sits in h2's internal send buffer. Nothing charges that memory to the scheduler, and unlike a request body it is not bounded by max_body_bytes - a handler returning a 5 MiB body gets all 5 MiB buffered per stream. Verified reachable (the Node interop run transfers 5 MiB intact), not verified as a leak: the buffer empties as the peer credits. Fixing it means chunked writes with reserved capacity, which is also the prerequisite for streaming responses; deliberately not attempted in the protocol stage.",
