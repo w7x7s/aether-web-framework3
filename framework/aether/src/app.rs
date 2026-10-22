@@ -153,6 +153,9 @@ pub(crate) struct RequestParts {
     pub body: Bytes,
     pub request_id: String,
     pub peer_addr: Option<SocketAddr>,
+    /// Values middleware attached for the handler. Empty until something is inserted, so the
+    /// per-request cost is zero allocations.
+    pub extensions: crate::extensions::Extensions,
 }
 
 impl RequestParts {
@@ -170,6 +173,9 @@ pub(crate) type HandlerGuard = Option<crate::scheduling::AdmissionGuard>;
 ///
 /// يحتوي على جميع بيانات الطلب المنقاة مع ملكية منضبطة تمنع تسريبات الذاكرة (No `Box::leak`).
 /// يوفر دوال مساعدة لاستخراج المعلمات، الترويسات، وفك تشفير الـ JSON بسرعة فائقة وبدون عمليات نسخ للذاكرة.
+///
+/// يحمل أيضًا خريطة قيم خاصة بهذا الطلب فقط (`Extensions`) تملؤها الطبقات الوسيطة (Middleware)
+/// وتقرأها الدوال المعالجة — تُخصَّص عند أول إدراج، وتبقى لكل اتصال HTTP/2 خريطة منفصلة لكل تدفق.
 pub struct RequestContext {
     pub raw_uri: String,
     pub path: String,
@@ -195,6 +201,9 @@ pub struct RequestContext {
     /// construction: this struct already holds private fields, so no caller outside this
     /// module could build one with a literal in the first place.
     peer_addr: Option<SocketAddr>,
+    /// Same reason for privacy: the accessors below are the API, and a literal construction of
+    /// this struct is impossible outside the crate either way.
+    extensions: crate::extensions::Extensions,
 }
 
 impl RequestContext {
@@ -215,7 +224,52 @@ impl RequestContext {
             request_id: parts.request_id,
             state: Arc::clone(state),
             peer_addr: parts.peer_addr,
+            extensions: parts.extensions,
         }
+    }
+
+    /// Values attached to this request by middleware, keyed by type.
+    ///
+    /// This is how a middleware passes a per-request decision — an authenticated principal, a
+    /// resolved tenant, a rate-limit verdict — to the handler without putting it in shared state,
+    /// which is process-wide and would leak one request's answer into another.
+    ///
+    /// ```text
+    /// app.use_middleware(|mut ctx: RequestContext, next| async move {
+    ///     ctx.insert_extension(Principal("hamza"));
+    ///     next.run(ctx).await
+    /// });
+    ///
+    /// app.get_async("/me", |ctx: RequestContext| async move {
+    ///     match ctx.extension::<Principal>() {
+    ///         Some(p) => Response::text_dynamic(p.0.to_string()),
+    ///         None => Response::status(401, "Unauthorized"),
+    ///     }
+    /// });
+    /// ```
+    ///
+    /// A request has exactly one owner at a time — the context moves through the chain into the
+    /// handler — so nothing here is synchronised, and a value stored by one request is not
+    /// reachable from another. That last part is asserted by
+    /// `an_extension_set_by_middleware_reaches_the_handler` and
+    /// `extensions_do_not_leak_between_requests_on_one_connection`.
+    pub fn extensions(&self) -> &crate::extensions::Extensions {
+        &self.extensions
+    }
+
+    /// The writable map, for `insert`/`remove`/`get_mut` in one place.
+    pub fn extensions_mut(&mut self) -> &mut crate::extensions::Extensions {
+        &mut self.extensions
+    }
+
+    /// Shorthand for `self.extensions().get::<T>()`.
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
+    }
+
+    /// Shorthand for `self.extensions_mut().insert(value)`.
+    pub fn insert_extension<T: Send + Sync + 'static>(&mut self, value: T) -> Option<T> {
+        self.extensions.insert(value)
     }
 
     /// The peer address of the TCP connection that carried this request.
@@ -1404,6 +1458,7 @@ impl AetherServer {
                                     body: body_bytes,
                                     request_id: req_id_str,
                                     peer_addr: Some(peer),
+                                    extensions: crate::extensions::Extensions::new(),
                                 };
                                 let version = match version_minor {
                                     0 => crate::serve::Version::Http10,

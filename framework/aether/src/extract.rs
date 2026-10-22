@@ -21,11 +21,11 @@
 //!
 //! Extraction rules:
 //! - Every argument before the last must implement [`FromRequestParts`] (borrows the context):
-//!   [`Path`], [`Query`], [`State`].
+//!   [`Path`], [`Query`], [`State`], [`Extension`].
 //! - The last argument implements [`FromRequest`] (consumes the context): [`Json`], [`Form`],
 //!   or [`RequestContext`] itself.
 //! - Failures produce a typed rejection response (400 for malformed input, 415 for a wrong
-//!   `Content-Type`, 500 for missing state) and the handler never runs.
+//!   `Content-Type`, 500 for missing state or a missing extension) and the handler never runs.
 //!
 //! Note: sync handlers (`get`, `post`, …) keep the `Fn(RequestContext) -> R` shape; extractor
 //! support is available on the `*_async` registration methods.
@@ -77,6 +77,16 @@ pub struct Form<T>(pub T);
 /// Shared application state registered via [`crate::AetherApp::manage`]. Extracting state
 /// that was never managed produces a 500 response.
 pub struct State<T>(pub Arc<T>);
+
+/// A value a middleware attached to this one request with
+/// [`RequestContext::insert_extension`](crate::app::RequestContext::insert_extension).
+/// Extracting a type nobody stored produces a 500 response.
+///
+/// The value is cloned out of the request map, so it must be `Clone` — the same constraint
+/// Axum's `Extension<T>` carries. A per-request type that deliberately is not `Clone` is still
+/// reachable through [`RequestContext::extension`](crate::app::RequestContext::extension), which
+/// borrows it.
+pub struct Extension<T>(pub T);
 
 fn reject(status: u16, status_text: &'static str, message: impl Into<String>) -> Response {
     let body = serde_json::json!({ "error": message.into() }).to_string();
@@ -498,6 +508,21 @@ impl<T: Send + Sync + 'static> FromRequestParts for State<T> {
         ctx.state::<T>()
             .map(State)
             .ok_or_else(|| reject(500, "Internal Server Error", "managed state not found for type"))
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> FromRequestParts for Extension<T> {
+    fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
+        ctx.extension::<T>()
+            .cloned()
+            .map(Extension)
+            .ok_or_else(|| {
+                reject(
+                    500,
+                    "Internal Server Error",
+                    "no extension of this type on the request",
+                )
+            })
     }
 }
 

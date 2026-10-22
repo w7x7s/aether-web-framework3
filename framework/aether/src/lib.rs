@@ -17,6 +17,7 @@
 pub mod app;
 pub mod config;
 pub mod extract;
+pub mod extensions;
 pub mod handler;
 mod static_dir;
 pub mod scheduling;
@@ -37,7 +38,8 @@ pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsE
 pub use app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn};
 pub use config::AetherConfig;
 pub use transport::Stream;
-pub use extract::{Form, FromRequest, FromRequestParts, Json, Path, Query, State};
+pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
+pub use extensions::Extensions;
 pub use handler::Handler;
 pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SliceProgress, SchedulingLayer};
 pub use test_client::{TestClient, TestRequest, TestResponse};
@@ -50,7 +52,10 @@ pub use aether_scheduler::{
 pub mod prelude {
     pub use crate::app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn};
     pub use crate::config::AetherConfig;
-    pub use crate::extract::{Form, FromRequest, FromRequestParts, Json, Path, Query, State};
+    pub use crate::extract::{
+        Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State,
+    };
+    pub use crate::extensions::Extensions;
     pub use crate::handler::Handler;
     pub use crate::test_client::{TestClient, TestRequest, TestResponse};
     pub use crate::tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
