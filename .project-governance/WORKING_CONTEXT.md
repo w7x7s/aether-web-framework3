@@ -656,10 +656,110 @@ exists (commit `01e79ef`, PROB-0010 closed). History still holds the blobs; shri
 history rewrite and is out of the rules. The same deletion was made independently on GitHub
 (`fb6a4e8`, 1841 build-output paths, no source, no insertions); it was reviewed read-only and merged
 as `41dbe39` on 2026-10-22 with zero content change (track 22). **Whether to push `main` is still the
-owner's open decision** — `main` is 30 ahead / 0 behind, and everything it would publish is
-Windows/MSVC-only until PROB-0012 closes.
+owner's open decision** — `main` was 32 ahead / 0 behind when the payload below was measured
+(`git rev-list --left-right --count origin/main...main` → `0 32`, 2026-10-22, before track 23's own
+commits landed; track 23 adds three more, so re-run the command rather than trust either number),
+and everything it would publish is
+Windows/MSVC-only until PROB-0012 closes. The cost of that push is now measured rather than guessed
+(track 23): ~671 MiB of it is build-output blobs that no tree in `main` still contains, i.e. 99.99 %
+of the payload is `framework/target/` files that were added and later deleted, and the source, docs
+and governance files that a reader would actually want are under 0.1 MiB packed. History cannot be
+rewritten under the project rules, so the payload is a property of the whole unpushed chain, not of
+HEAD — and track 23's own commits change that only by adding source, doc and governance blobs, never
+build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-22 (track 23 — pre-publish review turned into measurement, the last red CI-shaped gate
+closed, PROB-0014 closed): **the publish risk is the repository's own history, not Linux, and the
+two bounds the protocol stage advertised are now operator-settable.**
+
+- Public-repo proof, because a content review only matters if anyone can read it: anonymous
+  `git -c credential.helper= ls-remote` returns tip `fb6a4e8` (so no credential is used to read it)
+  and the repository page is fetchable without a session. The remote tip equals local `origin/main`.
+- Payload measured, not estimated. `git rev-list --objects main --not origin/main` → 7679 lines
+  (7647 carry a path); joined to `git verify-pack -v` on the single local pack, taking field 4
+  (size-in-pack), 7312 of those objects resolve to **670.8 MiB**, of which **670.8 MiB — 99.9886 %,
+  7275 paths — sit under `framework/target/`**. The remaining source, docs and governance content
+  totals well under 0.1 MiB. 335 path-carrying objects were loose at that moment and are not in the
+  figure; `git count-objects -v` bounds them at 442 loose / 4.2 MiB. Why build output at all:
+  `git ls-tree -r --name-only main | grep -c '^framework/target/'` → **0**, and the same on
+  `origin/main` → **0**, so no tree contains those files — they were committed in the early history
+  and deleted later, and a push transfers them because they are reachable from the unpushed chain.
+  Under the no-history-rewrite rule the payload is a property of that chain, so this is a fact about
+  *how* to publish, not a defect to fix in code.
+- The internal notes decision, tested against its own gate rather than assumed. Owner ruling:
+  `notes/2026-10-20-chat-paste.md` (434 lines, 32.6 KB) stays local, unpublished, undeleted. Its
+  blob `84838e6` is inside `origin/main..main`, so "keep it local and never publish" and "push the
+  current chain" are mutually exclusive without a rewrite — that is the reason a preview snapshot is
+  on the table at all. Building one proved the second half of the owner's condition: an orphan
+  `git commit-tree HEAD^{tree}` in a scratch `--shared` clone is 194 paths / 3.6 MiB uncompressed,
+  but `git grep -l -e 'C:\\Users\\hamza' -e '.qoder' preview` still matches
+  `.project-governance/notes/2026-10-20-chat-paste.md`. So a compliant snapshot must exclude
+  `.project-governance/notes/` (193 paths), which makes it content-different from `main` and is
+  exactly why it can only live on its own never-merged branch. **Not created: no commit-tree object
+  was written into this repository, the measurement ran in a throwaway clone, and the branch
+  question is the owner's.**
+- Gate closed. `cargo clippy --workspace --all-targets` was red for one deny-level
+  `clippy::unused_io_amount` at `tests/tests/tls_e2e.rs:452`, where a byte-wise keep-alive upgrade
+  head read ignored the return value — an EOF there looped forever rather than failing. It now uses
+  `read_exact`, the idiom the same file already used at 402–414. Measured after:
+  `cargo clippy --workspace --all-targets` exits **0** with **0** `^error` lines, and the lib-scope
+  warning total is unchanged at **39** (summed from the per-crate `generated N warnings` lines, so
+  the number counts the same thing it did last track — and the sum has to include the singular
+  `generated 1 warning` line, which a `warnings`-only regex drops and turns a true 39 into 38). The gate that had been declared "stays red"
+  in three consecutive track entries is now green, with no source change and no allow attribute.
+- **PROB-0014 closed** — `max_concurrent_streams` and `max_headers_count` are now `AetherConfig`
+  fields (`framework/aether/src/config.rs`), read from `ServerLimits::default()` rather than
+  restated as literals so the two cannot drift, and read from `AETHER_MAX_CONCURRENT_STREAMS` /
+  `AETHER_MAX_HEADERS_COUNT` in `from_env` (both reject `0`: a zero line budget fails every request
+  that carries a `Host` line, a zero stream cap advertises a connection that refuses everything
+  offered to it). `with_config` and `apply_config` stopped hand-copying a subset of fields into
+  `ServerLimits`; both now call one `AetherApp::limits_for`, which is the bug class that made the
+  two sites disagree with the documented config. Proof: `a_concurrency_cap_set_through_the_config_is_advertised_and_enforced`
+  opens 9 streams against a configured cap of 4, reads `SETTINGS_MAX_CONCURRENT_STREAMS` **off the
+  wire** and asserts it equals 4, then asserts every stream was answered or reset with
+  `REFUSED_STREAM` and no GOAWAY; `a_field_line_budget_set_through_the_config_is_the_number_it_counts`
+  configures 8 field lines and checks the boundary — 9 lines answer 431, exactly 8 answer 200 — so a
+  wired field is told apart from a coincidental agreement between two constants. Both default-pinned
+  tests were refactored to share that wire code and now assert the advertisement too, which the
+  default-only versions did not.
+- Suite after this track: **462 passed / 0 failed / 1 ignored** (263 unit + 194 integration across
+  15 targets + 5 doc), `cargo check --workspace --all-targets` and `cargo build --workspace` clean.
+  `http2_e2e` 27 → 29, `aether` lib 29 → 30. Downstream consumers re-checked against the widened
+  struct: `cargo check` in `../aether-bench-compare` finishes (no `AetherConfig` use), and
+  `../aether-probe` fails with only its documented pre-existing `E0283` — its one `AetherConfig`
+  construction uses `..AetherConfig::default()`, so the new fields are source-compatible.
+- Declared limits, so the next round does not over-read this one: the two new `from_env` branches
+  have **no test** — setting `AETHER_*` means `std::env::set_var`, which is `unsafe` in Rust 2024
+  and process-global under a parallel harness, and this repository has no precedent for testing an
+  env var at all. The `0` rejection therefore protects only the environment path: an app built with
+  `AetherConfig { max_headers_count: 0, ..Default::default() }` reaches both frontends as 0, and
+  neither rescues it — HTTP/1 sizes its array with `.max(1)` but compares `headers.len() > 0`
+  (`parser.rs:82` and `:171`), and the HTTP/2 counter has no clamp at all, so every request with a
+  header line is refused. That is precisely why `from_env` rejects `0` rather than clamping it, and a
+  constructor-level guard would be a separate decision, not a silent override of an operator value.
+  The HTTP/1 half of `max_headers_count` is exercised at the `ServerLimits` level
+  (`http/src/parser.rs` unit tests), not through `AetherConfig`; the h2 tests are what prove the
+  derivation reaches a frontend. Windows/MSVC only — **PROB-0012 (Linux/macOS) stays open**, and the
+  one platform-conditional block in the workspace, `#[cfg(unix)]` in `aether/src/app.rs:2288` (the
+  SIGTERM arm of `wait_for_shutdown_signal`; `grep -rn "cfg(unix)" framework` returns exactly this
+  line), is a compile surface this host has never type-checked: `cfg`-ed-out code is parsed but not
+  checked, so a green `cargo check --workspace` says nothing about it. No performance claim: nothing
+  was benchmarked this track, the release binary was not re-built, and no independent agent was used
+  for any measurement above.
+- How this track landed, because the split is part of the record. The owner ruled that the work be
+  pinned as three commits and that the real diff be reviewed first rather than a summary: (1) the
+  configurable bounds, their tests and `PROB-0014`'s closure; (2) the `read_exact` gate fix with the
+  clippy-gate documentation; (3) this record plus the remaining count reconciliation. Each group was
+  measured on **its own exported tree** (`git checkout-index -a` of the staged index, then the
+  command run there), not only on the cumulative tree: commit 1 measures `cargo test --workspace`
+  462 / 0 / 1 with all four bound tests present, and its exported tree still shows the un-fixed
+  `tls.read(&mut byte)` at `tls_e2e.rs:452` — the gate was read as still red there, it was not
+  re-run, because clippy was measured only on commit 2's tree, where it exits 0 and the suite is
+  still 462 / 0 / 1. Markdown is not a build or doc-test input in this workspace (no `include_str!`
+  of any `.md`), so the doc-only differences between a staged tree and the next one cannot move
+  those numbers. The dates in this entry are the measurement day, 2026-10-22 UTC; the three commits
+  carry local timestamps of 2026-10-23 because the work crossed local midnight.
 2026-10-22 (track 22 — read-only divergence review, then the owner-authorized merge of `origin/main`):
 **`main` and `origin/main` diverged by 29/1 over one merge base, the remote commit was pure generated
 build output, and the merge that adopts it changes no file.**
