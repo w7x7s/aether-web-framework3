@@ -345,7 +345,8 @@ compression negotiation, and traversal probes.
 
 **Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
 a real TLS proxy, WebSocket compression/subprotocols (not implemented), and any HTTP/3 behavior
-(not implemented). HTTP/2 is **no longer** in this list — it has 27 wire tests on the final tree and
+(not implemented). HTTP/2 is **no longer** in this list — it has 29 wire tests on the current tree
+(recounted 2026-10-22; §10 carries its composition) and
 its own addendum (§11) — but two HTTP/2 statements there remain self-verified only: the external
 Node.js / python-h2 rows cannot be re-run from the repository (the client scripts live in scratch
 directories that get deleted; only `framework/tests/examples/h2_interop_server.rs` is checked in),
@@ -566,10 +567,14 @@ cleanup of scratch files:
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
   `500`, and that refusal's scope).
 - `framework/tests/tests/tls_e2e.rs` — 9 TLS handshake/wire tests.
-- `framework/tests/tests/http2_e2e.rs` — 27 HTTP/2 wire tests: 17 over TLS with ALPN `h2`, 8 over
-  cleartext h2c through the `h2` client, and 2 cleartext connections written as raw frames only.
-  4 of them hand-frame HEADERS/DATA/SETTINGS at the byte level, and 6 also assert that a plaintext
-  HTTP/1.1 peer on the same port is still served.
+- `framework/tests/tests/http2_e2e.rs` — 29 HTTP/2 wire tests (recounted from the test attributes on
+  2026-10-22: `grep -c 'tokio::test' tests/tests/http2_e2e.rs`): 17 over TLS with ALPN `h2`, 9 over
+  cleartext h2c through the `h2` client, 2 cleartext connections written as raw frames only and 1
+  that only ever sends the client preface. 3 of them hand-frame HEADERS/DATA/SETTINGS at the byte
+  level (2 reach the server only through the `handframed` helper, 1 mixes a hand-framed body with a
+  second `h2` client), and 4 also send a plaintext HTTP/1.1 request to show the same port is still
+  served. The earlier version of this bullet said 27 tests and 6 HTTP/1.1 peers; neither number was
+  re-derived from the file after PROB-0014's tests were added.
 - `framework/tests/tests/extensions_e2e.rs` — 6 wire tests for request-scoped extensions over
   HTTP/1.1, including the keep-alive case where a second request on one connection must not see the
   first request's values.

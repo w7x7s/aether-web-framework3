@@ -194,7 +194,7 @@ style-only warnings, and at `--all-targets` scope that is false.
   `cargo clippy --workspace` (lib scope) is unchanged at **39** warnings. `--all-targets` is now a
   usable gate.
 
-### B2. "HTTP/2 and HTTP/3 are not implemented and are not claimed" — CONTRADICTED as written
+### B2. "HTTP/2 and HTTP/3 are not implemented and are not claimed" — CONTRADICTED as written — **CLOSED 2026-10-22**
 `PRODUCTION_READINESS_REPORT.md:78-79` (§2) and `:294-296` (§5 "Not verified") still say HTTP/2 is
 not implemented. HTTP/2 shipped in the same tree: `framework/aether/src/http2.rs` (untracked, ~660
 lines), 27 wire tests in `framework/tests/tests/http2_e2e.rs`, `h2 = "0.4.20"` in
@@ -203,8 +203,14 @@ HTTP/1.1 and HTTP/2". §11 is the correct record; the body sections were never a
 "report body is the 2026-10-18 record and is not edited" policy does not hold for the *executive
 summary*, which is what a reader reads first.
 - Action: **DOCUMENT** — either amend §2/§5 or put an explicit pointer to §11 in them.
+- Action taken: §2's protocol bullet and §5's "Not verified" list both amended in place; §5 now
+  points at §11 and at §10 for the composition.
+- Re-measured this round, the same sentence carried a *stale count*: it said "27 wire tests on the
+  final tree" while the file holds 29 (`grep -c tokio::test tests/tests/http2_e2e.rs` → 29,
+  2026-10-22). Corrected to 29 on the current tree with the command attached. That is B7 again —
+  closing the claim is not closing the number.
 
-### B3. Status counts in §3 are stale — CONTRADICTED
+### B3. Status counts in §3 are stale — CONTRADICTED — **CLOSED 2026-10-22**
 ```
 $ awk -F'|' '/^\|/ && NF>3 {gsub(/^ +| +$/,"",$3); print "["$3"]"}' docs/FEATURE_COMPLETENESS_MATRIX.md | sort | uniq -c
 97 VERIFIED_IMPLEMENTED / 20 NOT_IMPLEMENTED / 12 PARTIALLY_IMPLEMENTED / 3 UNWIRED_IMPLEMENTATION / 2 NOT_APPLICABLE  (= 134)
@@ -214,11 +220,16 @@ tally (`:349`, `:357` "Total: 134 rows") matches the measurement; §3 does not.
 This is the recurring doc-drift failure mode — re-derive from the file, never from another doc.
 - Action: **DOCUMENT** (§3 recount) and keep the mechanical command in the doc so the next round
   re-measures instead of re-copying.
+- Action taken: §3 was rewritten to 97 / 12 / 20 / 3 / 2 over 134 with the `awk` line kept beside it.
+  Re-run on 2026-10-22, after this round's row edits, the tally is unchanged
+  (97/20/12/3/2 = 134), so the doc and the file still agree.
 
-### B4. "Doc tests contain no runnable examples" — CONTRADICTED
+### B4. "Doc tests contain no runnable examples" — CONTRADICTED — **CLOSED 2026-10-22**
 `PRODUCTION_READINESS_REPORT.md:285`. Measured on the final tree: `Doc-tests aether … 5 passed`.
 The `Extensions` examples are the runnable ones (`§12` claims 2; the crate total is 5).
 - Action: **DOCUMENT** (correct the line and state the per-crate doc count).
+- Action taken: §5 now states doc **5** and says in terms that the earlier line was stale; the
+  per-target split in the same paragraph carries the 263/194/5 chain that §2 and §10 repeat.
 
 ### B5. "Only two refusals skip the chain" — the 405 half is UNVERIFIED by tests — **CLOSED 2026-10-22**
 The WebSocket branch in `aether/src/serve.rs` answers `405 + Allow: GET` for a non-`GET` on a WS
@@ -263,7 +274,7 @@ with our own `h2` client, but "independent implementation" evidence cannot be re
   record the exact reproduction commands in §11. Do not re-claim these rows as current until re-run
   against a tree that also contains the WS-middleware change.
 
-### B9. Per-round clippy line numbers in the governance log drift — keep only the stable form
+### B9. Per-round clippy line numbers in the governance log drift — keep only the stable form — **CLOSED 2026-10-22**
 `WORKING_CONTEXT.md` records `serve.rs` clippy locations as (87, 192, 429, 445) in one entry and
 (87, 192, 432, 448) in the next; today the same command reports **87, 192, 428, 444**. Each entry was
 true when written — the file moved between rounds — so neither is an error, but a reader comparing
@@ -271,6 +282,52 @@ two snapshots will find a mismatch. The only statement worth carrying forward is
 **no `serve.rs` lint location falls inside the upgrade branch (`245`-`330`)**, which is true in all
 three snapshots and true now.
 - Action: **DOCUMENT** — record invariants, not coordinates.
+- Action taken: the invariant is now stated against source anchors instead of numbers. The branch is
+  the arm that opens with `if let Some(ws_handler_ref) = self.ws_handlers.get(&handler_id)` and ends
+  where `else if let Some(handler_ref) = self.handlers.get(&handler_id)` begins — on the current tree
+  those two lines are `serve.rs:239` and `serve.rs:347`, and that span is what the sentence means,
+  not those numbers.
+- Re-measured 2026-10-22 on the post-track-23 tree:
+  `cargo clippy -p aether 2>&1 | grep -oE 'serve\.rs:[0-9]+' | sort -u` → **87, 192, 445, 461**
+  (`aether` (lib) generated 13 warnings). The coordinates moved again — the `101` fix inserted code
+  above them — and the invariant still holds: none of the four falls between the `ws_handlers.get`
+  arm and the `handlers.get` arm. A fourth snapshot would have been meaningless; the anchor is not.
+- Reusable form of the check, so a future round measures instead of re-copying:
+  `grep -n 'ws_handlers.get(&handler_id)\|self.handlers.get(&handler_id)' framework/aether/src/serve.rs`
+  bounds the branch; the clippy line above filters the lint locations.
+
+### B11. The stale-count class B7 described is repo-wide, not one row — **CLOSED 2026-10-22**
+Sweeping current-tense test counts after PROB-0014 added three tests, five documents carried a
+number the tree no longer supported:
+- `framework/README.md:53` — "31 checked-in raw-socket end-to-end tests" (`http_e2e.rs` holds 45) and
+  "27 HTTP/2 wire tests … 8 over cleartext … 4 hand-frame"; measured: 29 = 17 TLS + 9 cleartext
+  through the `h2` client + 2 hand-framed-only + 1 preface-only, 3 hand-frame HEADERS/DATA/SETTINGS,
+  4 also send a plaintext HTTP/1.1 request.
+- `framework/docs/FEATURE_COMPLETENESS_MATRIX.md:169` — "Verified by 27 wire tests" → 29 with the
+  `grep -c tokio::test` command attached (this is B7's row drifting a second time).
+- `framework/docs/FEATURE_COMPLETENESS_MATRIX.md:281-282` — "9 wire tests in `scheduling.rs`" (14) and
+  "27 crate tests (17 engine, 8 simulator, 2 stress)" → 57 = 11 unit (`baseline` 3, `engine` 6,
+  `policy` 2) + 46 in `scheduler/tests/` (`engine` 21, `sim` 9, `pump_head_of_line` 8,
+  `memory_reprice` 4, `policy_extension` 2, `stress` 2).
+- `framework/docs/adr/ADR-001-algorithm-strategy.md:22` — "41 `http_e2e` wire tests, 18 middleware
+  wire tests (8 + 10 around a WebSocket upgrade)" → 45 and 21 (8 + 13).
+- `framework/docs/PRODUCTION_READINESS_REPORT.md` §10 — "27 HTTP/2 wire tests … 6 also assert that a
+  plaintext HTTP/1.1 peer … is still served" → 29 and 4, with the composition written out and the
+  superseded numbers named in place.
+- Root `README.md:20` — "Verified in the current tree (2026-10-21): 455 … 41 … 27" → the tree it
+  claims to describe: 462 / 45 / 29, dated to the run.
+- One claim could not be settled by measurement and was rewritten rather than re-numbered:
+  framework/README said "27 tests that register middleware — 13 + 8 + 3 + 3". Neither the 3 in
+  `http2_e2e.rs` nor the 3 in `extensions_e2e.rs` is reproducible: counting the tests whose app ends
+  up with a middleware in its chain, whether the `use_middleware` call is inline or in that file's
+  own builder (`ext_app`, `marked_app`, `extractor_app`), gives 13 + 8 + 5 + 6 = **32**. The rule is
+  now written next to the number. Note the rule is name-sensitive: `extractor_app` also exists in
+  `extractors.rs`, where it installs no middleware, so a repo-wide grep for that helper name reports
+  15 false positives.
+- Method: per-file `grep -c` of the test attributes, then a body slice at column-0 `}` to attribute
+  each `use_middleware` call to its test. A naive slice that ends at the *next* attribute silently
+  swallowed the file-local helpers and mislabelled the preface test; the corrected slice is what the
+  numbers above come from.
 
 ### B10. "Repeating a claim across documents is not extra evidence" — recorded as method
 The same WS sentence appears in `framework/README.md`, root `README.md`, `ARCHITECTURE.md` §5,

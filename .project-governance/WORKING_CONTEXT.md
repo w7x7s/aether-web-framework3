@@ -669,6 +669,41 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-22 (track 24 — the register's remaining `DOCUMENT` items closed, docs-only): **every
+current-tense test count in the docs now comes from the file it names, and one of them turned out to
+be un-reproducible rather than merely stale.**
+
+- Register: **B2, B3, B4 CLOSED** (verified already corrected in the tree, re-measured rather than
+  trusted), **B9 CLOSED** by replacing coordinates with anchors, **B11 recorded and closed** — the
+  stale-count class B7 described is repo-wide, not one matrix row.
+- Counts corrected against the tree at `6aaf36f`: `http_e2e.rs` 45 (docs said 31 and 41),
+  `http2_e2e.rs` 29 = 17 TLS-ALPN + 9 cleartext `h2` client + 2 raw-framed-only + 1 preface-only
+  (docs said 27, "8 cleartext", "4 hand-framed", "6 HTTP/1.1 peers"; measured 3 hand-framed
+  HEADERS/DATA/SETTINGS tests and 4 tests that also send a plaintext HTTP/1.1 request),
+  `scheduling.rs` 14 (matrix said 9), `aether-scheduler` 57 = 11 unit + 46 integration (matrix row
+  said "27 crate tests (17 engine, 8 simulator, 2 stress)"), ADR-001's flood-defence evidence cell
+  45/21 (said 41/18), root README's "verified in the current tree" line 462/45/29 (said 455/41/27).
+- The one claim that could not be settled by measurement: framework/README's "27 tests that register
+  middleware (13 + 8 + 3 + 3)". Neither the 3 nor the 3 reproduces. Under the rule now written next
+  to the number — a test counts when its app ends up with a middleware, whether the call is inline or
+  in that file's own `ext_app` / `marked_app` / `extractor_app` builder — the total is **32**
+  (13 + 8 + 5 + 6). Two traps found while measuring: `extractor_app` also exists in `extractors.rs`
+  with no middleware, so a repo-wide grep for the helper name yields 15 false positives; and slicing a
+  test body to the *next* test attribute instead of the column-0 `}` swallows the file-local helpers
+  and mislabels the preface test.
+- B9's invariant restated without line numbers: no `serve.rs` clippy location falls between the
+  `if let Some(ws_handler_ref) = self.ws_handlers.get(&handler_id)` arm and the
+  `else if let Some(handler_ref) = self.handlers.get(&handler_id)` arm. Measured 2026-10-22:
+  `cargo clippy -p aether` → lib scope 13 warnings, `serve.rs` locations **87, 192, 445, 461** — the
+  fourth different set of coordinates for the same invariant, which is the point.
+- Gate re-run on this slice's tree, because docs are not build inputs but the suite line is still a
+  claim: `cargo test --workspace` → **462 passed / 0 failed / 1 ignored**, exit 0
+  (`C:/tmp/t24/test.log`, 50 `test result:` lines). No source, test or config file changed; 6 files,
+  all markdown.
+- Not done here, still open: **B8** (external-client rows cannot be re-run from the repository —
+  owner decision), **A6**, **PROB-0012** (Linux/macOS, environmentally blocked), PROB-0004/0005/
+  0008/0009/0011/0015/0016, PROP-0001, and E1–E9 (explicitly not authorized). No independent agent
+  was used for any measurement above; all six files are doc-only, so nothing here moves behaviour.
 2026-10-22 (track 23 — pre-publish review turned into measurement, the last red CI-shaped gate
 closed, PROB-0014 closed): **the publish risk is the repository's own history, not Linux, and the
 two bounds the protocol stage advertised are now operator-settable.**

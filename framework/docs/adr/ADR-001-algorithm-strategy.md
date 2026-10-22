@@ -19,7 +19,7 @@ re-litigated from scratch in a later session.
 | Zero-copy-ish parsing on `&[u8]`, deferred materialisation | `framework/http/src/parser.rs`, `RequestArena` in `core/src/arena.rs` | `test_request_arena_zero_copy`, allocs/req ladder |
 | Buffer reuse, per-connection scratch | `conn_buf`/`write_buf`/`temp_buf` reused across keep-alive requests | allocs/req measurement at 8 conns (track 3) |
 | Cancellation safety / orphan-free cleanup | RAII `AdmissionGuard`, `QueueToken` pin, `JoinSet` drain | `aborting_a_queued_admit_leaves_no_stranded_job` |
-| Slow-client + flood defenses | read/write/request timeouts, header count & byte budgets, body caps, resumable chunked decode, rate limiter, Host allow-list | 41 `http_e2e` wire tests, 18 middleware wire tests (8 in `user_middleware.rs` + 10 around a WebSocket upgrade) |
+| Slow-client + flood defenses | read/write/request timeouts, header count & byte budgets, body caps, resumable chunked decode, rate limiter, Host allow-list | 45 `http_e2e` wire tests, 21 middleware wire tests (8 in `user_middleware.rs` + 13 that register a WebSocket route *and* a middleware in `http_e2e.rs`; recounted 2026-10-22 from the test attributes — this row said 41/18 and predated the `101` and PROB-0014 slices) |
 | Keep-alive / connection reuse | HTTP/1.x persistence with correct close semantics incl. 1.0 | `http10_*`, `repeated_connection_lines_still_signal_close` |
 | SIMD where it pays | `framework/validation/src/simd.rs` | validation tests |
 
