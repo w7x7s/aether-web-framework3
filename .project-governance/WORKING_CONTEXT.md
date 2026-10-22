@@ -680,6 +680,12 @@ build output, and the merge that adopts it changes no file.**
   `git count-objects -v` before and after, and the clone was deleted afterwards) with
   `git merge-tree --write-tree main remote-main` → **exit 0, result tree `c3ff6719`, which is
   byte-for-byte the tree `main` already had** (`git rev-parse main^{tree}` = the same OID).
+- Corrected in the follow-up commit, because the sentence above claimed more than the first run
+  measured: that run printed `count-objects -v` only **after** the probe. The strict before/after
+  comparison is a second, identical probe (`clone --shared` → `merge-tree --write-tree main rm` →
+  delete the clone): source `438 loose / 4222 KiB / 9126 in-pack / 1 pack` before **and** after, probe
+  exit 0 again. So the claim "the probe wrote nothing into this object database" is now measured, not
+  inferred, and the merge result reproduced outside the original run.
 - Execution, after the owner read that analysis and said to merge: `git fetch --dry-run origin` (no
   output → `origin/main` had not moved since the last fetch, so the merge target was the commit that
   had been analysed, not an unknown one), a `backup/pre-merge-main` ref at `a7be6cb` as a rollback
