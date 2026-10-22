@@ -449,7 +449,7 @@ async fn websocket_upgrade_and_echo_run_over_tls() {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        tls.read(&mut byte).await.expect("read upgrade head");
+        tls.read_exact(&mut byte).await.expect("read upgrade head");
         head.push(byte[0]);
     }
     let head = String::from_utf8_lossy(&head).into_owned();

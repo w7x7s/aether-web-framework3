@@ -444,17 +444,21 @@ WebSocket-middleware round (PROB-0017) is the only change since the previous rec
     counting `warning:` lines instead over-counts, because each of those 7 summaries is itself a
     `warning:` line (`--workspace` prints 46, `cargo clippy -p aether --all-targets` prints 41 for its
     34 unique warnings plus lib/lib-test duplication). That is the whole of the earlier "41 could not
-    be reproduced" note — both figures were real, of differently scoped runs. **Scope matters in the
-    other direction too, and the earlier wording was too generous:** `cargo clippy --workspace
-    --all-targets` does not merely warn, it **fails** on
+    be reproduced" note — both figures were real, of differently scoped runs. **Scope mattered in the
+    other direction too, and the earlier wording was too generous:** until 2026-10-22,
+    `cargo clippy --workspace --all-targets` did not merely warn, it **failed** on
     `clippy::unused_io_amount` at `framework/tests/tests/tls_e2e.rs:452` — a deny-by-default
-    *correctness* lint, because the single-byte TLS read loop discards the returned count. It is
-    pre-existing at `HEAD` (verified with `git show HEAD:framework/tests/tests/tls_e2e.rs`), it is
-    test code only, and `cargo test`/`cargo check --all-targets` pass regardless since rustc does not
-    run the lint. So the two honest statements are: **lib-scope clippy is free of correctness lints
-    (39 warnings, none correctness-class — recounted 2026-10-22 after the `101` fix, still 39);
-    whole-tree clippy is red.** `--all-targets` cannot be used
-    as a gate until that test is fixed. The WebSocket-middleware round and its remediation added
+    *correctness* lint, because the single-byte TLS read loop discarded the returned count. It was
+    pre-existing at `HEAD` (verified with `git show HEAD:framework/tests/tests/tls_e2e.rs`), it was
+    test code only, and `cargo test`/`cargo check --all-targets` passed regardless since rustc does not
+    run the lint. **That is now fixed** (track 23): the line reads `tls.read_exact(&mut byte)`, the
+    idiom the same file already used four times at 402–414, and the EOF case that used to spin the
+    read loop forever now fails. Measured after: `cargo clippy --workspace --all-targets` exits **0**
+    with no `error` lines, lib scope is still **39** warnings. So the current statements are:
+    **lib-scope clippy is free of correctness lints (39 warnings, none correctness-class) and
+    whole-tree clippy is green — `--all-targets` is usable as a gate.** The earlier sentence of this
+    item, “`--all-targets` cannot be used as a gate until that test is fixed”, is the claim retired
+    here. The WebSocket-middleware round and its remediation added
     none. The stable form of that claim is an **invariant, not a coordinate**: re-run
     `cargo clippy -p aether 2>&1 | grep "serve.rs"` and check that no reported location falls in the
     WebSocket upgrade branch (locate it by its `ws_handlers.get(&handler_id)` match arm, not by a

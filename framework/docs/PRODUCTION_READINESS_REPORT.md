@@ -300,20 +300,25 @@ are left as written):
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace` | **462 passed, 0 failed, 1 ignored**, exit 0 (263 unit + 194 integration across 15 targets + 5 doc; re-run 2026-10-22 after PROB-0014 closed; the `101` fix had taken the tree to 459) |
+| `cargo test --workspace` | **462 passed, 0 failed, 1 ignored**, exit 0 (263 unit + 194 integration across 15 targets + 5 doc; re-run 2026-10-22 after PROB-0014 closed and the `--all-targets` clippy gate was fixed; the `101` fix had taken the tree to 459) |
 | `cargo check --workspace --all-targets` | clean, exit 0, zero warning lines |
 | `cargo build --workspace --release` | `Finished` in 2m 38s, **zero warnings** (that is the 2026-10-21 tree; not re-run since) |
 | `cargo clippy --workspace` | exit 0, **39 lint mentions, none in the correctness group** |
-| `cargo clippy --workspace --all-targets` | **fails** — see the note below, this is not a clean gate |
+| `cargo clippy --workspace --all-targets` | exit 0, **0 errors** — the one correctness error it carried was fixed 2026-10-22, see the note below |
 
-The `--all-targets` failure is `clippy::unused_io_amount` at
+The `--all-targets` failure this table used to record was `clippy::unused_io_amount` at
 [`framework/tests/tests/tls_e2e.rs:452`](../tests/tests/tls_e2e.rs): the single-byte TLS read loop
-discards the returned count, and that lint is **deny-by-default correctness**, so clippy reports an
-error rather than a warning. It is **pre-existing at HEAD** (verified with
-`git show HEAD:framework/tests/tests/tls_e2e.rs`), it is in test code only, and `cargo test` passes
-because rustc does not run the lint. The honest statement is therefore scope-specific: **lib-scope
-clippy carries no correctness lints; whole-tree clippy is red.** Do not describe either as "clippy
-clean". The exact diagnostic count is not recorded here on purpose — it moves with the tree and with
+discarded the returned count, and that lint is **deny-by-default correctness**, so clippy reported
+an error rather than a warning. It was **pre-existing at HEAD** (verified with
+`git show HEAD:framework/tests/tests/tls_e2e.rs`), it was in test code only, and `cargo test` passed
+because rustc does not run the lint. It is now closed: that line reads
+`tls.read_exact(&mut byte)`, matching the four `read_exact` calls the same file already used at
+402–414, and the EOF that used to spin the loop forever now fails. Re-measured 2026-10-22:
+`cargo clippy --workspace --all-targets` exits **0** with zero `error` lines, `cargo clippy
+--workspace` is unchanged at **39** warnings, `cargo test --workspace` is **462 passed / 0 failed /
+1 ignored**. The scope statement is therefore no longer a compromise: **both lib-scope and
+whole-tree clippy are free of correctness lints, and `--all-targets` is usable as a gate.** The
+exact warning count is not recorded here on purpose — it moves with the tree and with
 how the summary is counted, and the invariant that matters is the one sentence above. The fix is
 `read_exact(&mut byte)` in that test, tracked as a separate decision, and this is why
 `cargo check --all-targets` and lib-scope clippy are the gates that can actually be used.

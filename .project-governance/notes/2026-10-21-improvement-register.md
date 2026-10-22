@@ -164,7 +164,7 @@ asserts this as the boundary of the approved fix rather than as desired behaviou
 
 Each row states the measurement that produced the classification, so a repeat can confirm or refute.
 
-### B1. `cargo clippy --workspace --all-targets` does **not** pass — CONTRADICTED
+### B1. `cargo clippy --workspace --all-targets` does **not** pass — CLOSED 2026-10-22 (track 23)
 ```
 $ cargo clippy --workspace --all-targets          # exit 101
 tests\tests\tls_e2e.rs:452:9: error: read amount is not handled
@@ -187,6 +187,12 @@ style-only warnings, and at `--all-targets` scope that is false.
   1 needless_range_loop, 1 manual_div_ceil, 1 chunks_exact_to_as_chunks` … across test targets.
 - Action: **DOCUMENT** (state the two scopes separately) + **FIX-DECISION** for `tls_e2e.rs:452`
   (`read_exact(&mut byte)`, a one-line test change). Nothing else in the tree blocks pinning.
+- **Closure, 2026-10-22:** the action was taken. `tls_e2e.rs:452` now reads
+  `tls.read_exact(&mut byte)`, matching the four uses already in the same file (402, 406, 410, 414),
+  and the EOF case that used to spin the `while !head.ends_with(b"\r\n\r\n")` loop forever now fails.
+  Re-measured: `cargo clippy --workspace --all-targets` exits **0** with **0** `^error` lines, and
+  `cargo clippy --workspace` (lib scope) is unchanged at **39** warnings. `--all-targets` is now a
+  usable gate.
 
 ### B2. "HTTP/2 and HTTP/3 are not implemented and are not claimed" — CONTRADICTED as written
 `PRODUCTION_READINESS_REPORT.md:78-79` (§2) and `:294-296` (§5 "Not verified") still say HTTP/2 is
@@ -412,7 +418,7 @@ prints, and the delta against the previous commit is the stage's own test count.
   re-run the two falsification checks if the status guard is touched (`left: 101, right: 202` /
   `left: 101, right: 503`).
 - Any commit: `cargo build --workspace --release` clean, and `cargo clippy --workspace` (lib scope)
-  clean of correctness lints — note `--all-targets` **cannot** be used as a gate while B1 stands.
+  clean of correctness lints. `--all-targets` is usable as a gate since B1 closed (2026-10-22).
 - Docs/governance: one final commit (`WORKING_CONTEXT.md`, `problems.json`, `event_log.jsonl`,
   `PROJECT_MAP.md`, all `docs/*`) rather than hand-splitting doc paragraphs, because F1 shows every
   doc file mixes stages; splitting them line-by-line buys review granularity nobody can verify.
