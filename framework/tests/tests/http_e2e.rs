@@ -2194,6 +2194,207 @@ async fn a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain()
 /// built around the `101` survive into it — and the positive control at the bottom shows a real
 /// upgrade through the same middleware still switches protocols.
 #[tokio::test]
+async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let started = Arc::clone(&sessions);
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        let fake = req.header("x-fake-upgrade").is_some();
+        if fake {
+            // Deliberately not calling `next`: nothing records a request context, so the core has
+            // no handoff to authorize. The headers and body are the ones a real handshake answer
+            // would carry, so the refusal can be checked for leaking any of them.
+            return Response::json_status(
+                101,
+                "Switching Protocols",
+                Bytes::from_static(b"{\"switched\":true}"),
+            )
+            .header("Upgrade", "websocket")
+            .header("Connection", "Upgrade")
+            .header("Sec-WebSocket-Accept", "not-a-real-accept-token");
+        }
+        next(req).await
+    });
+    app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app.ws("/ws", move |_req, mut socket| {
+        let started = Arc::clone(&started);
+        async move {
+            started.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.send_text("session-started").await;
+        }
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-fake-upgrade: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(
+        response.status, 500,
+        "an upgrade the guard never performed must not reach the client: {}",
+        String::from_utf8_lossy(&response.body)
+    );
+    assert_eq!(response.version, "HTTP/1.1", "status line: {response:?}");
+    // The measured shape of the refusal, not an assumed one.
+    assert!(
+        response.body.is_empty(),
+        "the refused upgrade must not carry the guard's body: {:?}",
+        String::from_utf8_lossy(&response.body)
+    );
+    for claimed in ["upgrade", "connection", "sec-websocket-accept", "content-type"] {
+        assert_eq!(
+            response.header(claimed),
+            None,
+            "a 500 must not repeat the handshake the guard only claimed ({claimed}): {:?}",
+            response.headers
+        );
+    }
+    assert_eq!(
+        sessions.load(Ordering::SeqCst),
+        0,
+        "a hand-built 101 must not start a session"
+    );
+
+    // The connection did not switch protocols: the same socket still answers HTTP/1.1.
+    client
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let after = client.response(true).await;
+    assert_eq!(after.status, 200);
+    assert_eq!(String::from_utf8_lossy(&after.body), "pong");
+
+    // Positive control, and the condition that decides whether the fix is safe: the same route and
+    // the same middleware still upgrade when the guard actually calls `next`.
+    let mut real = Client::connect(server.addr).await;
+    real
+        .send(
+            b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let upgraded = real.response(false).await;
+    assert_eq!(upgraded.status, 101, "a real upgrade must still switch: {upgraded:?}");
+    assert_eq!(
+        upgraded.header("sec-websocket-accept"),
+        Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "the synthesized handshake must still be the RFC 6455 one"
+    );
+    let (opcode, _, payload) = real.read_ws_frame().await;
+    assert_eq!(
+        (opcode, payload.as_slice()),
+        (0x1u8, &b"session-started"[..]),
+        "the session must start for a real upgrade"
+    );
+    assert_eq!(sessions.load(Ordering::SeqCst), 1, "exactly one session ran");
+
+    server.stop().await;
+}
+
+/// The refusal is keyed to the one status that announces a protocol transition, and it lives in the
+/// WebSocket handoff arm. Pinned so the fix cannot silently widen: a hand-built `101` on a route
+/// that is not a WebSocket route, a `1xx` that is not `101`, and any other status on a WebSocket
+/// route all still travel the ordinary response path untouched.
+#[tokio::test]
+async fn the_101_refusal_is_scoped_to_websocket_upgrade_handoffs() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        if req.header("x-fake-upgrade").is_some() {
+            return Response::status(101, "Switching Protocols");
+        }
+        if req.header("x-early-hints").is_some() {
+            return Response::status(103, "Early Hints");
+        }
+        if req.header("x-teapot").is_some() {
+            return Response::status(418, "I'm a teapot");
+        }
+        next(req).await
+    });
+    app.get("/plain", |_req: RequestContext| "plain".to_string());
+    app.ws("/real", |_req, mut socket| async move {
+        let _ = socket.send_text("handler-ran").await;
+    });
+
+    let server = TestServer::start(app).await;
+
+    // A `101` with no WebSocket route involved: served, because no handoff was ever on the table.
+    let mut fake = Client::connect(server.addr).await;
+    fake
+        .send(b"GET /plain HTTP/1.1\r\nHost: test\r\nx-fake-upgrade: 1\r\n\r\n")
+        .await
+        .unwrap();
+    let informational = fake.response(true).await;
+    assert_eq!(
+        informational.status, 101,
+        "a non-WebSocket 101 is outside the refusal: {:?}",
+        informational.headers
+    );
+    assert!(informational.body.is_empty(), "1xx carries no body");
+    assert_eq!(
+        informational.header("content-length"),
+        None,
+        "a body-less response must not be framed with one"
+    );
+    fake
+        .send(b"GET /plain HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.response(true).await.status,
+        200,
+        "the connection is still HTTP/1 after it"
+    );
+
+    // A `1xx` that is not `101` on a WebSocket route: the refusal is one status, not the class.
+    let mut hints = Client::connect(server.addr).await;
+    hints
+        .send(
+            b"GET /real HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nx-early-hints: 1\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let early = hints.response(true).await;
+    assert_eq!(
+        early.status, 103,
+        "an informational answer the guard really returns stays itself: {:?}",
+        early.headers
+    );
+
+    // Any other status the chain returns on a WebSocket route is served exactly as written.
+    let mut refused = Client::connect(server.addr).await;
+    refused
+        .send(
+            b"GET /real HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nx-teapot: 1\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let teapot = refused.response(true).await;
+    assert_eq!(
+        teapot.status, 418,
+        "only the 101 claim is replaced: {:?}",
+        teapot.headers
+    );
+
+    server.stop().await;
+}
+
+/// Graceful shutdown does not drain a live WebSocket session: the session task is aborted, so the
+/// handler never reaches the code after its receive loop and the peer gets a bare TCP FIN with no
+/// close frame. This is the tested version of that claim - the behaviour was code-read only.
+#[tokio::test]
 async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
     let returned = Arc::new(AtomicUsize::new(0));
     let finished = Arc::clone(&returned);

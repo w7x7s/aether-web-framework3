@@ -288,6 +288,16 @@ impl ServiceCore {
                                 .take()
                                 .filter(|_| chain_response.status == 101);
                             match handoff {
+                                // A `101` with no recorded handoff was not produced by the
+                                // terminal, so no protocol transition happened: the guard built
+                                // it. Serving it would tell the client to start WebSocket framing
+                                // on a socket this server still parses as HTTP/1, so the claim is
+                                // replaced by an honest 5xx. Scoped to this arm on purpose: a
+                                // non-handoff response of any other status — and a `101` from
+                                // anywhere outside a WS route — still goes down the ordinary path.
+                                None if chain_response.status == 101 => {
+                                    Response::status(500, "Internal Server Error")
+                                }
                                 None => chain_response,
                                 Some(ctx) => {
                                     let upgrade = ctx.header_values("upgrade").join(", ");

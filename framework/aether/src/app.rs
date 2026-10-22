@@ -899,7 +899,19 @@ impl AetherApp {
     /// frontend, so middleware cannot edit the handshake response, and it cannot revoke an
     /// upgrade by mutating headers either, because the validator reads the parsed header store
     /// rather than the public map ([`RequestContext::headers`]). A refusal has to be a returned
-    /// response. Once the socket is handed over, the session is not wrapped by anything.
+    /// response — and a `101` is not a claim a guard can make: a guard that returns
+    /// `Response::status(101, ..)` without letting the terminal run is answered
+    /// **`500 Internal Server Error`**. The handoff needs the request context the terminal
+    /// records, so such a guard performed no protocol transition, and serving its `101` would put
+    /// the client into WebSocket framing on a socket this server still parses as HTTP/1.1. The
+    /// refusal is one fresh response line, so the headers and body the guard attached to the claim
+    /// are dropped with it; it is scoped to this status on this path — a `1xx` that is not `101`,
+    /// any other status, and a hand-built `101` on a route that is not a WebSocket route all still
+    /// travel the ordinary response path
+    /// (`a_hand_built_101_from_a_middleware_is_refused_with_500`,
+    /// `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`). `101` is what the framework
+    /// synthesizes when it hands a socket over, not a value a middleware can claim. Once the socket
+    /// is handed over, the session is not wrapped by anything.
     ///
     /// Chain shapes are settled by the same rule, and the rule is only ever one thing: the client
     /// gets **the response the chain returns**. `next` cannot run twice — it takes the
