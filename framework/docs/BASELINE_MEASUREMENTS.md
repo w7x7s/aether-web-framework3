@@ -81,22 +81,27 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target:
+Current, per test target (re-measured 2026-10-22 from the `cargo test --workspace` log of the tree
+that carries the `101` correctness fix, counted by parsing the `test result:` lines rather than by
+hand — the previous version of this table claimed `aether` (lib) 6 and 136 integration tests, which
+no longer matched any run, and the 2026-10-21 version pre-dates the WebSocket behaviour tests):
 
 | Crate / target | Tests |
 |---|---|
-| `aether-http` (lib) | 87 |
+| `aether-http` (lib) | 89 (+1 ignored) |
 | `aether-middleware` (lib) | 59 |
+| `aether` (lib) | 29 — recounted from the files: `tls.rs` 10, `extensions.rs` 8, `http2.rs` 5, `app.rs` 6 |
 | `aether-websocket` (lib) | 23 |
 | `aether-router` (lib) | 20 |
-| `aether-core` (lib) | 8 |
-| `aether-scheduler` (lib) | 11 |
-| `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
-| `aether` (lib) | 6 + 3 doc tests |
-| `aether-dependency` (lib) | 4 |
 | `aether-tests` (lib) | 12 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 31, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 136 |
+| `aether-scheduler` (lib) | 11 |
+| `aether-core` (lib) | 8 |
+| `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
+| `aether-dependency` (lib) | 4 |
+| doc tests (`aether`) | 5 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 45, `http2_e2e` 27, `engine` 21, `extractors` 18, `scheduling` 14, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 192 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
+| **total** | **459 passed / 0 failed / 1 ignored** |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

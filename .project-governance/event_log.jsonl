@@ -27,3 +27,19 @@
 {"time": "2026-10-20T19:44:21Z", "action": "new_problem", "id": "PROB-0010", "title": "Build cache is version-controlled: framework/target has 10,101 tracked files (8.3 GB) and no .gitignore exists"}
 {"time": "2026-10-20T19:53:31Z", "action": "new_problem", "id": "PROB-0011", "title": "AetherApp mixes &mut-self route registration with by-value builders, so no configuration can be chained"}
 {"time": "2026-10-20T19:59:34Z", "action": "new_problem", "id": "PROB-0012", "title": "Cross-platform parity is a stated requirement but only Windows has actually been built and tested"}
+{"time": "2026-10-20T22:11:45Z", "action": "done_and_deleted", "id": "PROB-0010", "from": "problems"}
+{"time": "2026-10-20T22:11:45Z", "action": "map_refreshed"}
+{"time": "2026-10-20T23:53:05Z", "action": "new_problem", "id": "PROB-0013", "title": "HTTP/2 never released receive flow-control credit, so an upload larger than one window could not be served"}
+{"time": "2026-10-20T23:53:05Z", "action": "new_problem", "id": "PROB-0014", "title": "max_concurrent_streams and max_headers_count are advertised and enforced but cannot be configured by the operator"}
+{"time": "2026-10-20T23:53:06Z", "action": "new_problem", "id": "PROB-0015", "title": "The HTTP/2 response side has no bounded write: a whole payload is handed to h2 in one send_data call"}
+{"time": "2026-10-20T23:53:10Z", "action": "done_and_deleted", "id": "PROB-0013", "from": "problems"}
+{"time": "2026-10-21T00:16:30Z", "action": "map_refreshed"}
+{"time": "2026-10-21T00:29:22Z", "action": "map_refreshed"}
+{"time": "2026-10-21T12:27:05Z", "action": "new_problem", "id": "PROB-0016", "title": "Extension payloads are not priced by the scheduler memory budget"}
+{"time": "2026-10-21T12:28:36Z", "action": "map_refreshed"}
+{"time": "2026-10-21T12:45:14Z", "action": "new_problem", "id": "PROB-0017", "title": "WebSocket upgrade routes bypassed the user middleware chain"}
+{"time": "2026-10-21T12:57:10Z", "action": "done_and_deleted", "id": "PROB-0017", "from": "problems"}
+{"time": "2026-10-21T12:57:10Z", "action": "map_refreshed"}
+{"time": "2026-10-21T13:20:36Z", "action": "map_refreshed"}
+{"time": "2026-10-21T14:02:42Z", "action": "map_refreshed"}
+{"time": "2026-10-21T14:17:16Z", "action": "map_refreshed"}

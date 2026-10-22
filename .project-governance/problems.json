@@ -32,14 +32,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0010",
-    "title": "Build cache is version-controlled: framework/target has 10,101 tracked files (8.3 GB) and no .gitignore exists",
-    "description": "Windows cargo builds intermittently fail writing .d/fingerprint files (os error 1224) and linking (LNK1104) while the tracked 8.3 GB target/ tree is scanned; each failure was cleared only by moving regenerable artifacts aside. Untracking framework/target and adding a .gitignore changes repository contents, so it is recorded as an owner decision rather than applied.",
-    "created_at": "2026-10-20T19:44:21Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0011",
     "title": "AetherApp mixes &mut-self route registration with by-value builders, so no configuration can be chained",
     "description": "get/get_async/post/.. take &mut self and return &mut Self, while tls/tls_from_files/require_tls/listen consume Self. A single expression like AetherApp::new().get(..).tls_from_files(..)? cannot compile (E0507 'cannot move out of a mutable reference'), which is how the freshly written TLS doc snippets were found wrong and had to be rewritten into statement form. Unifying the builder style is a breaking API decision (owner); Axum and Actix both chain.",
@@ -52,6 +44,30 @@
     "title": "Cross-platform parity is a stated requirement but only Windows has actually been built and tested",
     "description": "Every green result in this repository, including the transport/TLS stage, comes from Windows 10.0.26200 x64 (MSVC). This host has no WSL and no container runtime, so Linux has never run cargo test or cargo build --release here, and macOS never at all. Recorded as an open verification gap, not a failure: the new layer has no platform cfg (the only one in tls.rs/transport.rs is #[cfg(test)]) and depends on rustls + ring + tokio-rustls, which is an argument for portability rather than evidence of it. Also unverified on Linux: whether the graceful-shutdown reasoning in transport::refuse (written against Windows RST behaviour) and the tokio peek semantics hold identically.",
     "created_at": "2026-10-20T19:59:34Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0014",
+    "title": "max_concurrent_streams and max_headers_count are advertised and enforced but cannot be configured by the operator",
+    "description": "Both live on ServerLimits (framework/http/src/limits.rs, defaults 100 and 100) and both bite on HTTP/2 - the cap is sent in SETTINGS and the overflow is reset with REFUSED_STREAM, the line budget answers 431 - but AetherConfig/AetherApp exposes no way to set them, so tests/http2_e2e.rs can only pin the defaults. Adding AetherApp::with_limits is an API decision left to the owner; recorded so the gap is not mistaken for unverified enforcement.",
+    "created_at": "2026-10-20T23:53:05Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0015",
+    "title": "The HTTP/2 response side has no bounded write: a whole payload is handed to h2 in one send_data call",
+    "description": "aether/src/http2.rs::send() calls sender.send_data(body, true) once and never poll_reserve/reserve_capacity, so for a client that reads slowly the entire response payload sits in h2's internal send buffer. Nothing charges that memory to the scheduler, and unlike a request body it is not bounded by max_body_bytes - a handler returning a 5 MiB body gets all 5 MiB buffered per stream. Verified reachable (the Node interop run transfers 5 MiB intact), not verified as a leak: the buffer empties as the peer credits. Fixing it means chunked writes with reserved capacity, which is also the prerequisite for streaming responses; deliberately not attempted in the protocol stage.",
+    "created_at": "2026-10-20T23:53:06Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0016",
+    "title": "Extension payloads are not priced by the scheduler memory budget",
+    "description": "aether/src/extensions.rs stores middleware-supplied per-request values in a TypeId map that rides RequestParts/RequestContext. The map itself is lazy (nothing is allocated until the first insert, asserted by a_fresh_map_holds_nothing_and_has_not_allocated), but the bytes a value holds are never reported to the scheduler, which prices connections, streams, socket buffers and request bodies only. A handler or middleware can therefore attach an arbitrarily large per-request value that no admission decision sees - the same accounting class as PROB-0008. Not fixed by guessing a size: an arbitrary Send + Sync type has no measurable size, so pricing needs an operator-supplied estimate, which is an API decision. Documented as a stated limit in the feature matrix (remaining-work item 17), the module docs, and PRODUCTION_READINESS section 12 rather than implied to be handled.",
+    "created_at": "2026-10-21T12:27:05Z",
     "status": "open",
     "type": "problem"
   }

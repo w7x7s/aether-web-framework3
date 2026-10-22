@@ -11,20 +11,28 @@ The Rust workspace lives in [`framework/`](framework/). The audit documents are 
 
 ## Status
 
-HTTP/1.1 only. HTTP/2 and HTTP/3 are **not** implemented. The matrix records verified
+HTTP/1.1 and HTTP/2 over TLS on one port, and cleartext HTTP/2 on a listener that opts into
+`AetherApp::enable_h2c`; HTTP/3 and the `Upgrade: h2c` exchange are **not** implemented. The matrix
+records verified
 behavior against Axum and Actix Web and lists every missing feature; do not rely on older
 reports that predate the current audit.
 
-Verified in the current tree (2026-10-18): **258 workspace tests pass**, including 13 checked-in
-raw-socket end-to-end tests. Chunked request framing, pipelining, smuggling defenses, 405
+Verified in the current tree (2026-10-21): **455 workspace tests pass, 0 fail, 1 ignored**, including
+41 checked-in raw-socket end-to-end tests and 27 HTTP/2 wire tests. Chunked request framing,
+pipelining, smuggling defenses, 405
 `Allow` generation, panic isolation, CORS, compression, duplicate header retention, multipart
 uploads, dynamic static files with conditional and range requests, JWT validation, graceful
 shutdown, RFC 6455 WebSocket upgrade/echo/close, typed extractors (`Path`/`Query`/`Json`/
-`Form`/`State`), user-defined and group-scoped middleware, the `TestClient` integration
+`Form`/`State`/`Extension`), request-scoped extensions (`Extensions`, per stream on HTTP/2),
+user-defined and group-scoped middleware, the `TestClient` integration
 harness, and opt-in adaptive scheduling (bounded admission queues, 503 load shedding,
 per-kind capacity, baseline-derived work quotas — `aether-scheduler`, design and measured
 policy comparison in `framework/docs/`) were exercised with unit tests, negative tests, and
-wire-level tests. WebSocket compression and HTTP/2/HTTP/3 are not implemented.
+wire-level tests. WebSocket compression and HTTP/3 are not implemented. TLS termination, SNI,
+live certificate reload, HTTP/2 negotiated through ALPN `h2`, and cleartext HTTP/2 by prior
+knowledge are, and were exercised against
+clients that are not ours (Windows curl/Schannel, Python/OpenSSL, Node.js `http2`, python-h2 over
+cleartext).
 
 ## Quick start
 

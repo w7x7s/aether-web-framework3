@@ -20,11 +20,111 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **395 tests, 0 failed** (re-measured 2026-10-20), including 31
-  checked-in raw-socket end-to-end tests in `framework/tests/tests/http_e2e.rs`, 9 TLS handshake
-  tests in `framework/tests/tests/tls_e2e.rs`, 9 TLS unit tests in `framework/aether/src/tls.rs`,
-  46 scheduler tests in `framework/scheduler/tests/`, and 14 scheduling wire tests in
-  `framework/tests/tests/scheduling.rs`.
+- `cargo test --workspace` — **459 tests, 0 failed, 1 ignored** (re-measured 2026-10-22; the
+  2026-10-21 tree measured 455, the four behaviour tests took it to 458, and the `101` fix — which
+  replaced one pin with a contract test and added a scope test — took it to 459. Every number comes
+  from the same per-target `test result:` recount, not from a doc) split as
+  **262 unit tests** in the crates, **192 integration tests across 15 checked-in targets**
+  (`http_e2e` 45 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
+  covers a non-`GET` refused before the chain, a hand-built `101` refused with `500`, that refusal's
+  scope, and shutdown aborting a live session; `http2_e2e` 27 — 17 over TLS with ALPN `h2`, 8 over
+  cleartext h2c through the `h2` client, 2 cleartext connections written as raw frames only, of
+  which 4 frame requests by hand at the byte level and 6 also assert that a plaintext HTTP/1.1
+  peer on the same port is still served — `scheduler/tests/engine.rs` 21,
+  `extractors` 18, `scheduling` 14, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
+  `pump_head_of_line` 8, `handler_exec_semantics` 7, **`extensions_e2e` 6**, `memory_reprice` 4,
+  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 29-test `aether` lib total, the
+  per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `extensions.rs` 8,
+  `http2.rs` 5 HTTP/2 request-head unit tests and `app.rs` 6 — an earlier version of this line said
+  9 TLS unit tests, which was a stale count, not a different definition.
+- An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
+  (certificate minted in memory, nothing written to disk) served to **Node.js 24.18's built-in
+  `http2`** (nghttp2 stack, not rustls/h2). Observed: ALPN `h2`, GET/HEAD/POST with body+header+query
+  all answered correctly, 4 streams on one connection served concurrently (318 ms wall for one 300 ms
+  handler plus three fast ones), a 5 MiB response transferred intact (flow control), 60 field lines
+  in one head decoded (HPACK dynamic table), a request head over `max_header_bytes` answered **431**
+  while the connection kept serving, and 120 concurrent slow streams all completed — the client
+  queued at the advertised stream limit rather than being reset.
+  The **SETTINGS** frame is read off the wire, not from a client API: it advertises
+  `MAX_CONCURRENT_STREAMS=100` and `MAX_HEADER_LIST_SIZE=8192` and nothing else. `headerTableSize`,
+  `maxFrameSize` and `initialWindowSize` reported by an earlier version of this document were that
+  client's *assumed protocol defaults*, not values this server sent, and they are recorded here as a
+  correction rather than silently dropped.
+- Independent-client runs **against the final release binary**, 2026-10-21, after the receive
+  flow-control fix below. Same example, `--release`, three listeners on one build: `strict`
+  (`tls` + `require_tls(true)` + `enable_h2c()`) on 18451, TLS+ALPN on 18450, cleartext `h2c` on
+  18453.
+  * Node.js `http2` against **both** TLS ports: **16/16 checks** each — ALPN `h2`; GET/POST; HPACK
+    under the limit; **431** over the advertised `MAX_HEADER_LIST_SIZE`; **413** for a 3 MiB body
+    with the same connection then answering 200; a 5 MiB response intact; 50 concurrent streams on
+    one TCP socket (10 of them on a 300 ms handler, `sameTcpSocket=true`); `te: trailers` reaching
+    the handler; a WebSocket route answered **400**; a stream reset mid-handler with the connection
+    still serving; SETTINGS read off the wire (`maxConcurrentStreams=100`, `maxHeaderListSize=8192`);
+    HTTP/1.1 over TLS negotiated by ALPN (`alpn=http/1.1`) **and** served when the client offers no
+    ALPN at all (`alpn=false`).
+  * Raw sockets against the strict port — **3/3 refused**: a cleartext HTTP/1.1 request, a cleartext
+    `PRI * HTTP/2.0` preface followed by SETTINGS, and a cleartext connection that says nothing each
+    read **0 bytes**, i.e. closed without an answer. The same build on the permissive port answered
+    the identical plaintext HTTP/1.1 request with `200 pong`, so the refusal is `require_tls`, not a
+    probe artefact.
+  * Strict flow-controlled uploads against the cleartext port: a 1 MiB body streamed 16 KiB at a
+    time under real backpressure arrived whole and answered **200** (the full exchange closed 105 ms
+    after the request on the re-run, 64 ms after the last byte was written); a 3 MiB body was
+    answered **413** at 2,146,304 bytes — the limit crossed mid-stream, on a stream that had already
+    had hundreds of frames accepted.
+  * Hand-framed concurrency check against the cleartext port (python, raw frames — a well-behaved
+    client obeys the advertised cap, so this is the only way to test it): 110 HEADERS opened on one
+    connection → **100 answered, 10 RST_STREAM with error code 7 (`REFUSED_STREAM`), no GOAWAY**,
+    i.e. the overflow is shed per stream and the connection is not punished.
+    Re-run notes: the binary is rebuilt from the final tree and each listener mints its own
+    in-memory CA, so every run above re-extracts the CA from that process's stdout rather than
+    reusing a previous one.
+- **The defect those last two checks found and closed (2026-10-21).** `h2` credits the peer for
+  received bytes only when the application calls `RecvStream::flow_control().release_capacity(n)`;
+  `RecvStream::drop` clears the buffer and does *not* credit. The HTTP/2 frontend consumed the body
+  and released nothing, so a server that compiled, passed every test and answered a 5 MiB *download*
+  correctly could never serve an *upload* larger than one receive window (64 KiB): it read one
+  window, waited for bytes the client was no longer allowed to send, and answered 408 at
+  `request_timeout`. `framework/aether/src/http2.rs::read_body` now releases what it takes. The
+  regression tests are `a_body_larger_than_the_receive_window_arrives_whole` and
+  `a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream`; the 413 case had a test
+  before this (`a_body_over_the_budget_is_413_and_the_connection_still_works`) but with a 16-byte
+  limit and a 64-byte body, which crosses the limit inside the first window and so never needed a
+  credit. Recording why it escaped: a check that only exercises the first window is not a test of
+  flow control, and the same blind spot was then found in this suite's own client harness —
+  `read_body` in `http2_e2e.rs` had to release capacity too, because the rule applies to response
+  bodies as well, and without it a 256 KiB response stalled the *server* and surfaced as
+  `UnexpectedEof` after 60 s.
+  Probe honesty, same lesson: python-h2 reported "blocked by flow control after 49152 bytes,
+  window 16383" against a server that a strict nghttp2 client streamed 1 MiB through in 16 ms. That
+  probe was measuring its own window accounting, not the server.
+- **Byte-level bounds (2026-10-21).** Three assertions no well-behaved client can produce, because
+  each of them requires the client to ignore what the server advertised, so they are hand-framed:
+  opening 105 streams against the advertised `MAX_CONCURRENT_STREAMS=100` answers 100 and resets the
+  overflow with `REFUSED_STREAM` (code 7) and no GOAWAY, and the connection still serves the next
+  stream (`streams_over_the_advertised_concurrency_cap_are_reset_not_silently_dropped`); 120 field
+  lines, small enough to pass the byte bound `h2` enforces, are answered **431** by this frontend's
+  own per-line budget and the connection survives
+  (`a_header_list_over_the_field_line_budget_is_431`); a POST that stops mid-body and loses its
+  peer at the transport leaves **0** bytes of scheduler registration behind
+  (`a_peer_that_vanishes_mid_body_leaves_no_registration_behind`). A panicking handler costs one
+  stream — 500 on that stream, 200 on the next, same connection
+  (`a_panicking_handler_costs_one_stream_and_not_the_connection`).
+- An independent cleartext run, 2026-10-21: the same example with `... h2_interop_server 18446 h2c`
+  served to **python-h2 3.2.0 + hyperframe + hpack** (no Rust code on the client side) — 20/20 checks:
+  GET/HEAD/POST with body+header+query, PING ACK, a fast stream answered in 2 ms while a 300 ms
+  handler was still running on the same socket, a 5 MiB flow-controlled download intact, 431 over
+  `max_header_list_size` with the connection surviving, a WebSocket route answered with 400, a client
+  that stops after the preface closed by the `read_timeout` bound, and no PUSH_PROMISE observed on
+  seven connections.
+  Connection-specific *request* fields could not be tested with python-h2 at all:
+  `validate_outbound_headers=False` silences its errors but not its filter, and its encoder drops
+  `connection`, `keep-alive`, `transfer-encoding` and `upgrade` before they reach the wire, so a 200
+  from it measures the client. Those fields were therefore sent as HEADERS blocks serialised by hpack
+  and framed by hand — 8/8: each of `connection`, `keep-alive`, `transfer-encoding`, `upgrade` and a
+  non-`trailers` `te` came back as RST_STREAM with no HEADERS frame at all (`h2` refuses them before
+  any handler runs), `te: trailers` reached the handler untouched, and a head with no such field was
+  served normally.
 - An earlier raw-socket end-to-end probe against a release build: 86/86 checks covering framing,
   HEAD, routing, 405/Allow, Arabic percent-decoding, JSON errors, compression, CORS,
   chunked uploads, pipelining, panic isolation, static files, conditional GET, oversized and
@@ -35,10 +135,15 @@ row was exercised by tests or a live server check.
   Actix Web 4.x as of the audit date. They were not independently re-tested here, and
   first-party external crates are called out rather than counted as built-in.
 
-**Aether claims no HTTP/2 or HTTP/3.** The server speaks HTTP/1.1, over plaintext and over TLS on
-the same port; an h2c preface is closed rather than answered in HTTP/1.1 framing, and TLS ALPN
-advertises `http/1.1` only, because advertising `h2` would let a client pick framing this build
-cannot serve.
+**Aether speaks HTTP/1.1 and HTTP/2, and no HTTP/3.** HTTP/1.1 runs over plaintext and over TLS on
+one port; HTTP/2 runs **inside TLS, selected by ALPN `h2`**, on that same port, and **over cleartext
+only when the application opts in** with `AetherApp::enable_h2c` (RFC 9113 §3.3 prior knowledge — the
+same `ServiceCore`, the same limits, the same memory accounting). Off by default, so an h2c preface
+against a server that has not opted in is closed rather than answered in HTTP/1.1 framing.
+`Upgrade: h2c` is **not** implemented and is a deliberate non-goal, documented under its own row.
+ALPN advertises `h2` then `http/1.1`, so a client that offers only HTTP/1.1 is still served by the
+HTTP/1.1 loop. Server push is not implemented. Windows-only verification — see the Linux row in
+`PROB-0012`.
 
 ---
 
@@ -59,8 +164,12 @@ cannot serve.
 | Pipelining (exact consumed-byte accounting) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Two-request pipeline test; live pipelined GETs |
 | HTTP/1.0 request handling | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse; close-by-default, explicit keep-alive opt-in (advertised on the response), chunked-on-1.0 rejection and a status line that echoes `HTTP/1.0` are all implemented and wire-tested (including HEAD over 1.0: version echoed, `Content-Length` kept, no payload). Remaining deviation: a WebSocket 101 still claims `HTTP/1.1`, which is unreachable for a 1.0 client in practice |
 | Response body streaming / chunked responses | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Every response is buffered and sent with `Content-Length` |
-| Connection framing decided per connection, not per listener | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `aether/src/transport.rs::classify` peeks the first bytes (`0x16 0x03` → TLS, 24-byte h2c preface → closed, anything else → HTTP/1.1) under `read_timeout`, so one listener answers `http://` and `https://` (`one_port_answers_plaintext_and_tls`, `an_h2c_preface_is_closed_not_answered_in_http1`). Axum/Actix bind one protocol per listener |
-| HTTP/2 | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No `h2`/hyper integration yet; `h2` is the chosen dependency and `ServiceCore` (see `serve.rs`) is the protocol-independent surface it will be bridged onto. The `TlsAcceptor` already carries an `advertise_h2` flag, deliberately off until that bridge exists |
+| Connection framing decided per connection, not per listener | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `aether/src/transport.rs::classify` peeks the first bytes (`0x16 0x03` → TLS, 24-byte h2c preface → HTTP/2 when `enable_h2c` is set and closed otherwise, anything else → HTTP/1.1) under `read_timeout`, and `establish` returns the `Frontend` the serving loop dispatches on, so one listener answers `http://`, `https://`, ALPN-`h2` and opted-in cleartext h2. Nothing is decided by port number (`one_port_answers_plaintext_and_tls`, `an_h2c_preface_is_closed_not_answered_in_http1`, `h2c_multiplexes_without_stealing_the_port_from_http1`). Axum/Actix bind one protocol per listener |
+| HTTP/2 over TLS | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/http2.rs` bridges `h2` 0.4.20 onto the same `ServiceCore` HTTP/1.1 uses (`serve.rs`), reached only when ALPN negotiates `h2`. Ours: the head→`RequestParts` translation (`:authority` folded into `host`, lowercase dedup, per-line budget), one task per stream because `h2::server::Connection` is neither `Clone` nor a `Future` and the accept loop must never await a handler, per-stream memory re-pricing through the scheduler, **releasing receive flow-control credit for every body byte it consumes** (see the defect above: `h2` does not credit a peer when a stream is dropped), response writing with connection-specific fields stripped, `keep_alive_timeout`/`read_timeout`/`request_timeout` enforcement, a handshake bounded by `read_timeout`, and GOAWAY-drain shutdown. Left to `h2`: framing, HPACK, the stream state machine, flow-control *accounting*, PING/SETTINGS, and refusing connection-specific fields on the way in. Verified by 27 wire tests (`tests/http2_e2e.rs`, recounted from the file on 2026-10-21 — this row
+said 16 when the file held 16) and by the independent Node.js client above, which was run from a
+scratch script against the protocol-stage tree: evidence, not a gate a reviewer can re-run. Not implemented: server push, which RFC 9113 §3.6 and §10.8 deprecates and no mainstream client uses |
+| HTTP/2 over cleartext (h2c), prior knowledge | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED | `AetherApp::enable_h2c` opts the listener into RFC 9113 §3.3 prior-knowledge HTTP/2 over the same port as HTTP/1.1: `transport::establish` recognises the 24-byte preface and returns `Frontend::Http2`, and the identical `ServiceCore` serves it — identical limits, host policy, rate limiting, memory accounting and shutdown. Off by default, and a preface against a server that has not opted in is closed rather than answered in HTTP/1.1 framing, because an h2 client cannot parse a status line (`h2c_answers_a_post_on_a_plaintext_socket_when_enabled`, `h2c_multiplexes_without_stealing_the_port_from_http1`, `a_websocket_route_reached_over_h2c_answers_400`, `h2c_is_still_refused_when_tls_is_required`, `a_cleartext_connection_that_stops_at_the_preface_is_closed`, `streams_over_the_advertised_concurrency_cap_are_reset_not_silently_dropped`, `a_header_list_over_the_field_line_budget_is_431`, `a_peer_that_vanishes_mid_body_leaves_no_registration_behind`; then 20/20 live checks from python-h2, 8/8 from a hand-framed HEADERS probe, and the 2026-10-21 run against the final release binary — 3/3 cleartext connections refused on a `require_tls` port that had `enable_h2c` on, and 1 MiB / 3 MiB flow-controlled uploads answered 200 / 413). The name is prior-knowledge-only: turning this on cannot open a cleartext door on a port that requires TLS, and it never answers an `Upgrade: h2c` request. **Not implemented and deliberately not planned:** the `Upgrade: h2c` exchange itself — see the next row |
+| HTTP/2 upgrade over cleartext (`Upgrade: h2c`) | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | A deliberate non-goal, not a gap. RFC 9113 §3.1 deprecates the `h2c` upgrade token and the `HTTP2-Settings` header outright, and RFC 7540 §3.2 requires the *request that asked for the upgrade* to be answered as an implicitly half-closed stream 1 — a state the `h2` 0.4 server does not synthesise, so implementing it means hand-writing the switch over from the HTTP/1 loop. Clients that still send it (old curl, old okhttp) are served cleartext HTTP/2 by prior knowledge instead, which is the path the spec kept |
 | HTTP/3 | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED | NOT_IMPLEMENTED | Axum only via ecosystem; no QUIC anywhere in Aether |
 
 ## Routing
@@ -94,16 +203,16 @@ cannot serve.
 | `application/x-www-form-urlencoded` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `form_data()` |
 | Raw body bytes | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `RequestContext::body: Bytes` |
 | Multipart / file uploads | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | RFC 7578 parser (`http/src/multipart.rs`): borrowed parts, strict boundary/header grammar, quoted parameters, part/header/size bounds; 11 unit tests + E2E |
-| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>` on the `*_async` methods (0–4 args); 18 wire tests in `tests/tests/extractors.rs` |
+| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>`, `Extension<T>` on the `*_async` methods (0–4 args); 18 wire tests in `tests/tests/extractors.rs` + 2 in `tests/tests/extensions_e2e.rs` |
 | Streaming request bodies | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Entire body buffered before the handler runs |
-| Request-scoped extensions/state | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No per-request typed extension bag |
+| Request-scoped extensions/state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extensions.rs`: a `TypeId`-keyed map boxed on first insert (an unused request allocates nothing — `a_fresh_map_holds_nothing_and_has_not_allocated`), `insert`/`get`/`get_mut`/`remove`, values need not be `Clone` and are not shared (one request has one owner, so nothing is locked). Reached as `RequestContext::{extension, insert_extension, extensions, extensions_mut}` or as the `Extension<T>` argument (which clones, the same constraint Axum's `Extension<T>` carries; a missing value is a 500 rejection, not a handler that runs anyway). 8 unit tests + 6 wire (`tests/extensions_e2e.rs`: middleware→handler, two middlewares on one map, group scoping, no leak between keep-alive requests) + 3 over HTTP/2 (`http2_e2e.rs`: **per-stream** isolation proved with 4 concurrent streams that each hold the chain for 100 ms and must not see each other's value, and one-port HTTP/1.1-vs-h2c identical answers). **Limit:** extension payloads are not priced by the scheduler memory budget, which accounts sockets and bodies only — a handler attaching a multi-megabyte value is accountable for its own size. A `WebSocket` handler reads the same map: since PROB-0017 the upgrade request runs its middleware chain before the handshake is validated, so a middleware-stamped value is present in the context handed to the session (`a_websocket_upgrade_runs_the_app_middleware_chain`) |
 
 ## State and dependency injection
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
 | App-wide typed state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `manage`/`state`; TypeId container test |
-| Request-scoped state | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No extensions |
+| Request-scoped state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Same feature as the "Request-scoped extensions/state" row above (`Extensions` + `RequestContext` accessors + `Extension<T>`). This row was still `NOT_IMPLEMENTED` while that feature was being delivered, and the "No extensions" evidence beside it had been wrong for the same reason the `Host` row below was: the status column is not re-derived from the code when a feature lands |
 | Database connection pool | NOT_APPLICABLE | NOT_APPLICABLE | NOT_APPLICABLE | External crates for all three |
 | Redis / cache client | NOT_APPLICABLE | NOT_APPLICABLE | NOT_APPLICABLE | External crates for all three |
 
@@ -128,7 +237,7 @@ cannot serve.
 | Compression (gzip/brotli) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in; q-value negotiation, MIME skip, `Vary: Accept-Encoding`; live checks |
 | Request logging | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | See above |
 | Deterministic pipeline order | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Fixed order: security → CORS → compression → log |
-| User-defined middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherApp::use_middleware` / `RouteGroup::use_middleware`: `Fn(RequestContext, Next) -> Future<Response>`; registration-order execution, short-circuit support; 8 wire tests in `tests/tests/user_middleware.rs` |
+| User-defined middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherApp::use_middleware` / `RouteGroup::use_middleware`: `Fn(RequestContext, Next) -> Future<Response>`; registration-order execution, short-circuit support; 8 wire tests in `tests/tests/user_middleware.rs`. Chain composes at registration time, so it wraps routes added afterwards only if they are added afterwards. Since PROB-0017 it also wraps a WebSocket route's **upgrade request** (see the WebSocket section) |
 | Per-route middleware | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Group-scoped only; no dedicated single-route API (empty-prefix group is the workaround) |
 | Rate limiting | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_rate_limit(RateLimitConfig)`: per-client token bucket keyed on the TCP peer, applied before routing, 429 with a non-zero `Retry-After` and the connection kept; dead-client sweep, fail-open (counted on `AetherApp::rate_limiter()`) at the tracked-client ceiling. 10 unit + 2 wire tests. Behind a proxy one bucket covers every client |
 | Host validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_host_validation(&[…])`: allow-list where `*.example.com` is sub-at-any-depth and never the apex, ports/trailing root dot normalised, scheme/path/userinfo refused, 400 with a body that never echoes the host, applied before routing. Panics on an unparsable entry so a typo cannot silently widen the list. 7 unit + 1 wire test |
@@ -147,7 +256,7 @@ cannot serve.
 | CSRF protection | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No token middleware |
 | CSP | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Static opt-in header only; no nonce/hash generation |
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
-| TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 9 wire tests in `tests/tls_e2e.rs`, plus a live run against clients that are not rustls: Windows curl/Schannel and Python/OpenSSL both negotiated ALPN `http/1.1` over TLS 1.3 and received `HTTP/1.1 200 OK` through the TLS record (untrusted CA ⇒ curl exit 60; h2c preface ⇒ immediate EOF) |
+| TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 9 wire tests in `tests/tls_e2e.rs`, plus live runs against clients that are not rustls: Windows curl/Schannel (built **without** HTTP/2 — `--http2` is refused by that binary) negotiated ALPN `http/1.1` and received `HTTP/1.1 200 OK` through the TLS record on the same port an `h2` client was using, and Python/OpenSSL did the same. Node.js `http2` negotiated `h2` and completed the HTTP/2 exchange over **both TLS 1.3 (`TLS_AES_128_GCM_SHA256`) and TLS 1.2 (`ECDHE-ECDSA-AES128-GCM-SHA256`)** (`examples/h2_interop_server`). Untrusted CA ⇒ curl exit 60; a h2c preface ⇒ immediate EOF until `enable_h2c` opts that listener in |
 | SNI / multiple certificates on one port | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | A `ResolvesServerCert` picks the identity per handshake from a name table; names are normalised (lowercase, trailing root dot, length, IP literals refused) and a hello with an unknown or absent name gets the catch-all rather than a failed handshake. Exactly one catch-all is required at build time, so a table that cannot answer every client hello is refused with an error instead of silently aborting. webpki exposes no public SAN accessor, so names are operator-supplied, never parsed out of the DER (`sni_chooses_the_named_identity_and_unknown_names_use_the_default`) |
 | Live certificate reload (no restart) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE (ecosystem) | NOT_APPLICABLE (ecosystem) | `TlsAcceptor::replace_certificates` validates a complete new table first and then swaps one `Arc` under a lock: success is visible to the next handshake, failure leaves the currently-served chain byte-identical (asserted by `Arc::ptr_eq` before/after a rejected reload). A cert renewed by a cron job therefore needs no restart, and a bad reload cannot take TLS down. For Axum/Actix this is the TLS library's job, not a framework feature |
 | OCSP stapling / revocation | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | `TlsCertSet::with_ocsp` attaches a response to the served `CertifiedKey`, but this build neither fetches nor verifies one and enforces no CRL/OCSP — stated as a limit, not implied by the type existing |
@@ -192,9 +301,9 @@ cannot serve.
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 237 in-crate tests, re-measured 2026-10-20 (`cargo test --workspace`: 376 passed / 0 failed, incl. 136 integration + 3 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 136 tests across 12 checked-in targets, largest being `tests/http_e2e.rs` (31 raw-socket wire tests), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
-| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, and WebSocket upgrade/echo/close |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 262 in-crate tests, re-measured 2026-10-22 (`cargo test --workspace`: 459 passed / 0 failed, incl. 192 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 192 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (27), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
 | Property-based tests | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No proptest integration |
@@ -206,6 +315,7 @@ cannot serve.
 | Frame parser | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | RSV/opcode/control-frame/minimal-length rules; 8 parser tests |
 | Client-frame unmasking | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Mask requirement + unmask tests; unmasked client frame gets close 1002 in E2E |
 | HTTP upgrade handshake | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `validate_handshake` (GET, `Upgrade`, `Connection` tokens, version 13, canonical 16-byte key, RFC sample accept vector); `AetherApp::ws` writes 101; 400/426/405 E2E |
+| User middleware around the upgrade request | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The upgrade request is dispatched through the route's middleware chain before the handshake is validated, so an app guard stamps `Extensions` the handler reads and a guard's response wins over the upgrade. Thirteen wire tests in `tests/tests/http_e2e.rs` (recounted from the file): `a_websocket_upgrade_runs_the_app_middleware_chain`, `a_middleware_can_refuse_a_websocket_upgrade` (401 + handler never starts + the socket still serves the next request), `a_middleware_that_answers_after_next_refuses_the_upgrade` (403 returned *after* awaiting `next`), `a_middleware_hanging_after_next_times_the_upgrade_request_out` (504 + close, no `101`), `a_panicking_middleware_answers_the_upgrade_request_with_500` (panic before *and* after `next`, both 500), `a_middleware_that_forks_the_chain_still_answers_the_upgrade_request` (the chain is `tokio::spawn`ed and completes with `101` while the guard returns 202 — the client gets 202, no handover), `a_middleware_that_abandons_the_chain_future_refuses_the_upgrade` (dropped future, no session started), `editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade` (rewriting `Upgrade`/`Connection`/`sec-websocket-version` in the public map still upgrades; writing the four handshake keys into it on a plain `GET` still answers 400), `group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route`, `middleware_registered_after_a_websocket_route_does_not_wrap_it`, `a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain` (`405` + `Allow: GET` with the chain counter still at 0, and a positive control showing an ordinary request does run the chain), `a_hand_built_101_from_a_middleware_is_refused_with_500` (item 18), `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs` (item 18). This closes PROB-0017, where `app.ws` bypassed the chain and `RouteGroup::ws` dropped the group's own middleware. **Stated limits:** the upgrade proceeds only when the chain hands back the terminal's `101` untouched, so middleware cannot edit that response (item 18), it cannot revoke an upgrade by mutating headers (the validator reads the private parsed store — PROB-0005, and that asymmetry is now a documented field-level contract on `RequestContext::headers` rather than an accident), a guard cannot call `next` twice because `RequestContext` is not `Clone` and `next` consumes it (verified from the type signatures, not from a test — the second call does not compile), and the session after handover is not wrapped by anything |
 | Message loop / connection driver | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Bounded `WebSocket`: fragmentation, interleaved control frames, auto-pong, close echo, UTF-8 and close-code validation, 16 MiB default message/frame caps; 10 driver tests + E2E |
 | Message-size and buffer bounds | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Declared frame length rejected before payload is buffered; reassembled message cap; tests |
 | TLS transport (WSS) | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | VERIFIED_IMPLEMENTED | `WebSocket<S>` is generic over the transport and the server hands it the type-erased `aether::transport::Stream`, so an upgraded session runs over a rustls socket: TLS handshake, `101`, the RFC accept vector, an echoed frame and a close frame are all verified on one live WSS connection (`websocket_upgrade_and_echo_run_over_tls`). **Breaking API consequence:** the handler signature changed from `WebSocket<tokio::net::TcpStream>` to `WebSocket<aether::transport::Stream>` — explicit annotations are rare and nothing in-workspace or in the downstream probe annotates it, but embedders that do must update the type |
@@ -242,20 +352,24 @@ cannot serve.
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 92 |
+| VERIFIED_IMPLEMENTED | 97 |
 | PARTIALLY_IMPLEMENTED | 12 |
-| NOT_IMPLEMENTED | 22 |
+| NOT_IMPLEMENTED | 20 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | UNWIRED_IMPLEMENTATION | 3 |
 | NOT_APPLICABLE | 2 |
 
-Total: 131 rows.
+Total: 134 rows.
 
-The totals are the literal row counts in the tables above (recounted mechanically 2026-10-20,
-not by hand). They are not a quality score: a
-`NOT_APPLICABLE` row (database pool, Redis) is not a deficiency, and several
-`NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too.
+The totals are the literal row counts in the tables above (recounted mechanically 2026-10-21 by
+parsing the Aether column, not by hand). The previous pair of numbers in this table was itself
+already stale by two rows — the 2026-10-20 recount did not survive the rows added afterwards —
+which is why the count is produced from the file rather than maintained beside it. They are not a
+quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a deficiency, and several
+`NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The row added by the
+WebSocket-middleware round (PROB-0017) is the only change since the previous recount: it took
+`VERIFIED_IMPLEMENTED` from 96 to 97 and the total from 133 to 134.
 
 ---
 
@@ -273,14 +387,20 @@ not by hand). They are not a quality score: a
    absent.
 
 ### Feature completeness
-5. HTTP/2 and HTTP/3 (a new connection engine, not a patch to the HTTP/1.1 loop).
+5. HTTP/3 (a new connection engine: QUIC + `quinn`, no TLS-in-crate path applies). HTTP/2 is
+   delivered over TLS by ALPN (2026-10-20) and over cleartext by opt-in prior knowledge
+   (2026-10-21, `AetherApp::enable_h2c`); what remains inside HTTP/2 is server push, which RFC 9113
+   §10.8 deprecates, and the `Upgrade: h2c` exchange, which RFC 9113 §3.1 deprecates and this
+   project declines for the reasons on its row.
 6. Streaming request bodies, streaming responses, and static-file `sendfile`; everything is
    currently buffered.
 7. Custom and per-route middleware API (delivered 2026-10-18: app-wide and group-scoped
    `use_middleware` with `Next`-continuation composition; a dedicated single-route API is
    still open).
 8. Typed extractors (delivered 2026-10-18: `Path`/`Query`/`Json`/`Form`/`State`) and
-   request-scoped extensions (still open).
+   request-scoped extensions (delivered 2026-10-21: `Extensions` type-map, `RequestContext`
+   accessors, `Extension<T>` extractor, proven per-stream over HTTP/2 and non-leaking across
+   keep-alive requests).
 9. WebSocket permessage-deflate, subprotocol negotiation, and a graceful close frame on
    server shutdown (sessions are currently aborted).
 
@@ -291,3 +411,137 @@ not by hand). They are not a quality score: a
 11. Arena integration, *if* profiling shows allocator time in the request path.
 12. Run the fuzz target for a sustained period; it compiles and has unit-level hostile-input
     coverage, but no long fuzzing campaign was run here.
+
+### HTTP/2 follow-ups (found while verifying the protocol stage, 2026-10-21)
+13. **Two enforced limits are not operator-configurable.** `max_concurrent_streams` and
+    `max_headers_count` exist on `ServerLimits` and are both advertised and enforced, but
+    `AetherConfig`/`AetherApp` exposes no way to set them, so the wire tests can only pin the
+    defaults (100 and 100). Adding `AetherApp::with_limits` is an API decision, not a gap in the
+    enforcement, and it is left to the owner.
+14. **This server advertises receive windows and does not tune them.** `http2::builder` sets
+    `MAX_CONCURRENT_STREAMS` and `MAX_HEADER_LIST_SIZE` only, so `h2`'s defaults apply: a 64 KiB
+    stream window and a 64 KiB connection window. Credits are now released as bytes arrive, so
+    uploads of any size work; a larger advertised window would trade memory (each stream may hold
+    that much unacknowledged data) for fewer round trips. No measurement of that trade exists yet,
+    which is why the numbers were not changed.
+15. **A connection whose peer goes silent after GOAWAY costs the drain bound.** Graceful shutdown
+    sends GOAWAY and `h2` closes the connection once its streams end, but a hand-framed client that
+    neither closes nor resets its refused streams keeps the accept future pending until the 30 s
+    drain bound fires. Bounded, not a hang, and it is why `streams_over_the_advertised_concurrency_cap_…`
+    ends its own connection before stopping the server. A per-peer connection bound does not exist
+    either: `max_connections` is global, and no code counts connections per address.
+16. **The build is not warning-gated.** `cargo clippy --workspace` (lib targets, 2026-10-21) reports
+    39 style warnings — 13 in `aether`, 9 in `aether-http`, 7 in `aether-middleware`, 4 in
+    `aether-security`, 3 in `aether-router`, 2 in `aether-scheduler`, 1 in `aether-validation` — none
+    correctness-class. The count is the sum of the per-target `generated N warnings` summaries;
+    counting `warning:` lines instead over-counts, because each of those 7 summaries is itself a
+    `warning:` line (`--workspace` prints 46, `cargo clippy -p aether --all-targets` prints 41 for its
+    34 unique warnings plus lib/lib-test duplication). That is the whole of the earlier "41 could not
+    be reproduced" note — both figures were real, of differently scoped runs. **Scope matters in the
+    other direction too, and the earlier wording was too generous:** `cargo clippy --workspace
+    --all-targets` does not merely warn, it **fails** on
+    `clippy::unused_io_amount` at `framework/tests/tests/tls_e2e.rs:452` — a deny-by-default
+    *correctness* lint, because the single-byte TLS read loop discards the returned count. It is
+    pre-existing at `HEAD` (verified with `git show HEAD:framework/tests/tests/tls_e2e.rs`), it is
+    test code only, and `cargo test`/`cargo check --all-targets` pass regardless since rustc does not
+    run the lint. So the two honest statements are: **lib-scope clippy is free of correctness lints
+    (39 warnings, none correctness-class — recounted 2026-10-22 after the `101` fix, still 39);
+    whole-tree clippy is red.** `--all-targets` cannot be used
+    as a gate until that test is fixed. The WebSocket-middleware round and its remediation added
+    none. The stable form of that claim is an **invariant, not a coordinate**: re-run
+    `cargo clippy -p aether 2>&1 | grep "serve.rs"` and check that no reported location falls in the
+    WebSocket upgrade branch (locate it by its `ws_handlers.get(&handler_id)` match arm, not by a
+    line number). Line numbers have moved on every round — 429/445, then 428/444, then 432/448 after
+    a comment landed in that same file, then 442/458 after the `101` refusal arm, then 445/461 after
+    the two-layer note that records each guard's responsibility replaced the shorter comment above the
+    method gate (re-measured 2026-10-22: the whole `serve.rs` set is 87/192/445/461 — one
+    `large_enum_variant`, three `collapsible_if` — and none falls inside the upgrade branch, which
+    now spans lines 239–346). None of those
+    shifts changed the answer, which is exactly
+    why the matrix no longer treats a coordinate as evidence. There is
+    no `-D warnings` gate, so "clippy clean" is not a claim this matrix makes. Formatting is not
+    gated either: `cargo fmt --all --check` on this tree reports 567 diff blocks across 66 files
+    (recounted 2026-10-22; it was 558 before the behaviour-test and `101` slices, which were written
+    in the surrounding hand-formatted style), so running it would rewrite files far outside any
+    feature slice — it has
+    deliberately not been run, and slices here land with locally-consistent formatting instead.
+17. **Extension payloads are not priced by the memory budget.** The scheduler accounts for a
+    connection, its streams, socket buffers and request bodies; a value a middleware inserts with
+    `insert_extension` is not counted, so a request can hold unreported memory. The map itself is
+    the cheap part (it is not even allocated until something is inserted) — what is missing is a
+    `StreamCharge`-style estimate for the payload, which needs the operator to state a size, since
+    an arbitrary `Send + Sync` type cannot be measured. Left as designed-and-documented rather than
+    guessed at; see the "Request-scoped extensions/state" row.
+
+### WebSocket (found while wiring middleware into the upgrade request, 2026-10-21)
+18. **A `101` is outside the response pipeline.** The upgrade request now runs its middleware
+    chain, and the chain's *status* decides what happens: only the terminal's `101` handed back
+    untouched proceeds to the handshake, so a guard that refuses before `next` or replaces the
+    answer after awaiting it gets that response served (403, 500, 504 — all wire-tested). The same
+    rule is the whole story for exotic chain shapes: a guard that moves `next(req)` into
+    `tokio::spawn` (or races it with `select!`) can let the chain complete with `101` internally and
+    still answer the client with its own 202, and a guard that builds the chain future and drops it
+    is answered with its own 503 — both pinned by
+    `a_middleware_that_forks_the_chain_still_answers_the_upgrade_request` and
+    `a_middleware_that_abandons_the_chain_future_refuses_the_upgrade`. The mechanism behind both is
+    worth stating exactly, because the obvious explanation is wrong: calling `next` records the
+    request *synchronously* (the terminal's closure body does it before returning its future), so a
+    dropped chain future still fills the handover slot. What authorizes a handover is not reachability
+    of the terminal but the **status the chain returns**, and that is why the guard is a status
+    identity check rather than a flag. It was measured, not assumed: replacing it with
+    `.filter(|_| true)` makes the fork test fail `left: 101, right: 202` and the abandoned test fail
+    `left: 101, right: 503`. A guard cannot run `next`
+    twice, and that was measured rather than read off the signatures: a scratch middleware that calls
+    `next(req)` twice on the same request fails to compile with `error[E0382]: use of moved value:
+    req` and the note that `RequestContext` does not implement `Copy`. So the double-handover case is
+    unexpressible, not merely untested.
+    There are two different `101`s here, and the sentence this section used to carry covered only one
+    of them. The handshake the client receives on a **granted** upgrade is synthesized by the protocol
+    frontend after the core returns, and CORS/security-header/compression post-processing does not
+    touch it. A `101` a middleware **returns itself**, with the terminal never reached, is a different
+    thing: `101` means the protocol transition happened, and that guard performed none. As of
+    2026-10-22 the core refuses the claim with `500 Internal Server Error` rather than sending it
+    (`None if chain_response.status == 101 => Response::status(500, ..)`), because serving it would put
+    the client into WebSocket framing on a socket the server still parses as HTTP/1. Measured shape of
+    the refusal — the injected guard was given a `101` carrying `Upgrade`, `Connection`,
+    `Sec-WebSocket-Accept` and a JSON body, and none of it survives: the client receives
+    `HTTP/1.1 500` with `X-Request-ID`, `Date` and `Content-Length: 0` only, no body, no session
+    started, and the same socket still answers a following `GET` with `200`
+    (`a_hand_built_101_from_a_middleware_is_refused_with_500`, which also proves the granted path is
+    untouched by upgrading through the same middleware to the RFC accept vector and reading back the
+    echoed frame).
+    The refusal is scoped, and the scope is tested rather than asserted: a `103` or a `418` returned on
+    a WS route, and a hand-built `101` on a *non*-WS route, all still travel the ordinary path
+    (`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`). Both tests were falsified against
+    their own target: deleting the arm puts `left: 101, right: 500` back, and widening it to
+    `status < 200` makes the scope test fail `left: 500, right: 103`. Over HTTP/2 and h2c the arm is
+    unreachable (a WS route is refused `400` before the chain there) and the `http2_e2e` target held at
+    27 tests across the change. The wider `1xx` question — whether a middleware may generate an
+    informational response at all — is registered as A6 in
+    `.project-governance/notes/2026-10-21-improvement-register.md`, not answered here.
+    A second, independent limit: middleware cannot revoke an upgrade by mutating headers, because
+    `validate_handshake` reads the private parsed header store, not the public
+    `RequestContext::headers` map — the same two-store defect as PROB-0005. A refusal has to be a
+    returned response. This round settled it as the interface contract rather than leaving it
+    implicit: writes to the public map are handler-visible, never framework-visible, documented on
+    the field, and tested by
+    `editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`. Whether the two
+    stores should merge into one write-through surface is an open owner decision (PROB-0005), not
+    something this slice pre-empted.
+    Making a `101` an ordinary `Response` (and the session an ordinary handler that owns it) is
+    the shape Axum uses; here it would move socket handover and the memory re-pricing into the
+    response path, which is a redesign of `ServeOutcome`, not a patch.
+    Related, and still open: the upgraded session is not wrapped by anything after handover (item 9).
+    The two pre-chain refusals, on the other hand, are now settled by wire tests rather than by
+    reading (2026-10-22): a WS route reached over HTTP/2 answers `400` before middleware and a
+    non-`GET` on a WS route answers `405`, both with a
+    middleware counter pinned at `0`
+    (`a_websocket_route_reached_over_h2_answers_400`, `a_websocket_route_reached_over_h2c_answers_400`,
+    `a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain`). Both refusals were
+    falsified by disabling their gate; the counter is what fails, not the status. The re-run also
+    corrected **which** component answers the `405`: `app.ws` registers `GET` only, so the router's
+    `MethodNotAllowed` arm serves it and the WebSocket branch's own method gate is unreachable through
+    the public API (it is kept as defence in depth, commented where it sits). `allows_upgrade`
+    is a *transport capability* flag, not a per-request header scan, so a well-formed-looking plain
+    `GET` on a WS route does run the chain and the handshake failure (400, or 426 for an unsupported
+    version) is decided by the validator afterwards.

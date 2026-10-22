@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-10-20T19:43:39Z by 4.1-clean-en_
+_Generated: 2026-10-21T14:17:16Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 
 ## 🧰 Detected Stack
@@ -7,7 +7,7 @@ _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 - JavaScript/TypeScript
 
 ## ⚡ Source & Config Files
-Total Files Scanned: 113
+Total Files Scanned: 118
 
 | Path | Summary | Description |
 |---|---|---|
@@ -39,13 +39,15 @@ Total Files Scanned: 113
 | `framework/websocket/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `src/data/architectureData.ts` | TypeScript | src/data | Exports: ADR_LIST, calls |
 | `src/data/sourceCodeData.ts` | TypeScript | src/data | Exports: SOURCE_FILES, DEFAULT_ARENA_CAPACITY, EMPTY |
-| `framework/aether/src/app.rs` | Rust Code | framework/aether/src | Key functions: into_response, into_response, into_response, into_response |
+| `framework/aether/src/app.rs` | Rust Code | framework/aether/src | Key functions: next_request_id, into_response, into_response, into_response |
 | `framework/aether/src/config.rs` | Rust Code | framework/aether/src | Key functions: default, from_env |
+| `framework/aether/src/extensions.rs` | Rust Code | framework/aether/src | Key functions: example |
 | `framework/aether/src/extract.rs` | Rust Code | framework/aether/src | Key functions: example, from_parts, from_request |
 | `framework/aether/src/handler.rs` | Rust Code | framework/aether/src | Key functions: call, call, call, call |
+| `framework/aether/src/http2.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/lib.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/scheduling.rs` | Rust Code | framework/aether/src | Key functions: progressed, finished |
-| `framework/aether/src/serve.rs` | Rust Code | framework/aether/src | Key functions: minor |
+| `framework/aether/src/serve.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/static_dir.rs` | Rust Code | framework/aether/src | Key functions: serve_from_dir |
 | `framework/aether/src/test_client.rs` | Rust Code | framework/aether/src | Key functions: example, start, addr, url |
 | `framework/aether/src/tls.rs` | Rust Code | framework/aether/src | Key functions: fmt |
@@ -110,9 +112,12 @@ Total Files Scanned: 113
 | `framework/security/src/smuggling.rs` | Rust Code | framework/security/src | Key functions: audit_request_desync |
 | `framework/serialization/src/json.rs` | Rust Code | framework/serialization/src | Key functions: from_slice, to_bytes |
 | `framework/serialization/src/lib.rs` | Rust Code | framework/serialization/src | Source executable |
+| `framework/tests/examples/h2_interop_server.rs` | Rust Code | framework/tests/examples | Key functions: pki, main |
 | `framework/tests/src/lib.rs` | Rust Code | framework/tests/src | Key functions: test_error_codes_and_diagnostics, test_server_banner, test_static_mime_and_etag, test_request_arena_zero_copy |
+| `framework/tests/tests/extensions_e2e.rs` | Rust Code | framework/tests/tests | Key functions: marked_app, an_extension_set_by_middleware_reaches_the_handler, two_middlewares_share_one_map_and_both_values_survive |
 | `framework/tests/tests/extractors.rs` | Rust Code | framework/tests/tests | Key functions: extractor_app, path_primitive, path_string |
 | `framework/tests/tests/handler_exec_semantics.rs` | Rust Code | framework/tests/tests | Key functions: start, signal_shutdown, finish_shutdown, stop |
+| `framework/tests/tests/http2_e2e.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, pki |
 | `framework/tests/tests/http_e2e.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, header, json |
 | `framework/tests/tests/scheduling.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, get_raw, status_of |
 | `framework/tests/tests/test_client.rs` | Rust Code | framework/tests/tests | Key functions: echo_app, get_text_roundtrip, url_points_at_bound_port, path_params_and_decoded_query |

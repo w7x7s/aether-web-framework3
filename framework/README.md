@@ -4,7 +4,10 @@ A production-oriented Rust web framework built on Tokio. It ships its own HTTP/1
 connection engine, a segment radix router, security limits, and a small set of built-in
 middleware.
 
-**Status:** HTTP/1.1 only. HTTP/2 and HTTP/3 are **not** implemented. See
+**Status:** HTTP/1.1 over plaintext and over TLS on one port, HTTP/2 over TLS when ALPN
+negotiates `h2` and over plaintext on a listener that opts into `AetherApp::enable_h2c`, and
+RFC 6455 WebSocket over both plaintext and TLS. HTTP/3 and the `Upgrade: h2c` exchange are **not**
+implemented. WebSocket is an HTTP/1.1 mechanism: a WebSocket route reached over HTTP/2 answers 400. See
 [docs/FEATURE_COMPLETENESS_MATRIX.md](docs/FEATURE_COMPLETENESS_MATRIX.md) for a row-by-row
 audit against Axum and Actix Web, including everything that is missing.
 
@@ -14,7 +17,7 @@ audit against Axum and Actix Web, including everything that is missing.
   keep-alive, exact consumed-byte accounting.
 - RFC 9112 smuggling defenses: dual `Content-Length`, `Content-Length` + `Transfer-Encoding`,
   unsupported transfer codings, and HTTP/1.0 chunked requests are rejected.
-- Security limits: 8 KiB header budget, 64 headers, 2 MiB body, 10 000 connections,
+- Security limits: 8 KiB header budget, 100 header field lines, 2 MiB body, 10 000 connections,
   5 s per-read idle timeout, a total receive deadline (default 30 s) that returns 408 to
   trickling clients, 10 s write timeout, 30 s handler timeout.
 - Radix routing with static > parameter > catch-all precedence, percent-decoded parameters,
@@ -47,15 +50,22 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 13 checked-in raw-socket end-to-end tests
-(`tests/tests/http_e2e.rs`), so these behaviors are exercised by `cargo test --workspace`
+The regression suite includes 31 checked-in raw-socket end-to-end tests
+(`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 6 request-extension wire
+tests (`tests/tests/extensions_e2e.rs`) and 27 HTTP/2 wire
+tests (`tests/tests/http2_e2e.rs`: 17 over TLS with ALPN `h2`, 8 over cleartext h2c through the `h2`
+client, 2 cleartext connections written as raw frames only; 4 of them frame HEADERS, DATA and SETTINGS
+by hand, which is the only way to reach a state a well-behaved client refuses to send, and one holds
+four concurrent streams in the middleware chain at once to prove per-request state is per stream), so these behaviors are
+exercised by `cargo test --workspace`
 rather than only by an external harness.
 
 ## Not implemented (selected)
 
-HTTP/2, HTTP/3, streaming request/response bodies, static-file `sendfile`, request-scoped
-extensions, a dedicated single-route middleware API, rate limiting, authentication
-middleware, TLS termination, and directory listing. This list is not exhaustive; the matrix is.
+HTTP/3, HTTP/2 server push, the `Upgrade: h2c` exchange (deprecated by RFC 9113 §3.1; cleartext
+HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming
+request/response bodies, static-file `sendfile`, a dedicated single-route middleware API, authentication
+middleware, and directory listing. Certificate revocation (OCSP/CRL) is not enforced. This list is not exhaustive; the matrix is.
 
 ## Typed extractors
 
@@ -72,7 +82,7 @@ app.post_async("/users/{id}", |Path(id): Path<u32>, Json(body): Json<CreateUser>
 ```
 
 Extraction failures return a typed rejection (400 for malformed input, 415 for a wrong
-`Content-Type`, 500 for missing state) and the handler never runs.
+`Content-Type`, 500 for missing state or a missing extension) and the handler never runs.
 
 ## User middleware
 
@@ -87,6 +97,43 @@ app.use_middleware(|req: RequestContext, next: Next| async move {
 
 Middleware applies to routes registered after the `use_middleware` call. Group-scoped
 middleware composes with the app-wide stack (app-wide runs first on the request path).
+
+## Request-scoped extensions
+
+A middleware that decides something the handler needs to know — who the caller is, which tenant,
+which feature flag — has a place to put it that is neither process-wide state nor a header:
+
+```rust
+use aether::prelude::*;
+
+#[derive(Clone)]
+struct Principal(String); // any 'static + Send + Sync
+
+app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    if let Some(token) = req.header("authorization") {
+        req.insert_extension(Principal(token.to_string()));
+    }
+    next(req).await
+});
+
+// As a typed argument. This form requires `Clone`, because the map holds one owner and hands a
+// copy onward — the same bound Axum's `Extension<T>` carries.
+app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
+    format!("hello {}", p.0)
+});
+
+// Or borrowed from the context, which also works for a value deliberately left non-`Clone`.
+app.get_async("/whoami2", |req: RequestContext| async move {
+    match req.extension::<Principal>() {
+        Some(p) => Response::text_dynamic(p.0.clone()),
+        None => Response::text_dynamic("anonymous".to_string()),
+    }
+});
+```
+
+The map travels with one request: it is per stream on HTTP/2 and per request on a keep-alive
+HTTP/1.1 connection, and it is boxed only when something is inserted, so requests that never use it
+allocate nothing. `Debug` prints a count and never the values.
 
 ## Testing utilities
 
@@ -185,32 +232,94 @@ non-GET methods 405. `WebSocket` exposes `recv`, `send`/`send_text`/`send_binary
 `close`, with default 16 MiB frame/message limits. WebSocket sessions are aborted when the
 server shuts down; no close frame is sent during shutdown.
 
+The upgrade request itself is an ordinary request: the middleware registered before the route
+runs around it, so a guard can stamp [`Extensions`](#request-scoped-extensions) that the handler
+reads, refuse the upgrade with its own response (401 for an auth chain), or panic and be mapped to
+500 like any other handler. The refusal works whether the guard answers before calling `next` or
+after awaiting it — the upgrade proceeds only if the chain returns the terminal's `101` untouched,
+so a later 403, a 500 from a post-`next` panic, or a 504 from a guard that stalls on the way back
+out is served instead and no socket is handed over. The same rule holds for a guard that runs the
+chain in a separate task or races it with `select`: whichever response the guard returns is the
+answer, so a forked chain that completes with `101` while the guard returns 202 gets 202 and no
+handover. A guard cannot call `next` twice — `RequestContext` is not `Clone` and `next` consumes it.
+What a guard cannot do is edit that `101` or
+revoke the upgrade by mutating headers: the handshake validator reads the parsed header store, and
+the handshake response is synthesized by the protocol frontend. Neither does a refusal cancel work
+the guard already started: dropping a spawned chain's `JoinHandle` does not abort it, so the client
+is answered and the socket is not handed over while the forked middleware keeps running to
+completion — handoff authorisation is a rule about the response, not a kill switch.
+Two limits stay: the CORS/security-header/compression post-pass does not apply to the `101` the
+frontend **synthesizes** on a granted upgrade, and nothing wraps the session after the socket is
+handed over. The `101` a middleware returns *itself*, with the terminal never reached, is a different
+thing — it claims a protocol transition that never happened, so the serving core refuses it with
+`500 Internal Server Error` instead of sending it. Measured shape of the refusal
+(`a_hand_built_101_from_a_middleware_is_refused_with_500`): the guard's `101` was given `Upgrade`,
+`Connection`, `Sec-WebSocket-Accept` and a JSON body, and the client receives `HTTP/1.1 500` with
+nothing but `X-Request-ID`, `Date` and `Content-Length: 0`, no body, no session started, and the same
+socket still answering a following `GET` with `200`. The same test then upgrades through the same
+middleware to prove the granted path is untouched (`101` with the RFC 6455 accept vector, session
+started, frame echoed). `101` is what the framework emits when it hands a socket over, not a value a
+middleware can claim. The refusal is scoped and the scope is tested
+(`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`): a `103` or a `418` on a WS route and a
+hand-built `101` on a **non**-WS route all still travel the ordinary path, and widening the arm to the
+whole 1xx class makes that test fail `left: 500, right: 103`.
+Only two refusals skip the chain, and neither is a request decision: a non-`GET` method on a WS route
+(`405`) and a WS route reached over HTTP/2 (`400`, RFC 7540 §8.1 forbids the mechanism there). A plain
+`GET` with no handshake headers on a WS route does run the chain, and its `400` comes from the
+validator afterwards. **Neither refusal had a wire test until the 2026-10-21 audit named the gap** —
+the non-`GET` case had none at all, and the HTTP/2 tests asserted the status and connection survival
+without proving the chain was skipped. Both now have one
+(`a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain`, and the HTTP/2 test extended
+with the same counter), and each was falsified: disabling the HTTP/2 transport gate makes that test
+fail `left: 1, right: 0` while the status stays `400`, so the status assertion alone was blind to it.
+One correction the falsification forced: the `405` is produced by the **router**, not by the serving
+core — `app.ws` registers the path for `GET` only, so a non-`GET` never reaches the WebSocket branch
+of `serve.rs`. That branch's own `405` is a second line of defence, normally unreachable through the
+public API; when it was made reachable in a scratch build it did answer `405` before the chain, and
+disabling it there let a `POST` be upgraded (`101` on the wire). So the guard is real, and the
+attribution in the earlier draft was wrong.
+
 ## Security notes
 
 - `enable_security_headers()` is **opt-in** and adds HSTS, `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-XSS-Protection: 0`.
   CSP is configurable but off by default because a wrong policy breaks applications.
-- TLS is not built in. Terminate TLS at a reverse proxy or in a separate listener.
+- TLS is built in (`rustls`, pinned to the **ring** provider so Windows needs no external
+  toolchain): `AetherApp::tls`, `tls_from_files`, `tls_from_pem`, optional `require_tls(true)`,
+  SNI, and live certificate reload through `TlsAcceptor::replace_certificates`. Revocation is
+  **not** enforced — no OCSP verification and no CRL checking — so a revoked certificate keeps
+  being served until it is reloaded away.
 - The total receive deadline reuses `AETHER_MAX_REQUEST_TIME_SECS`, which is also the handler
   timeout. A legitimately slow large upload therefore shares its budget with handler
   execution; a dedicated header/body timeout setting is still missing.
 - Cookies are parsed but not signed or encrypted.
-- The server writes every response as HTTP/1.1, including responses to HTTP/1.0 requests.
+- The server answers HTTP/1.1 requests as HTTP/1.1 — including HTTP/1.0 requests, which get a
+  `HTTP/1.1` status line — and HTTP/2 only on a connection that asked for it: one whose ALPN
+  negotiated `h2`, or, on a listener with `enable_h2c`, one that opened with the cleartext
+  preface. `Frontend` is decided once, in `transport::establish`, and the serving loop dispatches
+  on it rather than guessing from the stream afterwards.
 
 ## Build, test, run
 
 ```bash
 cd framework
-cargo test --workspace          # 258 tests, 0 failures (2026-10-18)
+cargo test --workspace          # see the count paragraph below; 0 failures
 cargo build --release --workspace
 cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The 258 tests include 13 checked-in raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 27 tests for the protocol-independent `aether-scheduler` crate,
-and 9 scheduling wire tests in `tests/tests/scheduling.rs`; no external harness is
-required to reproduce the server-level checks.
+The suite (re-measured 2026-10-22) is **459 tests, 0 failures, 1 ignored** — 262 unit +
+192 integration + 5 doc tests — with
+the integration half spread over 15 checked-in targets: 45 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 27 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
+`tests/tests/tls_e2e.rs`, 6 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
+18 extractor tests, 27 tests that register middleware — recounted from the test attributes across
+four targets: 13 in `http_e2e.rs`, 8 in `user_middleware.rs`, 3 in `http2_e2e.rs`, 3 in
+`extensions_e2e.rs`; an earlier line here said "20 (8 + 12)", which had simply never counted the
+other two files — 57 tests for the protocol-independent
+`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 14 scheduling wire tests in
+`tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
 
 ## Documentation
 

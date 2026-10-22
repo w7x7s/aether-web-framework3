@@ -1,11 +1,12 @@
 # الدليل المرجعي والتوثيق الشامل لإطار عمل Aether Web Framework ⚡
 
 > **ملاحظة تدقيق (2026-10-18):** الجسم يُقرأ كـ `Bytes` مملوك وليس شريحة مستعارة؛ معاملات
-> المسار تُفكّ إلى `String`؛ و`RequestArena` غير مستخدمة في مسار الخادم الافتراضي. الخادم
-> يدعم HTTP/1.1 فقط. راجع [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
+> المسار تُفكّ إلى `String`؛ و`RequestArena` غير مستخدمة في مسار الخادم الافتراضي. الخادم يخدم
+> HTTP/1.1، وHTTP/2 حيث يُتفق عليه (§5هـ). راجع [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 > **تحديث (2026-10-20):** أُضيف إنهاء TLS داخل العملية على نفس المنفذ (`aether::tls` فوق rustls)
-> مع SNI وإعادة تحميل بدون إعادة تشغيل؛ ما زال HTTP/2 وHTTP/3 غير مُنفَّذين (ALPN يعلن
-> `http/1.1` فقط لهذا السبب). انظر §5د.
+> مع SNI وإعادة تحميل بدون إعادة تشغيل؛ انظر §5د. **تحديث (2026-10-21):** HTTP/2 مُنفَّذ فوق TLS
+> حين يتفق ALPN على `h2`، وفوق النص الصريح على منفذ يختار `AetherApp::enable_h2c`؛ `Upgrade: h2c`
+> وHTTP/3 غير مُنفَّذين.
 
 ### دليل المطور الكامل لبناء خوادم الويب وتطبيقات الـ APIs فائقة الأداء
 
@@ -165,6 +166,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 ```
 
+> `manage` حالةٌ عمرها عمر العملية كلها. ما يخصّ **طلباً واحداً** (هوية المتصل، المستأجر، راية ميزة)
+> لا يوضع هنا بل في `Extensions` — انظر القسم 5، الفقرة و).
+
 ---
 
 <a name="5-البرمجيات-الوسيطة-والحماية"></a>
@@ -207,8 +211,103 @@ let app = app.tls_from_files("leaf.pem", "leaf.key")?  // السلسلة أول�
   ذرّي (`Arc` واحد) والفشل يترك الشهادة الحيّة كما هي.
 - WebSocket يشتغل فوق TLS أيضاً (`WSS`)؛ لاحظ أن توقيع المعالج صار
   `WebSocket<aether::transport::Stream>` بدل `WebSocket<tokio::net::TcpStream>`.
-- HTTP/2 غير مُنفَّذ بعد، وALPN يعلن `http/1.1` فقط حتى يُنفَّذ؛ اتصال يفتح ببادئة `PRI * HTTP/2.0`
-  يُغلَق بأدب بدل أن يُجاب بترميز لا يحلله العميل. لا CRL/OCSP مُطبَّق.
+- **لا إبطال:** لا CRL ولا OCSP مُطبَّق؛ `TlsCertSet::with_ocsp` يُلصق استجابة تجلبها أنت.
+
+### هـ) HTTP/2 على نفس المنفذ
+فوق TLS لا شيء لتفعله: ALPN يُعلن `h2` ثم `http/1.1`، فالاتصال الذي يتفق على `h2` يُخدَم HTTP/2
+وعلى نفس المنفذ. أما فوق النص الصريح فترقية صريحة مطلوبة، لأن الترميز النصّي لا مفاوضة فيه:
+```rust
+let mut app = AetherApp::new();
+app.get("/ping", |_| Response::text("pong"));
+// معرفة قَبْلية (RFC 9113 §3.3): بادئة HTTP/2 تُخدَم HTTP/2، وأي شيء آخر يبقى HTTP/1.1.
+let server = app.enable_h2c().bind("127.0.0.1:8443").await?;
+```
+- لا يتغيّر شيء خلف المنفذ: نفس `ServiceCore` ونفس الحدود وسياسة المضيف وتحديد المعدّل وميزانية
+  الذاكرة لكل مسار، ونفس الإغلاق بتصريف المسارات الجارية.
+- `Upgrade: h2c` غير مُنفَّذ وعن قصد: RFC 9113 §3.1 يُهمل تلك الترقية، وRFC 7540 §3.2 يطلب
+  إجابة طلب الترقية نفسه كمسار 1 نصف-مغلق ضمنيّاً — حالة لا تُصنعها `h2`.
+- مسار `app.ws` يبلغ عبر HTTP/2 يُجاب **400**: لا ترقية WebSocket في RFC 9113 §8.1.
+- لا دفع من الخادم (server push)، وكل الأجسام تُقرأ كاملة قبل المعالج كما في HTTP/1.1.
+- `advertise_h2(false)` تُثبّت TLS على HTTP/1.1، و`require_tls(true)` تُغلق كل اتصال نصّي بما فيه
+  اتصال يحمل بادئة HTTP/2.
+
+الأدلة: 27 اختبار سلك في `framework/tests/tests/http2_e2e.rs` (17 فوق TLS بمفاوضة ALPN على `h2`،
+و8 فوق النص الصريح بعميل `h2`، و2 اتصال نصّي مكتوب بالإطارات الخام فقط؛ أربعة منها تؤطّر الطلبات
+يدوياً على مستوى البايت) — وتشغيل
+`cargo run -p aether-tests --example h2_interop_server -- 18443` (و`18444 h2c`) مقابل Node.js
+`http2` وpython-h2 — أي عملاء لا يستخدمون مكتباتنا. التحقق على Windows فقط؛ Linux وmacOS لم
+يُختبَرا بعد.
+
+### و) قيم تخصّ طلباً واحداً (`Extensions`)
+
+`manage` يشارك حالة عمرها عمر العملية كلها؛ ما يخصّ **هذا** الطلب وحده (من المتصل؟ أي مستأجر؟)
+يوضع في `Extensions` التي تركب مع `RequestContext` وتنتقل معه من البرمجيات الوسيطة إلى المعالج:
+
+```rust
+#[derive(Clone)]
+struct Principal(String);
+
+app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    if let Some(token) = req.header("authorization") {
+        req.insert_extension(Principal(token.to_string()));
+    }
+    next(req).await
+});
+
+// كوسيط بالنوع (يتطلب `Clone` مثل `Extension<T>` في Axum)…
+app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
+    format!("hello {}", p.0)
+});
+
+// … أو بالاقتراض من السياق، وهذا يعمل حتى للقيم التي لا تُنسخ
+app.get_async("/whoami2", |req: RequestContext| async move {
+    match req.extension::<Principal>() {
+        Some(p) => Response::text_dynamic(p.0.clone()),
+        None => Response::text_dynamic("anonymous".to_string()),
+    }
+});
+```
+
+- لا تُخصَّص الخريطة إلا عند أول `insert`، فالطلب الذي لا يستخدمها لا يكلّف شيئاً.
+- القيمة لكل طلب: كل تدفق في HTTP/2 له خريطته، وكل طلب على اتصال keep-alive له خريطته
+  (`extensions_are_per_stream_never_per_connection` و
+  `extensions_do_not_leak_between_requests_on_one_connection`).
+- نوع غير موجود عبر `Extension<T>` يجيب **500** ولا ينفّذ المعالج؛ و`Debug` يطبع العدد دون القيم.
+- معالج `app.ws` يرى نفس الخريطة: سلسلة وسائط المسار تُنفَّذ حول طلب الترقية عبر نفس مسار
+  `dispatch`، فما يختمه الحارس يصل إلى الجلسة، ورفضُه يمنع الترقية ويُخدَم رده — سواء أجاب قبل
+  استدعاء `next` أو بعد انتظاره
+  (`a_websocket_upgrade_runs_the_app_middleware_chain`،
+  `a_middleware_can_refuse_a_websocket_upgrade`،
+  `a_middleware_that_answers_after_next_refuses_the_upgrade`).
+  الترقية تتم فقط عندما ترجع السلسلة `101` الطرف النهائي دون تغيير. انتبه للفرق بين `101` المُصنَّع
+  و`101` الذي يرجعه وسيط من عنده: الأول تصنعه الواجهة البروتوكولية عند تسليم المقبس ولا تسري عليه
+  تمريرة CORS/الأمان/الضغط، وأما الثاني — دون بلوغ الطرف النهائي — فادّعاءُ انتقالٍ بروتوكولي لم
+  يحدث، وترفضه نواةُ الخدمة بـ `500 Internal Server Error` بدل أن ترسله (منذ 2026-10-22). مقيسٌ في
+  `a_hand_built_101_from_a_middleware_is_refused_with_500`: `HTTP/1.1 500` بجسمٍ فارغ
+  و`Content-Length: 0` ولا شيء من ترويسات المصافحة التي ألصقها الوسيط، والاتصال يظلّ الخادمُ يفسّره
+  HTTP/1 ويجيب طلباً تالياً بـ `200`؛ ومن نفس الوسيط، حين يُستدعى `next` فعلاً، تخرج الترقية الصحيحة
+  بـ `101` ورمز القبول القياسي في RFC 6455 وتبدأ الجلسة. والحصرُ في هذه الحالة مختبَر لا مدّعى: `101`
+  مصنوعٌ على مسار ليس WebSocket، و`103` أو `418` على مسار WebSocket، كلّها ما تزال تُخدَم كما هي
+  (`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`).
+  والوسطاء لا يلغون الترقية بتعديل الترويسات؛ التفاصيل في
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md`.
+- أشكال السلاسل الغريبة محسومة بنفس القاعدة: ما يصل للعميل هو **ردّ الوسيط** لا غير. وسيط ينقل
+  `next(req)` إلى `tokio::spawn` ويكمل الطرف النهائي بـ `101` ثم يردّ 202، يُخدَم 202 ولا يُسلَّم
+  أي مقبس (`a_middleware_that_forks_the_chain_still_answers_the_upgrade_request`)، ووسيط يبني
+  مستقبَل السلسلة ثم يُلقيه يُخدَم رده هو (`a_middleware_that_abandons_the_chain_future_refuses_the_upgrade`)،
+  ولا تبدأ معه أي جلسة. لكن **الرفض لا يلغي العمل**: إسقاط `JoinHandle` مهمةٍ منشأة لا يوقفها،
+  فالحارس المُنشئ للسلسلة يستمر في التنفيذ بعد أن أُجيب العميل — الترخيص بالتسليم قرار على الردّ
+  لا مفتاح إيقاف. والآلية مقيَسة لا متخيَّلة: استدعاء `next` يسجّل الطلب **بشكل متزامن** (جسم
+  إغلاق الطرف النهائي يعمل قبل إرجاع مستقَبَله)، فإلقاء المستقبَل لا يعني أن الطرف النهائي لم يُبلَغ
+  — الذي يمنع التسليم هو **حالة الردّ** لا بلوغ الطرف النهائي، ولذا كان الحارس مقارنة حالة وليس
+  علماً. ولا يستطيع أي وسيط استدعاء
+  `next` مرتين: `RequestContext` لا يُنسخ ولا يُبنى من خارج الحزمة، فالتكرار خطأ ترجمة لا سلوك
+  غير مُختبَر.
+- تعديل `req.headers` العام لا يمنح ترقية ولا يسحبها: المتحقق يقرأ مخزن الترويسات المُحالّ الخاص
+  (`PROB-0005`)، والكتابة على الخريطة مرئية للمعالج فقط
+  (`editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`).
+- الحجم المخزَّن داخلها لا يدخل في ميزانية ذاكرة الجدولة — انظر `FEATURE_COMPLETENESS_MATRIX.md`
+  البند 17.
 
 ---
 

@@ -83,13 +83,27 @@ return `Self`, so the two cannot be chained into one expression. That asymmetry 
 
 Notes that matter in production:
 
-- **ALPN advertises `http/1.1` only.** This build cannot serve HTTP/2, and advertising `h2` would
-  make a browser switch to framing the server cannot answer — a silent corruption rather than an
-  error. The flag exists (`TlsAcceptorBuilder::advertise_h2`) and stays off until the HTTP/2
-  frontend lands.
-- **A h2c preface is closed, not answered.** A client that opens the port with `PRI * HTTP/2.0`
-  gets a graceful FIN, because an HTTP/1 status line there would be something the client cannot
-  parse.
+- **ALPN advertises `h2`, then `http/1.1`.** A client that offers both is served HTTP/2 on this
+  same port; a client that offers only HTTP/1.1 (curl built without HTTP/2, for instance) is
+  served HTTP/1.1 and sees nothing different. To pin a listener to one framing, build the
+  acceptor with `TlsAcceptorBuilder::advertise_h2(false)`, which removes `h2` from the offer
+  entirely — the HTTP/2 frontend then never sees that port.
+- **Cleartext HTTP/2 is opt-in.** `AetherApp::enable_h2c` accepts RFC 9113 §3.3 *prior-knowledge*
+  HTTP/2 on the same listener that serves plaintext HTTP/1.1: a connection that opens with the
+  24-byte preface is framed as HTTP/2, anything else stays HTTP/1.1. It is off by default because
+  cleartext framing is what an intermediary can rewrite, and because a client that "tries h2 first"
+  against a server that never agreed produces exactly the confusion this flag exists to make a
+  deliberate choice. When it is on, nothing else changes: one `ServiceCore`, one set of limits,
+  host validation, rate limiting, per-stream memory accounting and shutdown. A `require_tls(true)`
+  acceptor still refuses every cleartext connection, including one carrying a preface.
+- **`Upgrade: h2c` is not implemented, and is not planned.** RFC 9113 §3.1 deprecates the upgrade
+  token and the `HTTP2-Settings` header, and RFC 7540 §3.2 requires the upgrade request itself to
+  be answered as an implicitly half-closed stream 1 — a state `h2` does not synthesise. A client
+  that insists on the exchange is served HTTP/1.1, which is the protocol it is speaking until the
+  switch; a client that wants cleartext HTTP/2 today sends the preface.
+- **A preface against a listener without `enable_h2c` is closed, not answered.** The client gets a
+  graceful FIN, because an HTTP/1 status line where a preface was sent is something that client
+  cannot parse.
 - **Certificate renewal needs no restart.** `TlsAcceptor::replace_certificates(vec)` validates the
   whole new table before swapping one `Arc`; a rejected reload leaves the live certificate
   untouched. Get the acceptor with `AetherApp::tls_acceptor()` (the clone shares the certificate
@@ -102,7 +116,9 @@ Notes that matter in production:
   response you obtained elsewhere, and nothing verifies it.
 - **Timeouts:** the first byte is bounded by `read_timeout` (5 s default) and the handshake by
   `ServerLimits::tls_handshake_timeout` (10 s default) — a client that completes the TCP handshake
-  and then stalls costs a task and a socket buffer for that long, no longer.
+  and then stalls costs a task and a socket buffer for that long, no longer. The HTTP/2 handshake
+  that follows is bounded by `read_timeout` on both paths (ALPN-`h2` and h2c), so a connection that
+  sends the preface and stops mid-settings is closed rather than held open.
 - Behind a TLS-terminating proxy this is still the proxy you see in `peer_addr()`; rate limiting
   keyed on it therefore has one bucket per proxy until signed forwarded-client identity exists.
 
@@ -115,4 +131,7 @@ Checked against clients that are not rustls, because both ends of the suite use 
 Windows `curl` (Schannel) and a Python/OpenSSL client each negotiated **ALPN `http/1.1` over
 TLS 1.3** against a live server and received `HTTP/1.1 200 OK` through the TLS record; without
 trusting the minted CA, curl exits 60 (the correct refusal), and an h2c preface gets an immediate
-EOF rather than an HTTP/1 answer.
+EOF rather than an HTTP/1 answer. Node.js `http2` negotiated `h2` and completed the whole HTTP/2
+exchange over TLS 1.3 and TLS 1.2; on the cleartext side, python-h2 plus a hand-framed HEADERS
+probe (neither of them Rust clients) drove the same routes with `enable_h2c` on — see the
+independent-run records in [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).

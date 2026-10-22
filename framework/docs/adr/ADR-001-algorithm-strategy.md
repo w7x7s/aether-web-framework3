@@ -15,11 +15,11 @@ re-litigated from scratch in a later session.
 | Radix/trie routing with shared prefixes | `framework/router/src/trie.rs`, `node.rs` | 20 router tests; per-method param names (PROB-0007) |
 | Bitmask method/guard state, `Allow` from bitmask | `framework/http/src/method.rs` (`bit`/`bitmask`), `trie.rs::bitmask_to_allow_header` | router + `http_e2e` 405 tests |
 | Async I/O on a fixed worker pool (work-stealing delegated to Tokio) | `framework/runtime`, `aether::app` connection tasks | banner reports `Workers: 8 (configured; tokio work-stealing)` |
-| Bounded queues + backpressure + shedding | `framework/scheduler` (admission, 503 + `Retry-After`, adaptive per-kind capacity) | 54 scheduler tests, `stress.rs` no-leak soak |
+| Bounded queues + backpressure + shedding | `framework/scheduler` (admission, 503 + `Retry-After`, adaptive per-kind capacity) | 57 scheduler tests, `stress.rs` no-leak soak |
 | Zero-copy-ish parsing on `&[u8]`, deferred materialisation | `framework/http/src/parser.rs`, `RequestArena` in `core/src/arena.rs` | `test_request_arena_zero_copy`, allocs/req ladder |
 | Buffer reuse, per-connection scratch | `conn_buf`/`write_buf`/`temp_buf` reused across keep-alive requests | allocs/req measurement at 8 conns (track 3) |
 | Cancellation safety / orphan-free cleanup | RAII `AdmissionGuard`, `QueueToken` pin, `JoinSet` drain | `aborting_a_queued_admit_leaves_no_stranded_job` |
-| Slow-client + flood defenses | read/write/request timeouts, header count & byte budgets, body caps, resumable chunked decode, rate limiter, Host allow-list | 31 `http_e2e` wire tests, 10+7 middleware tests |
+| Slow-client + flood defenses | read/write/request timeouts, header count & byte budgets, body caps, resumable chunked decode, rate limiter, Host allow-list | 41 `http_e2e` wire tests, 18 middleware wire tests (8 in `user_middleware.rs` + 10 around a WebSocket upgrade) |
 | Keep-alive / connection reuse | HTTP/1.x persistence with correct close semantics incl. 1.0 | `http10_*`, `repeated_connection_lines_still_signal_close` |
 | SIMD where it pays | `framework/validation/src/simd.rs` | validation tests |
 
@@ -41,6 +41,11 @@ re-litigated from scratch in a later session.
    request-scoped allocation; the default path deliberately keeps the system allocator. Any
    change needs A/B evidence at equal work, and the closed-loop-latency caveat applies
    (p50 vs concurrency is a client artifact — compare rps ceiling and µs CPU/req).
+   The same rule bounds the *throughput* number: an interpreted closed-loop client (the Python
+   keep-alive probe used for ad-hoc checks reports ~10²–10³ req/s on this box) caps at its own
+   cost, so a ceiling it prints is not the server's until raising `-n` and `-c` stops changing
+   the answer. Compiled clients flipped a result on this machine before; see the withdrawn
+   topology finding.
 5. **A custom scheduler beyond the delivered adaptive tree.** Tokio work-stealing stays the
    task scheduler; `aether-scheduler` governs *admission*, which is a different layer. Do not
    conflate them or rebuild the former.
