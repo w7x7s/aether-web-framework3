@@ -349,8 +349,12 @@ app.get("/check", |_req| -> Result<&'static str, &'static str> {
 > التطبيق العام `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>` يستدعي
 > `err.to_string()`، والـ tuple لا يطبّق `Display` (`E0277`). والسلوك الذي يجب معرفته:
 > `Err` تُرجَم دائمًا إلى **400 Bad Request** مع جسم JSON
-> `{"error":"<الرسالة>","code":"E5002"}` (التصريف في `aether/src/app.rs:83-107`) — فلا يمكن
-> فلا يمكن إظهار رمز خطأ مخصص عبر `Result`؛ إن أردت `401` أرجع `(401, "Unauthorized")` أو `Response` مباشرة.
+> `{"error":"<الرسالة>","code":"E4003"}` (التصريف في `aether/src/app.rs:83-108`) — لا يمكن
+> إظهار رمز خطأ مخصص عبر `Result`؛ إن أردت `401` أرجع `(401, "Unauthorized")` أو `Response` مباشرة.
+> الرمز كان `E5002` («خطأ داخلي غير معالج») حتى 2026-10-23 وهو يتناقض مع حالة 400؛ الآن `E4003`
+> («Handler returned an error») يطابق ما يقوله الرمز. جعل نوع الخطأ يختار حالته ما زال قرارًا
+> مفتوحًا يغيّر واجهة Handler (PROB-0009)، والاختبار
+> `a_handler_error_answers_400_and_says_so_in_the_body` يثبّت هذا السلوك.
 
 ---
 

@@ -20,26 +20,29 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **468 tests, 0 failed, 1 ignored** (re-measured 2026-10-23; the
+- `cargo test --workspace` — **474 tests, 0 failed, 1 ignored** (re-measured 2026-10-23, twice,
+  identical; the
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
   three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462,
   PROB-0008's capacity pricing — three `app.rs` unit tests plus one `scheduling` wire test — took
-  it to 466 and the two `aether-websocket` idle-deadline tests
+  it to 466, the two `aether-websocket` idle-deadline tests
   (`silent_peer_is_failed_by_the_idle_deadline`, `a_ping_resets_the_idle_deadline`) took it to
-  468. Every
+  468, and the response-block price plus the h2 block price plus the handler-error body test —
+  three `app.rs` unit tests, one `scheduling`, one `http2_e2e` and one `http_e2e` wire test — took
+  it to 474. Every
   number comes from the same per-target `test result:` recount, not from a doc) split as
-  **268 unit tests** in the crates, **195 integration tests across 15 checked-in targets**
-  (`http_e2e` 45 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
+  **271 unit tests** in the crates, **198 integration tests across 15 checked-in targets**
+  (`http_e2e` 46 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
   covers a non-`GET` refused before the chain, a hand-built `101` refused with `500`, that refusal's
-  scope, and shutdown aborting a live session; `http2_e2e` 29, whose connections are built three
-  ways — 17 `H2Client::connect` over TLS with ALPN `h2`, 9 `H2Client::connect_plain` over cleartext
-  h2c, and hand-framed sockets for the preface-only close, the vanished peer and the two
+  scope, and shutdown aborting a live session; `http2_e2e` 30, whose connections are built three
+  ways — 18 `H2Client::connect` over TLS with ALPN `h2`, 9 `H2Client::connect_plain` over cleartext
+  h2c, and 3 that hand-frame the socket: the preface-only close and the two
   concurrency-cap tests that share one overflow helper — `scheduler/tests/engine.rs` 21,
-  `extractors` 18, `scheduling` 15, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
+  `extractors` 18, `scheduling` 16, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
   `pump_head_of_line` 8, `handler_exec_semantics` 7, **`extensions_e2e` 6**, `memory_reprice` 4,
-  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 33-test `aether` lib total, the
-  per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `app.rs` 10,
+  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 36-test `aether` lib total, the
+  per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `app.rs` 13,
   `extensions.rs` 8 and `http2.rs` 5 HTTP/2 request-head unit tests — an earlier version of this line said
   9 TLS unit tests, which was a stale count, not a different definition.
 - An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
@@ -210,7 +213,7 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 | Multipart / file uploads | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | RFC 7578 parser (`http/src/multipart.rs`): borrowed parts, strict boundary/header grammar, quoted parameters, part/header/size bounds; 11 unit tests + E2E |
 | Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>`, `Extension<T>` on the `*_async` methods (0–4 args); 18 wire tests in `tests/tests/extractors.rs` + 2 in `tests/tests/extensions_e2e.rs` |
 | Streaming request bodies | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Entire body buffered before the handler runs |
-| Request-scoped extensions/state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extensions.rs`: a `TypeId`-keyed map boxed on first insert (an unused request allocates nothing — `a_fresh_map_holds_nothing_and_has_not_allocated`), `insert`/`get`/`get_mut`/`remove`, values need not be `Clone` and are not shared (one request has one owner, so nothing is locked). Reached as `RequestContext::{extension, insert_extension, extensions, extensions_mut}` or as the `Extension<T>` argument (which clones, the same constraint Axum's `Extension<T>` carries; a missing value is a 500 rejection, not a handler that runs anyway). 8 unit tests + 6 wire (`tests/extensions_e2e.rs`: middleware→handler, two middlewares on one map, group scoping, no leak between keep-alive requests) + 3 over HTTP/2 (`http2_e2e.rs`: **per-stream** isolation proved with 4 concurrent streams that each hold the chain for 100 ms and must not see each other's value, and one-port HTTP/1.1-vs-h2c identical answers). **Limit:** extension payloads are not priced by the scheduler memory budget, which accounts sockets and bodies only — a handler attaching a multi-megabyte value is accountable for its own size. A `WebSocket` handler reads the same map: since PROB-0017 the upgrade request runs its middleware chain before the handshake is validated, so a middleware-stamped value is present in the context handed to the session (`a_websocket_upgrade_runs_the_app_middleware_chain`) |
+| Request-scoped extensions/state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extensions.rs`: a `TypeId`-keyed map boxed on first insert (an unused request allocates nothing — `a_fresh_map_holds_nothing_and_has_not_allocated`), `insert`/`get`/`get_mut`/`remove`, values need not be `Clone` and are not shared (one request has one owner, so nothing is locked). Reached as `RequestContext::{extension, insert_extension, extensions, extensions_mut}` or as the `Extension<T>` argument (which clones, the same constraint Axum's `Extension<T>` carries; a missing value is a 500 rejection, not a handler that runs anyway). 8 unit tests + 6 wire (`tests/extensions_e2e.rs`: middleware→handler, two middlewares on one map, group scoping, no leak between keep-alive requests) + 3 over HTTP/2 (`http2_e2e.rs`: **per-stream** isolation proved with 4 concurrent streams that each hold the chain for 100 ms and must not see each other's value, and one-port HTTP/1.1-vs-h2c identical answers). **Limit:** extension payloads are not priced by the scheduler memory budget, which accounts sockets, bodies and answers only — a handler attaching a multi-megabyte value is accountable for its own size. A `WebSocket` handler reads the same map: since PROB-0017 the upgrade request runs its middleware chain before the handshake is validated, so a middleware-stamped value is present in the context handed to the session (`a_websocket_upgrade_runs_the_app_middleware_chain`) |
 
 ## State and dependency injection
 
@@ -229,7 +232,7 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 | JSON error responses, escaped | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `serde_json` escaping; live quote/newline check |
 | Canonical reason phrases | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 418 "I'm a Teapot" live check |
 | Panic isolation → 500 | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Spawned handler + `JoinError`; `panic = "unwind"`; live panic check, server survives |
-| Typed error → status mapping | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Any `Result<T, E: Display>` maps to 400 (`E5002`), including internal failures; no `IntoResponse for AetherError` |
+| Typed error → status mapping | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Any `Result<T, E: Display>` maps to 400 with body code `E4003` (`HandlerReturnedError`), including internal failures; the code now agrees with the status it was previously contradicting (`E5002` claimed an unhandled internal error on a 400). Letting the error type pick its own status needs `E: IntoResponse`, a breaking change — PROB-0009's remaining half. No `IntoResponse for AetherError`. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` |
 | Request diagnostics | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | `Diagnostic` with hint/suggestions; startup banner |
 | Access logging | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `LoggerMiddleware` exists and is wired, but defaults to disabled and `AetherApp` exposes no enable method |
 
@@ -281,9 +284,9 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 | Concurrent-connection limit | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | VERIFIED_IMPLEMENTED | Semaphore, RAII permit |
 | Graceful shutdown | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherServer::{bind, local_addr, serve_with_shutdown}`; Ctrl+C plus SIGTERM on Unix; stops accepting immediately, drains HTTP connections with a bounded deadline, then aborts. E2E test proves idle keep-alive sockets close and the listener is released. Upgraded WebSocket sessions are aborted when shutdown starts |
 | Client-disconnect cancellation | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Handler is not cancelled on disconnect; the failure is observed at write time |
-| Bounded response memory | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Responses, including whole static files, are fully buffered |
-| Backpressure / load shedding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection semaphore on the default path; opt-in adaptive scheduling (`AetherApp::with_scheduling`) adds bounded admission queues, explicit 503 + `Retry-After` shedding, per-kind capacity, and queue/rejection metrics. 15 wire tests in `framework/tests/tests/scheduling.rs` (recounted 2026-10-23 by `grep -c tokio::test tests/tests/scheduling.rs`; this row said 9, then 14) |
-| Adaptive work scheduling (opt-in) | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | `aether-scheduler` crate (protocol-independent engine; FIFO/RoundRobin/Deficit/AdaptiveTree policies, baseline learned from measurements, quota slicing of divisible work, starvation guard, adaptive resource budgets). 57 tests in the crate — 11 unit (`baseline.rs` 3, `engine.rs` 6, `policy.rs` 2) + 46 in `scheduler/tests/` (`engine.rs` 21, `sim.rs` 9, `pump_head_of_line.rs` 8, `memory_reprice.rs` 4, `policy_extension.rs` 2, `stress.rs` 2), recounted 2026-10-22; this row said "27 crate tests (17 engine, 8 simulator, 2 stress)" — plus the 15 wire tests in `framework/tests/tests/scheduling.rs`; design in `docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md`, measured policy comparison in `docs/SCHEDULING_COMPARISON.md` |
+| Bounded response memory | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Responses, including whole static files, are fully buffered — no streaming API yet. Since 2026-10-23 the buffer is at least *priced*: the block a serialized answer reserves is charged to the scheduler memory budget before the bytes go to the socket and handed back after the write, so an idle keep-alive socket that once served a 5 MiB answer no longer carries it (three `app.rs` unit tests plus `a_large_answer_is_priced_against_the_memory_budget_without_being_withheld`; the charge is best-effort — a refused budget never withholds an answer the handler already produced). Scope: this prices the HTTP/1 emitter — the one response buffer the framework owns; the HTTP/2 answer hands its body straight to the `h2` crate (`http2.rs:463`, `send_data(out.body, true)`), so that side is still unpriced and is open as PROB-0020 |
+| Backpressure / load shedding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection semaphore on the default path; opt-in adaptive scheduling (`AetherApp::with_scheduling`) adds bounded admission queues, explicit 503 + `Retry-After` shedding, per-kind capacity, and queue/rejection metrics. 16 wire tests in `framework/tests/tests/scheduling.rs` (recounted 2026-10-23 by `grep -c "^#\[tokio::test" tests/tests/scheduling.rs`; this row said 9, then 14, then 15) |
+| Adaptive work scheduling (opt-in) | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | `aether-scheduler` crate (protocol-independent engine; FIFO/RoundRobin/Deficit/AdaptiveTree policies, baseline learned from measurements, quota slicing of divisible work, starvation guard, adaptive resource budgets). 57 tests in the crate — 11 unit (`baseline.rs` 3, `engine.rs` 6, `policy.rs` 2) + 46 in `scheduler/tests/` (`engine.rs` 21, `sim.rs` 9, `pump_head_of_line.rs` 8, `memory_reprice.rs` 4, `policy_extension.rs` 2, `stress.rs` 2), recounted 2026-10-22; this row said "27 crate tests (17 engine, 8 simulator, 2 stress)" — plus the 16 wire tests in `framework/tests/tests/scheduling.rs`; design in `docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md`, measured policy comparison in `docs/SCHEDULING_COMPARISON.md` |
 
 ## Static files
 
@@ -306,7 +309,7 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 268 in-crate tests, re-measured 2026-10-23 (`cargo test --workspace`: 468 passed / 0 failed, incl. 195 integration + 5 doc) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 271 in-crate tests, re-measured 2026-10-23 (`cargo test --workspace`: 474 passed / 0 failed, incl. 198 integration + 5 doc) |
 | Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 195 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (29), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
@@ -453,7 +456,9 @@ WebSocket-middleware round (PROB-0017) is the only change since the previous rec
     `cargo clippy --workspace --all-targets` did not merely warn, it **failed** on
     `clippy::unused_io_amount` at `framework/tests/tests/tls_e2e.rs:452` — a deny-by-default
     *correctness* lint, because the single-byte TLS read loop discarded the returned count. It was
-    pre-existing at `HEAD` (verified with `git show HEAD:framework/tests/tests/tls_e2e.rs`), it was
+    pre-existing at the `HEAD` of 2026-10-21 — pinned as `git show 907dfcd^:framework/tests/tests/tls_e2e.rs`,
+    whose line 452 reads `tls.read(&mut byte)`; the bare `git show HEAD:` form of that citation stopped
+    reproducing once `907dfcd` landed the fix, and was replaced on 2026-10-23 —, it was
     test code only, and `cargo test`/`cargo check --all-targets` passed regardless since rustc does not
     run the lint. **That is now fixed** (track 23): the line reads `tls.read_exact(&mut byte)`, the
     idiom the same file already used four times at 402–414, and the EOF case that used to spin the
@@ -475,13 +480,14 @@ WebSocket-middleware round (PROB-0017) is the only change since the previous rec
     shifts changed the answer, which is exactly
     why the matrix no longer treats a coordinate as evidence. There is
     no `-D warnings` gate, so "clippy clean" is not a claim this matrix makes. Formatting is not
-    gated either: `cargo fmt --all --check` on this tree reports 567 diff blocks across 66 files
-    (recounted 2026-10-22; it was 558 before the behaviour-test and `101` slices, which were written
-    in the surrounding hand-formatted style), so running it would rewrite files far outside any
+    gated either: `cargo fmt --all --check` on this tree reports 574 diff blocks across 66 files
+    (re-measured 2026-10-23; 567 on 2026-10-22, 558 before the behaviour-test and `101` slices — the
+    file set is the same 66 throughout), so running it would rewrite files far outside any
     feature slice — it has
     deliberately not been run, and slices here land with locally-consistent formatting instead.
 17. **Extension payloads are not priced by the memory budget.** The scheduler accounts for a
-    connection, its streams, socket buffers and request bodies; a value a middleware inserts with
+    connection, its streams, socket buffers, request bodies and the block a response reserves on
+    the way out; a value a middleware inserts with
     `insert_extension` is not counted, so a request can hold unreported memory. The map itself is
     the cheap part (it is not even allocated until something is inserted) — what is missing is a
     `StreamCharge`-style estimate for the payload, which needs the operator to state a size, since

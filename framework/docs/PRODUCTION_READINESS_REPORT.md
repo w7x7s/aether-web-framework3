@@ -45,9 +45,11 @@ comparable with published framework benchmarks.
 > derivation unit test: **462 passed, 0 failed, 1 ignored**; after PROB-0008 closed — the
 > capacity-based connection memory charge, three `app.rs` unit tests plus one `scheduling.rs` wire
 > test (2026-10-23): 466; and after the two `aether-websocket` tests for the documented idle
-> deadline, added later the same day: **468 passed, 0 failed, 1 ignored**
-> (268 unit + 195 integration across 15 targets + 5 doc tests; `http_e2e.rs` 45 raw-socket tests,
-> `http2_e2e.rs` 29, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 15). The counts in
+> deadline, added later the same day: 468; and after the response-side write-block charge, the
+> HTTP/2 block price and the handler-error body fix — three `app.rs` unit tests, one `scheduling`,
+> one `http2_e2e` and one `http_e2e` wire test: **474 passed, 0 failed, 1 ignored**
+> (271 unit + 198 integration across 15 targets + 5 doc tests; `http_e2e.rs` 46 raw-socket tests,
+> `http2_e2e.rs` 30, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 16). The counts in
 > the bullets below are the 2026-10-18 snapshot and are deliberately left as written; §3 and §5
 > carry the earlier state and §11 carries this one.
 
@@ -303,17 +305,29 @@ are left as written):
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace` | **468 passed, 0 failed, 1 ignored**, exit 0 (268 unit + 195 integration across 15 targets + 5 doc; re-run 2026-10-23 after PROB-0008 closed and again after the two `aether-websocket` idle-deadline tests landed the same day — 466 then 468. PROB-0008's four tests had taken the tree from 462, which is what the 2026-10-22 re-run after PROB-0014 and the `--all-targets` clippy fix measured; the `101` fix had taken the tree to 459) |
-| `cargo check --workspace --all-targets` | clean, exit 0, zero warning lines (re-confirmed 2026-10-23 on the tree carrying the two new `aether-websocket` tests) |
+| `cargo test --workspace` | **474 passed, 0 failed, 1 ignored**, exit 0 (271 unit + 198 integration across 15 targets + 5 doc; re-run three times on 2026-10-23 with identical per-target tallies, the last on the tree this slice ships. Earlier readings the same day: after PROB-0008 closed and after the two `aether-websocket` idle-deadline tests landed — 466 then 468. PROB-0008's four tests had taken the tree from 462, which is what the 2026-10-22 re-run after PROB-0014 and the `--all-targets` clippy fix measured; the `101` fix had taken the tree to 459) |
+| `cargo check --workspace --all-targets` | clean, exit 0, zero warning lines (re-confirmed 2026-10-23 on the shipped tree: still exit 0 and still 0 `warning` lines) |
 | `cargo build --workspace --release` | `Finished` in 2m 38s, **zero warnings** (that is the 2026-10-21 tree; not re-run since) |
-| `cargo clippy --workspace` | exit 0, **0 errors and no lint from the `correctness` group** (re-measured 2026-10-23: 46 lines beginning `warning` — `grep -cE '^warning'` — across 16 distinct style/pedantic lints such as `large_enum_variant`, `type_complexity`, `result_unit_err`. The earlier "39 lint mentions" was a count on the 2026-10-21 tree, not this method, and is kept here only as history) |
-| `cargo clippy --workspace --all-targets` | exit 0, **0 errors** (re-measured 2026-10-23: 97 top-level `warning` lines, 114 by the per-target `generated N warnings` summaries; still no `correctness` lint, and `aether-websocket` contributes none). The one correctness error it carried was fixed 2026-10-22, see the note below |
+| `cargo clippy --workspace` | exit 0, **0 errors and no lint from the `correctness` group** (re-measured cold on 2026-10-23 on the tree this slice ships: 46 lines beginning `warning` — `grep -cE '^warning'` — across 16 distinct style/pedantic lints such as `large_enum_variant`, `type_complexity`, `result_unit_err`, and 39 warnings in the seven per-crate `generated N warnings` summaries. **Read the caveat below: this number only reproduces from a cold cache.** The earlier "39 lint mentions" was a count on the 2026-10-21 tree, not this method, and is kept here only as history) |
+| `cargo clippy --workspace --all-targets` | exit 0, **0 errors** (re-measured 2026-10-23 on the shipped tree from a cold cache: 97 top-level `warning` lines, 114 by the 22 per-target `generated N warnings` summaries; still no `correctness` lint, and `aether-websocket` contributes none). The one correctness error it carried was fixed 2026-10-22, see the note below |
+
+**The clippy rows are cache-sensitive.** `cargo clippy` replays cached results per crate and does
+not reprint the individual warnings, so the same command on a warm cache reported **9** `^warning`
+lines and 2 distinct lints where the cold run reports 46 and 16 — the summaries (`generated N
+warnings`) are replayed either way, which is why 39 is the only number that survives both states.
+Measured 2026-10-23 by running the command twice on an untouched tree, then again after `touch` on
+every `.rs` outside `target/`. Any re-measurement of these two rows must force the recompile first,
+or it will report a falsely improved lint count. `cargo test --workspace` has no such sensitivity:
+its tallies are printed by the test binaries, and the two runs above produced identical per-target
+numbers.
 
 The `--all-targets` failure this table used to record was `clippy::unused_io_amount` at
 [`framework/tests/tests/tls_e2e.rs:452`](../tests/tests/tls_e2e.rs): the single-byte TLS read loop
 discarded the returned count, and that lint is **deny-by-default correctness**, so clippy reported
-an error rather than a warning. It was **pre-existing at HEAD** (verified with
-`git show HEAD:framework/tests/tests/tls_e2e.rs`), it was in test code only, and `cargo test` passed
+an error rather than a warning. It was **pre-existing at the `HEAD` of 2026-10-21** — pinned as
+`git show 907dfcd^:framework/tests/tests/tls_e2e.rs`, whose line 452 is the `tls.read(&mut byte)`
+loop (`907dfcd` is the commit that fixed it, so the bare `git show HEAD:` form this sentence used
+stopped reproducing on 2026-10-22 and was replaced on 2026-10-23), it was in test code only, and `cargo test` passed
 because rustc does not run the lint. It is now closed: that line reads
 `tls.read_exact(&mut byte)`, matching the four `read_exact` calls the same file already used at
 402–414, and the EOF that used to spin the loop forever now fails. Re-measured 2026-10-22:
@@ -350,10 +364,26 @@ for the documented idle deadline, same method: unit **268** (`aether-websocket` 
 integration **195** across the same 15 targets and doc **5**, total
 **468 passed / 0 failed / 1 ignored**.
 
+Re-measured a fourth time the same day, from the run that carries the response-block charge, the
+HTTP/2 block price and the handler-error body fix, same method and reproduced on a second
+consecutive run with identical per-target tallies: unit **271** (`aether` 33 → 36 — the three new
+`app.rs` write-charge tests), integration **198** (`http_e2e` 45 → 46, `http2_e2e` 29 → 30,
+`scheduling` 15 → 16), doc **5**, 50 `test result:` lines, total
+**474 passed / 0 failed / 1 ignored**. A fifth run the same day, after the pre-commit path
+verification had added its one invariant comment to `app.rs`, reproduced the identical per-target
+tallies — same 271 / 198 / 5, same 50 result lines, same total. A sixth, on the tree this slice
+ships — after the rationale comment that had sat above the `E4003` emission at `app.rs:98` was
+deleted, leaving that change a single line — reproduced them again, and the six new tests re-run one
+at a time each report `1 passed`. The readings above are kept as dated history of the trees they
+measured; the sixth describes the tree in the repository.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
-handshake/echo/fragmentation/ping/close, and handshake/unmasked-frame rejection. The earlier
+handshake/echo/fragmentation/ping/close, handshake/unmasked-frame rejection, and the scheduler's
+memory budget pricing both the block a request body reserves (HTTP/1 and h2) and the block an answer
+reserves (HTTP/1's emitter only — the h2 answer is handed to the `h2` crate's own buffers and that
+side is open as PROB-0020). The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
 
@@ -489,7 +519,10 @@ build took 44.26 s.
 3. **No CSRF protection.**
 4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer, so one bucket per
    proxy). **No authentication middleware** (JWT is a library, not middleware).
-5. **Generic handler errors map to 400, not 500** (`E5002` body), masking server faults.
+5. **Generic handler errors map to 400, not 500**, masking server faults. Since 2026-10-23 the JSON
+   body no longer contradicts that status — it carries `E4003` "Handler returned an error" where it
+   used to carry `E5002` "internal server error" on a 400 — but the status class itself is still the
+   owner's open half of PROB-0009.
 6. **Graceful shutdown aborts WebSocket sessions** rather than sending a close frame; HTTP
    connections drain properly, and `SIGTERM`/programmatic shutdown now exist.
 7. **Cookies are parsed but not signed/encrypted.**
@@ -596,11 +629,12 @@ cleanup of scratch files:
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
 - `framework/aether/src/http2.rs` — 5 unit tests for the request-head translation.
-- Suite as of 2026-10-23: `cargo test --workspace` — **468 passed, 0 failed, 1 ignored** (268 unit +
-  195 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
+- Suite as of 2026-10-23: `cargo test --workspace` — **474 passed, 0 failed, 1 ignored** (271 unit +
+  198 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
   figure of 182 described the tree before the TLS and HTTP/2 stages, 455 was the same tree
   before §14's three tests, 458 before §15's `101` fix, 459 before PROB-0014's three tests, 462
-  before PROB-0008's four and 466 before the two `aether-websocket` idle-deadline tests).
+  before PROB-0008's four, 466 before the two `aether-websocket` idle-deadline tests and 468 before
+  this slice's six).
 
 **What is scratch, and how to remake it.** Every probe/client script lives *outside* the repository,
 under `C:\tmp\` (current round) and `C:\Users\hamza\AppData\Local\Temp\` (earlier rounds), and is
@@ -663,31 +697,77 @@ one receive window does not test flow control at all.
 listeners on one build: `strict` = TLS + `require_tls(true)` + `enable_h2c`, plain TLS + ALPN, and
 cleartext `h2c`):
 
-| Check | Result |
-|---|---|
-| Node.js `http2` over TLS, 16 assertions | 16/16 on both TLS ports |
-| ALPN | `h2` negotiated; `http/1.1` negotiated when offered; served with no ALPN offered at all |
-| Cleartext on the strict port (raw sockets) | 3/3 closed without an answer: HTTP/1.1 request, h2 preface + SETTINGS, silent connection |
-| Oversized header list | 431 over the advertised `MAX_HEADER_LIST_SIZE`; 431 over the per-line budget at the default 100 lines |
-| Oversized body | 413 at 2,146,304 bytes against the 2 MiB default, mid-stream, connection still serving |
-| Flow control | 1 MiB upload under real backpressure → 200; 5 MiB download → intact |
-| Multiplexing | 50 concurrent streams (10 behind a 300 ms handler) on one TCP socket |
-| Concurrency cap, hand-framed (python, raw frames) | 110 streams on one connection → 100 answered, 10 `RST_STREAM` code 7, no GOAWAY |
-| Cancellation | stream reset mid-handler, connection kept serving |
-| WebSocket route over h2 | 400, both TLS and cleartext |
+| Check | Result 2026-10-21 | Re-run 2026-10-23 |
+|---|---|---|
+| Node.js `http2` over TLS, 16 assertions | 16/16 on both TLS ports | 24/24, twice (fresh client, same behaviours + ALPN/no-ALPN + wire-decoded SETTINGS) |
+| ALPN | `h2` negotiated; `http/1.1` negotiated when offered; served with no ALPN offered at all | all three re-run |
+| Cleartext on the strict port (raw sockets) | 3/3 closed without an answer: HTTP/1.1 request, h2 preface + SETTINGS, silent connection | 3/3, same three probes |
+| Oversized header list | 431 over the advertised `MAX_HEADER_LIST_SIZE`; 431 over the per-line budget at the default 100 lines | both 431 |
+| Oversized body | 413 at 2,146,304 bytes against the 2 MiB default, mid-stream, connection still serving | 413, echoed 0 bytes, next request 200 |
+| Flow control | 1 MiB upload → 200; 5 MiB download → intact | 200 with 1 MiB echoed whole; 5,242,880 B received |
+| Multiplexing | 50 concurrent streams (10 behind a 300 ms handler) on one TCP socket | 50/50 in 324 ms (serialised it would be ~3 s) |
+| Concurrency cap, hand-framed (python, raw frames) | 110 streams on one connection → 100 answered, 10 `RST_STREAM` code 7, no GOAWAY | 100 × `200`, 10 × `RST_STREAM(7)`, 0 GOAWAY, then `/ping` → 200 `pong` |
+| Cancellation | stream reset mid-handler, connection kept serving | `RST_STREAM` inside `/slow`, next request 200 |
+| WebSocket route over h2 | 400, both TLS and cleartext | 400 over TLS and 400 over cleartext |
 
-Every row above was re-run 2026-10-21 against a `--release` build of the protocol-stage tree, with
-each listener's in-memory CA re-extracted from that process (the certificate is minted per process,
-so a CA file from an earlier run belongs to a dead server). Two qualifiers belong on that sentence,
-both added on 2026-10-21 during the pre-commit audit: **"final" meant the tree at the end of the
-HTTP/2 round, not the tree this report now describes** — the WebSocket-middleware change came after
-and is covered by the checked-in suite instead — and **the client scripts are not in the repository**
-(only `framework/tests/examples/h2_interop_server.rs` is), so a reviewer cannot re-run these rows;
-they are evidence recorded from one machine, not a gate. Committing them, or the exact reproduction
-commands, is an open decision.
+Every row was re-run **2026-10-23 on the current tree** — the one that carries the
+WebSocket-middleware change, the `101` refusal, the capacity-based connection pricing and the two
+WebSocket idle-deadline tests — against `cargo build --release -p aether-tests --example
+h2_interop_server` (exit 0, 3,958,784-byte artifact, `Finished release in 1m 51s`). That closes the
+"not re-run since the WS stage" half of the old qualifier. The other qualifier stands and is now
+stated as commands rather than as a regret:
 
-**Bounds and containment added to the checked-in suite** (5 new wire tests, `http2_e2e.rs` is now
-24 — 27 after the extension tests below): over-cap streams hand-framed against the advertised limit → 100 answered, overflow reset with
+**How to reproduce it.** The server side is in the repository (`framework/tests/examples/h2_interop_server.rs`,
+which prints its issuing CA between `CA-PEM-BEGIN`/`CA-PEM-END` and a `READY <scheme>://<addr> mode=<mode>`
+line once it is listening; the certificate is minted per process, so a CA from an earlier run belongs to
+a dead server). The two clients are **not** in the repository — they are scratch files under `C:/tmp/t30/`,
+and that directory gets deleted:
+
+```
+cargo build --release -p aether-tests --example h2_interop_server
+node  C:/tmp/t30/node_h2_interop.js     framework/target/release/examples/h2_interop_server.exe
+python C:/tmp/t30/h2_handframed_cap.py framework/target/release/examples/h2_interop_server.exe 18976
+```
+
+`node_h2_interop.js` (274 lines, Node builtins only — `http2`, `tls`, `net`, `child_process`) spawns
+the three listeners itself on ports 18943/18944/18945 and asserts: ALPN `h2`; `SETTINGS` **read off
+the wire by decoding the frame** (`MAX_CONCURRENT_STREAMS`=100 at id `0x3`,
+`MAX_HEADER_LIST_SIZE`=8192 at id `0x6`); `/ping` 200; the WS route 400 over TLS *and* over cleartext;
+1 MiB upload echoed whole; 5 MiB download byte-exact; 50 concurrent streams; 60×200-byte headers →
+431 and 120 header lines → 431 with the connection still serving; 2,146,304 B → 413 with the
+connection still serving; `RST_STREAM` mid-handler; 110 streams through Node's cap-aware client;
+the three cleartext-on-`strict` refusals; TLS with no ALPN and with `http/1.1` only; and an
+`Upgrade: h2c` request. `h2_handframed_cap.py` (149 lines, `hyperframe` 5.2 + `hpack` 3.0) is the one
+check a library client cannot make: it ignores the advertised cap and puts 110 `HEADERS` frames on
+the wire at once, then decodes the server's frames. The cap check is the one that needs `0x7`
+`REFUSED_STREAM` read from a `RST_STREAM` frame rather than inferred from a client callback.
+
+Two things that re-run taught, both in the "the probe measured itself" class:
+
+- **Node's `remoteSettings` was right here, but only the frame decode proves it.** The client reported
+  `maxHeaderListSize=8192`; the SETTINGS frame parsed off the TLS stream carries id `0x6` = 8192. The
+  first version of this probe asserted id `0x5` and printed `undefined` — `0x5` is `MAX_FRAME_SIZE`.
+  The docs' rule stands: read the frame, not the library's summary.
+- **A cap-aware client cannot reproduce the cap row.** 110 streams through Node came back 110/110
+  answered with zero refusals, because Node queues the overflow against the advertised 100 — the only
+  evidence such a run gives is the two-wave wall clock (651 ms for 110 × 300 ms handlers). The refusal
+  itself needs a client that ignores `SETTINGS`, which is why the hand-framed script exists.
+
+Measured here for the first time, and consistent with the code comment at
+`framework/aether/src/app.rs` (`enable_h2c`, which states that `Upgrade: h2c` is deliberately not
+implemented): Node 24.18's cleartext `http2.connect()` opens with the **`PRI * HTTP/2.0` preface** —
+prior knowledge, not the upgrade exchange — and an explicit `Upgrade: h2c` HTTP/1.1 request to the
+same listener is answered `HTTP/1.1 200 OK` with no `101` and no protocol switch. Linux and macOS
+remain unrun (`PROB-0012`); these are Windows/MSVC results.
+
+Committing the two client scripts under `framework/tests/examples/` — which would turn this section
+from "recorded from one machine, re-runnable only by whoever still has the scratch" into a gate —
+is registered as **B8's open decision** and has not been done here.
+
+
+**Bounds and containment added to the checked-in suite** (5 new wire tests; `http2_e2e.rs` was 24
+then and 27 after the extension tests below — 29 on the 2026-10-23 tree, recount with
+`grep -c tokio::test tests/tests/http2_e2e.rs`): over-cap streams hand-framed against the advertised limit → 100 answered, overflow reset with
 `REFUSED_STREAM`, no GOAWAY, connection still serving; a header list over the per-line budget → 431;
 a panicking handler → 500 on its stream, 200 on the next, same connection; a peer that vanishes
 mid-body → the scheduler registration settles at 0; an unusable `:method` token → 400 on that stream.

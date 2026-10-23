@@ -34,8 +34,9 @@
 | **`E3002`** | `PayloadLimitExceeded` | حجم الترويسات أو جسم الطلب تجاوز الحد المسموح | زيادة `max_body_bytes` في `AetherConfig` |
 | **`E4001`** | `DeserializationFailed` | حقول الـ JSON لا تتطابق مع بنية الـ Struct في Rust | مطابقة أسماء وأنواع الحقول في الـ Struct مع الـ Payload |
 | **`E4002`** | `ValidationFailed` | فشل في قيود التحقق من صحة المدخلات (SIMD Validator) | تصحيح البيانات المدخلة لتوافق الشروط المطلوبة |
+| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` فطبّق التطبيق العام `IntoResponse for Result<T, E: Display>` حالة **400 Bad Request** على الرسالة (`aether/src/app.rs:83-108`) | إن أردت حالة أخرى أرجع `(401, "Unauthorized")` أو `Response` مباشرة؛ جعل نوع الخطأ يقرّر حالته قرار مفتوح (PROB-0009). يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
 | **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph |
-| **`E5002`** | `InternalServerError` | خطأ غير معالج داخل دالة الـ Handler (HTTP 500) | استخدام `Result<T, E>` لإرجاع الأخطاء بشكل منظم |
+| **`E5002`** | `InternalServerError` | ينتجه فقط `AetherError::error_code()` لحالتي `Timeout` و`Custom` (`core/src/error.rs:30,33`)، ولا يُرسل على أي استجابة HTTP اليوم: لا يوجد `IntoResponse for AetherError`، و`Err` من الـ Handler تُرجَم إلى 400 مع `E4003` — أما قبل 2026-10-23 فكانت تحمل هذا الرمز المتناقض مع 400 | لا تعتمد عليه كرمز 5xx على السلك؛ استخدم `Result<T, E>` لإرجاع الأخطاء بشكل منظم و`E4003` لقراءة ما حدث فعليًا |
 
 ---
 
