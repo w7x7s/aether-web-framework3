@@ -601,6 +601,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_peer_is_failed_by_the_idle_deadline() {
+        let (server, _peer) = tokio::io::duplex(4096);
+        let limits = WebSocketLimits {
+            read_timeout: Some(std::time::Duration::from_millis(40)),
+            ..WebSocketLimits::default()
+        };
+        let mut ws = WebSocket::from_parts(server, Vec::new(), limits);
+
+        // `_peer` is kept alive so the read stays pending rather than reaching EOF.
+        assert!(matches!(ws.recv().await, Err(WsError::IdleTimeout)));
+    }
+
+    #[tokio::test]
+    async fn a_ping_resets_the_idle_deadline() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let window = std::time::Duration::from_millis(40);
+        let limits = WebSocketLimits {
+            read_timeout: Some(window),
+            ..WebSocketLimits::default()
+        };
+        let mut ws = WebSocket::from_parts(server, Vec::new(), limits);
+
+        peer.write_all(&client_frame(true, 0x9, b"h", [1, 2, 3, 4]))
+            .await
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        assert!(matches!(ws.recv().await, Err(WsError::IdleTimeout)));
+        assert!(
+            started.elapsed() >= window,
+            "a heartbeat must not end the session; only the following silent window may"
+        );
+
+        let (opcode, payload) = read_frame(&mut peer).await;
+        assert_eq!(opcode, 0xA, "ping must be answered with pong");
+        assert_eq!(payload, b"h");
+    }
+
+    #[tokio::test]
     async fn reassembled_message_limit_is_enforced() {
         let (server, mut peer) = tokio::io::duplex(8192);
         let limits = WebSocketLimits {
