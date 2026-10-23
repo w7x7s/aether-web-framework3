@@ -19,7 +19,7 @@ We evaluated six leading industry frameworks: **Actix Web, Axum, ASP.NET Core Ke
 | **Radix Trie + Method Bitmasks** | Replacement with regex / dynamic dispatch | Use stack `SmallVec` and 64-bit bitmasks | **100% INTACT** |
 | **Connection Control Block (`CCB`)** | Cache pollution / enlarged memory footprint | 64-byte cacheline alignment | **100% INTACT** |
 | **Dependency Injection DAG** | Conversion to dynamic reflection | Startup topological validation (Kahn's Sort) | **100% INTACT** |
-| **Constant-Time JWT Engine** | Insecure byte comparisons | `subtle::ConstantTimeEq` timing defense | **100% INTACT** |
+| **Constant-Time JWT Engine** | Insecure byte comparisons | `ring::hmac::verify` (`security/src/jwt.rs:82`) plus the project's own `constant_time_eq` (`security/src/constant_time.rs:6`); no dependency on a crate named `subtle` | **100% INTACT** |
 | **Zero-Leak Lifetime Discipline** | Use of `Box::leak` | Strict RAII resource disposal | **100% INTACT** |
 
 ---

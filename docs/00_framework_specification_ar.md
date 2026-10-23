@@ -95,11 +95,11 @@
      الوحيدة؛ `:id` مقطع حرفي).
   3. **المسارات الشاملة (Wildcard / Catch-All)** أخيراً (مثل `/static/*file`).
 - **تجزئة بدون Heap Allocations:** استخدام `SmallVec<[&str; 8]>` على الـ Stack لمطابقة مقاطع المسار في $O(K)$ حيث $K$ هو عمق المسار فقط.
-- **مطابقة أسلوب الطلب بتعليمة معالج واحدة (64-bit Bitmask):**
+- **مطابقة أسلوب الطلب بتعليمة معالج واحدة (64-bit Bitmask):** يشغل كل أسلوب بتاً واحداً من حقل
+  `u64` اسمه `allowed_methods` على عقدة الـ Trie، والفحص هو
+  (`framework/http/src/method.rs:25-43` و`framework/router/src/node.rs:41-43`):
   ```rust
-  if (node.allowed_methods_mask & (1 << method_id)) != 0 {
-      // الأسلوب مدعوم بـ Single CPU Cycle!
-  }
+  (self.allowed_methods & method.bitmask()) != 0
   ```
 
 ---
@@ -194,10 +194,19 @@ pub struct ServerLimits {
 
 ## 10. منظومة إدارة الأخطاء ورموز الحالة (`AetherError`)
 
-- `AetherError::MalformedRequest` -> ينتج `400 Bad Request`.
+أصناف العدّاد هي `HeaderTooLarge` و`BodyLimitExceeded` و`MalformedRequest` و`RouteNotFound` و
+`MethodNotAllowed` و`ValidationFailed(String)` و`DependencyCycleDetected(String)` و`Timeout` و`Io`
+و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-16`)، ولا وجود لصنف
+`PayloadTooLarge`. أما ما تفعله حلقة التحليل بها فهو مطابق بثلاثة فروع في
+`framework/aether/src/app.rs:1897-1902`:
+
 - `AetherError::HeaderTooLarge` -> ينتج `431 Request Header Fields Too Large`.
-- `AetherError::PayloadTooLarge` -> ينتج `413 Payload Too Large`.
-- `AetherError::Timeout` -> إغلاق آمن للمقبس وتحرير الموارد.
+- `AetherError::BodyLimitExceeded` -> ينتج `413 Payload Too Large`.
+- أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
+- الثلاثة تُكتب مع `Connection: close` (`app.rs:1902`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
+- `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
+  `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:423-428`)
+  ويُلغى عمله المُنشأ (`abort_handle.abort()`).
 
 ---
 

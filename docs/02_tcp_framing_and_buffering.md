@@ -51,32 +51,45 @@ Check conn_buf again (Instant loop for pipelined requests!)
 باستخدام `BytesMut::split_to(consumed)`:
 - يتم فصل الشريحة التي تم استهلاكها بالكامل بـ $O(1)$ ودون أي عمليات نسخ للذاكرة (Zero-Copy pointer slicing).
 - البايتات المتبقية في `conn_buf` تصبح هي بداية الطلب التالي مباشرة.
-- يتم تصفير الـ Arena عبر `arena.reset()` لإعادة استخدام المساحات المحجوزة فورياً.
+- `split_to` لا يُصغّر الكتلة المحجوزة: بافر ضاعفه جسمٌ كبير يبقى مضاعَفاً لبقية عمر المقبس،
+  لذلك يعيد `app.rs:1821-1825` بناءه بحجمه الابتدائي عندما يفرغ، ويُسعَّر الحجز حسب
+  `capacity()` لا حسب عدد البايتات المكتوبة (`app.rs:2196`).
+- `aether_core::RequestArena` (تصفير بـ $O(1)$ عبر `arena.reset()`) كائن مُختبَر
+  (`framework/tests/src/lib.rs`) لكنه ليس في حلقة الخدمة الحيّة: مكانه الوحيد الذي يُستخدم فيه
+  هو `framework/runtime/src/worker.rs:133` داخل حلقة نموذجية قديمة لا يستدعيها شيء
+  (`framework/runtime/src/lib.rs:3-9`).
 
 ---
 
 ## 3. كود المعالجة في الـ Runtime (`app.rs`)
 
+هذا المقتطف من حلقة الخدمة الفعلية في `framework/aether/src/app.rs:1530-1542` و`app.rs:1811-1825`
+(حُذف منه جسم تنفيذ الطلب وأسباب الخطأ)، وهو ليُقرأ لا ليُترجَم: الدالة التي تُحلّل الرأس هي
+`parse_request_incremental` وليست `RequestView::parse` (الأخيرة موجودة في
+`framework/http/src/parser.rs:44` لكنها تخصّ حلقة `runtime/worker.rs` القديمة):
+
 ```rust
-// حلقة معالجة الطلبات المتتالية في نفس الاتصال
+// 1. محاولة تحليل أي بيانات مكتملة متبقية في البافر التراكمي (Pipelining + Keep-Alive)
 loop {
     if conn_buf.is_empty() {
         break;
     }
 
-    match RequestView::parse(&conn_buf, &limits_clone) {
-        Ok(Some((req, consumed))) => {
-            // تنفيذ الطلب...
+    let parse_result = match aether_http::parser::parse_request_incremental(
+        &conn_buf,
+        &limits_clone,
+        &mut chunked_body,
+    ) {
+        Ok(Some((req, owned_body, consumed))) => {
+            // ... تنفيذ الطلب، ثم تقديم البافر بقدر ما استُهلك فعلاً:
             let _ = conn_buf.split_to(consumed);
-            arena.reset();
         }
         Ok(None) => {
-            // الطلب غير مكتمل، ننتظر قراءة الحزمة التالية من TCP
+            // الطلب غير مكتمل، ننتظر قراءة الحزمة التالية من TCP (قيد read_timeout)
             break;
         }
         Err(err) => {
-            // إرسال كود الخطأ المناسب (431 / 413 / 400) وإغلاق المقبس
-            return;
+            // 431 / 413 / 400 ثم إغلاق المقبس
         }
     }
 }

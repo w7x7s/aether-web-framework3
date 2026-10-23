@@ -8,10 +8,18 @@ For maximum throughput and minimal tail latency:
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Not "abort": a handler runs in a spawned task and `serve.rs` maps its JoinError to a 500 for
+# that one request. With panic="abort" the whole process dies instead, and the tested guarantee
+# `handler_panics_are_isolated_to_one_response` cannot hold. This is the same value the
+# workspace's own `[profile.release]` selects.
+panic = "unwind"
 strip = true
 overflow-checks = false
 ```
+
+`overflow-checks = false` is safe here only because the arithmetic that decides limits is written
+with `checked_*`/`saturating_*` (body-size enforcement, the memory re-pricing, the baseline median);
+a handler that relies on a debug-only overflow panic behaves differently in this profile.
 
 Build command:
 ```bash
@@ -68,7 +76,9 @@ connection's first bytes, not from the port.
 
 ```rust
 let mut app = AetherApp::new();
-app.get("/", |_| async { "hello" });
+// `get` takes a closure whose *return value* is the response; an `async` block is a future, not
+// a response, so a handler that returns one must be registered with `get_async`.
+app.get_async("/", |_: RequestContext| async move { "hello" });
 // chain first, then the leaf's key; an encrypted key or a key that does not match the
 // chain is refused here, at build time, not on the first client hello
 let app = app
@@ -78,7 +88,7 @@ let app = app
     .require_tls(true);
 ```
 
-(Route registration is `&mut self` — `app.get(..)` above — while the TLS builders consume and
+(Route registration is `&mut self` — `app.get_async(..)` above — while the TLS builders consume and
 return `Self`, so the two cannot be chained into one expression. That asymmetry predates TLS.)
 
 Notes that matter in production:

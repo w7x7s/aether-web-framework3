@@ -38,26 +38,44 @@
 
 ## 3. مطابقة أساليب HTTP عبر الـ Bitmask (Single-Instruction Method Matching)
 
-بدلاً من مقارنة النصوص أو البحث في مصفوفات، يتم تمثيل كل أسلوب HTTP بـ Bit في حقل `u64`:
+بدلاً من مقارنة النصوص أو البحث في مصفوفات، يتم تمثيل كل أسلوب HTTP بـ Bit في حقل `u64`.
+الترقيم الفعلي في `framework/http/src/method.rs:25-43` (لا توجد ثوابت اسمية من نوع `METHOD_GET`):
 
 ```rust
-pub const METHOD_GET: u64     = 1 << 0;
-pub const METHOD_POST: u64    = 1 << 1;
-pub const METHOD_PUT: u64     = 1 << 2;
-pub const METHOD_DELETE: u64  = 1 << 3;
-pub const METHOD_PATCH: u64   = 1 << 4;
-pub const METHOD_HEAD: u64    = 1 << 5;
-pub const METHOD_OPTIONS: u64 = 1 << 6;
+impl Method {
+    #[inline(always)]
+    pub const fn bit(self) -> u8 {
+        match self {
+            Method::Get => 0,
+            Method::Post => 1,
+            Method::Put => 2,
+            Method::Delete => 3,
+            Method::Patch => 4,
+            Method::Head => 5,
+            Method::Options => 6,
+            Method::Trace => 7,
+            Method::Connect => 8,
+            Method::Custom(n) => (n % 55) + 9,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn bitmask(self) -> u64 {
+        1u64 << self.bit()
+    }
+}
 ```
 
 **الميزة:**
-- فحص ما إذا كان المسار يدعم الأسلوب المطلوب يتم بتعليمة معالج واحدة (Single CPU Cycle):
+- فحص ما إذا كان المسار يدعم الأسلوب المطلوب يتم بتعليمة معالج واحدة (Single CPU Cycle)، وهو جسم
+  `RouteNode::supports_method` كما هو في `framework/router/src/node.rs:41-43`
+  (الحقل على العقدة اسمه `allowed_methods`، لا `allowed_methods_mask`):
   ```rust
-  if (node.allowed_methods_mask & (1 << method_id)) != 0 {
-      // Method is supported!
-  }
+  (self.allowed_methods & method.bitmask()) != 0
   ```
-- إرجاع خطأ `405 Method Not Allowed` فوراً مع قائمة الأساليب المسموحة بدقة.
+- إرجاع خطأ `405 Method Not Allowed` فوراً مع قائمة الأساليب المسموحة بدقة
+  (`MatchResult::MethodNotAllowed { allowed_bitmask }` في `framework/router/src/trie.rs:24-26`،
+  و`RadixRouter::bitmask_to_allow_header` عند `trie.rs:38` تبني ترويسة `Allow` من نفس القناع).
 
 ---
 

@@ -629,8 +629,8 @@ RFC 6455 (`s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`) وتبدأ الجلسة ويُعاد �
 WebSocket، كلّها ما تزال تخرج من المسار العادي
 (`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`)؛ وتوسيعُ الشرط إلى `status < 200` أسقط هذا
 الاختبار بـ `left: 500, right: 103`، وحذفُ الفرع أعاد `left: 101, right: 500`. أما عبر HTTP/2 وh2c
-فهذا الفرع غير قابل للوصول أصلًا (مسار WebSocket يُرفض هناك بـ `400` قبل السلسلة) وبقي هدف `http2_e2e`
-عند 27 اختباراً بعد الإصلاح. فالقيمة `101` ما يُصدره الإطار عند تسليم مقبس، لا ادّعاءٌ يتمنّكه وسيط؛
+فهذا الفرع غير قابل للوصول أصلًا (مسار WebSocket يُرفض هناك بـ `400` قبل السلسلة) ولم يغيّر ذلك
+الإصلاح عدد اختباراته، الذي هو 29 في الشجرة الحالية. فالقيمة `101` ما يُصدره الإطار عند تسليم مقبس، لا ادّعاءٌ يتمنّكه وسيط؛
 والقرارُ وتنفيذُه موثّقان في `PRODUCTION_READINESS_REPORT.md` §15 و
 `.project-governance/notes/2026-10-21-improvement-register.md` بند A4. كذلك لا يعني الرفضُ
 إلغاءَ عملٍ بدءه الحارس: إسقاط `JoinHandle` لسلسلة مُنشأة بـ `tokio::spawn` لا يوقفها — العميل يُجاب
@@ -759,11 +759,11 @@ app.static_file("/robots.txt", "public/robots.txt");
 يمكن دمج أي محرك قوالب HTML بسهولة تامة مع حالة التطبيق المشتركة `app.manage`.
 
 > Aether لا يحتوي محرك قوالب ولا يعتمد على `tera`: لا توجد `tera` في أي `Cargo.toml` ضمن هذا
-> المستودع، فمثال هذه القائمة يفترض أنك أضفتها إلى اعتماديات تطبيقك (`tera = "1"`). ما فُحص
-> بـ `cargo check` هنا هو وجه Aether في الكتلة فقط — `Response::html_dynamic(String)`
-> و`Response::json_status(u16, &'static str, impl Into<Bytes>)` و`req.state::<AppState>()`
-> و`app.get_async(.., |req: RequestContext| async move)`؛ و`Tera`/`Context` لم تُفحص لأنها
-> وأما `Tera` و`Context` فمن الصندوق الخارجي ولم تُفحص هنا.
+> المستودع، فمثال هذه القائمة يفترض أنك أضفتها إلى اعتماديات تطبيقك (`tera = "1"`). فُحصت الكتلة
+> كلها بـ `cargo check` في crate مؤقت عند `tera = "1"`، أي أن وجه Aether فيها
+> (`Response::html_dynamic(String)` و`Response::json_status(u16, &'static str, impl Into<Bytes>)`
+> و`req.state::<AppState>()` و`app.get_async(.., |req: RequestContext| async move)`) ووجوه
+> `Tera`/`Context` كلها اسم موجود وطوابعه مطابقة — لكن لا يعني ذلك أن المستودع يعتمد على `tera`.
 
 ```rust
 use tera::{Tera, Context};
@@ -1028,9 +1028,11 @@ let server = app.enable_h2c().bind("127.0.0.1:8443").await?;
 - **لا دفع من الخادم (server push):** مُهمل في RFC 9113 §3.6 و§10.8.
 - **كل شيء مُخمَّد:** الأجسام والأجزاء تُقرأ كاملة قبل المعالج، كما في HTTP/1.
 
-الأدلة: 5 اختبارات وحدة في `framework/aether/src/http2.rs` و27 اختبار سلك حقيقي في
-`framework/tests/tests/http2_e2e.rs` (17 فوق TLS بـ ALPN `h2`، و8 فوق النص الصريح بعميل `h2`،
-و2 اتصال نصّي بالإطارات الخام فقط؛ أربعة منها تؤطّر الطلبات يدوياً على مستوى البايت)، ثم تشغيل
+الأدلة: 5 اختبارات وحدة في `framework/aether/src/http2.rs` و29 اختبار سلك حقيقي في
+`framework/tests/tests/http2_e2e.rs` (17 فوق TLS بـ ALPN `h2`، و9 فوق النص الصريح بعميل `h2`،
+و3 اتصال نصّي بالإطارات الخام فقط، واحد منها يكتفي ببادئة العميل؛ وأربعة تكتب بايتات مرتّبة
+يدوياً: تلك البادية، واختبارا حدّ التفرّع عبر المساعد المشترك `streams_over_a_cap_are_reset`،
+و`RST_STREAM` في منتصف الجسم)، ثم تشغيل
 المثال `cargo run -p aether-tests --example h2_interop_server -- 18443` و`... 18444 h2c` مقابل
 عملاء لا يستخدمون نفس المكتبات: Node.js 24.18 (`http2`/nghttp2) فوق TLS، وpython-h2 + hyperframe +
 hpack فوق النص الصريح (20/20)، وإطارات HEADERS مكتوبة يدوياً بـ hpack (8/8) لحقول RFC 9113 §8.2.2.

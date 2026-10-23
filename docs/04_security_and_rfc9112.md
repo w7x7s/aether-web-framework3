@@ -23,29 +23,58 @@
 
 ## 2. كود التحقق الأمني في الـ Parser (`parser.rs`)
 
-```rust
-let mut content_length: Option<usize> = None;
-let mut has_transfer_encoding = false;
+المقتطف أدناه مُصرَّف من `framework/http/src/parser.rs:129-184`: أُبقيت فيه فروع التهريب فقط
+(حُذف عدّاد `chunked` مقابل بقية الترميزات و`te_chunked`/`te_other` وفرع
+`allow_transfer_encoding`)، و`ows_trim` دالة خاصة داخل `parser.rs` و`HeaderView`/`HeaderMap` من
+`framework/http/src/header.rs`. فالكتلة تُقرأ لا تُترجَم في مشروع القارئ. كل رفضٍ هنا يخرج بـ
+`AetherError::MalformedRequest` فيجاب الطلب بـ `400`، ولا توجد أصناف خطأ خاصة بالتهريب في
+`AetherError` — الأصناف الموجودة هي `HeaderTooLarge` و`BodyLimitExceeded` و
+`MalformedRequest` وغيرها (`framework/core/src/error.rs:5-16`).
 
-for h in headers.iter() {
+```rust
+let mut headers = HeaderMap::new();
+let mut content_length: Option<usize> = None;
+let mut te_count: usize = 0;
+
+for h in req.headers.iter() {
+    headers.push(HeaderView { name: h.name, value: h.value });
+
     if h.name.eq_ignore_ascii_case("content-length") {
         if content_length.is_some() {
-            // ثغرة Smuggling محتملة: تم تكرار Content-Length
-            return Err(AetherError::MultipleContentLength);
+            // الحماية من هجمات Request Smuggling: تم رصد تكرار Content-Length
+            return Err(AetherError::MalformedRequest);
         }
-        let val_str = std::str::from_utf8(h.value).map_err(|_| AetherError::InvalidHeader)?;
-        let parsed_len: usize = val_str.trim().parse().map_err(|_| AetherError::InvalidContentLength)?;
+        let val_str = std::str::from_utf8(h.value).map_err(|_| AetherError::MalformedRequest)?;
+        let trimmed = ows_trim(val_str);
+        // يرفض هذا الشرط القيم غير الرقمية والفارغة و`Content-Length: 10, 20` معاً
+        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(AetherError::MalformedRequest);
+        }
+        let parsed_len = trimmed
+            .parse::<usize>()
+            .map_err(|_| AetherError::MalformedRequest)?;
         content_length = Some(parsed_len);
     } else if h.name.eq_ignore_ascii_case("transfer-encoding") {
-        has_transfer_encoding = true;
+        te_count += 1;
     }
 }
 
-// RFC 9112: حظر دمج Transfer-Encoding مع Content-Length
-if content_length.is_some() && has_transfer_encoding {
-    return Err(AetherError::ConflictingLengthHeaders);
+// RFC 9112 بند 6.3: حظر الجمع بين Transfer-Encoding و Content-Length (منع ثغرات CL.TE و TE.CL)
+if headers.len() > limits.max_headers_count {
+    return Err(AetherError::HeaderTooLarge);
+}
+if te_count > 0 && content_length.is_some() {
+    return Err(AetherError::MalformedRequest);
+}
+if let Some(cl) = content_length {
+    if cl > limits.max_body_bytes {
+        return Err(AetherError::BodyLimitExceeded);
+    }
 }
 ```
+
+موثوقية هذه المسارات ليست ادّعاءً في نصّ: `test_smuggling_cl_te_conflict_rejected`
+(`framework/http/src/parser.rs:594`) تؤكّد رفض CL.TE على البايتات الخام.
 
 ---
 
@@ -53,4 +82,7 @@ if content_length.is_some() && has_transfer_encoding {
 
 عند التحقق من تواقيع JWT أو رموز الأمان:
 - لا يتم استخدام مقارنة السلاسل النصية القياسية `==` (والتي تخرج مبكراً عند أول بايت غير متطابق مسببة تسريب توقيت - Timing Attack).
-- يتم استخدام دالة ثابتة التوقيت `subtle::ConstantTimeEq` لضمان أن وقت المعالجة متطابق تماماً بغض النظر عن صحة التوقيع.
+- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:82`)، وهي مقارنة ثابتة التوقيت
+  فوق الوسم بالكامل، إضافةً إلى مساعد المشروع نفسه
+  `aether_security::constant_time::constant_time_eq` للمقارنات فوق البايتات
+  (`framework/security/src/constant_time.rs:6`). لا يعتمد المشروع على crate اسمه `subtle`.

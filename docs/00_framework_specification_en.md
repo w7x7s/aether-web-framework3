@@ -99,9 +99,9 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
      parameter form; a `/users/:id` route stays a *literal* segment (see `router/src/trie.rs:84`).
   3. **Catch-All Wildcards** (`/static/*filepath`) -> Checked last.
 - **Zero-Allocation Stack Traversal:** Path splitting uses `SmallVec<[&str; 8]>` on the CPU stack.
-- **64-bit Method Bitmask:** Checking whether a route supports `GET`, `POST`, `PUT`, `DELETE`, etc., is executed in a **single CPU instruction**:
+- **64-bit Method Bitmask:** Checking whether a route supports `GET`, `POST`, `PUT`, `DELETE`, etc., is executed in a **single CPU instruction**. Each method owns one bit of the node's `allowed_methods: u64` (`framework/http/src/method.rs:25-43` numbers the bits, `framework/router/src/node.rs:41-43` is the test):
   ```rust
-  if (node.allowed_methods_mask & (1 << method_id)) != 0 { /* Matched! */ }
+  (self.allowed_methods & method.bitmask()) != 0
   ```
 
 ---
@@ -194,10 +194,20 @@ pub struct ServerLimits {
 
 ## 10. Error Handling Subsystem (`AetherError`)
 
-- `AetherError::MalformedRequest` -> Returns `400 Bad Request`.
+The variants are `HeaderTooLarge`, `BodyLimitExceeded`, `MalformedRequest`, `RouteNotFound`,
+`MethodNotAllowed`, `ValidationFailed(String)`, `DependencyCycleDetected(String)`, `Timeout`,
+`Io`, `Serialization(String)`, `Custom(String)` (`framework/core/src/error.rs:5-16`). There is no
+`PayloadTooLarge` variant. What the parse loop does with them is a three-arm match at
+`framework/aether/src/app.rs:1897-1902`:
+
 - `AetherError::HeaderTooLarge` -> Returns `431 Request Header Fields Too Large`.
-- `AetherError::PayloadTooLarge` -> Returns `413 Payload Too Large`.
-- `AetherError::Timeout` -> Closes stream safely.
+- `AetherError::BodyLimitExceeded` -> Returns `413 Payload Too Large`.
+- any other parse error -> Returns `400 Bad Request`.
+- every one of the three is written with `Connection: close` (`app.rs:1902`), so the socket is not
+  reused after a framing error.
+- `AetherError::Timeout` is not answered by that match: a handler that overruns
+  `request_timeout` gets `504 Gateway Timeout` plus `Connection: close` from the serve layer
+  (`framework/aether/src/serve.rs:423-428`), and its task is aborted.
 
 ---
 

@@ -29,7 +29,7 @@ This document specifies the core engineering assets, non-negotiable architectura
 - **Invariant:** 
   - Segment sorting (`Static > Param > CatchAll`) ensuring deterministic path matching.
   - Stack allocation of path traversal using `SmallVec<[&str; 8]>`.
-  - Single-instruction method bitmask validation (`allowed_methods_mask & (1 << method_id)`).
+  - Single-instruction method bitmask validation (`allowed_methods & method.bitmask()`, `router/src/node.rs:41-43`).
 - **Why It Matters:** Zero heap allocation during route resolution regardless of routing table size.
 
 ### 1.3 Memory Alignment & Cache-Conscious CCB (`ConnectionControlBlock`)

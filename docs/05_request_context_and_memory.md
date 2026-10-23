@@ -20,6 +20,10 @@
 
 ## 2. بنية الـ `RequestContext`
 
+الكتلة أدناه هي `framework/aether/src/app.rs:191-228` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
+من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:145`
+و`lines_for` دالة خاصة عند `app.rs:441`):
+
 ```rust
 pub struct RequestContext {
     pub raw_uri: String,
@@ -35,6 +39,10 @@ pub struct RequestContext {
     pub body: Bytes,
     pub request_id: String,
     state: Arc<AppStateContainer>,
+    /// مقبس TCP الذي فتح الاتصال — خاص حتى لا تُكسر بنائية الحرف الواحد عند إضافة حقل.
+    peer_addr: Option<SocketAddr>,
+    /// قيم خاصة بهذا الطلب فقط (`Extensions`) تملؤها الطبقات الوسيطة.
+    extensions: crate::extensions::Extensions,
 }
 
 impl RequestContext {
@@ -63,26 +71,64 @@ impl RequestContext {
 > `header_multi` هو مصدر الحقيقة الوحيد لكل من `header()` و`header_values()`، وهو أيضاً ما
 > تقرأه طبقات الإطار (CORS، ضغط المحتوى، قرار `Connection: close`). خريطة `headers` العامة
 > تُبنى من نفس الحلقة ولكن بحقل واحد لكل اسم، ولا يقرأ منها أي منطق داخلي.
+> الحقول `peer_addr` و`extensions` أُضيفا بعد كتابة هذه الصفحة أول مرة؛ ترك القائمة عليهما كان
+> يجعلها تصف بنيةً لم تعد موجودة.
 
 ---
 
 ## 3. تحسين تسلسل الاستجابة (Direct Buffer Serialization)
 
-عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس:
+عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس. الواجهة العامة ثلاث دوال (`framework/http/src/response.rs:206-236`)
+كلها يتفويض إلى جسم واحد `write_http1_response` عند `response.rs:238`:
 
 ```rust
 pub fn write_http1_to(&self, out: &mut BytesMut) {
+    self.write_http1_response(out, 1, true);
+}
+
+fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool) {
     use std::io::Write;
-    let mut writer = bytes::BufMut::writer(out);
-    let _ = write!(writer, "HTTP/1.1 {} {}\r\n", self.status, self.status_text);
+    {
+        let mut writer = bytes::BufMut::writer(&mut *out);
+        let _ = write!(writer, "HTTP/1.{} {} {}\r\n", minor, self.status, self.status_text);
 
-    for (k, v) in &self.headers {
-        let _ = write!(writer, "{}: {}\r\n", k, v);
+        let mut has_date = false;
+        for (k, v) in &self.headers {
+            if k.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
+            // الجسم مؤطَّر دائماً بـ Content-Length هنا، لذا ترويسة Transfer-Encoding
+            // من المتصل تُبقي العميل في TE.CL response-desync
+            if k.eq_ignore_ascii_case("transfer-encoding") {
+                continue;
+            }
+            if k.eq_ignore_ascii_case("date") {
+                has_date = true;
+            }
+            let _ = write!(writer, "{}: ", k);
+            let _ = write_sanitized_field_value(&mut writer, v); // لا CR/LF/NUL داخل القيمة
+            let _ = write!(writer, "\r\n");
+        }
+        if !has_date {
+            write_http_date_now(&mut writer);
+        }
+        // 1xx/204/304 لا تحمل جسماً فلا يُصدر لها Content-Length (RFC 9110 §15.3.5، §15.4.5)
+        if !status_forbids_body(self.status) {
+            let _ = write!(writer, "Content-Length: {}\r\n", self.body.len());
+        }
+        let _ = write!(writer, "\r\n");
     }
-    let _ = write!(writer, "\r\n");
-
-    drop(writer);
-    out.extend_from_slice(&self.body);
+    // ... ثم البايتات نفسها عند include_body، وتُحذف تماماً عند 1xx/204/304
 }
 ```
 **الفائدة:** صفر Heap Allocations وسيطة لكتابة ترويسات الاستجابة.
+
+- السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
+  `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:227-235`
+  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:1675` و`app.rs:1732`).
+  أما مخارج أخطاء التأطير والرفض قبل القبول (`app.rs:1446` و`1854` و`1904` و`1958` و`1988`)
+  فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
+  `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
+  يُغلق بـ `Connection: close` على أي حال.
+- كل قيمة ترويسة تمرّ عبر `write_sanitized_field_value` (`response.rs:287`)، لأن RFC 9110 §5.5
+  يمنع CR وLF وNUL داخل قيمة الحقل — قيمة تحويها تسمح بحشو ترويسات كاملة في الرد.
