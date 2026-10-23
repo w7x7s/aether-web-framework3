@@ -23,7 +23,8 @@ Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 sui
 Release build clean. (Current tree, 2026-10-23: **466 tests, 0 failures, 1 ignored** — 266 unit +
 195 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
 track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
-track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466.
+track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
+track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stands.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -676,6 +677,62 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-23 (track 28 — register B14 closed: the twelve docs B13 left unchecked are now
+compile-verified or line-cited, docs-only):
+**B12/B13 stopped at the files they had already touched; the architecture pages kept teaching APIs
+the crate does not expose.**
+
+- Scope: `docs/00_framework_specification_{ar,en}.md`, `docs/02`, `docs/03`, `docs/04`, `docs/05`,
+  `docs/07`, `docs/10_competitive_engineering_report_{ar,en}.md`,
+  `framework/docs/DEPLOYMENT.md`, `framework/docs/AETHER_CORE_CAPABILITIES.md`, and the two stale
+  `http2_e2e` counts in `framework/docs/GETTING_STARTED_AR.md` /
+  `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md`. 13 markdown files, +255/−82; no code, test,
+  config or `Cargo.toml` file touched.
+- Register: **B14 closed** with the full method and the residual classification; new **D6** row for
+  the unused `aether-runtime` dependency in `framework/aether/Cargo.toml:12` (see below).
+- Harness (three passes over every tracked fence, `C:/tmp/t27/run11.out`): the final tree has
+  **95 rust blocks** — 14 whole programs, 62 statement fragments, 19 declaration listings — and
+  **14/14, 48/62, 17/19** compile. The 16 that do not are named and split into two classes in B14:
+  10 crate-internal excerpts (private names, source-owned locals, an `impl` lifted out of its type,
+  a `break` whose loop was elided) and 6 that reference the *reader's* own types or a missing asset.
+- Second method, priced by reading rather than compiling, because `cargo check` cannot see a quoted
+  excerpt: all 10 crate-internal fences were re-read against their cited lines. That pass corrected
+  two of my own citations (`app.rs:1934-1947` → `1936-1951`, `response.rs:227-233` → `227-235`),
+  split one merged `if` in `docs/05` §3 back into the two guards `response.rs:246-254` actually has,
+  and confirmed every ServerLimits default against `limits.rs:28-50`.
+- Phantom APIs replaced with the real ones (each verified against the file now cited in the doc):
+  `pub const METHOD_GET: u64` and `allowed_methods_mask & (1 << method_id)` → `Method::bit()` /
+  `bitmask()` (`method.rs:25-43`) and `allowed_methods & method.bitmask()` (`node.rs:41-43`), in
+  three files; four `AetherError` variants that do not exist (`MultipleContentLength`,
+  `InvalidHeader`, `InvalidContentLength`, `ConflictingLengthHeaders`) → the real
+  `MalformedRequest`/`HeaderTooLarge`/`BodyLimitExceeded` branches of `parser.rs:129-184`;
+  `subtle::ConstantTimeEq` → `ring::hmac::verify` (`jwt.rs:82`) + `constant_time_eq`
+  (`constant_time.rs:6`) — `subtle` is not a dependency of any crate here; the 10-field
+  `RequestContext` listing → all 12 fields (`app.rs:191-228`); the hand-written response serializer →
+  `write_http1_to` → `write_http1_response` (`response.rs:206-236`) with its CL/TE skip, Date
+  injection, 1xx/204/304 body suppression and CR/LF/NUL sanitisation; `read_timeout` on "every read"
+  → the real `read_limit` choice between `read_timeout` and `keep_alive_timeout` (`app.rs:1936-1951`);
+  `acquire().await.unwrap()` → the shutdown-arm `select!` (`app.rs:1377-1384`);
+  `RequestView::parse` → `parse_request_incremental` as the parser the serving loop calls
+  (`app.rs:1537`); and `app.get("/", |_| async { "hello" })` in DEPLOYMENT §4 → `get_async`, because
+  `get` requires `R: IntoResponse` on the returned value, not the future (`app.rs:703-723`).
+- Counts re-derived from the test file, not inherited: `http2_e2e` is **29** `#[tokio::test]` —
+  17 ALPN-`h2` over TLS, 9 cleartext prior-knowledge h2 through the `h2` client, 3 raw-frame-only
+  (one stops at the preface); 4 hand-arrange bytes. A first classifier said 0 because it matched only
+  the bare `#[tokio::test]` attribute while the file uses `#[tokio::test(flavor = …)]`.
+- Gate: **no test run was needed and none was claimed as new** — `grep -rn "include_str!\|include!("`
+  across the repo's `*.rs`/`*.toml` (excluding `target/`) returns nothing, so no markdown file in this
+  tree is a build or doc-test input; the **466 passed / 0 failed / 1 ignored** from track 27's run
+  still describes this tree. Fragments were type-checked, never executed, and the harness carries
+  `#[allow(dead_code, unused_variables, unused_mut)]`, so nothing here is a runtime verification.
+- Found and registered instead of silently fixed: `framework/aether/Cargo.toml:12` declares
+  `aether-runtime`, which no `.rs` file in the workspace references (`grep -rn "aether_runtime"
+  --include=*.rs framework` → zero hits) and which only `aether` depends on per `cargo tree -p aether
+  -i aether-runtime` — while `runtime/src/lib.rs:3-9` states the crate is a legacy prototype whose
+  `handle_connection` drops split requests, never enforces `Host` and applies no I/O timeouts.
+  Removing a manifest line changes the publish payload, so it is **D6**, an owner decision.
+- **Linux and macOS remain untested; PROB-0012 stays open.** No independent agent was used.
+
 2026-10-23 (track 27 — PROB-0008 closed: the connection charge now follows the block the allocator
 handed out, code + tests + the counts that track's run re-derived):
 **memory was priced by what a buffer has written; the process pays for what it reserved.**

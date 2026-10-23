@@ -450,7 +450,90 @@ so `app`/`req` are the real types, and `cargo check` runs against path dependenc
   same command against the first five). Markdown only; no code, test or config file touched; no
   independent agent used. Linux and macOS remain untested — **PROB-0012 stays open**.
 
-### B10. "Repeating a claim across documents is not extra evidence" — recorded as method
+### B14. B13 compiled the docs it had already touched and left the architecture pages unchecked — **CLOSED 2026-10-23**
+B12/B13 covered the four example-heavy docs plus `docs/00/06/08`. Thirteen markdown files were edited
+here: the architecture/specification pages `docs/00_framework_specification_{ar,en}.md`, `docs/02`,
+`docs/03`, `docs/04`, `docs/05`, `docs/07`, `docs/10_competitive_engineering_report_{ar,en}.md`, plus
+`framework/docs/DEPLOYMENT.md`, `framework/docs/AETHER_CORE_CAPABILITIES.md`, and the two stale
+`http2_e2e` wire counts in `framework/docs/GETTING_STARTED_AR.md` /
+`framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md`. Five files in the same sweep needed no
+correction — `docs/06_middleware_and_performance.md` and `docs/08_getting_started_and_examples.md`
+compile as written, and `framework/README.md`, `framework/docs/ERROR_HANDLING_GUIDE_AR.md` and
+`framework/docs/09_api_reference.md` fail only on the reader-owned fences listed below.
+
+- Harness (same shape as B13, `C:/tmp/t26` then `C:/tmp/t27`): a scratch crate with path deps on
+  `aether` + the eight `aether_*` crates + `bytes`/`serde`/`serde_json`/`tokio`/`smallvec`/`tera`.
+  Three passes — whole `fn main` programs verbatim; statement blocks embedded in
+  `async fn frag(app: &mut AetherApp, req: RequestContext, body: Bytes) -> Result<…>`; declaration
+  listings embedded in `#[allow(…)] mod doc { … }` with a `fn main(){}`, retried through the fragment
+  harness when the body turned out to contain statements.
+- Final tree, serial run `C:/tmp/t27/run11.out`: **95 rust blocks** across the tracked markdown
+  (14 programs, 62 fragments, 19 declaration listings) → **14/14, 48/62, 17/19 compile**.
+  Markdown is not a build or doc-test input here (`grep` for `include_str!`/`include!` across
+  `framework/*/src` and the test trees returns nothing), so none of this can move a test outcome;
+  the 466-test suite from track 27 still describes the committed tree.
+- The 16 blocks that do not compile are two named classes, not an unknown remainder:
+  1. **crate-internal excerpt (10)** — `00_ar_1`, `00_en_1`, `03_1`, `03_2` (the one-line body of
+     `RouteNode::supports_method`, lifted out of its `impl`; `03_1` additionally is an inherent
+     `impl` on a foreign type ⇒ E0116), `02_1`, `04_1`, `05_1`, `05_2`, `07_2`, `07_3`. They fail on
+     private names (`ows_trim`, `HeaderLines`, `lines_for`, `status_forbids_body`,
+     `write_http_date_now`, `write_sanitized_field_value`), on locals owned by the surrounding source
+     (`conn_buf`, `limits_clone`, `chunked_body`, `recv_started`, `conn_semaphore`, `shutdown_rx`), or
+     on a `break` whose loop was elided (E0267). Each now carries the `file:line` it was copied from
+     and says it is read, not translated.
+  2. **reader-owned types or asset (6)** — `00_ar_2`, `00_en_2`, `09_3`, `09_5`,
+     `ERROR_HANDLING_GUIDE_AR_2` (`DatabasePool`, `RedisCache`, `CreateItemDto`, `CheckoutDto` are the
+     reader's application, not framework API) and `FULL_FRAMEWORK_DOCUMENTATION_AR_24`
+     (`include_bytes!("../static/css/learning.css")`; no such file exists in this repo).
+- Second method, for the class the compiler cannot price: every one of the 10 crate-internal excerpts
+  was re-read against its cited source lines rather than inherited — `parser.rs:129-184` and
+  `:594`, `node.rs:41-43`, `method.rs:25-43`, `trie.rs:24-26` and `:38`, `response.rs:206-236` and
+  `:238` and `:287`, `app.rs:1377-1384`, `1530-1542`, `1811-1825`, `1936-1951`, `1954`, `1969`,
+  `2196`, `app.rs:191-228`, `limits.rs:28-50`, `jwt.rs:82`, `constant_time.rs:6`,
+  `runtime/src/worker.rs:133`, `runtime/src/lib.rs:3-9`. Two citations were corrected during this
+  check (`app.rs:1934-1947`→`1936-1951`, `response.rs:227-233`→`227-235`) and one merged `if` in the
+  `docs/05` §3 excerpt was split back into the two guards the source actually has.
+- Phantom APIs found by compiling, all replaced with the code's real shape:
+  - `docs/03` §3 taught `pub const METHOD_GET: u64 = 1 << 0; …` and
+    `node.allowed_methods_mask & (1 << method_id)`. Neither exists: bits come from
+    `Method::bit()`/`bitmask()` and the test is `self.allowed_methods & method.bitmask()`
+    (`AETHER_CORE_CAPABILITIES.md` carried the same wrong expression and got the same fix).
+  - `docs/04` §2 taught four error variants that are not in `AetherError`
+    (`MultipleContentLength`, `InvalidHeader`, `InvalidContentLength`,
+    `ConflictingLengthHeaders`) and a boolean `has_transfer_encoding` where the code counts
+    (`te_count`). There are no smuggling-specific variants at all (`core/src/error.rs:5-16`).
+  - `docs/04` §3 and `docs/10_{ar,en}` credited `subtle::ConstantTimeEq`; `subtle` is not a
+    dependency of any crate here (`grep` over `framework/**/Cargo.toml` + `*.rs` returns nothing).
+    The real constant-time path is `ring::hmac::verify` plus the project's own `constant_time_eq`.
+  - `docs/05` §2 listed 10 of the 12 `RequestContext` fields (`peer_addr`, `extensions` were missing)
+    and §3 showed a `format!`-free serializer that is not the shipped one — the public entry delegates
+    to `write_http1_response`, which skips caller `Content-Length`/`Transfer-Encoding`, injects `Date`,
+    suppresses both header and payload for 1xx/204/304, and sanitises every field value.
+  - `docs/07` §2 claimed "كل عملية قراءة" is wrapped in `read_timeout`; the served path picks
+    `read_timeout` vs `keep_alive_timeout` first, and §3's `acquire().await.unwrap()` is not what runs
+    (a `select!` with a shutdown arm and an explicit `Err(_) => break`, because a closed semaphore is
+    a reason to stop accepting, not a panic).
+  - `docs/02` §3 attributed the live serving loop to `RequestView::parse`; the serving loop calls
+    `parse_request_incremental`, and `RequestView::parse` belongs to the legacy `runtime/worker.rs`.
+  - `framework/docs/DEPLOYMENT.md` §4 showed `app.get("/", |_| async { "hello" })`, which does not
+    compile — `get` requires `R: IntoResponse` on the *return value*, and an `async` block is a future,
+    so an async handler goes through `get_async`. Verified: that fence
+    (`DEPLOYMENT_1`) compiles in the fragment harness after the fix.
+- Counts re-derived, not copied: `http2_e2e` is **29** `#[tokio::test]` functions — 17 negotiate ALPN
+  `h2` over TLS, 9 drive cleartext prior-knowledge h2 through the `h2` client, 3 are raw-frame-only
+  (one of which stops at the preface); 4 of the 29 hand-arrange bytes on the wire. Both files that
+  said 27 were corrected, and the "لم يغيّر ذلك الإصلاح العدد" sentence in
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md` replaced the stale count with the current one. A first
+  classifier returned 0 because it matched only the bare `#[tokio::test]` attribute; the numbers above
+  come from matching `^#\[tokio::test` and slicing to the column-0 `}`.
+- Not done here, and not claimed: `toml`/shell fences were never executed, fragments were type-checked
+  rather than run, and the harness carries `#[allow(dead_code, unused_variables, unused_mut)]` so it
+  proves type correctness of the documented calls, not warning-freedom.
+- Gate: markdown only — 13 files, +255/−82; no code, test or config file touched; `git status`
+  confirms the file list. No independent agent was used. Linux and macOS remain untested —
+  **PROB-0012 stays open**.
+
+
 The same WS sentence appears in `framework/README.md`, root `README.md`, `ARCHITECTURE.md` §5,
 `AETHER_CORE_CAPABILITIES.md`, `GETTING_STARTED_AR.md`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md`,
 `ADR-001` and the matrix. Counting them as eight verifications is exactly the anti-pattern the
@@ -519,6 +602,16 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     (`StreamCharge::buffer_grow`), so the HTTP/2 path still prices length where HTTP/1 now prices the
     block; `Vec::reserve` grows to `max(2*capacity, needed)`, so the first frame lands exactly and
     later ones can double it.
+D6. `framework/aether/Cargo.toml:12` declares `aether-runtime = { path = "../runtime" }`, and nothing
+    in the shipped crate references it: `grep -rn "aether_runtime" --include=*.rs framework` returns
+    nothing at all (not even inside `framework/runtime/` itself), and `cargo tree -p aether
+    -i aether-runtime` shows exactly one edge (`aether` → `aether-runtime`). That crate's own
+    `lib.rs:3-9` says it is a legacy prototype that nothing uses and that its `handle_connection`
+    drops split requests, never enforces `Host` and applies no I/O timeouts. So every downstream
+    install of `aether` today pulls a crate whose lib doc says "Do not treat it as supported API".
+    Registered, not removed: deleting a manifest line is a publish-payload change and the owner's
+    `2026-10-22` ruling keeps that decision separate from doc work. Found while verifying the
+    `docs/02` §2 claim about `RequestArena` (its only live-looking use is in this dead crate).
 
 ---
 
