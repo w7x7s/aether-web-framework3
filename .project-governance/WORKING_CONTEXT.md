@@ -20,9 +20,10 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-22: **462 tests, 0 failures, 1 ignored** — 263 unit +
-194 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
-and track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462.
+Release build clean. (Current tree, 2026-10-23: **466 tests, 0 failures, 1 ignored** — 266 unit +
+195 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
+track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
+track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -243,11 +244,15 @@ connection-loop entry point; `parse_request` keeps its exact signature as a whol
 wrapper over it, so the one implementation stays shared with the fuzz target, the legacy
 `RequestView::parse` and every existing test. The body budget is now checked on the chunk
 *declaration* rather than after its data lands (same error, less work).
-`framework/aether/src/app.rs` holds one decoder per connection and charges
-`conn_buf.len() + decoder.body_bytes()` at the post-read reprice: the wire copy and the decoded
+`framework/aether/src/app.rs` holds one decoder per connection. The post-read reprice charges
+the decoded copy (`decoder.body_bytes()`) plus the read buffer's **reserved block**
+(`conn_buf.capacity()` minus the 8 KiB every connection starts with, which `CONN_BASE_MEMORY`
+already covers), and releases an emptied oversized block when the request finishes. Fixed 2026-10-23
+under PROB-0008: the charge used to be `conn_buf.len()`, so a body fed in 8 KiB reads sat in a
+block up to nearly 2x larger and was under-priced by that margin. The wire copy and the decoded
 copy are both live until the request is served, so the decoded prefix must not be invisible to
-the memory budget. Peak memory during a chunked upload is unchanged (wire + decoded); the fix is
-CPU and allocation count, not the 2x.
+the memory budget. Peak memory during a chunked upload is unchanged (wire + decoded); that
+earlier fix was CPU and allocation count, not the 2x.
 
 **Bug the new tests caught, not the old ones:** the first version treated `chunk_remaining == 0`
 as "between chunks", so a read boundary landing on a chunk's trailing CRLF made the CRLF be
@@ -601,12 +606,14 @@ Fixed since recording: PROB-0002 (`QueueToken` pin, track 6), PROB-0001 (dead-cr
 PROP-0001 keeps the "or wire `aether-security`" branch), PROB-0007 (per-method param names, track 8),
 PROB-0003 (`SchedulerState` re-export + external policy tests, track 9), and all four PROB-0006 items
 (`Expect: 100-continue` + resumable chunked decode in track 10, status-line version echo + the
-100-field-line header budget in track 12 — closed).
+100-field-line header budget in track 12 — closed). PROB-0008 (buffer *capacity* was not what the
+memory budget priced) closed in track 27: the connection charge now follows the block the allocator
+handed out and an emptied oversized block is released, with idle pricing unchanged by construction —
+the first 8 KiB sits inside `CONN_BASE_MEMORY`, so admitted-connection counts at default limits do
+not move, which was the concern that kept this item waiting for a decision.
 Still in `problems.json`: PROB-0004 (published comparison tables are historical; re-sweeping means
 resuming the paused benchmark campaign — owner decision), PROB-0005 (the second owned header store;
-true single ownership means a breaking accessor — owner decision), PROB-0008 (buffer capacity is not
-what the memory budget prices — needs a decision because charging capacity also re-prices
-`write_buf`/`temp_buf` and changes admitted connection counts), PROB-0009 (every handler `Err` answers
+true single ownership means a breaking accessor — owner decision), PROB-0009 (every handler `Err` answers
 400 while the JSON body claims `E5002`; a non-breaking specialization is impossible under coherence
 rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
 decision), and PROB-0010 (added 2026-10-20: `framework/target` is version-controlled — 10,101 tracked
@@ -669,6 +676,132 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-23 (track 27 — PROB-0008 closed: the connection charge now follows the block the allocator
+handed out, code + tests + the counts that track's run re-derived):
+**memory was priced by what a buffer has written; the process pays for what it reserved.**
+
+- Register: **PROB-0008 closed** (`done PROB-0008`, logged as `done_and_deleted` at 2026-10-23T13:43:48Z).
+  Landed as four commits, no push: `7b96068` (the 4 code/test files), `6685090` (track 26's six
+  markdown files), `ff1b9d5` (the five documents whose counts this track re-derived) and this
+  governance commit. Only the first changes a test outcome: `grep` for `include_str!`/`include!`
+  across `framework/*/src` and the test trees returns nothing, so markdown is not a build or
+  doc-test input here, which is why the per-commit verification is the one 466-test run plus that
+  grep rather than four recompiles.
+  The concern that had kept it as an owner decision — that pricing capacity also re-prices idle
+  sockets and moves the admitted-connection count — did not materialise, because the initial 8 KiB
+  block is already inside `CONN_BASE_MEMORY`: the buffered charge of a fresh buffer is 0 by
+  construction, pinned by `aether/src/app.rs::fresh_buffer_adds_nothing_to_the_base_charge`.
+- Code (4 files): `aether/src/scheduling.rs` adds `pub const CONN_BUF_INITIAL_CAPACITY: usize = 8192`
+  beside `CONN_BASE_MEMORY`; `aether/src/app.rs` adds `conn_buffer_charge(&BytesMut) -> u64`
+  (`capacity() − CONN_BUF_INITIAL_CAPACITY`, saturating), switches the three reprice sites to it,
+  widens `reprice_conn_memory`'s private `buffered` parameter from `usize` to `u64`, and releases an
+  emptied oversized read buffer after `split_to` (`app.rs:1821-1825`) so an idle keep-alive socket
+  does not keep the block one request needed; `http/src/parser.rs` adds
+  `ChunkedBodyDecoder::body_capacity_bytes()` so the decoder's `Vec` block is priced the same way.
+  Both public additions are additive; nothing existing changed signature or behaviour.
+- Tests: 3 unit tests in `aether/src/app.rs` (`cargo test -p aether --lib buffer` → 3 passed) and 1
+  wire test in `framework/tests/tests/scheduling.rs`,
+  `buffered_body_is_priced_by_the_block_the_allocator_handed_out` (8 MiB budget, `Content-Length:
+  2000000`, 176 × 8 KiB writes, a sampler task running *beside* the upload because `write_all`
+  returns when the kernel takes the bytes and a post-upload poll can arrive after the 5 s
+  `read_timeout` has closed the socket; then `drop(client)` and the registration must return to 0).
+  `cargo test -p aether-tests --test scheduling` → **15 passed / 0 failed**.
+- Falsification, both halves measured rather than argued:
+  1. the charge — with the read site temporarily back on `conn_buf.len() as u64`, the new wire test
+     failed and a `--nocapture` poll trace showed `registered_memory_bytes` steady at **1,474,617 B**
+     for **1,441,792 B** uploaded (`active_connections: 1`, never reaching the 2,000,000 B the
+     2 MiB block costs); the capacity charge is `32 KiB + 2 MiB − 8 KiB = 2,121,728 B` by arithmetic
+     and the test asserts the registration crosses 2,000,000 B, which is what it measures.
+     `grep -n "conn_buf.len() as u64" aether/src/app.rs` now returns nothing and all three sites use
+     `conn_buffer_charge`.
+  2. the release policy — disabling only that `if` (with `if false`) made the *existing*
+     `idle_sockets_are_charged_what_they_hold_not_what_they_could_reach` fail at
+     `registered_memory_bytes: 1073031` with "the body bytes were not given back after the request
+     completed"; restored, the scheduling target is 15/15 again. So pricing honestly without the
+     release would tax idle sockets, and the two halves depend on each other.
+- Gate (final text, `C:/tmp/t25/test5.log` and `C:/tmp/t25/clippy5.log`): `cargo test --workspace`
+  exit 0, 50 `test result:` lines, **466 passed / 0 failed / 1 ignored** (266 unit + 195 integration
+  + 5 doc); `C:/tmp/t25/test4.log` measured the same 466/0/1 one edit earlier, before the last
+  doc-comment rewrite of the new test. `cargo check --workspace --all-targets` exit 0 and
+  `cargo clippy --workspace --all-targets` exit 0 with **0 `error` lines**; no clippy warning lands
+  on any line this track added (checked by filtering the log for the new line numbers).
+- Counts re-derived from that log, not copied (the B11 class): `README.md`, `framework/README.md`,
+  `framework/docs/BASELINE_MEASUREMENTS.md` (per-target table, `aether` lib 30 → 33 with `app.rs`
+  7 → 10 recounted from the file), `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` (evidence block,
+  the two testing-utilities rows, `scheduling` 14 → 15 in both), `framework/docs/PRODUCTION_READINESS_REPORT.md`
+  (the re-measurement chain, §5's command table, a new paragraph explaining why §5's 2026-10-22
+  split and the header disagree, and the §-level suite line). `http2_e2e` settled at **29** from the
+  run, which is what the register's B11 note left open.
+- Two gaps this track found and registered instead of silently fixing, because each changes shedding
+  behaviour and neither has a test today: **PROB-0017** (HTTP/1 `write_buf` serialises the whole
+  response into a per-connection buffer that is `clear()`ed — capacity never shrinks — and
+  contributes nothing to the registration: the response-side mirror of what was just fixed on the
+  read side) and **PROB-0018** (`http2.rs::read_body` re-prices with a per-frame
+  `chunk.len()` delta, so the h2 path still prices length while HTTP/1 prices the block).
+- Not claimed: any performance or peak-RSS improvement. The release policy should reduce retained
+  memory for a keep-alive socket after a large upload, but that is not measured here — benchmarking
+  stays the owner's run.
+- Known window, recorded at the release site: a `Bytes` still frozen out of the old block keeps that
+  allocation alive while the request's copies live, and the charge has already returned to base by
+  then. Bounded by the request, not by the connection.
+- **Linux and macOS remain untested; PROB-0012 stays open.** No independent agent was used.
+
+2026-10-22 (track 26 — B12's scope limit became the next phantom-API batch, docs-only):
+**every remaining example in the four example-heavy docs is now compile-verified, and the commit for
+track 25 landed as `c2b5a1d` first.**
+
+- Committed track 25 as `c2b5a1d` — "docs: replace the APIs our examples taught with the ones the
+  crate exposes" (6 markdown files, +202/−72). No push, no history rewrite; `backup/pre-merge-main`
+  untouched.
+- Register: **B13 recorded and closed** — the sweep extended to `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md`,
+  `framework/docs/GETTING_STARTED_AR.md`, `framework/README.md`, `docs/09_api_reference.md`.
+- New verification method for fragments (B12 could only compile whole `fn main` programs): a statement
+  block is embedded in `async fn frag(app: &mut AetherApp, req: RequestContext, body: Bytes) ->
+  Result<(), Box<dyn Error + Send + Sync>>` in a scratch crate with path dependencies on
+  `aether`, `aether-{core,security,validation,serialization,dependency,websocket,openapi,observability}`
+  plus `bytes`/`serde`/`serde_json`/`tokio`, `CARGO_TARGET_DIR` on the gitignored
+  `framework/target`. Path dependencies to crates that use `version.workspace = true` do resolve from
+  outside the workspace, so no repo file was needed to check them.
+- Results: 9/9 `fn main` programs compile verbatim from the doc text (7 of them failed on the first
+  probe); 52/60 other blocks compile; the rest are 4 source-copied declaration listings and 4 blocks
+  that fail only for stated external reasons (a user type defined elsewhere in the doc, the reader's
+  own asset file for `include_bytes!`, and `tera`, which no `Cargo.toml` in this workspace declares).
+- Phantom/incorrect surface corrected: `ServerLimits { max_headers: 64 }` as an app-level config
+  (not re-exported from `aether`, wrong field, seven missing, never applied) → `AetherConfig` +
+  `with_config`; `aether_dependency::DependencyContainer::register/add_dependency/
+  resolve_build_order` and `DependencyScope::Scoped` → `DependencyGraph::add_node` +
+  `compile_execution_plan` and `RequestScoped`; `Json<T>` listed as a returnable `IntoResponse`;
+  `:id` as a route parameter; `arena.reset()` on a non-`mut` binding (E0596); partial moves of
+  `req.request_id`/`req.body` inside a handler that keeps using `req` (E0382);
+  `Result<&str, (u16, &str)>` as a handler return (E0277 — `Err` needs `Display`, and always maps
+  to 400 + `E5002`); `&[u8] = req.body` (E0308); four unannotated async handlers (E0282); four
+  partial `CorsConfig` literals; `app.get_async` documented as logging "automatically" when
+  `enable_request_logging(bool)` is opt-in.
+- Claims removed for lack of measurement, not re-numbered: "أقل من 20 نانوثانية", "أقل من 1
+  نانوثانية", and the example page's "استجابة بأقل من 1 ميكروثانية". `docs/06`'s 6–25 µs figure
+  stayed because it is a dated record of one earlier run.
+- What held up: `framework/README.md` needed no correction at all once the scratch crate declared the
+  same dependencies the README tells the reader to declare — my first E0433 on `bytes::Bytes::from`
+  was a probe artifact and is recorded as such. docs/09's `RequestContext` field/method table, both
+  `ServerLimits` (10 fields) and `AetherConfig` listings, `Response::{redirect,file,header,set_cookie}`,
+  `group`, `static_asset`, `static_file`, `tls_from_files(..)?` + `.require_tls(bool)` and the logger
+  line format all matched the code.
+- Prose carry-over the block harness cannot see (same phantom, found by grepping `:id` over every doc
+  after the compile pass): `docs/03_routing_and_radix_trie.md` precedence list and trie diagram, and
+  `docs/00_framework_specification_{ar,en}.md` §4 plus the `param` table row all taught `/users/:id`
+  as a parameter. Five sites now state that braces are the only parameter form and cite
+  `router/src/trie.rs:84`, which was re-read for this edit rather than inherited. The two sites that
+  already use `:id` as a counter-example were left as they were. Files: 3 more markdown files in this
+  slice — 8 total, still markdown only.
+- Re-extracted and re-checked after every edit, serially: `C:/tmp/t25/run5c.out` prints 9/9 programs
+  and 52/60 fragments with the same 4 declaration listings and the same 4 external-reason failures.
+  A first attempt at this run raced a background copy of itself over one scratch `src/bin/probe.rs`
+  and printed a spurious program failure; the numbers above come from the clean serial run.
+- Gate: `cargo test --workspace` exit 0, 50 `test result:` lines, **462 passed / 0 failed / 1 ignored**
+  — re-run from the final text of all eight files (`C:/tmp/t25/test2.log`; the earlier
+  `C:/tmp/t25/test.log` was the same command against the first five). Only markdown changed. **Linux
+  and macOS remain untested; PROB-0012 stays open.** No independent agent was used.
+
 2026-10-22 (track 25 — the doc-honesty sweep extended from counts to code examples, docs-only):
 **four user-facing docs taught an API that does not exist; every example block that forms a
 `fn main` program is now extracted from the markdown and compile-verified against the crate it

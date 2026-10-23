@@ -328,6 +328,15 @@ number the tree no longer supported:
   each `use_middleware` call to its test. A naive slice that ends at the *next* attribute silently
   swallowed the file-local helpers and mislabelled the preface test; the corrected slice is what the
   numbers above come from.
+- Re-derived again 2026-10-23 after PROB-0008, same method (per-target `test result:` lines of
+  `C:/tmp/t25/test5.log`, cross-checked against `grep -c` on the two changed files): **466 = 266 unit
+  + 195 integration + 5 doc**, `scheduling.rs` 14 → **15**, `aether` lib 30 → **33** with `app.rs`
+  7 → **10**, `http2_e2e` **held at 29** (the 27-vs-29 question this note raised is settled: 29 is
+  what the run reports and what the file's attributes count). Five documents updated in that pass:
+  root `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md`, `FEATURE_COMPLETENESS_MATRIX.md`,
+  `PRODUCTION_READINESS_REPORT.md` — where §5's 2026-10-22 per-target split (262/192/5, `http2_e2e`
+  27) is a *different run on an earlier tree* from §2's 462, which is why that section now carries
+  both readings instead of one number copied twice.
 
 ### B12. The user-facing docs taught an API that does not exist — **CLOSED 2026-10-22**
 B11 fixed *counts*; the same class existed one level down in the *code examples*. Four docs
@@ -368,6 +377,79 @@ cannot compile against the crate they document:
   50 `test result:` lines, exit 0. No independent agent was used; no code, test, or configuration
   file was touched — the four changed files are all markdown.
 
+### B13. B12's declared scope limit was the next batch of phantom APIs — **CLOSED 2026-10-22**
+B12 stopped at whole-`fn main` blocks in `docs/00/06/08`. The remaining four example-heavy docs
+(`framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md`, `framework/docs/GETTING_STARTED_AR.md`,
+`framework/README.md`, `docs/09_api_reference.md`) held 9 `fn main` programs and 60 other blocks.
+Seven of the nine programs did not compile; the method was extended to fragments: a statement block
+is embedded in `async fn frag(app: &mut AetherApp, req: RequestContext, body: Bytes) -> Result<…>`
+so `app`/`req` are the real types, and `cargo check` runs against path dependencies.
+- `framework/README.md`: **all 7 blocks compile** (verified in a scratch crate whose deps match the
+  `Cargo.toml` the README itself shows, including `bytes = "1"`). Correction to the record: my first
+  probe reported `bytes::Bytes::from` as E0433 — that was my scratch crate missing a dependency the
+  README does declare, not a doc defect. Verified true in that file: the env-var table, the
+  `from_env`-is-the-only-zero-guard paragraph, the single-derivation claim, `static_asset`,
+  `static_dir_with_cache`, `TestClient`, `use_middleware`, `insert_extension`/`Extension<T>`, `ws`.
+- `docs/09_api_reference.md` (the API reference — the file a reader copies from): fixed `Json<T>`
+  being listed as a returnable `IntoResponse` (the six impls are `Response`, `&'static str`,
+  `String`, `(u16, &'static str)`, `(u16, String)`, `Result<T, E: Display + Send>`; `Json` is an
+  extractor), the "`{id}` أو `:id`" claim, four unannotated `get_async`/`post_async` closures
+  (E0282 — `Handler<Args>` cannot infer the argument list from the call site), the partial
+  `CorsConfig` literal, the missing prelude in the §8 program, and `with_config`'s description, which
+  promised workers and "runtime paths" while §6 of the same file says `workers` is parsed and
+  displayed but not applied. Verified accurate: every `RequestContext` field and method signature,
+  `Response::{ok,text,html,json,json_status,bytes,html_dynamic,text_dynamic,status,redirect,file,header,set_cookie}`,
+  `group`, `static_asset`, both `ServerLimits` (10 fields) and `AetherConfig` field lists, and the
+  documented `Err` → 400 + `{"error":…,"code":"E5002"}` behaviour.
+- `FULL_FRAMEWORK_DOCUMENTATION_AR.md`: `ServerLimits { max_headers: 64, …}` (the type is not
+  re-exported from `aether` at all, the field is `max_headers_count`, the literal lacked seven
+  fields, and the value was never passed to anything) → `AetherConfig` + `with_config`;
+  `aether_dependency::DependencyContainer::register/add_dependency/resolve_build_order` and
+  `DependencyScope::Scoped` are all fictional — the crate exports `DependencyGraph::add_node` +
+  `compile_execution_plan` and `Singleton`/`RequestScoped`/`Transient`; `let arena = …` then
+  `arena.reset()` (E0596, `reset` takes `&mut self`); `let trace_id = req.request_id;` and
+  `let raw_bytes = req.body;` inside a handler that keeps using `req` (E0382 partial move);
+  `-> Result<&'static str, (u16, &'static str)>` (E0277: the tuple is not `Display`, and the impl
+  calls `err.to_string()`); a `Response` catalogue block that used `username`/`image_bytes` never
+  defined anywhere in the doc; `include_bytes!("../static/css/learning.css")` — no such file exists
+  in this repo, so the block only compiles in a project that owns it; and `tera`, which is in no
+  `Cargo.toml` in the workspace, now says so explicitly.
+- `GETTING_STARTED_AR.md`: the logger was documented as printing timings "تلقائياً" — it is opt-in
+  (`enable_request_logging(bool)`, `app.rs:694`), and the shown line format
+  `⚡ [Aether] {METHOD} {path} -> {status} ({n}µs)` was verified against `middleware/src/logger.rs:44`;
+  `let raw_bytes: &[u8] = req.body;` (E0308 — `body` is `Bytes`; the borrow is `&req.body`); the same
+  partial `CorsConfig` literal and the same missing prelude.
+- Unmeasured timing magnitudes were removed rather than re-numbered: "تعمل في أقل من 20 نانوثانية"
+  (sync handlers), "تصفير فوري في أقل من 1 نانوثانية" (arena reset) and the example page's
+  "استجابة بأقل من 1 ميكروثانية". Each site now states the structural guarantee instead, and the one
+  real measurement command is named where it applies:
+  `cargo bench -p aether-benchmarks --bench router_bench` — which measures the trie, not handler
+  execution. The `6 إلى 25 ميكروثانية` figure in `docs/06` stayed: it is a dated past-tense record of
+  a specific earlier run, not a current claim.
+- Final state: 9/9 `fn main` blocks compile verbatim from the doc text (exit 0, no warnings);
+  52/60 other blocks compile in the harness; the remaining 8 are 4 declaration listings copied from
+  source (not statements) and 4 that fail only for the documented external reasons above.
+- Method limits, stated as run: the harness carries `#[allow(dead_code, unused_variables, unused_mut)]`
+  so it proves *type correctness of the documented calls*, not warning-freedom; fragments were
+  embedded rather than executed, so nothing here is a runtime verification; and `Cargo.toml`/`toml`
+  fences and shell snippets were not compiled at all.
+- Prose carry-over the harness cannot see (same class, found by grepping `:id` across all docs after
+  the block check): `docs/03_routing_and_radix_trie.md` taught both forms in its precedence list and
+  drew `:id (Param)` in its trie diagram, and `docs/00_framework_specification_{ar,en}.md` did the
+  same in §4 and in the `param` table row. All five sites now say braces are the only parameter form
+  and cite `router/src/trie.rs:84` (`if seg.starts_with('{') && seg.ends_with('}')`), which was
+  re-read for this edit, not inherited from the earlier note. The two places that already used `:id`
+  as a *counter-example* (`docs/00` ar line ~269, en line ~262) were left alone.
+- Re-extraction after every edit: the 69 blocks were re-pulled from the committed markdown and
+  re-checked serially (`C:/tmp/t25/run5c.out`) — 9/9 programs and 52/60 fragments, same 4 declaration
+  listings and same 4 external-reason failures. A first attempt at this run raced with a background
+  copy of itself over one scratch `src/bin/probe.rs` and printed a spurious program failure; the
+  numbers above come from the clean serial run, not from the racing one.
+- Gate: `cargo test --workspace` exit 0, 50 `test result:` lines, 462 passed / 0 failed / 1 ignored,
+  re-run from the final text of all eight files (`C:/tmp/t25/test2.log`; `C:/tmp/t25/test.log` is the
+  same command against the first five). Markdown only; no code, test or config file touched; no
+  independent agent used. Linux and macOS remain untested — **PROB-0012 stays open**.
+
 ### B10. "Repeating a claim across documents is not extra evidence" — recorded as method
 The same WS sentence appears in `framework/README.md`, root `README.md`, `ARCHITECTURE.md` §5,
 `AETHER_CORE_CAPABILITIES.md`, `GETTING_STARTED_AR.md`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md`,
@@ -394,6 +476,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
 | JWT not reachable from `aether` | VERIFIED | `aether/Cargo.toml` dependencies list has no `aether-security` |
 | fuzz target compiles, was never fuzzed | VERIFIED | `tests fuzz_targets\http_parse_fuzz.rs … 0 passed` in the test run; no `cargo-fuzz` corpus in the repo |
 | extension payloads are not priced by the scheduler memory budget (PROB-0016) | VERIFIED | `grep -rn "extension" scheduler/src/*.rs` → no matches |
+| the read buffer's reserved block, not its length, is the memory a large upload really holds (PROB-0008) | VERIFIED by falsification, 2026-10-23 | with the read site temporarily on `conn_buf.len() as u64`, `buffered_body_is_priced_by_the_block_the_allocator_handed_out` failed and its `--nocapture` poll trace held `registered_memory_bytes` at **1,474,617 B** for **1,441,792 B** uploaded; on the capacity charge the same test passes (`scheduling` target 15/15). The companion release policy is equally measured: replacing only its `if` condition with `if false` makes the pre-existing `idle_sockets_are_charged_what_they_hold_not_what_they_could_reach` fail at `registered_memory_bytes: 1073031`. Both temporary edits were reverted and the revert confirmed by `grep` before the gate run |
 | extensions slice test counts (8 unit / 6 wire / 3 over h2 / fresh-map non-alloc) | VERIFIED | `grep -c` on `aether/src/extensions.rs` → 8; `tests/tests/extensions_e2e.rs` → 6; `http2_e2e.rs:1399,1423,1460`; test at `extensions.rs:148` |
 | live WS session at shutdown is aborted, no close frame | VERIFIED as code, **tested on the wire since 2026-10-22** | `tokio::spawn(handler(...))` in the WS handoff arm of `aether/src/app.rs`, and `session.abort()` (= `JoinHandle::abort`) in its `conn_shutdown` branch — locate with `grep -n "session.abort()" aether/src/app.rs` rather than a line number, which drifts (B9). Pinned by `shutdown_aborts_a_live_websocket_session_without_a_close_frame` (echo round-trip proves the session is live, then EOF with zero bytes and the handler's post-loop counter still `0`). Falsified by detaching instead of aborting: the client's post-shutdown read timed out. §3 still counts "graceful close on shutdown" as missing, and that is unchanged |
 | Linux/macOS | UNVERIFIED, environmentally blocked | `PROB-0012` open; no WSL, no container runtime on this host |
@@ -417,13 +500,25 @@ D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSoc
     served (A6), and the A4 refusal adds no extra log line — `LoggerMiddleware` already records the
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
     client-influenced stderr write.
-D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores), PROB-0008, PROB-0009,
-    PROB-0011, PROB-0015, PROB-0016 (extension pricing), PROP-0001, and the
-    `enable_h2c` naming. (PROB-0014 was decided and closed 2026-10-22: the configuration object was
-    chosen over a new `AetherApp::with_limits` setter.)
+D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores),
+    PROB-0009, PROB-0011, PROB-0015, PROB-0016 (extension pricing), PROB-0017 and PROB-0018 (see D5),
+    PROP-0001, and the `enable_h2c` naming. (PROB-0014 was decided and closed 2026-10-22: the configuration object was
+    chosen over a new `AetherApp::with_limits` setter. PROB-0008 was decided and closed 2026-10-23:
+    the connection charge follows the allocator's block, and the idle-socket price is untouched
+    because the initial 8 KiB sits inside `CONN_BASE_MEMORY`, so no admitted-connection count moves.)
 D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks across 66 files
     (recounted 2026-10-22; 558 before the behaviour-test and `101` slices), all in the
     hand-formatted style the tree already uses; deliberately not run as part of any round.
+D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
+    when work is shed and neither has a test that reads the value today:
+    **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
+    response is serialised into a per-connection `BytesMut`, `clear()` between requests never shrinks
+    the block, and the registration does not include it at all, so a large response leaves ~its size
+    in reserved memory on an idle socket for the life of the connection.
+    **PROB-0018** — `http2.rs::read_body` re-prices with a per-DATA-frame `chunk.len()` delta
+    (`StreamCharge::buffer_grow`), so the HTTP/2 path still prices length where HTTP/1 now prices the
+    block; `Vec::reserve` grows to `max(2*capacity, needed)`, so the first frame lands exactly and
+    later ones can double it.
 
 ---
 

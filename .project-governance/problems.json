@@ -16,14 +16,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0008",
-    "title": "Connection memory is charged on buffer length, not capacity",
-    "description": "reprice_conn_memory charges CONN_BASE_MEMORY (32 KiB) + conn_buf.len(), but the allocator hands out conn_buf.capacity(), which doubles as a body grows: a 2 MiB request can hold ~4 MiB reserved while ~2 MiB is charged. Same for the chunked decoder Vec (body_bytes() is len, not capacity). Idle and small connections are covered by the 32 KiB base, so this only under-prices large-body connections - up to roughly 2x. Needs a decision on charging capacity (which also prices write_buf/temp_buf, both fixed) plus a test that the budget still admits the same connection count at the default limits.",
-    "created_at": "2026-10-20T14:36:51Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0009",
     "title": "Handler errors always answer 400, including internal failures",
     "description": "framework/aether/src/app.rs:68-93 implements IntoResponse for Result<T, E: Display + Send> and hardcodes status 400 / 'Bad Request' while the JSON body claims code E5002 (internal server error). A handler that fails because its database, filesystem or downstream call errored therefore tells the client the request was malformed: wrong status class, self-contradictory body, and monitoring that cannot see 5xx at all. The honest fix is to require the error type to decide its own status (E: IntoResponse or E: Into<AetherError>), which is a breaking change for every handler returning a Display-only error, so it needs an owner decision; coherence rules out a non-breaking specialization for AetherError alone (a second impl on Result<T, AetherError> overlaps the blanket). Least-disruptive interim option: keep the blanket but stop emitting the contradictory E5002 code for a 400.",
@@ -60,6 +52,22 @@
     "title": "Extension payloads are not priced by the scheduler memory budget",
     "description": "aether/src/extensions.rs stores middleware-supplied per-request values in a TypeId map that rides RequestParts/RequestContext. The map itself is lazy (nothing is allocated until the first insert, asserted by a_fresh_map_holds_nothing_and_has_not_allocated), but the bytes a value holds are never reported to the scheduler, which prices connections, streams, socket buffers and request bodies only. A handler or middleware can therefore attach an arbitrarily large per-request value that no admission decision sees - the same accounting class as PROB-0008. Not fixed by guessing a size: an arbitrary Send + Sync type has no measurable size, so pricing needs an operator-supplied estimate, which is an API decision. Documented as a stated limit in the feature matrix (remaining-work item 17), the module docs, and PRODUCTION_READINESS section 12 rather than implied to be handled.",
     "created_at": "2026-10-21T12:27:05Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0017",
+    "title": "HTTP/1 response write buffer is not priced by the memory budget",
+    "description": "app.rs serializes each response into a per-connection write_buf (BytesMut::with_capacity(4096)) and write_buf.clear() between requests never shrinks the block, so a 5 MiB response leaves ~5-8 MiB reserved for the life of the keep-alive connection and the scheduler registration still reports only CONN_BASE_MEMORY + the read block. This is the response-side mirror of PROB-0008 (fixed 2026-10-23 for the read buffer): the read charge now follows capacity(), write_buf contributes nothing. Related to PROB-0015 (HTTP/2 hands a whole payload to one send_data) but the mechanism differs - here the bytes are buffered on the connection, not in the transport's flow-control window. Options: charge conn_buffer_charge(&write_buf) alongside the read block, release an oversized empty write_buf after the last write like app.rs now does for conn_buf, or stream the response so the buffer never holds the whole payload (the parity gap docs already record as 'Bounded response memory'). Needs an owner decision because the streaming option changes the response API.",
+    "created_at": "2026-10-23T13:43:59Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0018",
+    "title": "HTTP/2 stream body charge grows by written length, not reserved block",
+    "description": "http2.rs read_body() builds a BytesMut from BytesMut::new() and re-prices the connection's registration with StreamCharge::buffer_grow(chunk.len()) per DATA frame, so a stream whose buffer is larger than the bytes it holds is under-priced - the same gap PROB-0008 closed on the HTTP/1 read side (app.rs now charges conn_buffer_charge(), capacity minus the initial 8 KiB). The overshoot is the allocator's, not a fixed ratio: Vec::reserve grows to max(2*capacity, needed), so the first frame lands exactly and each later one can double the block, which is what the app.rs unit test buffer_charge_follows_the_reserved_block_not_the_bytes_written measures (1,572,864 B held in a 2,097,152 B block). Left unfixed deliberately in track 27: closing it needs an absolute-set variant of buffer_grow (charge buf.capacity(), release the difference) instead of the per-frame delta, which changes when a stream is shed, and no wire test reads the registration value on the h2 path. Decision wanted: fix with a capacity-based charge plus a wire test, or accept the length price on this path and record it.",
+    "created_at": "2026-10-23T13:51:10Z",
     "status": "open",
     "type": "problem"
   }
