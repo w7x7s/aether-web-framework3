@@ -47,3 +47,7 @@
 {"time": "2026-10-23T13:43:48Z", "action": "done_and_deleted", "id": "PROB-0008", "from": "problems"}
 {"time": "2026-10-23T13:43:59Z", "action": "new_problem", "id": "PROB-0017", "title": "HTTP/1 response write buffer is not priced by the memory budget"}
 {"time": "2026-10-23T13:51:10Z", "action": "new_problem", "id": "PROB-0018", "title": "HTTP/2 stream body charge grows by written length, not reserved block"}
+{"time": "2026-10-23T18:47:38Z", "action": "new_problem", "id": "PROB-0019", "title": "Closed problem IDs are recycled, so a doc citation of a closed ID silently changes meaning"}
+{"time": "2026-10-23T18:59:37Z", "action": "done_and_deleted", "id": "PROB-0017", "from": "problems"}
+{"time": "2026-10-23T18:59:37Z", "action": "done_and_deleted", "id": "PROB-0018", "from": "problems"}
+{"time": "2026-10-23T19:19:57Z", "action": "new_problem", "id": "PROB-0020", "title": "HTTP/2 responses are unpriced: send_data hands the whole body to the h2 crate's buffers"}

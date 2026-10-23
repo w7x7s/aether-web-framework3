@@ -20,12 +20,14 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-23: **468 tests, 0 failures, 1 ignored** — 268 unit +
-195 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
+Release build clean. (Current tree, 2026-10-23: **474 tests, 0 failures, 1 ignored** — 271 unit +
+198 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
 track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
 track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
 track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stood;
-track 29's two `aether-websocket` unit tests for the idle deadline took it to 468.
+track 29's two `aether-websocket` unit tests for the idle deadline took it to 468; track 30 changed
+markdown only again, so 468 stood; track 31's six — three `app.rs` write-charge unit tests plus one
+wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -215,6 +217,12 @@ one external policy observes `on_arrive`/`on_slice`/`on_complete`/`on_cancel` th
 Falsifiability is structural here and needs no revert: `git show HEAD:framework/scheduler/src/lib.rs`
 still lacks `SchedulerState` in the export list while the new test names it in two signatures, so the
 test could only ever compile after this change.
+> Corrected 2026-10-23 (register **B16**): "HEAD" was the pre-track-9 tip, and HEAD has moved — today
+> `git show HEAD:framework/scheduler/src/lib.rs | grep -c SchedulerState` → **1**, because the change
+> was committed as `628d214`. The sentence is reproducible only against that commit's parent:
+> `git show 628d214^:framework/scheduler/src/lib.rs | grep -c SchedulerState` → **0**, and
+> `framework/scheduler/tests/policy_extension.rs` does not exist there at all. A command that resolves
+> through `HEAD` cannot be evidence about a past state.
 Suite: `cargo test --workspace` 344 passed / 0 failed, release build clean.
 
 ## Active Track 10 — HTTP/1.x protocol gaps closed (2026-10-20, PROB-0006 partially closed)
@@ -329,7 +337,7 @@ WebSocket memory-reprice 503 (the `conn_buffer_charge` rejection inside the upgr
 `Response::status(503, …)` goes through the same call). Coordinates are deliberately not recorded
 here — per register B9 they rot every round; re-derive with
 `grep -n write_http1_to_for_request_version framework/aether/src/app.rs`, which listed exactly
-those two sites (`app.rs:1675`, `app.rs:1732`) on 2026-10-23. Sites that fire *before* a head parses
+those two sites (`app.rs:1675`, `app.rs:1763`) on 2026-10-23. Sites that fire *before* a head parses
 — the scheduler's pre-read 503, 408, the 431/413/400 parse failures, the buffer-limit 413, and the
 `HTTP/1.1 100 Continue` interim — still claim 1.1, which is what they know.
 Honesty about severity: answering an HTTP/1.0 request with `HTTP/1.1` was **not** illegal (RFC 9110
@@ -620,8 +628,9 @@ the first 8 KiB sits inside `CONN_BASE_MEMORY`, so admitted-connection counts at
 not move, which was the concern that kept this item waiting for a decision.
 Still in `problems.json`: PROB-0004 (published comparison tables are historical; re-sweeping means
 resuming the paused benchmark campaign — owner decision), PROB-0005 (the second owned header store;
-true single ownership means a breaking accessor — owner decision), PROB-0009 (every handler `Err` answers
-400 while the JSON body claims `E5002`; a non-breaking specialization is impossible under coherence
+true single ownership means a breaking accessor — owner decision), PROB-0009 (every handler `Err`
+answers 400 — the body claimed `E5002` until track 31 replaced it with `E4003` on 2026-10-23, so only
+the status class is left: a non-breaking specialization is impossible under coherence
 rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
 decision), and PROB-0010 (added 2026-10-20: `framework/target` is version-controlled — 10,101 tracked
 files, 8.3 GB, no `.gitignore` — and the Windows `os error 1224` / `LNK1104` build failures recur
@@ -655,6 +664,15 @@ scheduling tally. Its two remaining consequences are recorded as matrix item 18 
 the response pipeline, so middleware and the CORS/security/compression pass cannot edit it) and
 matrix item 9 (nothing wraps the session after handover).
 
+**Read that last paragraph with the ID in mind, not the number.** The WebSocket item above really was
+`PROB-0017` when it closed on 2026-10-21, and the number was then recycled: `problems.json` carries
+`PROB-0017` today as "HTTP/1 response write buffer is not priced by the memory budget" (created
+2026-10-23T13:43:59Z, **closed by track 31 the same day**), beside `PROB-0018` (the h2 length-vs-block
+price, also closed by track 31) and `PROB-0019`, which is the registered hazard itself — the registry
+tool numbers from the items still present and deletes on closure, so a closed ID comes back as a
+different problem. Eleven citations in four docs and this file still mean the WebSocket one; they are
+left as written, because they were true when written, and **PROB-0019** is where the fix belongs.
+
 ## Next Candidate Tracks
 Current front (owner decision 2026-10-20, `h2` + `rustls`, no bespoke protocol stack): **delivered**
 — Stage 4 bridged `h2` onto `ServiceCore` and `advertise_h2` default-on, and the h2c question was
@@ -683,6 +701,164 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-23 (track 31 — the problems the owner pointed at and said "solve them the best way"):
+**two of the nine open registry entries were defect-repair items and are now closed, a third
+(PROB-0009) was closed as far as the published contract allows, and six need a
+decision, a benchmark run by the owner, or a host this machine does not have.** Triage of
+`.project-governance/problems.json` as delivered: PROB-0017 and PROB-0018 fixed with tests;
+PROB-0009 fixed as far as it can be without breaking the published contract; PROB-0004 (owner runs
+the sweep), PROB-0005 (removes a public field), PROB-0011 (builder unification), PROB-0015 (chunked
+h2 writes = the streaming API), PROB-0016 (needs an operator-supplied size) and PROB-0012 (Linux and
+macOS have still never run this suite) left open with the reason. Two new entries registered on the way:
+**PROB-0019**, recycled problem IDs, and **PROB-0020**, the h2 response side the PROB-0017 closure
+does not reach — found by the path verification written below, so the registry now holds nine.
+
+- **PROB-0017, the response side of the read-buffer price.** `framework/aether/src/app.rs` now
+  carries `write_buffer_charge`, `conn_buffered_charge(read, write)` and
+  `release_oversized_write_buf`, with `WRITE_BUF_INITIAL_CAPACITY = 4096` exported from
+  `framework/aether/src/scheduling.rs` beside the read constant so the two cannot drift. The block a
+  serialized answer reserves is charged *before* `write_all` (a client that stops reading holds those
+  bytes for the whole write) and released *after* it, and all three existing reprice sites switched
+  from the read-only charge to the combined one. Two deliberate choices, both against the
+  cheaper-looking alternative: the charge is **best-effort** — a `Reprice::OverBudget` on this path
+  does not withhold a response the handler already produced, because refusing to deliver an answer to
+  save RAM is exactly the "weaken a required feature" move the standing protocol forbids — and the
+  release replaces the buffer only above `2 × 4096`, so a connection serving many small answers does
+  not reallocate per response. Three unit tests pin the arithmetic
+  (`fresh_write_buffer_adds_nothing_to_the_base_charge`,
+  `a_large_answer_is_priced_by_the_block_it_reserved` — 1,572,864 B written lands in a block of
+  exactly 2 MiB, so the charge is 2 MiB − 4 KiB, larger than the payload it held — and
+  `oversized_write_buffer_is_handed_back_and_small_ones_are_kept`).
+- **The wire test for it is a `memory_shed` test, and that is an honest limit, not a shortcut.**
+  `a_large_answer_is_priced_against_the_memory_budget_without_being_withheld` (`scheduling.rs:737`)
+  asserts under a 4 MiB budget that a 16 MiB answer still arrives complete **and** that the scheduler
+  shed at least once, with `/small` in the same test as the negative control (zero sheds). The first
+  two attempts sampled `registered_memory_bytes` during the write and both failed with
+  "peak 32768 B, base 32768 B": Windows loopback takes a 16 MiB `write_all` with nobody reading, so
+  the charge exists for sub-millisecond and a 2 ms poll cannot see it. Sampling there would be a test
+  that passes for the wrong reason on this host; the shed counter is the signal that actually
+  reproduces. Both ends of the behaviour are still observed on the wire — the shed moves during the
+  write, and `registered_memory_bytes` is asserted back at `CONN_BASE_MEMORY` after it, which is the
+  retention half that matters for an idle keep-alive socket. Only the *peak value* is not wire-visible
+  here; its arithmetic lives in the unit tests.
+- **PROB-0018, the h2 body price.** `StreamCharge::buffer_grow(delta)` in
+  `framework/aether/src/http2.rs` is gone, replaced by `buffer_set(buf.capacity())`, an absolute
+  re-price that can report a shrink as well as a grow, called from `read_body` after each DATA frame.
+  The falsification is measured, not asserted: with the old length price on the same 1,441,792 B
+  upload the registration peaked at **1,449,982 B** and the new assertion failed; with the block price
+  it crosses **2,000,000 B** and
+  `an_h2_body_is_priced_by_the_block_the_allocator_handed_out` (`http2_e2e.rs:1623`) passes — and the
+  stream is served, not shed (`200`, body length exact). One harness lesson from getting there: the
+  test originally left the stream half-open, so `server.stop()` waited out the ~60 s drain; ending the
+  last DATA frame with END_STREAM and reading the response took it from 61.7 s to 0.09 s.
+- **Path verification asked for before the commit (2026-10-23).** The review accepted the split only
+  after two questions were answered on the code, not by the green test: *can the read and write
+  charges price the same memory twice*, and *does `E4003` break a consumer*. Findings, all in
+  register **D5c**: `reprice_conn_memory` (`app.rs:2277-2302`) is target-based (`BASE + buffered +
+  extra`, delta against the local `charged`), so nothing accumulates, and the three charged
+  allocations are distinct objects — `conn_buf`, `write_buf`, and the chunked decoder's own `Vec`
+  (`parser.rs:452`), plus `ws_memory` from `serve.rs:323`; four other sites reuse `write_buf` outside
+  the success emitter (`app.rs:1892/1942/1996/2026`) and all write a `Response::status`, which is
+  head-only by construction (`http/src/response.rs:126-133`), so neither a charge nor a release is
+  missing there — now stated as an invariant comment at `app.rs:1888-1890` instead of left to the
+  small body; the write-failure `return` (`app.rs:1711`) cannot strand a charge because
+  `AdmissionGuard::drop` (`scheduling.rs:350-357`) releases the registration and `conn_charged` is
+  task-local, and the release at `:1716` runs before `conn_guard.take()` at `:1730`, the order a
+  downward reprice needs. `E4003`: no exhaustive `match` on `ErrorCode` exists in the workspace and
+  the enum carries no `Serialize`/`#[repr]`, so the wire form is `code_str()` alone; the honest limit
+  is that `ErrorCode` is re-exported (`aether/src/lib.rs:33`, prelude `:67`) without
+  `#[non_exhaustive]`, so this is verified against *the consumers on this host* — `my_cool_site` /
+  `threekway` `cargo check` → exit 0 in 11.30 s on the modified tree, and its 43 `E5002` strings are
+  its own hand-written bodies, never read from the framework.
+  **What this verification changed:** it found the real scope limit of PROB-0017's closure —
+  `http2.rs:463` answers with `send_data(out.body, true)`, moving the response into the `h2` crate's
+  buffers, so no framework-side block exists to price or release there and a stalled h2 reader is
+  unpriced. Registered as **PROB-0020** rather than folded into a closed claim; `runtime/src/worker.rs:126`
+  has the same shape inside the crate register **D6** already proved dead, so it is not a live path.
+  The 148 lines this slice added to `app.rs` (10 removed) moved every coordinate quoted above its
+  insertion points — in this file and in `docs/00_{ar,en}`, `docs/02`, `docs/05`, `docs/07` and
+  `ACTIX_FAIR_COMPARISON.md`; all are re-derived from the code and listed in register **D5c**. The
+  5-line `E4003` comment was *deleted* rather than paid for: as the only insertion above line 1679 it
+  would have falsified **55 coordinates across 11 files**, and its rationale already lives on the
+  enum variant and in the test that pins the behaviour.
+  **Self-reviewed again — no independent agent**, same as the rest of this track.
+- **PROB-0009, only the half that breaks nothing.** A handler `Err` still answers **400**, but the
+  JSON body no longer claims `E5002` "unhandled internal server error" while doing it: the blanket
+  emits the new `ErrorCode::E4003HandlerReturnedError` (`framework/core/src/diagnostic.rs`), pinned by
+  `a_handler_error_answers_400_and_says_so_in_the_body` (`http_e2e.rs:2462`). The status class was
+  *not* flipped: measured review surface is 19 test functions in `framework/tests/tests` that assert a
+  400 today (extractors 4, http_e2e 9, http2_e2e 4, scheduling 1, tls_e2e 1 — parser refusals among
+  them, which must stay 400) plus five lines in four docs that publish the 400 contract, and
+  `E: IntoResponse` for every handler error is a breaking API change. That decision stays the owner's;
+  `PROB-0009` remains open with this written into it.
+- **Gates, re-measured on this tree.** `cargo test --workspace` → **474 passed / 0 failed / 1
+  ignored**, exit 0, 50 `test result:` lines, reproduced on a second consecutive run with identical
+  per-target tallies (unit 271: `aether` 33 → 36; integration 198: `http_e2e` 45 → 46, `http2_e2e`
+  29 → 30, `scheduling` 15 → 16; doc 5). `cargo check --workspace --all-targets` → exit 0, **0**
+  warning lines. `cargo clippy --workspace` → exit 0, **0 errors**, 46 `^warning` lines / 16 distinct
+  lints / 39 warnings in 7 summaries; `--all-targets` → 97 lines / 114 in 22 summaries / 0 errors /
+  0 `correctness`. Nothing new was added to either lint budget by this slice. **Final reading, taken
+  after the `app.rs:98` comment was deleted** (register **D5c** — the tree the three commits ship):
+  `cargo test --workspace` → **474 / 0 / 1**, exit 0, 50 result lines, same 271 / 198 / 5 split;
+  `cargo check --workspace --all-targets` → exit 0, 0 warning lines; force-cold `cargo clippy
+  --workspace` → 46 `^warning` / 16 kinds / 39 in 7 summaries / 0 errors, `--all-targets` → 97 / 114
+  in 22 summaries / 0 errors / 0 `correctness`; `cargo fmt --all --check` → 574 hunks / 66 files with
+  `inside-my-additions=[]` for all seven `.rs`; the six new tests re-run individually, `1 passed`
+  each. Every figure reproduced, so the gate is one reading and not two. The *first* attempt at that
+  reading was not a reading: `cargo test --workspace 2>&1 | tail -60` retained only the last ten
+  `test result:` lines — totals unrecoverable — and `$?` reported `tail`, not cargo. Re-run with the
+  output to a file and the exit code taken from cargo. The individual re-runs nearly repeated it:
+  `--exact` needs the full module path (`app::tests::…`), and with the wrong prefix it printed
+  `0 passed; 36 filtered out` under `test result: ok.` — the known "a filter matching no test still
+  says ok" trap, caught here only because the filtered-out count disagreed with the suite.
+- **Register B18, found while re-measuring those numbers:** `cargo clippy` is cache-sensitive — the
+  same command on a warm cache prints 9 `^warning` lines and 2 lints where a forced recompile prints
+  46 and 16, so "no new lints" measured on a warm tree is a silent false green. Now written into the
+  PRR gate table and into the register.
+- **`cargo fmt`:** not run, per D4's non-gate ruling. The new code was still *proven* fmt-clean
+  rather than assumed: intersecting `git diff -U0` added-line ranges with the lines rustfmt would move
+  found exactly one dirty region in 411 added lines (a three-line `use` rustfmt collapses), now
+  collapsed; `cargo fmt --all --check` still reports **574 hunks across 66 files**, unchanged by this
+  slice. Re-run on the final tree — 409 lines added / 20 removed across the seven `.rs`, after the
+  `app.rs:98` comment was deleted — the same intersection is empty for all seven files (`inside-my-additions=[]`)
+  and `--check` still reports 574 hunks across 66 files.
+- Documentation corrected wherever the old state was written: `BASELINE_MEASUREMENTS.md` per-target
+  table, `FEATURE_COMPLETENESS_MATRIX.md` (evidence block, the typed-error row, the bounded-response
+  row, the two scheduling counts, the extensions limit, item 17), `PRODUCTION_READINESS_REPORT.md`
+  (§3/§5 readings, the gate table plus the cache caveat, §12 item 5, §11), `SCHEDULING_COMPARISON.md`
+  and `ACTIX_FAIR_COMPARISON.md` suite figures, `ERROR_HANDLING_GUIDE_AR.md` (new `E4003` row, the
+  `E5002` row no longer claims an HTTP 500 that nothing emits), `FULL_FRAMEWORK_DOCUMENTATION_AR.md`
+  (`E4003`, the corrected `app.rs:83-108` span — re-shortened to 108 when the comment above the
+  emission was deleted — and a duplicated `فلا يمكن` removed).
+- No performance claim: nothing was benchmarked (the owner measures — no handover command is needed
+  because no speed question was asked). Windows/MSVC only — **PROB-0012 stays open**, and
+  cross-platform behaviour of `release_oversized_write_buf` and the h2 re-price is unverified on
+  Linux/macOS like everything else here. **No independent agent was used for this track**; every
+  number above came from a command run in this session. No commit made, per the owner's rule that the
+  commit decision follows the report.
+
+2026-10-23 (track 30 — register B17 closed: every documented verification command re-run):
+**the owner's finding that a handover command of mine could print `test result: ok.` while running
+zero tests made every documented command evidence-suspect, so the claim-bearing read-only commands in
+tracked markdown were extracted with their prose and run or priced.** Full account in
+`.project-governance/notes/2026-10-21-improvement-register.md` **B17**; the durable findings that
+changed documents:
+- `grep -rn "cfg(unix)" framework` (PROB-0012's note) is *correct* but walks `framework/target/` —
+  44,378 files / 15.3 GiB — and produced nothing in 120 s. The executable forms
+  (`--include=*.rs`, or `git grep`) are now what the note tells a reviewer to run.
+- BRE-vs-`-E` alternation was re-checked in both forms, because a `|` in a basic regex is literal and
+  "returns nothing" then proves nothing.
+- Count claims re-measured rather than copied: `cargo fmt --all --check` **574 hunks / 66 files**,
+  the `serve.rs` clippy invariant sites **87, 192, 445, 461** with the upgrade branch at **239-346**,
+  and the lib-scope clippy breakdown (7 summaries → 39, 46 `^warning` lines, 16 lints).
+  Track 31's gate re-measurement then reproduced all of those and found the cache caveat (**B18**).
+- Also corrected in this track: the `FEATURE_COMPLETENESS_MATRIX` / `PRODUCTION_READINESS` /
+  `SCHEDULING_COMPARISON` / `BASELINE_MEASUREMENTS` counts that had drifted, the improvement
+  register's B1 pin and B8 re-run, new B16 and B17 entries and §F item 4, and the `HEAD`-relative
+  falsifiability sentence in this file's track-9 entry (the **B16** block quote above it).
+- Markdown-only track: no `.rs` changed, so 468 stood. Windows/MSVC only — **PROB-0012 stays open**;
+  no independent agent; no benchmark (the owner measures); no commit.
+
 2026-10-23 (track 29 — register B15 closed: citation integrity across tracked markdown, plus the two
 WebSocket idle-deadline tests that the re-checked F7 row demanded):
 **B14 verified what the fences compile to; nobody had checked what the line numbers still point at.**
@@ -723,11 +899,11 @@ WebSocket idle-deadline tests that the re-checked F7 row demanded):
   serving loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1537`).
 - The finding under the citations: **four of the seven rows** in `ACTIX_FAIR_COMPARISON.md` §6
   ("findings and status") described defects current code fixes — F4 (`QueueToken`
-  `framework/aether/src/scheduling.rs:352-366` + the already-checked-in
+  `framework/aether/src/scheduling.rs:359-366` + the already-checked-in
   `aborting_a_queued_admit_leaves_no_stranded_job`),
   F5 (`static_file` now `tokio::fs` at `app.rs:989-994`), F6 (three of four sub-claims,
-  `serve.rs:134-145`, `app.rs:1660-1663`, `2250-2262`, `1936-1940`) and F7
-  (`WebSocketLimits::read_timeout`, `connection.rs:30-42`/`146-149`, wired at `app.rs:1771-1775`).
+  `serve.rs:134-145`, `app.rs:1660-1663`, `2317-2329`, `1974-1978`) and F7
+  (`WebSocketLimits::read_timeout`, `connection.rs:30-42`/`146-149`, wired at `app.rs:1802-1806`).
   Finding/Evidence columns stay verbatim as the 2026-10-18 record; Classification/Status moved, and
   §6 now says so above the table. F6's fourth sub-claim is registered as **D7**, not fixed, and
   while checking what the docs promise about tooling a second gap surfaced: **D8** — no manifest in
@@ -754,7 +930,7 @@ WebSocket idle-deadline tests that the re-checked F7 row demanded):
   455/458/459/462/466 figures stay, each labelled as its own reading.
 - Limits: no runtime verification of documentation; the new tests use a `DuplexStream`, not a socket
   or the app-level upgrade path, so "every session gets the deadline" rests on reading
-  `app.rs:1771-1775`; F4/F6 cite tests that already existed rather than new ones. Windows/MSVC only —
+  `app.rs:1802-1806`; F4/F6 cite tests that already existed rather than new ones. Windows/MSVC only —
   **PROB-0012 stays open**. No independent agent was used for this slice.
 - **A command in my own report was wrong, and the owner caught it.** The handover line
   `cargo test -p aether-websocket -- --nocapture <name1> <name2>` is not two filters, and the
@@ -818,7 +994,7 @@ the crate does not expose.**
   `RequestContext` listing → all 12 fields (`app.rs:191-228`); the hand-written response serializer →
   `write_http1_to` → `write_http1_response` (`response.rs:206-236`) with its CL/TE skip, Date
   injection, 1xx/204/304 body suppression and CR/LF/NUL sanitisation; `read_timeout` on "every read"
-  → the real `read_limit` choice between `read_timeout` and `keep_alive_timeout` (`app.rs:1936-1951`);
+  → the real `read_limit` choice between `read_timeout` and `keep_alive_timeout` (`app.rs:1974-1978`);
   `acquire().await.unwrap()` → the shutdown-arm `select!` (`app.rs:1377-1384`);
   `RequestView::parse` → `parse_request_incremental` as the parser the serving loop calls
   (`app.rs:1537`); and `app.get("/", |_| async { "hello" })` in DEPLOYMENT §4 → `get_async`, because
@@ -859,7 +1035,7 @@ handed out, code + tests + the counts that track's run re-derived):
   beside `CONN_BASE_MEMORY`; `aether/src/app.rs` adds `conn_buffer_charge(&BytesMut) -> u64`
   (`capacity() − CONN_BUF_INITIAL_CAPACITY`, saturating), switches the three reprice sites to it,
   widens `reprice_conn_memory`'s private `buffered` parameter from `usize` to `u64`, and releases an
-  emptied oversized read buffer after `split_to` (`app.rs:1821-1825`) so an idle keep-alive socket
+  emptied oversized read buffer after `split_to` (`app.rs:1852-1856`) so an idle keep-alive socket
   does not keep the block one request needed; `http/src/parser.rs` adds
   `ChunkedBodyDecoder::body_capacity_bytes()` so the decoder's `Vec` block is priced the same way.
   Both public additions are additive; nothing existing changed signature or behaviour.
@@ -1109,7 +1285,7 @@ two bounds the protocol stage advertised are now operator-settable.**
   The HTTP/1 half of `max_headers_count` is exercised at the `ServerLimits` level
   (`http/src/parser.rs` unit tests), not through `AetherConfig`; the h2 tests are what prove the
   derivation reaches a frontend. Windows/MSVC only — **PROB-0012 (Linux/macOS) stays open**, and the
-  one platform-conditional block in the workspace, `#[cfg(unix)]` in `aether/src/app.rs:2288` (the
+  one platform-conditional block in the workspace, `#[cfg(unix)]` in `aether/src/app.rs:2380` (the
   SIGTERM arm of `wait_for_shutdown_signal`; `grep -rn "cfg(unix)" framework` returns exactly this
   line), is a compile surface this host has never type-checked: `cfg`-ed-out code is parsed but not
   checked, so a green `cargo check --workspace` says nothing about it. No performance claim: nothing

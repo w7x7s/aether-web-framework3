@@ -171,10 +171,15 @@ tests\tests\tls_e2e.rs:452:9: error: read amount is not handled
     = note: `#[deny(clippy::unused_io_amount)]` on by default
 error: could not compile `aether-tests` (test "tls_e2e") due to 1 previous error
 ```
-`clippy::unused_io_amount` is a **correctness** lint, deny-by-default. It is **pre-existing at HEAD**
-(confirmed with `git show HEAD:framework/tests/tests/tls_e2e.rs`, same `tls.read(&mut byte)` loop),
-so this session did not introduce it — but the readiness docs describe clippy output as
-style-only warnings, and at `--all-targets` scope that is false.
+`clippy::unused_io_amount` is a **correctness** lint, deny-by-default. It was **pre-existing at the
+`HEAD` of 2026-10-21**, pinned now as `git show 907dfcd^:framework/tests/tests/tls_e2e.rs` (that
+commit is `c847261`; line 452 prints `tls.read(&mut byte).await.expect("read upgrade head")`), so this
+session did not introduce it — but the readiness docs describe clippy output as
+style-only warnings, and at `--all-targets` scope that is false. **The bare `git show HEAD:…` form of
+this citation stopped reproducing on 2026-10-22**: `907dfcd` fixed the line, so HEAD now shows
+`read_exact` and a reviewer running the command as written gets evidence that contradicts the
+sentence. Per **B9**, a citation that depends on where HEAD happens to point is a coordinate, not an
+anchor.
 - Library scope is clean of it: `cargo clippy --workspace` → exit 0, 39 tagged warnings,
   families `19 collapsible_if, 3 unnecessary_map_or, 2 type_complexity, 2 needless_borrow,
   2 large_enum_variant, 1 each of while_let_loop, too_many_arguments, sliced_string_as_bytes,
@@ -273,6 +278,29 @@ with our own `h2` client, but "independent implementation" evidence cannot be re
 - Action: **DECISION** — either commit the client scripts under `framework/tests/examples/` or
   record the exact reproduction commands in §11. Do not re-claim these rows as current until re-run
   against a tree that also contains the WS-middleware change.
+- **Re-run done 2026-10-23; commands recorded; the commit decision is still the owner's.** Against
+  `cargo build --release -p aether-tests --example h2_interop_server` on the current tree (WS
+  middleware, `101` refusal, PROB-0008 pricing and the two idle-deadline tests all present):
+  a freshly written Node client — `node C:/tmp/t30/node_h2_interop.js <exe>` — passed **24/24 twice**
+  (22/22 on the first pass, before the cleartext-WS and `Upgrade: h2c` probes were added), and the
+  hand-framed cap probe — `python C:/tmp/t30/h2_handframed_cap.py <exe> 18976` — passed three times:
+  110 `HEADERS` frames at once → 100 × `200`, 10 × `RST_STREAM(7 REFUSED_STREAM)`, 0 `GOAWAY`, next
+  request `200 pong`. §11's table now carries a per-row re-run column and the reproduction commands.
+- Two probe findings, both of the [[feedback-verify-probe-stack]] shape, are recorded in §11 rather
+  than smoothed over: the first SETTINGS assertion read id `0x5` and printed `undefined` — `0x5` is
+  `MAX_FRAME_SIZE`, `MAX_HEADER_LIST_SIZE` is `0x6`, and only decoding the frame proves either; and
+  110 streams through Node come back 110/110 **answered with no refusals**, because a cap-aware client
+  queues against the advertised 100 and never violates it. That row is only reproducible by a client
+  that ignores `SETTINGS`, which is why the hand-framed script exists and why "the cap works" must
+  never be claimed from a library client's status codes.
+- Newly measured while re-running, consistent with the code comment on `AetherApp::enable_h2c`: Node
+  24.18 opens a cleartext `http2.connect()` with the `PRI * HTTP/2.0` preface (prior knowledge), and an
+  explicit `Upgrade: h2c` HTTP/1.1 request to that listener is answered `HTTP/1.1 200 OK` — no `101`,
+  no switch. The `Upgrade: h2c` non-goal is now observed on the wire, not only read from `app.rs`.
+- Still open, still a **DECISION**: the two scripts (274 and 149 lines; Node builtins only, plus
+  `hyperframe` 5.2/`hpack` 3.0) are scratch files and will be deleted. Recording the commands tells a
+  reviewer what was run; only committing the files makes the rows re-runnable by someone else.
+  Windows/MSVC only — **PROB-0012 stays open**.
 
 ### B9. Per-round clippy line numbers in the governance log drift — keep only the stable form — **CLOSED 2026-10-22**
 `WORKING_CONTEXT.md` records `serve.rs` clippy locations as (87, 192, 429, 445) in one entry and
@@ -400,7 +428,9 @@ so `app`/`req` are the real types, and `cargo check` runs against path dependenc
   displayed but not applied. Verified accurate: every `RequestContext` field and method signature,
   `Response::{ok,text,html,json,json_status,bytes,html_dynamic,text_dynamic,status,redirect,file,header,set_cookie}`,
   `group`, `static_asset`, both `ServerLimits` (10 fields) and `AetherConfig` field lists, and the
-  documented `Err` → 400 + `{"error":…,"code":"E5002"}` behaviour.
+  documented `Err` → 400 + `{"error":…,"code":"E5002"}` behaviour (accurate as of that check; track 31
+  changed the code on 2026-10-23 to `E4003` while keeping 400, so the docs this bullet cleared were
+  re-edited and no longer say `E5002`).
 - `FULL_FRAMEWORK_DOCUMENTATION_AR.md`: `ServerLimits { max_headers: 64, …}` (the type is not
   re-exported from `aether` at all, the field is `max_headers_count`, the literal lacked seven
   fields, and the value was never passed to anything) → `AetherConfig` + `with_config`;
@@ -593,9 +623,13 @@ one verdict. B3 is what happens when a copy is trusted instead.
   belongs to a *different* citation
   in the same sentence (`lines_for` beside
   `HeaderLines` at `app.rs:145`, `static_dir` beside the `static_file` span at `app.rs:989`,
-  `keep_alive_timeout` beside the `connection_tokens_…` test at `app.rs:2484`) or the preserved
+  `keep_alive_timeout` beside the `connection_tokens_…` test at `app.rs:2551`) or the preserved
   2026-10-18 Evidence cells (`app.rs:1336/1311/1170/678`). Every one of those was re-opened at its
-  cited line and says what the sentence claims: `HeaderLines` is the `pub(crate) type` at `app.rs:145`,
+  cited line and says what the sentence claims — **as re-numbered on 2026-10-23**: the track-31
+  insertion moved three of the numbers in this very bullet list (the test `2484`→`2551`,
+  `connection_has_token` `2250-2262`→`2317-2329`, the idle deadline `1936-1940`→`1974-1978`), which is
+  what the sentence below claims and why a coordinate is a *dated* claim: `HeaderLines` is the
+  `pub(crate) type` at `app.rs:145`,
   `write_http1_response` is at `response.rs:238`, `allowed_methods & method.bitmask()` at
   `node.rs:42`, `hmac::verify` at `jwt.rs:82`, `tokio::fs::metadata`/`tokio::fs::read` at
   `static_dir.rs:30`/`:38`. One file is deliberately not cleaned: `notes/2026-10-20-chat-paste.md`
@@ -635,7 +669,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
   "findings and status" table, and re-checking each row against the code showed **four of its seven
   rows describing defects that current code fixes**:
   - **F4** "admit not cancellation-safe" — the exact mitigation the row asks for exists:
-    `QueueToken` (`framework/aether/src/scheduling.rs:352-366`), armed at `:226` to cover the
+    `QueueToken` (`framework/aether/src/scheduling.rs:359-366`), armed at `:232` to cover the
     pre-guard window, disarmed on every normal exit, and the row's own "Required test" is checked in
     as `aborting_a_queued_admit_leaves_no_stranded_job` (`framework/tests/tests/scheduling.rs:228`).
   - **F5** "`static_file` reads with `std::fs::read` on the worker" — it is now an async route using
@@ -644,13 +678,13 @@ one verdict. B3 is what happens when a copy is trusted instead.
   - **F6** keep-alive conformance — three of four sub-claims closed: per-`Version`
     `close_after_response` (`framework/aether/src/serve.rs:134-145`), the frontend stating the
     socket's fate (`app.rs:1660-1663`), comma-tokenised `Connection`
-    (`app.rs:2250-2262`, unit test `app.rs:2484`), `keep_alive_timeout` as the between-request idle
-    deadline (`app.rs:1936-1940`). Wire tests `http10_requests_close_after_one_response_by_default`
+    (`app.rs:2317-2329`, unit test `app.rs:2551`), `keep_alive_timeout` as the between-request idle
+    deadline (`app.rs:1974-1978`). Wire tests `http10_requests_close_after_one_response_by_default`
     (`:703`) and `http10_explicit_keepalive_persists_and_is_advertised` (`:756`). The fourth is
     registered as **D7**.
   - **F7** "WebSocket session has no recv timeout" — `WebSocketLimits::read_timeout`
     (`framework/websocket/src/connection.rs:30-42`, 120 s) bounds each socket wait in `recv`
-    (`:146-149`), is handed to every upgraded session (`app.rs:1771-1775`) and is operator-tunable
+    (`:146-149`), is handed to every upgraded session (`app.rs:1802-1806`) and is operator-tunable
     (`app.rs:1053-1056`). **Nothing proved it**, so the row was not just rewritten: two tests were
     added (see the code slice), and F1's "(259 tests)" was dated as the 2026-10-18 reading.
   - The Finding and Evidence columns stay verbatim as the 2026-10-18 record; only Classification and
@@ -700,9 +734,111 @@ one verdict. B3 is what happens when a copy is trusted instead.
   labelled as its own reading — 455/458/459/462/466 — because they are history, not errors.
 - Limits: no runtime verification of docs (B14's same limit); the new tests exercise
   `WebSocket::recv` over a `DuplexStream`, not a real socket and not the app-level upgrade path, so
-  "wired into every session" rests on reading `app.rs:1771-1775`, not on a wire test; the F4/F6 rows
+  "wired into every session" rests on reading `app.rs:1802-1806`, not on a wire test; the F4/F6 rows
   inherit tests that already existed rather than new ones. Windows/MSVC only — **PROB-0012 stays
   open**, and no independent agent was used for this slice.
+
+### B16. A citation that resolves through a moving ref stops reproducing the moment that ref moves — **CLOSED 2026-10-23**
+B9 retired *line numbers inside a file*; the same failure exists one level up, in citations that name
+a **ref** instead of a commit. Three documents said the `unused_io_amount` defect was "pre-existing at
+HEAD (verified with `git show HEAD:framework/tests/tests/tls_e2e.rs`)", and each sentence was true on
+the day it was written. `907dfcd` then landed the fix, HEAD moved past it, and the command stopped
+printing `tls.read(&mut byte)` — measured 2026-10-23: `git show HEAD:…| grep -c 'read(&mut byte)'` →
+**0**, while `git show 907dfcd^:…` (that parent is `c847261`) prints it at **line 452**. A reviewer
+following the instruction got evidence that *contradicts* the claim it was meant to support, which is
+worse than a dead line: a dead line is visibly broken, this one looks confirmed.
+- Action taken: all three sentences now cite `git show 907dfcd^:framework/tests/tests/tls_e2e.rs` and
+  say why the bare `HEAD` form no longer reproduces — the register (B1), `FEATURE_COMPLETENESS_MATRIX.md`
+  item 16 and `PRODUCTION_READINESS_REPORT.md` §5.
+- Rule for the next round, stated as an invariant: **a documented command may not resolve through
+  `HEAD`, `main`, `origin/main` or a branch name when the fact it proves is about a past state.** Pin
+  the SHA, or pin the symbol and let the reader grep. The two `rev-list` rows in `WORKING_CONTEXT.md`
+  that already tell the reader "re-run this rather than trust the number" are the acceptable shape —
+  they cite a moving ref for a *current* fact and say so.
+- Sweep as run: `git grep -n "git show HEAD:" -- '*.md'` → **5** sentences that used a past state as if
+  HEAD still pointed at it (the three `tls_e2e.rs` ones plus `WORKING_CONTEXT.md`'s scheduler
+  falsifiability line and this register's own §F item 4). All five now carry their pinned SHA and the
+  measurement that shows the bare form no longer reproduces; after the edits the same `git grep`
+  returns **9** lines, of which **4** are these corrections talking about the retired form and **2**
+  are the two stale originals sitting directly above their own correction block. A count of a *search
+  for text I had just written* is not a property of the tree — the stable statement is the five
+  sentences and their SHAs, not the hit count.
+  `git grep -nE "git (checkout |reset --hard|rebase |stash)" -- '*.md'` → 2 lines, both governance
+  records of what was *not* done, not instructions. The two `rev-list` rows that tell the reader to
+  re-run rather than trust the number are the acceptable shape: a moving ref cited for a current fact.
+
+### B17. Several documented verification commands are true but not reproducible as written — **CLOSED 2026-10-23 (for the ones this round could price)**
+The owner caught a handover command of mine (`cargo test -p aether-websocket -- --exact <bare name>`)
+that ran **zero** tests while printing `test result: ok.` and exit 0. That made every other documented
+command suspect, so the ~200 claim-bearing read-only commands in tracked markdown were extracted with
+their surrounding prose and run or priced. Findings:
+- `grep -rn "cfg(unix)" framework` (in `WORKING_CONTEXT.md`'s PROB-0012 note) **is** correct — exactly
+  one match, `aether/src/app.rs`, re-verified 2026-10-23 at **2380** (it sat at 2313 before this
+  slice's insertion) — but it walks `framework/target/`, which
+  on this tree is **44,378 files / 15.3 GiB**, and produced no output in 120 s. The forms that finish
+  are `grep -rn --include=*.rs …`, or `git grep -n "cfg(unix)" -- framework` (1 line, instant). Same
+  class as B16: the sentence is fine, the *instruction* is not executable by a reviewer on a built tree.
+- Commands whose pattern relies on BRE alternation were re-checked with and without `-E`, because a
+  `|` in a basic regex is literal and "returns nothing" then proves nothing. `grep -rn
+  "max_requests|requests_per_connection" --include=*.rs framework` (ACTIX comparison F6) returns
+  nothing in **both** forms, and `grep -rnE "max_requests|requests_per_connection" …` also returns
+  nothing, so the absence claim stands and the vacuous-form risk is closed rather than assumed.
+- Reproduced exactly as documented on the current tree: `grep -c tokio::test tests/tests/http2_e2e.rs`
+  → **29**; `… tests/tests/scheduling.rs` → **15** (both superseded later the same day by this
+  slice's wire tests: `http2_e2e` is **30** and `scheduling` **16** by the identical command);
+  `git ls-files "*Cargo.toml" | xargs grep -c
+  rust-version` → **0 for all 19** manifests (D8; note the pipeline exits **123**, which is xargs
+  reporting grep's misses, not a failed check); `git ls-tree -r --name-only main | grep -c
+  '^framework/target/'` → **0**, and the same on `origin/main` → **0**;
+  `grep -rn "aether_runtime" --include=*.rs framework` → **nothing** (D6 — the only `aether-runtime`
+  edges are the `aether/Cargo.toml:12` declaration and the crate's own `runtime/Cargo.toml:2` name);
+  `grep -rn "extension" scheduler/src/*.rs` → **nothing** (PROB-0016);
+  `grep -n "session.abort()" aether/src/app.rs` → one site; `grep -n "fn with_websocket_limits"
+  aether/src/app.rs` → **1056**, the anchor B9's §C row now carries; `grep -n "conn_buf.len() as u64"
+  aether/src/app.rs` → nothing, all three sites use `conn_buffer_charge`;
+  `grep -n write_http1_to_for_request_version aether/src/app.rs` → **1675, 1763** (re-run 2026-10-23;
+  the second site was 1732 before this slice moved it), the two sites
+  `WORKING_CONTEXT.md` names.
+- Two count claims re-measured and found stale against their own current-tense wording, now corrected
+  in place: `cargo fmt --all --check` is **574 hunks across 66 files** today (the matrix still said
+  567, which was the 2026-10-22 reading — governance already carried 574), and the `serve.rs` clippy
+  invariant re-read from the 2026-10-23 log gives **87, 192, 445, 461** with the upgrade branch at
+  **239-346**, i.e. unchanged from the sentence that cited 2026-10-22 — verified, not copied.
+  The lib-scope breakdown also reproduces: 7 per-crate summaries summing **39**, **46** `^warning`
+  lines, **16** distinct `clippy::` lints, `grep -c "can be collapsed"` → **19** `collapsible_if`
+  warnings on top, 0 errors — all re-run 2026-10-23 on the response-block tree and identical. It
+  reproduces **only from a cold cache**: see **B18**.
+- Limits of this sweep: it *runs* commands, so it proves a command emits what the prose says it emits —
+  it does not verify the underlying behaviour, which is B14/B15's method and §11's external clients.
+  Commands that need a Linux/macOS host (the `cfg(unix)` arm itself) and every mutating instruction
+  (`git revert`, `cargo clean && cargo build --release`, `git stash`) were read for scope, not executed.
+  Windows/MSVC only — **PROB-0012 stays open**; no independent agent was used.
+
+### B18. `cargo clippy --workspace` reports a different lint count depending on the build cache — **CLOSED 2026-10-23**
+Found while re-measuring B17's clippy row on the response-block tree. The command ran twice with
+**9** `grep -cE '^warning'` lines and **2** distinct `clippy::` lints; after forcing a recompile it
+printed **46** and **16**, which is what every doc row carries. Cause: clippy caches per crate and a
+warm replay re-emits only the `generated N warnings` summary, not the individual warnings — so **39**
+(7 lib-scope summaries) is the only figure stable across both states, and the other two silently
+improve toward zero on a fully warm tree. The failure mode is the dangerous one for a gate: a
+reviewer who adds a lint and runs the documented command twice can be shown *fewer* warnings than the
+baseline.
+
+Measured method on the 2026-10-23 tree: `cargo clippy --workspace` warm → 9 lines / 2 lints / 39
+warnings / 0 errors; then
+`find . -path ./target -prune -o -name "*.rs" -print | xargs touch && cargo clippy --workspace` →
+**46** / **16** / 39 / 0 errors / 0 `correctness`; `cargo clippy --workspace --all-targets` cold the
+same way → **97** lines, 22 summaries summing **114**, 0 errors, 0 `correctness`.
+`cargo check --workspace --all-targets` is unaffected in practice (0 warning lines both ways, exit 0)
+because rustc replays its diagnostics, and `cargo test --workspace` prints its tallies from the test
+binaries, so B17's reproduction of the two identical 474-test runs stands.
+
+Now documented where it can mislead: the gate table in
+`framework/docs/PRODUCTION_READINESS_REPORT.md` carries the caveat under the two clippy rows. Any
+future "no new lints" claim must state that the cache was forced cold, and a handover command must
+include the `touch` step or it is not the measurement the doc describes. Same class as **B16/B17**:
+the sentence is true, the instruction is not executable as written. Windows/MSVC only — **PROB-0012
+stays open**; no independent agent was used.
 
 ---
 
@@ -748,11 +884,19 @@ D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSoc
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
     client-influenced stderr write.
 D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores),
-    PROB-0009, PROB-0011, PROB-0015, PROB-0016 (extension pricing), PROB-0017 and PROB-0018 (see D5),
+    PROB-0009 (only its status-class half — see D5a), PROB-0011, PROB-0015, PROB-0016 (extension
+    pricing), PROB-0019 (recycled problem IDs — see D5b),
     PROP-0001, and the `enable_h2c` naming. (PROB-0014 was decided and closed 2026-10-22: the configuration object was
     chosen over a new `AetherApp::with_limits` setter. PROB-0008 was decided and closed 2026-10-23:
     the connection charge follows the allocator's block, and the idle-socket price is untouched
-    because the initial 8 KiB sits inside `CONN_BASE_MEMORY`, so no admitted-connection count moves.)
+    because the initial 8 KiB sits inside `CONN_BASE_MEMORY`, so no admitted-connection count moves.
+    PROB-0017 and PROB-0018 were closed the same day, without an owner decision, because the
+    admission-shedding risk D5 registered them for was designed out instead of accepted: the HTTP/1
+    write charge is best-effort (a refused reprice never withholds an answer the handler already
+    produced) and the block is handed back after the write, so the peak is transient; on the h2 path
+    the block price *does* shed slightly earlier than the length price did, and that is the behaviour
+    `an_h2_body_is_priced_by_the_block_the_allocator_handed_out` now pins rather than a side effect
+    nobody read.)
 D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks across 66 files
     (recounted 2026-10-22; 558 before the behaviour-test and `101` slices), all in the
     hand-formatted style the tree already uses; deliberately not run as part of any round.
@@ -762,16 +906,233 @@ D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks
     `framework/websocket/src/connection.rs` both give 8 hunks at identical lines (8, 67, 169, 203,
     263, 286, 720, 727), none inside the 604-641 region added there, so the new tests are fmt-clean
     and the pre-existing deviations are untouched.
+    Third re-run, 2026-10-23 after the response-block slice: **still 574 hunks across 66 files**,
+    even though that slice added 411 lines (and removed 20) across seven `.rs` files — the added code
+    contributed none.
+    Same method as B15's, applied per file: intersect `git diff -U0` added-line ranges with the lines
+    `rustfmt --edition 2024 --emit stdout` would move. It reported exactly one dirty region in the
+    whole slice, a three-line `use crate::scheduling::{…}` that rustfmt collapses onto one line, and
+    that line is now collapsed; the re-run reports zero added lines inside any hunk. Note this
+    method is the only honest way to use the probe here: `rustfmt --check <file>` fails on seven of
+    the touched files *and* on untouched ones (`framework/http/src/response.rs` among them), so a
+    per-file exit code proves nothing about the new lines.
+    Fourth re-run, same day, after the path verification added a three-line comment to `app.rs`:
+    **still 574 hunks across 66 files**, and the intersection probe's added ranges for `app.rs` now
+    include `(1893, 1895)` with `inside-my-additions=[]` — the comment is fmt-clean. That re-run
+    first came back as **zero diffs**, which was a probe-stack defect and not a result: the shell's
+    cwd had been reset to the repo root, `cargo metadata` failed for want of a `Cargo.toml`, and
+    `cargo fmt --all --check` printed its usage block to the same file I was grepping for `Diff in`.
+    A fmt check that never reached rustfmt reports exactly the same zero as a formatted tree, so the
+    count is only trustworthy when the command actually reached rustfmt — check the exit status and
+    that the output holds hunks rather than a `cargo metadata` error or a usage block.
+    Fifth re-run, same day, on the tree the commits ship — 409 lines added / 20 removed across the
+    seven `.rs`, after the `E4003` comment at `app.rs:98` was deleted: **still 574 hunks across 66
+    files**, and the per-file intersection now reports `inside-my-additions=[]` for all seven. The
+    probe's added ranges for `app.rs` were 13 regions (`98`, `1516`, `1680-1696`, `1713-1726`,
+    `1757`, `1857-1862`, `1866`, `1888-1890`, `2018`, `2217-2218`, `2220`, `2238-2266`, `2644-2714`)
+    against 96 fmt-dirty lines in that file — none of the slice's own lines among them.
 D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
-    when work is shed and neither has a test that reads the value today:
+    when work is shed and neither had a test that reads the value. **Both closed 2026-10-23.**
     **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
     response is serialised into a per-connection `BytesMut`, `clear()` between requests never shrinks
-    the block, and the registration does not include it at all, so a large response leaves ~its size
-    in reserved memory on an idle socket for the life of the connection.
-    **PROB-0018** — `http2.rs::read_body` re-prices with a per-DATA-frame `chunk.len()` delta
-    (`StreamCharge::buffer_grow`), so the HTTP/2 path still prices length where HTTP/1 now prices the
-    block; `Vec::reserve` grows to `max(2*capacity, needed)`, so the first frame lands exactly and
-    later ones can double it.
+    the block, and the registration did not include it at all, so a large response left ~its size
+    in reserved memory on an idle socket for the life of the connection. Fixed as
+    `write_buffer_charge` + `conn_buffered_charge` + `release_oversized_write_buf` in
+    `framework/aether/src/app.rs`, with `WRITE_BUF_INITIAL_CAPACITY = 4096` exported beside the read
+    constant so the two cannot drift. The charge is taken *before* `write_all` (a client that stops
+    reading holds the serialized answer) and released *after* it, and it is deliberately best-effort:
+    a budget that refuses does not withhold a response the handler already produced — that choice is
+    what keeps this a memory-accounting fix rather than a feature regression, and
+    `a_large_answer_is_priced_against_the_memory_budget_without_being_withheld` asserts both halves
+    (the 16 MiB answer arrives in full under a 4 MiB budget **and** `memory_shed` is non-zero).
+    **Stated limit:** that test cannot assert the peak by reading `registered_memory_bytes` on this
+    host. Windows loopback accepts a 16 MiB `write_all` with no peer reading, so the charge exists
+    for less than a millisecond and a 2 ms poll cannot see it — the earlier version of this test
+    failed with "peak 32768 B, base 32768 B" for exactly that reason, which is a probe defect, not a
+    code defect. `memory_shed` plus an in-test negative control (`/small` must shed zero) is the
+    substitute that actually reproduces.
+    **PROB-0018** — `http2.rs::read_body` re-priced with a per-DATA-frame `chunk.len()` delta
+    (`StreamCharge::buffer_grow`), so the HTTP/2 path priced length where HTTP/1 priced the block;
+    `Vec::reserve` grows to `max(2*capacity, needed)`, so the first frame lands exactly and later ones
+    double it. Fixed by replacing that delta with `StreamCharge::buffer_set(buf.capacity())` — an
+    absolute set rather than a delta, so shrink is reported too. Measured before/after on the same
+    1,441,792 B upload: the length price peaked at **1,449,982 B** and failed the new assertion; the
+    block price crosses **2,000,000 B** and passes, in
+    `an_h2_body_is_priced_by_the_block_the_allocator_handed_out`.
+    **D5a — PROB-0009's half that was safe to fix additively.** The blanket `Result` response kept
+    answering 400 but stopped claiming `E5002` "unhandled internal server error"; it now emits the new
+    `ErrorCode::E4003HandlerReturnedError`, pinned by `a_handler_error_answers_400_and_says_so_in_the_body`.
+    The status class itself is untouched: flipping 400 → 500 would rewrite the published contract for
+    every `Display`-only error, 19 test functions in `framework/tests/tests` assert a 400 today (not
+    all from this path — parser refusals must stay 400) and five doc lines across four files document
+    "Err → 400 Bad Request". That half is still the owner's.
+    **D5b — a governance defect found while closing these two.** `next_id()` in
+    `.project-governance/tools/project_governance_bootstrap.py:50-56` numbers from the items *still in
+    the file*, and `done_item()` (:265-279) deletes on closure, so closed IDs are recycled — measured:
+    PROB-0017 "WebSocket upgrade routes bypassed the user middleware chain" (created
+    2026-10-21T12:45:14Z, deleted 12:57:10Z) and PROB-0017 "HTTP/1 response write buffer…"
+    (created 2026-10-23T13:43:59Z). Eleven citations in four docs and `WORKING_CONTEXT.md` still mean
+    the first. Registered as **PROB-0019** rather than silently renumbered, because the fix changes
+    how every future record is read (keep closed items with a status, make `next_id` scan
+    `event_log.jsonl` too, or stop citing IDs in shipped docs) and that is the owner's call. Note the
+    ordering trap this creates: closing 0017/0018 *before* registering 0019 would have handed the
+    number straight back to a third problem.
+D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
+    slice — can the read and write charges price the same memory twice, and does `E4003` break a
+    consumer? Both answered by reading every path, not by the passing test.
+    *Double counting:* `reprice_conn_memory` (`app.rs:2277-2302`) is target-based — it recomputes
+    `CONN_BASE_MEMORY + buffered + extra` and applies a delta against the locally tracked `charged`,
+    so nothing accumulates and the only way to double-price is to name the same allocation twice. The
+    buffers are three distinct objects: `conn_buf`, `write_buf`, and the chunked decoder's own `Vec`
+    (`parser.rs:452`, `body_capacity_bytes() == self.body.capacity()`), charged beside the wire copy
+    because both are live RSS; `ws_memory` comes from `serve.rs:323` (`max_message_bytes`-derived),
+    not from either buffer.
+    *The other write paths:* four sites reuse `write_buf` outside the success emitter —
+    `app.rs:1892` (408), `:1942` (400/413/431 parse refusals), `:1996` (buffer-limit 413), `:2026`
+    (budget 413). Each writes a `Response::status`, which is head-only by construction
+    (`http/src/response.rs:126-133`, `body: Bytes::new()`), so `write_buffer_charge` is 0 there and
+    cannot grow the block, and each closes the socket immediately after (`return`/`break`, buffers
+    drop with the task). The 101 handshake writes `handshake.as_bytes()` (`app.rs:1783`) and the shed
+    path writes `rej_buf` (`:1452`, `:1770`) — neither touches `write_buf`. So **no release is
+    missing on any of them**, but that is now a stated invariant (comment `app.rs:1888-1890`) rather
+    than a coincidence of small bodies.
+    *Write failure and close:* `return` at `app.rs:1711` sits after the pre-write charge and before
+    the release, and `AdmissionGuard::drop` (`scheduling.rs:350-357`) releases the registration while
+    `conn_charged` is task-local — a failed write cannot strand a charge. The release at `:1716` runs
+    while the guard is still alive, i.e. before `conn_guard.take()` at `:1730`, which is the order a
+    downward reprice needs.
+    *Real scope limit, registered:* the closure is HTTP/1-side only. `http2.rs:463` answers with
+    `sender.send_data(out.body, true)` — the whole body moves into the `h2` crate's own buffers, so
+    there is no framework-side response block to charge or release, and nothing today prices what a
+    stalled h2 reader can pin there. That is **PROB-0020**, with its confirm/refute test spelled out,
+    not folded into 0017's closure. `runtime/src/worker.rs:126` carries the same pattern inside the
+    crate D6 already proved dead, so it is not a live path.
+    *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
+    matches on `AetherError`, and the two other hits (`app.rs:1190`, `tests/src/lib.rs:19`) construct
+    single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no
+    `#[repr]`, so the wire form is `code_str()` alone and no numbered discriminant shifts. It **is**
+    re-exported publicly (`aether/src/lib.rs:33`, prelude `:67`) without `#[non_exhaustive]`, so any
+    new variant breaks a hypothetical downstream exhaustive match — which is why the claim here is
+    "verified against the consumers on this host", not "cannot break anyone". Verified by compiling,
+    not by arguing: `my_cool_site`/`threekway` (path-dep on `framework/aether`) `cargo check` → exit 0
+    in 11.30 s on the modified tree, and its 43 `E5002` occurrences are its own hand-written literal
+    bodies (e.g. `src/main.rs:152`) plus a private `E4041` — it never reads the framework's code.
+    *The other two consumers, reported as they are:* `nwfm/aether-probe` and
+    `Desktop/benchmarks/rust_aether` both fail `cargo check` today (E0283 at
+    `aether-probe/src/main.rs:98`, E0282 at `rust_aether/src/main.rs:71`), and the attribution is by
+    the failing construct, not by assumption: both are unannotated `get_async(|req| async …)` closures,
+    i.e. the `Handler<Args>` breaking change `WORKING_CONTEXT.md` has documented since the
+    Developer-Experience round, and neither message mentions a symbol this slice touched. `nwfm/aether-bench-compare`
+    checks clean (exit 0, 1 warning of its own). So the honest statement is: one live consumer verified
+    compiling, one verified compiling-with-a-warning, two already stale from an earlier round and out of
+    this slice's scope.
+    *Gates, re-measured on the shipped tree* — after the `app.rs:98` comment deletion described
+    below, which is the last code delta. `cargo test --workspace` → **474 / 0 / 1**, exit 0, 50
+    `test result:` lines, unit 271 (`aether` 36) / integration 198 (`http_e2e` 46, `http2_e2e` 30,
+    `scheduling` 16) / doc 5; `cargo check --workspace --all-targets` → exit 0, 0 `^warning` lines;
+    force-cold `cargo clippy --workspace` → 46 `^warning` / 16 kinds / 39 in 7 summaries / 0 errors
+    and `--all-targets` → 97 / 114 in 22 summaries / 0 errors / 0 `correctness`; `cargo fmt --all
+    --check` → 574 hunks / 66 files, and the intersection probe returns `inside-my-additions=[]` for
+    all seven `.rs`; the six new tests re-run individually, `1 passed` each. Every number reproduced
+    the reading taken before the deletion, so the tree the commits carry has one gate reading, not a
+    sequence of them.
+    **Both attempts to take it first produced a fake reading, in two different ways.** (a)
+    `cargo test --workspace 2>&1 | tail -60 > log` kept the last ten `test result:` lines, so the
+    totals were unrecoverable, and `$?` reported `tail`'s exit status rather than cargo's — the log
+    "passed" whatever the suite did. Re-run with the whole output in a file and the exit code read
+    from cargo. (b) `cargo test --lib -- <name> --exact` with the wrong module prefix printed
+    `test result: ok. 0 passed; 0 failed; …; 36 filtered out` — the filter matched nothing because
+    these tests live at `app::tests::<name>`, not `<name>`. The recurring lesson: `ok` is not a match,
+    and the filtered-out count is what makes the miss visible.
+    *Coordinate damage this slice caused.* The first reading of this was the B15 symbol checker
+    (`C:/tmp/t27/symcheck.py`, scratch — its numbers are transcribed here so deleting it loses
+    nothing): **108 pairs, 19 reports, 2 STRICT**, both this slice's fault — `WORKING_CONTEXT.md`
+    citing the `read_limit` choice and the oversized-read-buffer release. That run is kept as the
+    record of what was then true; both of the numbers it produced were themselves superseded below,
+    which is the whole point.
+    **The 5-line `E4003` comment that had sat above `app.rs:98` was the bigger hazard and it is
+    gone.** `git diff -U0`
+    shows it as the only insertion above line 1679, and everything between 99 and 1679 is where the
+    prose puts its coordinates: **55 of them across 11 files** (counted by `C:/tmp/t31/bands.py`,
+    scratch). Deleting the comment makes that hunk net-zero and all 55 live again — confirmed by
+    re-running the greps they rest on: `fn with_websocket_limits` → **1056**,
+    `parse_request_incremental` → **1537**, `static_file` → **989-994**, `pub struct RequestContext` →
+    **191**, `pub fn get<F, R>` → **703**, the shutdown `select!` → **1377-1384**, all exactly as
+    cited. The rationale is not lost: it is the doc comment on `ErrorCode::E4003HandlerReturnedError`
+    (`framework/core/src/diagnostic.rs`), where anyone reading the type finds it, and it is pinned
+    behaviourally by `a_handler_error_answers_400_and_says_so_in_the_body`. Lesson worth keeping:
+    **a code comment costs line numbers** — rationale belongs on the item, not at the call site that
+    already reads clearly.
+    What remains is everything above 1679: +17/+31/+35/+38/+67 by hunk in `app.rs`, +6 in
+    `scheduling.rs` (the `WRITE_BUF_INITIAL_CAPACITY` const). A new checker, `C:/tmp/t31/shiftcheck.py`
+    (scratch), builds the old→new delta from `git diff -U0` and pairs the nearest identifier with each
+    coordinate, then reports whether the symbol sits at the cited line, at the cited line *plus the
+    computed shift*, or neither. First run with the comment still present: **137 citations to changed
+    files, 25 AS_CITED, 12 SHIFTED**; after deleting it and fixing basename resolution (path-suffix
+    match instead of first-hit): **16 SHIFTED**; after the sweep below: **1 SHIFTED** — and that one is
+    the tool re-shifting a number it had already corrected, because it assumes every cited line is
+    pre-slice. It is a one-pass sweep aid, not a steady-state auditor. The **77 MOVED** rows are the
+    prose-noise tier B15 already classified (`block`, `done`, `guard`, `aether` are not item names)
+    plus the two coordinates in `notes/2026-10-20-chat-paste.md`, left as received by the owner's rule.
+    **Two blind spots the tool cannot cover, found only by listing numbers per line.** (i) Bare
+    continuation anchors — `:1904`, `:1854`, `:226`, `:368-374` — carry no filename, so any
+    filename-keyed checker is structurally deaf to them; `docs/05` §3's five-site list and the ACTIX
+    F4 row's six anchors came from printing every 4-digit number on every line that names `app.rs`.
+    (ii) A numeric scan also eats git blob hashes: `5d428256e2bfad97` in
+    `BASELINE-2026-10-20-SCHED-ROTATION.md` §provenance is a hash, not a coordinate — checked, no edit.
+    (iii) **A span's *end* drifts while its start stays put, and every checker here keys on the
+    start.** `impl<T, E> IntoResponse for Result<T, E>` is `app.rs:83-108`; the sweep had just
+    corrected it *to* `83-113` because the `E4003` rationale comment was then five lines into the body
+    — deleting that comment moved the closing brace to 108 and left `113` pointing into the
+    `AppStateContainer` doc comment two items away. `shiftcheck` reported the citation as MOVED only
+    because its ±8 window happened to exclude 98; a start-anchored checker calls `83-113` clean while
+    its second half is false. So: for any span whose region you touched, re-derive **both** ends.
+    *The re-derived list.* `app.rs`: the `Result<T, E>` blanket `83-113`→**83-108**, WS limits
+    handoff `1771-1775`→**1802-1806**, `read_limit`
+    `1936-1940`→**1974-1978** and `1936-1951`→**1974-1989**, read-buffer rebuild `1821-1825`→**1852-1856**
+    (re-derived from the code, not shifted: the earlier **1848-1861** included the comment block),
+    excerpt span `1811-1825`→**1842-1856**, parse-error match `1897-1902`→**1935-1940**, its
+    `Connection: close` `1902`→**1940**, buffer-limit check `1953`→**1991** and `1954`→**1992**,
+    `extend_from_slice` `1969`→**2007**, `conn_buffer_charge` `2196`→**2234**, `connection_has_token`
+    `2250-2262`→**2317-2329**, its unit test `2484`→**2551**, second version-aware write site
+    `1732`→**1763**, the four `write_http1_to` error exits `1854/1904/1958/1988`→**1892/1942/1996/2026**,
+    `#[cfg(unix)]` `2313`→**2380** — where `WORKING_CONTEXT.md`'s `2288` for the same line was **already
+    25 lines off before this slice**, which is the class of error a dead-line scan cannot see. This
+    slice's own numbers after the comment removal: pre-write charge `1685-1701`→**1680-1696**,
+    release+reprice `1718-1731`→**1713-1726**, `reprice_conn_memory` `2282-2307`→**2277-2302**, invariant
+    comment `1893-1895`→**1888-1890**, handshake write `1788`→**1783**, `rej_buf` writes
+    `1457/1775`→**1452/1770**, write-failure `return` `1716`→**1711**, `:1721`→**:1716**,
+    `conn_guard.take()` `:1735`→**:1730**. `scheduling.rs`: `QueueToken` `352-366`→**359-366**, armed
+    `:226`→**:232**, disarms `:228/:241/:245/:252`→**:234/:247/:251/:258**, its `Drop`
+    `:368-374`→**:374-380** (`AdmissionGuard::drop` at `350-357` was measured after the insertion and
+    needed no change). Files edited: `docs/00_framework_specification_{ar,en}.md`,
+    `docs/02_tcp_framing_and_buffering.md`, `docs/05_request_context_and_memory.md`,
+    `docs/07_limits_and_dos_mitigation.md`, `framework/docs/ACTIX_FAIR_COMPARISON.md`,
+    `.project-governance/WORKING_CONTEXT.md` and this register — four of them docs files outside the
+    seven the commit plan named, because leaving a false coordinate in a shipped doc is not a scope
+    reduction the checker can excuse.
+    The dead-citation tier with it: `C:/tmp/t27/citecheck2.py` re-run after the sweep reads **297
+    citations, 32 suspect lines** (35 before it — the three that left were coordinates this sweep
+    re-derived; 26 on the track-29 tree). No suspect line names a file this slice inserted into, which
+    is what `shiftcheck` proves directly: it walks every citation to the seven changed `.rs` files and
+    reported **0 DEAD**. Every suspect line this slice added is one of the two *external*
+    consumer coordinates — `aether-probe/src/main.rs:98` and `rust_aether/src/main.rs:71` — which have
+    no in-repo file by design, the same class as the four actix crate-qualified coordinates track 29
+    classified. Zero in-repo dead citations were introduced here.
+    **Third run, after the gate paragraphs were rewritten on the shipped tree:** `citecheck2` → **303
+    citations, still 32 suspect** (the +6 are the coordinates this record itself now quotes);
+    `symcheck` → **108 pairs, 17 reports, 0 STRICT**; `shiftcheck` → **139 citations to changed
+    files**, `{AS_CITED 53, MOVED 79, NOSYM 2, AMBIGFILE 4, SHIFTED 1, DEAD 0}`. The one SHIFTED is
+    the tool re-shifting a number it had already corrected (`docs/00_framework_specification_ar.md:73`
+    → `app.rs:1974-1989`, verified at both ends: `let read_limit` at 1974, inside the read `match` at
+    1989); the two NOSYM are `docs/07`'s Arabic-prose anchors to **1992** and **2007**, both verified
+    by printing the lines — 1992 is the `conn_buf.len() + n > max_header_bytes + max_body_bytes`
+    check and 2007 is `conn_buf.extend_from_slice(&temp_buf[..n])`. The 79 MOVED are the prose-noise
+    tier B15 already classified, plus, this time, the `app.rs:83` start of the span described above.
+    *Dating boundary, stated rather than smoothed over:* the four gate readings above were taken on
+    2026-10-23 local, and the `app.rs:83-108` correction plus these last checker runs landed just
+    after local midnight — 2026-10-24 in `+0300`, still 2026-10-23 in UTC. Every `2026-10-23` in this
+    track therefore means the UTC day; the event log's `...Z` timestamps are the same clock.
 D6. `framework/aether/Cargo.toml:12` declares `aether-runtime = { path = "../runtime" }`, and nothing
     in the shipped crate references it: `grep -rn "aether_runtime" --include=*.rs framework` returns
     nothing at all (not even inside `framework/runtime/` itself), and `cargo tree -p aether
@@ -857,6 +1218,13 @@ possible only.
 4. WS does **not** depend on HTTP/2: `allows_upgrade` and the `WebSocketUpgrade` outcome already
    exist at HEAD (`git show HEAD:framework/aether/src/serve.rs` → 3 hits), so the WS patch applies
    to the HEAD core.
+   > Re-measured 2026-10-23 (register **B16/B17**): that command returns **5** hits, not 3, and it
+   > returns 5 at `a7be6cb`, `41dbe39`, `01e79ef` (the pre-split tip) and today's `HEAD` — 3 lines
+   > carry `allows_upgrade` and 2 carry `WebSocketUpgrade`. The "3" was a count of one of the two
+   > symbols; the structural claim it supports is unaffected and is what should be cited: both
+   > symbols are present at `01e79ef`, before any commit of the split, which is exactly why the WS
+   > patch did not depend on the HTTP/2 stage. "HEAD" here meant the 2026-10-21 tip, and per **B16**
+   > a plan record should name the SHA — read this line as `git show 01e79ef:framework/aether/src/serve.rs`.
 5. Extensions depends on neither: `extensions.rs` is self-contained and the app.rs EXT hunks touch
    no h2c/WS lines.
 6. `tests/tests/scheduling.rs` must move **with** the WS commit: at HEAD it asserts
