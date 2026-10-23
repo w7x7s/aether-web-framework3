@@ -95,7 +95,7 @@ where
                 // let the error text break out of the value. serde_json escapes it properly.
                 let body = serde_json::json!({
                     "error": err.to_string(),
-                    "code": "E5002",
+                    "code": ErrorCode::E4003HandlerReturnedError.code_str(),
                 })
                 .to_string();
                 let mut res = Response::json(Bytes::from(body));
@@ -1513,7 +1513,7 @@ impl AetherServer {
                 // start after every read.
                 let mut chunked_body = aether_http::parser::ChunkedBodyDecoder::new();
                 let mut temp_buf = [0u8; 8192];
-                let mut write_buf = BytesMut::with_capacity(4096);
+                let mut write_buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
                 // Wall-clock start of the request currently being received. The per-read
                 // timeout alone lets a client trickle one byte per interval forever; this
                 // bounds the whole receive phase with the configured request timeout.
@@ -1677,6 +1677,23 @@ impl AetherServer {
                                             version.minor(),
                                             method_enum != Method::Head,
                                         );
+                                        // The block this answer needs is priced before the
+                                        // bytes go to the socket, because a client that stops
+                                        // reading leaves the whole serialized response in
+                                        // `write_buf` for as long as the write takes. A budget
+                                        // that refuses is not a reason to withhold an answer
+                                        // the handler already produced: the charge is
+                                        // best-effort, the response is not.
+                                        if write_buffer_charge(&write_buf) > 0
+                                            && let Reprice::Updated(value) = reprice_conn_memory(
+                                                &conn_guard,
+                                                conn_charged,
+                                                conn_buffered_charge(&conn_buf, &write_buf),
+                                                0,
+                                            )
+                                        {
+                                            conn_charged = value;
+                                        }
                                         let write_future = async {
                                             stream.write_all(&write_buf).await?;
                                             stream.flush().await
@@ -1692,6 +1709,20 @@ impl AetherServer {
                                         .map_or(true, |result| result.is_err())
                                         {
                                             return;
+                                        }
+                                        // The bytes are on the wire, so the block that held
+                                        // them is dead weight: hand it back and report the drop
+                                        // before the next decision is priced.
+                                        if write_buffer_charge(&write_buf) > 0 {
+                                            release_oversized_write_buf(&mut write_buf);
+                                            if let Reprice::Updated(value) = reprice_conn_memory(
+                                                &conn_guard,
+                                                conn_charged,
+                                                conn_buffered_charge(&conn_buf, &write_buf),
+                                                0,
+                                            ) {
+                                                conn_charged = value;
+                                            }
                                         }
                                         if close_after_response {
                                             // The connection finished its negotiated life;
@@ -1723,7 +1754,7 @@ impl AetherServer {
                                         if let Reprice::OverBudget = reprice_conn_memory(
                                             &conn_guard,
                                             conn_charged,
-                                            conn_buffer_charge(&conn_buf),
+                                            conn_buffered_charge(&conn_buf, &write_buf),
                                             ws_memory,
                                         ) {
                                             let mut r = Response::status(503, "Service Unavailable");
@@ -1823,12 +1854,16 @@ impl AetherServer {
                                 {
                                     conn_buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
                                 }
-                                // Give back the bytes this request no longer holds: an idle
-                                // keep-alive socket must not keep its peak charge reserved.
+                                // Report the read and write blocks together: a request
+                                // that peaked at a 2 MiB upload answered by a 2 MiB body
+                                // held both copies at once. The write block is normally
+                                // back to its initial size here — the response path hands
+                                // it over as soon as the bytes are on the wire — so this
+                                // costs nothing above the read charge it already carried.
                                 if let Reprice::Updated(value) = reprice_conn_memory(
                                     &conn_guard,
                                     conn_charged,
-                                    conn_buffer_charge(&conn_buf),
+                                    conn_buffered_charge(&conn_buf, &write_buf),
                                     0,
                                 ) {
                                     conn_charged = value;
@@ -1850,6 +1885,9 @@ impl AetherServer {
                                 if recv_started.is_some_and(|t| t.elapsed() > limits_clone.request_timeout) {
                                     let mut err_res = Response::status(408, "Request Timeout");
                                     err_res.headers.push(("Connection", "close".to_string()));
+                                    // `Response::status` carries no body, so this write cannot
+                                    // grow `write_buf` past its initial block: no charge or
+                                    // release here. The h2 body goes to the h2 crate, not here.
                                     write_buf.clear();
                                     err_res.write_http1_to(&mut write_buf);
                                     let _ = tokio::time::timeout(
@@ -1977,7 +2015,7 @@ impl AetherServer {
                             match reprice_conn_memory(
                                 &conn_guard,
                                 conn_charged,
-                                conn_buffer_charge(&conn_buf),
+                                conn_buffered_charge(&conn_buf, &write_buf),
                                 chunked_body.body_capacity_bytes() as u64,
                             ) {
                                 Reprice::Updated(value) => conn_charged = value,
@@ -2176,10 +2214,10 @@ pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -
     headers.get(name).and_then(|values| values.first().cloned())
 }
 
-/// The read buffer is charged for the block it reserves as it grows (see
-/// `reprice_conn_memory` and `conn_buffer_charge`), so the socket's base charge is only its
+/// The connection's buffers are charged for the blocks they reserve as they grow (see
+/// `reprice_conn_memory` and `conn_buffered_charge`), so the socket's base charge is only its
 /// task and buffer overhead.
-use crate::scheduling::{CONN_BASE_MEMORY, CONN_BUF_INITIAL_CAPACITY};
+use crate::scheduling::{CONN_BASE_MEMORY, CONN_BUF_INITIAL_CAPACITY, WRITE_BUF_INITIAL_CAPACITY};
 
 /// Outcome of re-pricing a connection's memory registration.
 enum Reprice {
@@ -2195,6 +2233,35 @@ enum Reprice {
 /// block that [`CONN_BASE_MEMORY`] already pays for.
 fn conn_buffer_charge(buf: &BytesMut) -> u64 {
     (buf.capacity().saturating_sub(CONN_BUF_INITIAL_CAPACITY)) as u64
+}
+
+/// The write-side half of a connection's buffered charge: the block its response buffer
+/// reserves beyond the [`WRITE_BUF_INITIAL_CAPACITY`] every connection starts with.
+///
+/// A 5 MiB response is serialized into this buffer before `write_all` hands it to the socket,
+/// and `clear()` afterwards reclaims the bytes, not the block — so without this the same
+/// connection is priced for the body it *read* and free for the one it *wrote*.
+fn write_buffer_charge(buf: &BytesMut) -> u64 {
+    (buf.capacity().saturating_sub(WRITE_BUF_INITIAL_CAPACITY)) as u64
+}
+
+/// Everything currently buffered on this side of the socket: the read block and the response
+/// block. Both are real RSS for as long as the connection lives, so both are what the memory
+/// budget has to cover.
+fn conn_buffered_charge(read: &BytesMut, write: &BytesMut) -> u64 {
+    conn_buffer_charge(read).saturating_add(write_buffer_charge(write))
+}
+
+/// Hand back a response buffer that a large answer made grow. `clear()` reclaims the length,
+/// never the block, so without this a socket that once served a 5 MiB body keeps that
+/// reservation — and its charge — for the rest of its keep-alive life. The headroom up to
+/// twice [`WRITE_BUF_INITIAL_CAPACITY`] stays, so a connection that answers many small
+/// requests does not reallocate per response.
+fn release_oversized_write_buf(buf: &mut BytesMut) {
+    if buf.capacity() > 2 * WRITE_BUF_INITIAL_CAPACITY {
+        buf.clear();
+        *buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+    }
 }
 
 /// Keep a live connection's memory registration equal to `CONN_BASE_MEMORY` plus the bytes
@@ -2573,5 +2640,76 @@ mod tests {
             buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
         }
         assert_eq!(conn_buffer_charge(&buf), 0);
+    }
+
+    /// The response side starts where the read side finished: a connection that has only ever
+    /// written small answers must cost nothing above its base, or the honest capacity price
+    /// would tax every idle keep-alive socket for a block it never grew.
+    #[test]
+    fn fresh_write_buffer_adds_nothing_to_the_base_charge() {
+        let buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+        assert_eq!(buf.capacity(), WRITE_BUF_INITIAL_CAPACITY);
+        assert_eq!(write_buffer_charge(&buf), 0);
+        let read = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        assert_eq!(conn_buffered_charge(&read, &buf), 0);
+    }
+
+    /// A 2 MiB answer is serialized into `write_buf` before `write_all` hands it to the socket,
+    /// and the block it reserves is larger than the bytes it holds. Both blocks are the
+    /// connection's real RSS, so the charge is the sum, not the read block alone.
+    #[test]
+    fn a_large_answer_is_priced_by_the_block_it_reserved() {
+        let mut write = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+        for _ in 0..(1_572_864 / 1024) {
+            write.extend_from_slice(&[7u8; 1024]);
+        }
+        assert_eq!(write.len(), 1_572_864);
+        assert_eq!(
+            write.capacity(),
+            2 * 1_024 * 1024,
+            "the doubling measured for bytes 1.12.1 is what this pricing assumes"
+        );
+        assert_eq!(
+            write_buffer_charge(&write),
+            (2 * 1_024 * 1024 - WRITE_BUF_INITIAL_CAPACITY) as u64
+        );
+        assert!(write_buffer_charge(&write) > write.len() as u64);
+
+        let mut read = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        read.extend_from_slice(&[1u8; 4096]);
+        assert_eq!(
+            conn_buffered_charge(&read, &write),
+            conn_buffer_charge(&read) + write_buffer_charge(&write),
+            "one of the two buffers was priced out of the registration"
+        );
+    }
+
+    /// `clear()` reclaims the length, never the block, so the release has to replace the
+    /// buffer. Under the doubled headroom the block is kept: a connection answering many
+    /// small responses must not reallocate per answer.
+    #[test]
+    fn oversized_write_buffer_is_handed_back_and_small_ones_are_kept() {
+        let mut write = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+        for _ in 0..(1_572_864 / 1024) {
+            write.extend_from_slice(&[7u8; 1024]);
+        }
+        write.clear();
+        assert!(write.capacity() > 2 * WRITE_BUF_INITIAL_CAPACITY);
+
+        let kept = write.capacity();
+        let mut small = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+        small.extend_from_slice(b"HTTP/1.1 200 OK\r\n\r\nok");
+        small.clear();
+        release_oversized_write_buf(&mut small);
+        assert_eq!(
+            small.capacity(),
+            WRITE_BUF_INITIAL_CAPACITY,
+            "a buffer inside the headroom must survive untouched"
+        );
+
+        release_oversized_write_buf(&mut write);
+        assert_eq!(write.capacity(), WRITE_BUF_INITIAL_CAPACITY);
+        assert_eq!(write_buffer_charge(&write), 0);
+        assert!(kept > 2 * WRITE_BUF_INITIAL_CAPACITY);
     }
 }

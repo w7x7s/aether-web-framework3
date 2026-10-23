@@ -717,3 +717,116 @@ async fn buffered_body_is_priced_by_the_block_the_allocator_handed_out() {
     );
     let _ = server.stop().await;
 }
+
+/// The read side got its capacity price in
+/// `buffered_body_is_priced_by_the_block_the_allocator_handed_out`; the answer side was free.
+/// A large response is serialized into the connection's `write_buf` before `write_all` hands it
+/// to the socket (`http/src/response.rs` ends with `out.extend_from_slice(&self.body)`), and
+/// `clear()` returns the length, never the block, so the keep-alive socket went on holding that
+/// reservation while its registration still reported the 32 KiB base.
+///
+/// The budget is the instrument: 4 MiB covers two sockets and their small answers, and refuses
+/// a 16 MiB one. A small answer is served first as the control — with `memory_shed` still zero
+/// the same buffer, the same route table and the same budget have already been exercised — then
+/// the large answer must move the counter. The 413-style refusal the read path uses is
+/// deliberately NOT applied here: the handler produced the answer and the client is owed it, so
+/// the charge is best-effort and the whole 16 MiB must still arrive. Sampling the peak instead
+/// would not be a test on this host: loopback takes 16 MiB without the peer reading, so the
+/// write — and with it the window the charge covers — is over in well under one poll interval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_answer_is_priced_against_the_memory_budget_without_being_withheld() {
+    use aether::scheduling::CONN_BASE_MEMORY;
+    const BODY: usize = 16 * 1024 * 1024;
+
+    let rcfg = SchedulingResourceConfig {
+        memory_budget_bytes: 4 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    app.get("/small", |_req: RequestContext| "ok");
+    app.get("/big", |_req: RequestContext| "x".repeat(BODY));
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+
+    // Control: an answer that fits the block the connection already owns prices nothing extra
+    // and sheds nothing.
+    let mut first = TcpStream::connect(server.addr).await.expect("connect");
+    wait_connections(&server, 1).await;
+    let base = server.layer.resources().registered_memory_bytes;
+    assert_eq!(base, CONN_BASE_MEMORY, "one idle socket costs its base");
+    first
+        .write_all(b"GET /small HTTP/1.1\r\nHost: t\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write small request");
+    let mut small = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(10), first.read(&mut small))
+        .await
+        .expect("no small answer")
+        .expect("read");
+    assert!(String::from_utf8_lossy(&small[..n]).starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        server.layer.metrics().memory_shed,
+        0,
+        "the control answer must not touch the budget"
+    );
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        base,
+        "a small answer must not leave a charge behind"
+    );
+    drop(first);
+
+    // The answer under test: priced, refused by the budget, and still delivered in full.
+    let mut second = TcpStream::connect(server.addr).await.expect("reconnect");
+    wait_connections(&server, 1).await;
+    second
+        .write_all(b"GET /big HTTP/1.1\r\nHost: t\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .expect("write big request");
+    let mut got = Vec::new();
+    let mut chunk = vec![0u8; 256 * 1024];
+    while got.len() < BODY + 1 {
+        let read = tokio::time::timeout(Duration::from_secs(30), second.read(&mut chunk))
+            .await
+            .expect("no big answer")
+            .expect("read");
+        if read == 0 {
+            break;
+        }
+        got.extend_from_slice(&chunk[..read]);
+    }
+    assert!(
+        got.len() > BODY,
+        "the answer was withheld or truncated: {} B of {BODY} B",
+        got.len()
+    );
+    assert!(
+        server.layer.metrics().memory_shed >= 1,
+        "the response block never reached the budget: {:?}",
+        server.layer.metrics()
+    );
+
+    // And once the bytes are on the wire the block is priced back off: the keep-alive socket
+    // costs its base again rather than the largest answer it ever carried.
+    let mut shrank = false;
+    for _ in 0..500 {
+        if server.layer.resources().registered_memory_bytes == CONN_BASE_MEMORY {
+            shrank = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        shrank,
+        "the socket kept its response charge: {:?}",
+        server.layer.resources()
+    );
+
+    drop(second);
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        0,
+        "the whole reservation must come back with the connection: {metrics:?}"
+    );
+    let _ = server.stop().await;
+}

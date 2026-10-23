@@ -2451,3 +2451,42 @@ async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
         "the session task was aborted, so its receive loop never ended on its own terms"
     );
 }
+
+/// A handler that returns `Err` is answered by the blanket `IntoResponse for Result<T, E:
+/// Display>`, which can only produce one status: 400. It used to pair that 400 with the
+/// registry's `E5002` "unhandled internal server error", so the body contradicted the status
+/// line and monitoring could not see a handler failure at all — nor trust a 4xx. The status
+/// class stays until the error type is allowed to choose it (PROB-0009's open half); what this
+/// pins is that the two halves now agree.
+#[tokio::test]
+async fn a_handler_error_answers_400_and_says_so_in_the_body() {
+    let mut app = AetherApp::new();
+    app.get_async("/db-lookup", || async {
+        Err::<&'static str, &'static str>("database is unreachable")
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send_request("GET", "/db-lookup", &[], b"")
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+
+    assert_eq!(response.status, 400);
+    let body = response.json();
+    assert_eq!(
+        body["code"].as_str(),
+        Some("E4003"),
+        "the body promised a 5xx code on a 4xx answer: {body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("database is unreachable"),
+        "the handler message must still reach the caller: {body}"
+    );
+
+    server.stop().await;
+}

@@ -1610,3 +1610,78 @@ async fn the_same_request_gives_the_same_extension_over_http1_and_h2c() {
     client.close().await;
     server.stop().await;
 }
+
+/// The HTTP/1 read side learned to charge the block the allocator handed out rather than the
+/// length written into it (`buffered_body_is_priced_by_the_block_the_allocator_handed_out`).
+/// The h2 body buffer was still priced per frame by `chunk.len()`, which hides the same
+/// overshoot: `Vec` growth is `max(2 * capacity, needed)`, so 1,441,792 B of body sits in a
+/// 2 MiB block and only the block is RSS. `read_body` now re-prices with `buf.capacity()`.
+///
+/// The stream is ended on the last frame so the request is served normally — an abandoned
+/// half-open stream makes the drain wait for `request_timeout`, which costs the suite a minute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_h2_body_is_priced_by_the_block_the_allocator_handed_out() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let mut send = client.send.clone();
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/echo"))
+        .body(())
+        .expect("request");
+    let (response, mut send_stream) = send.send_request(request, false).expect("stream accepted");
+
+    let sampler_layer = layer.clone();
+    let sampler = tokio::spawn(async move {
+        let mut peak = 0u64;
+        for _ in 0..3000 {
+            peak = peak.max(sampler_layer.resources().registered_memory_bytes);
+            if peak >= 2_000_000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        peak
+    });
+    // 176 x 8 KiB = 1,441,792 B, below the 2 MiB `max_body_bytes` so the parser waits for the
+    // body instead of refusing it. The server releases receive capacity as it reads, which is
+    // what lets a body larger than one flow-control window arrive at all.
+    let chunk = Bytes::from_static(&[7u8; 8 * 1024]);
+    for index in 0..176 {
+        send_stream
+            .send_data(chunk.clone(), index == 175)
+            .expect("DATA frame accepted");
+    }
+    let peak = sampler.await.expect("sampler task");
+    assert!(
+        peak >= 2_000_000,
+        "peak {peak} B for 1,441,792 B written: the reservation above the written length is \
+         unpriced (measured under the old per-frame length price: 1,449,982 B)",
+    );
+
+    let served = read_body(response.await.expect("response head")).await;
+    assert_eq!(served.status, 200, "body: {}", served.body);
+    assert_eq!(
+        served.body.len(),
+        "method=POST|path=/echo|query=|x-marker=|body=".len() + 1_441_792,
+        "the echoed body was not delivered whole"
+    );
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+    assert_eq!(
+        layer.resources().registered_memory_bytes,
+        0,
+        "a served stream kept its body charge"
+    );
+}

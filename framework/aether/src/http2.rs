@@ -47,7 +47,7 @@ use crate::transport::Stream;
 /// request head and a response head.
 ///
 /// Deliberately not the largest body the stream could reach. Body bytes are charged as they
-/// arrive ([`StreamCharge::buffer_grow`]), which is the rule HTTP/1 already applies to an idle
+/// arrive ([`StreamCharge::buffer_set`]), which is the rule HTTP/1 already applies to an idle
 /// keep-alive socket: a connection pays for what it holds, not for what it might be asked to
 /// hold.
 const STREAM_BASE_MEMORY: u64 = 16 * 1024;
@@ -341,10 +341,10 @@ async fn read_body(
         if body.flow_control().release_capacity(taken).is_err() {
             return Err(Refusal::Stalled);
         }
-        // Charge what this stream is now holding, the way the HTTP/1 loop re-prices its socket
-        // buffer. A budget that cannot cover it sheds this stream, never the server.
+        // Charge the block this stream now reserves, the way the HTTP/1 loop re-prices its
+        // socket buffer. A budget that cannot cover it sheds this stream, never the server.
         if let Some(c) = charge.as_mut() {
-            if !c.buffer_grow(taken as u64) {
+            if !c.buffer_set(buf.capacity() as u64) {
                 return Err(Refusal::TooLarge);
             }
         }
@@ -513,14 +513,25 @@ pub(crate) struct StreamCharge {
 }
 
 impl StreamCharge {
-    /// Charge `delta` more for bytes this stream has just buffered. `false` means the budget
-    /// refused, and the caller sheds the stream.
-    fn buffer_grow(&mut self, delta: u64) -> bool {
-        if delta == 0 {
+    /// Re-price this stream so its registration equals [`STREAM_BASE_MEMORY`] plus `buffered`
+    /// — the block the body buffer currently *reserves*, not the bytes written into it.
+    /// `false` means the budget refused, and the caller sheds the stream.
+    ///
+    /// A per-frame delta of the written length under-priced exactly the way HTTP/1 did before
+    /// `conn_buffer_charge`: `Vec` growth is `max(2 * capacity, needed)`, so 1.5 MiB of body
+    /// lives in a 2 MiB block and only the block is RSS.
+    fn buffer_set(&mut self, buffered: u64) -> bool {
+        let want = STREAM_BASE_MEMORY.saturating_add(buffered);
+        if want == self.held {
             return true;
         }
-        if self.layer.adjust_memory(self.conn_job, delta as i64) {
-            self.held = self.held.saturating_add(delta);
+        let delta = if want > self.held {
+            (want - self.held) as i64
+        } else {
+            -((self.held - want) as i64)
+        };
+        if self.layer.adjust_memory(self.conn_job, delta) {
+            self.held = want;
             true
         } else {
             false

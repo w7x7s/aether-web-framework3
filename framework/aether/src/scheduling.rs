@@ -67,6 +67,12 @@ pub const CONN_BASE_MEMORY: u64 = 32 * 1024;
 /// Kept beside the allocation in `app.rs` so the two cannot drift apart.
 pub const CONN_BUF_INITIAL_CAPACITY: usize = 8192;
 
+/// The write buffer every HTTP/1 connection allocates before it has serialized a response.
+/// Like [`CONN_BUF_INITIAL_CAPACITY`] it is inside what [`CONN_BASE_MEMORY`] pays for, so a
+/// connection that has only served small responses carries no write charge; the charge is the
+/// block a large response made it reserve, which `clear()` never shrinks.
+pub const WRITE_BUF_INITIAL_CAPACITY: usize = 4096;
+
 /// Read-only view of why the queue is not draining. Obtained from
 /// [`SchedulingLayer::queue_diag`]; computing it changes no scheduling decision.
 ///
