@@ -324,8 +324,8 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-22) is **462 tests, 0 failures, 1 ignored** — 263 unit +
-194 integration + 5 doc tests — with
+The suite (re-measured 2026-10-23) is **466 tests, 0 failures, 1 ignored** — 266 unit +
+195 integration + 5 doc tests — with
 the integration half spread over 15 checked-in targets: 45 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 29 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 6 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
@@ -335,7 +335,7 @@ test functions whose app ends up with a middleware, whether the `use_middleware`
 the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; two earlier lines
 here said "20 (8 + 12)" and then "27", neither of which could be reproduced by any rule — re-run the
 count per file rather than re-copy it); 57 tests for the protocol-independent
-`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 14 scheduling wire tests in
+`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 15 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
 
 ## Documentation

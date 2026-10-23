@@ -42,9 +42,11 @@ comparable with published framework benchmarks.
 > header stores (same day): 455; after the four behaviour tests this audit opened (§14,
 > 2026-10-22): 458; and after the `101` protocol-correctness fix that one of those tests led to
 > (§15, same day): 459; and after PROB-0014 closed — the two HTTP/2 configuration wire tests plus one
-> derivation unit test (same day): **462 passed, 0 failed, 1 ignored**
-> (263 unit + 194 integration across 15 targets + 5 doc tests; `http_e2e.rs` 45 raw-socket tests,
-> `http2_e2e.rs` 29, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 14). The counts in
+> derivation unit test: **462 passed, 0 failed, 1 ignored**; and after PROB-0008 closed — the
+> capacity-based connection memory charge, three `app.rs` unit tests plus one `scheduling.rs` wire
+> test (2026-10-23): **466 passed, 0 failed, 1 ignored**
+> (266 unit + 195 integration across 15 targets + 5 doc tests; `http_e2e.rs` 45 raw-socket tests,
+> `http2_e2e.rs` 29, `tls_e2e.rs` 9, `extensions_e2e.rs` 6, `scheduling.rs` 15). The counts in
 > the bullets below are the 2026-10-18 snapshot and are deliberately left as written; §3 and §5
 > carry the earlier state and §11 carries this one.
 
@@ -300,7 +302,7 @@ are left as written):
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace` | **462 passed, 0 failed, 1 ignored**, exit 0 (263 unit + 194 integration across 15 targets + 5 doc; re-run 2026-10-22 after PROB-0014 closed and the `--all-targets` clippy gate was fixed; the `101` fix had taken the tree to 459) |
+| `cargo test --workspace` | **466 passed, 0 failed, 1 ignored**, exit 0 (266 unit + 195 integration across 15 targets + 5 doc; re-run 2026-10-23 after PROB-0008 closed — its four tests took the tree from 462, which is what the 2026-10-22 re-run after PROB-0014 and the `--all-targets` clippy fix measured; the `101` fix had taken the tree to 459) |
 | `cargo check --workspace --all-targets` | clean, exit 0, zero warning lines |
 | `cargo build --workspace --release` | `Finished` in 2m 38s, **zero warnings** (that is the 2026-10-21 tree; not re-run since) |
 | `cargo clippy --workspace` | exit 0, **39 lint mentions, none in the correctness group** |
@@ -335,6 +337,12 @@ remaining targets (`http_e2e` 45, `http2_e2e` 27, `engine` 21, `extractors` 18, 
 `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `policy_extension` 2,
 `stress` 2), doc **5**. The earlier "doc tests contain no runnable examples" line was stale:
 `Doc-tests aether` now passes 5, the `Extensions` examples among them.
+
+Re-measured once more 2026-10-23 from the run that closed PROB-0008, same method: unit **266**
+(`aether` 29 → 33, the three new `app.rs` buffer-charge tests), integration **195** (`http2_e2e`
+27 → 29 and `scheduling` 14 → 15 — the HTTP/2 target had gained its two PROB-0014 wire tests
+between these two readings, which is why this paragraph and the one above disagree), everything
+else unchanged, doc **5**. Total **466 passed / 0 failed / 1 ignored**.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -582,10 +590,11 @@ cleanup of scratch files:
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
 - `framework/aether/src/http2.rs` — 5 unit tests for the request-head translation.
-- Suite as of 2026-10-22: `cargo test --workspace` — **462 passed, 0 failed, 1 ignored** (263 unit +
-  194 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
+- Suite as of 2026-10-23: `cargo test --workspace` — **466 passed, 0 failed, 1 ignored** (266 unit +
+  195 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
   figure of 182 described the tree before the TLS and HTTP/2 stages, 455 was the same tree
-  before §14's three tests, 458 before §15's `101` fix and 459 before PROB-0014's three tests).
+  before §14's three tests, 458 before §15's `101` fix, 459 before PROB-0014's three tests and 462
+  before PROB-0008's four).
 
 **What is scratch, and how to remake it.** Every probe/client script lives *outside* the repository,
 under `C:\tmp\` (current round) and `C:\Users\hamza\AppData\Local\Temp\` (earlier rounds), and is

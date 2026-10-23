@@ -20,23 +20,25 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **462 tests, 0 failed, 1 ignored** (re-measured 2026-10-22; the
+- `cargo test --workspace` — **466 tests, 0 failed, 1 ignored** (re-measured 2026-10-23; the
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
-  replaced one pin with a contract test and added a scope test — took it to 459, and PROB-0014's
-  three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462. Every
+  replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
+  three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462 and
+  PROB-0008's capacity pricing — three `app.rs` unit tests plus one `scheduling` wire test — took
+  it to 466. Every
   number comes from the same per-target `test result:` recount, not from a doc) split as
-  **263 unit tests** in the crates, **194 integration tests across 15 checked-in targets**
+  **266 unit tests** in the crates, **195 integration tests across 15 checked-in targets**
   (`http_e2e` 45 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
   covers a non-`GET` refused before the chain, a hand-built `101` refused with `500`, that refusal's
   scope, and shutdown aborting a live session; `http2_e2e` 29, whose connections are built three
   ways — 17 `H2Client::connect` over TLS with ALPN `h2`, 9 `H2Client::connect_plain` over cleartext
   h2c, and hand-framed sockets for the preface-only close, the vanished peer and the two
   concurrency-cap tests that share one overflow helper — `scheduler/tests/engine.rs` 21,
-  `extractors` 18, `scheduling` 14, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
+  `extractors` 18, `scheduling` 15, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
   `pump_head_of_line` 8, `handler_exec_semantics` 7, **`extensions_e2e` 6**, `memory_reprice` 4,
-  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 30-test `aether` lib total, the
-  per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `extensions.rs` 8,
-  `app.rs` 7 and `http2.rs` 5 HTTP/2 request-head unit tests — an earlier version of this line said
+  `stress` 2, `policy_extension` 2) and **5 doc tests**. Inside the 33-test `aether` lib total, the
+  per-file split recounted from the files is `tls.rs` 10 TLS unit tests, `app.rs` 10,
+  `extensions.rs` 8 and `http2.rs` 5 HTTP/2 request-head unit tests — an earlier version of this line said
   9 TLS unit tests, which was a stale count, not a different definition.
 - An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
   (certificate minted in memory, nothing written to disk) served to **Node.js 24.18's built-in
@@ -278,8 +280,8 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 | Graceful shutdown | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherServer::{bind, local_addr, serve_with_shutdown}`; Ctrl+C plus SIGTERM on Unix; stops accepting immediately, drains HTTP connections with a bounded deadline, then aborts. E2E test proves idle keep-alive sockets close and the listener is released. Upgraded WebSocket sessions are aborted when shutdown starts |
 | Client-disconnect cancellation | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Handler is not cancelled on disconnect; the failure is observed at write time |
 | Bounded response memory | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Responses, including whole static files, are fully buffered |
-| Backpressure / load shedding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection semaphore on the default path; opt-in adaptive scheduling (`AetherApp::with_scheduling`) adds bounded admission queues, explicit 503 + `Retry-After` shedding, per-kind capacity, and queue/rejection metrics. 14 wire tests in `framework/tests/tests/scheduling.rs` (recounted 2026-10-22 by `grep -c tokio::test tests/tests/scheduling.rs`; this row said 9) |
-| Adaptive work scheduling (opt-in) | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | `aether-scheduler` crate (protocol-independent engine; FIFO/RoundRobin/Deficit/AdaptiveTree policies, baseline learned from measurements, quota slicing of divisible work, starvation guard, adaptive resource budgets). 57 tests in the crate — 11 unit (`baseline.rs` 3, `engine.rs` 6, `policy.rs` 2) + 46 in `scheduler/tests/` (`engine.rs` 21, `sim.rs` 9, `pump_head_of_line.rs` 8, `memory_reprice.rs` 4, `policy_extension.rs` 2, `stress.rs` 2), recounted 2026-10-22; this row said "27 crate tests (17 engine, 8 simulator, 2 stress)" — plus the 14 wire tests in `framework/tests/tests/scheduling.rs`; design in `docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md`, measured policy comparison in `docs/SCHEDULING_COMPARISON.md` |
+| Backpressure / load shedding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection semaphore on the default path; opt-in adaptive scheduling (`AetherApp::with_scheduling`) adds bounded admission queues, explicit 503 + `Retry-After` shedding, per-kind capacity, and queue/rejection metrics. 15 wire tests in `framework/tests/tests/scheduling.rs` (recounted 2026-10-23 by `grep -c tokio::test tests/tests/scheduling.rs`; this row said 9, then 14) |
+| Adaptive work scheduling (opt-in) | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | `aether-scheduler` crate (protocol-independent engine; FIFO/RoundRobin/Deficit/AdaptiveTree policies, baseline learned from measurements, quota slicing of divisible work, starvation guard, adaptive resource budgets). 57 tests in the crate — 11 unit (`baseline.rs` 3, `engine.rs` 6, `policy.rs` 2) + 46 in `scheduler/tests/` (`engine.rs` 21, `sim.rs` 9, `pump_head_of_line.rs` 8, `memory_reprice.rs` 4, `policy_extension.rs` 2, `stress.rs` 2), recounted 2026-10-22; this row said "27 crate tests (17 engine, 8 simulator, 2 stress)" — plus the 15 wire tests in `framework/tests/tests/scheduling.rs`; design in `docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md`, measured policy comparison in `docs/SCHEDULING_COMPARISON.md` |
 
 ## Static files
 
@@ -302,8 +304,8 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 263 in-crate tests, re-measured 2026-10-22 (`cargo test --workspace`: 462 passed / 0 failed, incl. 194 integration + 5 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 194 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (29), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 266 in-crate tests, re-measured 2026-10-23 (`cargo test --workspace`: 466 passed / 0 failed, incl. 195 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 195 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (29), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
