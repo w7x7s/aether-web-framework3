@@ -91,7 +91,8 @@
 ### الخوارزمية وهيكل البيانات:
 - **Radix Trie مع ترتيب العقد:** تخزين المسارات كشجرة مقاطع مفروزة حتمياً:
   1. **المسارات الثابتة (Static)** أولاً (مثل `/users/profile`).
-  2. **المعلمات المتغيرة (Parameterized)** ثانياً (مثل `/users/:id`).
+  2. **المعلمات المتغيرة (Parameterized)** ثانياً (مثل `/users/{id}` — الأقواس المعقوفة هي الصيغة
+     الوحيدة؛ `:id` مقطع حرفي).
   3. **المسارات الشاملة (Wildcard / Catch-All)** أخيراً (مثل `/static/*file`).
 - **تجزئة بدون Heap Allocations:** استخدام `SmallVec<[&str; 8]>` على الـ Stack لمطابقة مقاطع المسار في $O(K)$ حيث $K$ هو عمق المسار فقط.
 - **مطابقة أسلوب الطلب بتعليمة معالج واحدة (64-bit Bitmask):**
@@ -111,7 +112,7 @@
 
 | الدالة | التوقيع البرمجي (Signature) | الوظيفة |
 | :--- | :--- | :--- |
-| `param` | `pub fn param(&self, key: &str) -> Option<&str>` | استخراج قيمة معلمة مسار (مثل `:id`). |
+| `param` | `pub fn param(&self, key: &str) -> Option<&str>` | استخراج قيمة معلمة مسار من صيغة `{id}` (المفتاح `id`). |
 | `param_parse` | `pub fn param_parse<T: FromStr>(&self, key: &str) -> Option<T>` | استخراج وتحويل معلمة المسار لنوع محدد (`u32`, `bool`, إلخ). |
 | `query` | `pub fn query(&self, key: &str) -> Option<&str>` | استخراج معلمة من الـ Query String (`?page=2`). |
 | `header` | `pub fn header(&self, name: &str) -> Option<&str>` | قراءة قيمة ترويسة معينة (غير حساسة لحالة الأحرف). |

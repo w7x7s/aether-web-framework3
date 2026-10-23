@@ -123,8 +123,8 @@ app.post_async("/api/products", |req: RequestContext| async move {
 // قراءة كنص:
 let text: &str = req.body_str().unwrap_or("");
 
-// قراءة كشريحة بايتات مستعارة مباشرة (Zero-Copy):
-let raw_bytes: &[u8] = req.body;
+// قراءة كشريحة بايتات مستعارة مباشرة (بلا نسخ؛ `body` نوعه `Bytes` والاستعارة تعطي `[u8]`):
+let raw_bytes: &[u8] = &req.body;
 ```
 
 ---
@@ -135,6 +135,7 @@ let raw_bytes: &[u8] = req.body;
 يتيح لك Aether مشاركة اتصالات قواعد البيانات ومفاتيح التشفير والإعدادات عبر التطبيق كاملاً بأمان $O(1)$ بدون تعقيدات الأقفال:
 
 ```rust
+use aether::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct AppDatabase {
@@ -187,12 +188,23 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
     allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
     allow_headers: "Content-Type, Authorization, X-Requested-With",
     max_age_secs: 86400,
+    ..CorsConfig::default()
 }));
 ```
 
 ### ج) مسجل الطلبات المدمج (Microsecond Logger):
-يقوم بطباعة زمن استجابة كل طلب بدقة الميكروثانية (`µs`) في شاشة الخادم تلقائياً:
+ليس مفعّلًا افتراضيًا — الطباعة على الـ Hot Path معطّلة في الإنتاج (انظر `docs/06`)، وتُفعَّل صراحةً:
+
+```rust
+let mut app = AetherApp::new();
+// الوسيطة `true` تضيف زمن المعالج بالميكروثانية إلى سطر السجل
+app.enable_request_logging(true);
+```
+
+عندها يطبع الخادم زمن كل طلب بدقة الميكروثانية (`µs`) بهذه الصيغة الحرفية
+(`middleware/src/logger.rs:44`):
 `⚡ [Aether] Get /api/products -> 200 (42µs)`
+ومع `enable_request_logging(false)` يبقى السطر لكن بلا القوسين والزمن.
 
 ### د) TLS على نفس المنفذ (In-process HTTPS/WSS):
 الطبقة مبنية على `rustls` مع مزوّد `ring`، والقرار نص أم TLS يُتَّخذ **لكل اتصال** من أول
@@ -432,6 +444,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
         allow_headers: "Content-Type, Authorization",
         max_age_secs: 86400,
+        ..CorsConfig::default()
     }));
 
     // الصفحة الرئيسية

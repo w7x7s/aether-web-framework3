@@ -92,30 +92,44 @@ serde_json = "1.0"
 
 ```rust
 use aether::prelude::*;
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // 1. إنشاء نسخة من التطبيق
-    let mut app = AetherApp::new();
-
-    // 2. تخصيص حدود الخادم (Server Limits) - اختياري
-    let limits = ServerLimits {
-        max_headers: 64,
-        max_header_bytes: 8192,
-        max_body_bytes: 10 * 1024 * 1024, // 10MB
+    // 1. الحدود العامة للتطبيق تُعبَّر بـ AetherConfig (الواجهة العامة)
+    let config = AetherConfig {
+        max_header_bytes: 8 * 1024,        // 8 KB
+        max_body_bytes: 10 * 1024 * 1024,  // 10 MB
+        max_headers_count: 64,             // عدد أسطر الترويسة لكل طلب
+        max_request_time: Duration::from_secs(30),
+        ..AetherConfig::default()
     };
+
+    // 2. إنشاء التطبيق بهذه الحدود
+    let app = AetherApp::with_config(config);
 
     // 3. تشغيل الخادم
     app.listen("0.0.0.0:3000").await
 }
 ```
 
+> هذه الكتلة فُحصت بـ `cargo check` بتاريخ 2026-10-22 مقابل `aether` بالمسار (exit 0 بلا تحذيرات).
+> نصّها السابق كان `let limits = ServerLimits { max_headers: 64, max_header_bytes: 8192, max_body_bytes: ... };`
+> ولا يمكن أن يترجم لثلاثة أسباب: `ServerLimits` ليس مُصدَّرًا من `aether` إطلاقًا — هو في
+> `aether-http` والـ prelude لا يعيد تصديره —، اسم الحقل الصحيح
+> `max_headers_count` لا `max_headers`، وبناؤها كمُنشئ جزئي ناقص سبعة حقول. والأهم: المتغيّر كان
+> يُبنى ولا يُمرَّر إلى أي شيء، فالخادم يعمل بالافتراضات أيًا كانت.
+> `AetherConfig` هي الطريق العامة: كل حقولها تُترجَم عبر اشتقاق واحد (`AetherApp::limits_for`)
+> إلى `ServerLimits` التي ينفذها المحلّل.
+
 ---
 
 ## 4. محرك المسارات والمعالجات (Routing Engine)
 
 ### أ) المعالجات المتزامنة السريعة (Synchronous Handlers):
-للعمليات الحسابية الخفيفة التي لا تتطلب I/O (تعمل في أقل من 20 نانوثانية):
+للعمليات الحسابية الخفيفة التي لا تتطلب I/O (تُنفَّذ في نفس الـ task بلا `.await` ولا وسائط
+مؤقتة؛ لا رقم زمني هنا لأن هذا النص لم يُقس في هذه الشجرة — مقياس المسارات المتاح هو
+`cargo bench -p aether-benchmarks --bench router_bench` وهو يقيس الـ trie لا تنفيذ المعالج):
 ```rust
 app.get("/ping", |_req| "pong");
 
@@ -189,8 +203,8 @@ app.post("/api/checkout", |req| {
     let user_id = req.param("id");
     let user_id_num: i32 = req.param_parse("id").unwrap_or(1);
 
-    // 2. معرف الطلب الفريد للتتبع (Distributed Tracing ID)
-    let trace_id = req.request_id; // مثال: "req_000000000001"
+    // 2. معرف الطلب الفريد للتتبع (Distributed Tracing ID) — استعارة، لا نقل ملكية
+    let trace_id = req.request_id.as_str(); // مثال: "req_000000000001"
 
     // 3. الترويسات والكوكيز (Headers & Cookies)
     let auth_header = req.header("authorization");
@@ -204,9 +218,9 @@ app.post("/api/checkout", |req| {
     let form_fields = req.form_data(); // يرجع HashMap<String, String> مفككة الرموز %XX و + تلقائياً
     let action = form_fields.get("action");
 
-    // 6. قراءة الـ Body كنص UTF-8 أو كبايتات خام
+    // 6. قراءة الـ Body كنص UTF-8 أو كشريحة بايتات مستعارة (بلا نسخ)
     let body_text = req.body_str().unwrap_or("");
-    let raw_bytes = req.body;
+    let raw_bytes: &[u8] = &req.body;
 
     // 7. تحويل الـ JSON تلقائياً إلى بنية Struct
     #[derive(serde::Deserialize)]
@@ -282,6 +296,10 @@ Response::ok();
 // 2. استجابة HTML من نص ثابت (Zero-Copy &'static str)
 Response::html("<h1>صفحة ترحيبية ثابتة</h1>");
 
+// قيمتان تمهيديتان حتى يترجم هذا المقتطف بذاته؛ القارئ يستبدلهما بنتائجه الحقيقية
+let username = "حمزة";
+let image_bytes = bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\n");
+
 // 3. استجابة HTML من نص ديناميكي أو قوالب (String / Tera / Askama)
 Response::html_dynamic(format!("<h1>مرحباً بك يا {}!</h1>", username));
 
@@ -315,16 +333,24 @@ app.get("/text", |_req| "نص عادي بترميز UTF-8");
 // كود حالة مع نص
 app.get("/forbidden", |_req| (403, "غير مصرح بالدخول"));
 
-// معالجة الأخطاء عبر Result
-app.get("/check", |_req| -> Result<&'static str, (u16, &'static str)> {
+// معالجة الأخطاء عبر Result — الخطأ يجب أن يطبّق Display + Send، والوسيط tuple لا يطبّقه
+app.get("/check", |_req| -> Result<&'static str, &'static str> {
     let authorized = true;
     if authorized {
         Ok("تم التحقق بنجاح")
     } else {
-        Err((401, "مطلوب تسجيل الدخول"))
+        Err("مطلوب تسجيل الدخول")
     }
 });
 ```
+
+> فُحص هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 (exit 0 بلا تحذيرات). نوع الخطأ في النسخة
+> السابقة كان `(u16, &'static str)` أي `Result<&'static str, (u16, &'static str)>`، وهو مرفوض:
+> التطبيق العام `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>` يستدعي
+> `err.to_string()`، والـ tuple لا يطبّق `Display` (`E0277`). والسلوك الذي يجب معرفته:
+> `Err` تُرجَم دائمًا إلى **400 Bad Request** مع جسم JSON
+> `{"error":"<الرسالة>","code":"E5002"}` (التصريف في `aether/src/app.rs:83-107`) — فلا يمكن
+> فلا يمكن إظهار رمز خطأ مخصص عبر `Result`؛ إن أردت `401` أرجع `(401, "Unauthorized")` أو `Response` مباشرة.
 
 ---
 
@@ -335,6 +361,7 @@ app.get("/check", |_req| -> Result<&'static str, (u16, &'static str)> {
 > ما يخصّ **طلباً واحداً** لا يوضع هنا: انظر «قيم تخصّ طلباً واحداً فقط (`Extensions`)» في القسم 5.
 
 ```rust
+use aether::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // 1. تعريف بنية الحالة
@@ -384,6 +411,7 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
     allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
     allow_headers: "Content-Type, Authorization, X-Request-ID",
     max_age_secs: 86400,
+    ..CorsConfig::default()
 }));
 ```
 
@@ -425,14 +453,22 @@ if let Ok((header, payload)) = validator.verify_signature(raw_token) {
 use aether_core::arena::RequestArena;
 
 // إنشاء Arena بسعة 4096 بايت (محاذاة 64-byte للـ Cache Line)
-let arena = RequestArena::with_capacity(4096);
+let mut arena = RequestArena::with_capacity(4096);
 
 // حجز مساحة لشريحة بايتات دون حجز على الـ Heap
 let slice = arena.alloc_slice(b"Zero-Copy payload data").unwrap();
 
-// تصفير فوري في أقل من 1 نانوثانية للطلب التالي
+// التصفير يرجع مؤشر النهاية إلى الصفر ولا يحرر الذاكرة — للطلب التالي
 arena.reset();
 ```
+
+> فُحص هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 مقابل `aether-core` بالمسار (exit 0 بلا
+> تحذيرات). كان `let arena = ...` فيُرفض: `reset(&mut self)` تحتاج استعارة mutable
+> (E0596). أما رقم «أقل من 1 نانوثانية» فحُذف لأنه لم يُقس في هذه الشجرة؛ ما يضمنه الكود
+> بنظره هو أن `reset` لا يمر على العناصر ولا يحرّر شيئًا، والمحاذاة الأساسية 64 بايت
+> (`ARENA_ALIGN` في `core/src/arena.rs:15`) وطلب محاذاة أعلى من ذلك يُرفض بدل أن يُعاد مزالًا.
+> للتنبيه: `RequestArena` موجودة ومُختبرة في `aether-core` لكنها ليست على مسار خدمة الطلبات
+> في `aether-http` (انظر ملاحظة رأس هذا الملف).
 
 ---
 
@@ -473,25 +509,46 @@ let parsed: Product = from_slice(&json_bytes).unwrap();
 
 ## 11. حاوية حقن التبعيات والرسم البياني (`Dependency Injection`)
 
-بناء رسم بياني موجه غير دوري (DAG) للخدمات مع التحقق من عدم وجود دورات مفرغة وقت الإقلاع:
+بناء رسم بياني موجه غير دوري (DAG) للخدمات مع التحقق من عدم وجود دورات مفرغة وقت الإقلاع.
+الواجهة العامة هي `DependencyGraph` (عقد تُبنى بـ `DependencyNode` وتُضاف بـ `add_node`)، والخطة
+تُشتق بـ `compile_execution_plan()`:
 
 ```rust
-use aether_dependency::{DependencyContainer, DependencyScope};
+use aether_dependency::{DependencyGraph, DependencyNode, DependencyScope};
 
-let mut container = DependencyContainer::new();
+let mut graph = DependencyGraph::new();
 
-// تسجيل الخدمات
-let config_node = container.register("ConfigService", DependencyScope::Singleton);
-let db_node = container.register("DatabasePool", DependencyScope::Singleton);
-let auth_node = container.register("AuthService", DependencyScope::Scoped);
-
-// ربط شجرة الاعتماديات
-container.add_dependency(auth_node, db_node).unwrap();
-container.add_dependency(db_node, config_node).unwrap();
+// تسجيل الخدمات — المعرّف من نوع NodeId (== usize) واسم العقدة &'static str
+graph.add_node(DependencyNode {
+    id: 1,
+    name: "ConfigService",
+    scope: DependencyScope::Singleton,
+    dependencies: vec![],
+});
+graph.add_node(DependencyNode {
+    id: 2,
+    name: "DatabasePool",
+    scope: DependencyScope::Singleton,
+    dependencies: vec![1],
+});
+graph.add_node(DependencyNode {
+    id: 3,
+    name: "AuthService",
+    scope: DependencyScope::RequestScoped,
+    dependencies: vec![2],
+});
 
 // التحقق وترتيب التسلسل تلقائياً (Topological Sorting)
-let execution_order = container.resolve_build_order().unwrap();
+// Err عند وجود دورة، أو عند مرجع إلى معرّف غير موجود في الرسم.
+let execution_order: Vec<usize> = graph.compile_execution_plan().unwrap();
 ```
+
+> فُحص هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 مقابل `aether-dependency` بالمسار (exit 0 بلا
+> تحذيرات). كتلة الوثيقة السابقة كانت `use aether_dependency::{DependencyContainer, DependencyScope};`
+> ثم `container.register(...)` و`container.add_dependency(...)` و`container.resolve_build_order()`:
+> لا `DependencyContainer` ولا هذه الدوال موجودة في الصندوق، و`DependencyScope` لا يحوي `Scoped` —
+> الصيغ هي `Singleton` و`RequestScoped` و`Transient`. الخطة مرتّبة ترتيبًا طوبولوجيًا
+> وحتميًا (min-heap على المعرّف) منذ إصلاح الحتمية، لا حسب ترتيب تكرار `HashMap`.
 
 ---
 
@@ -684,6 +741,11 @@ let learning_css = include_bytes!("../static/css/learning.css");
 app.static_asset("/static/css/learning.css", "text/css; charset=utf-8", learning_css);
 ```
 
+> `include_bytes!` مسارها نسبي إلى ملف المصدر الذي يكتبها، والمستودع هنا لا يحوي
+> `framework/static/css/learning.css` — فالكتلة تُترجَم (compiles) في مشروع القارئ الذي يملك هذا
+> الملف، وتفشل في هذا المستودع لو لُصقت كما هي. الوسيط الثالث يجب أن يبقى `&'static [u8]`
+> (وهو ما ينتجه `include_bytes!`)، بينما `static_file` تأخذ مسار القرص كـ `&'static str`.
+
 ### ب) خدمة ملف مباشرة من القرص الصلب (`app.static_file`):
 ```rust
 app.static_file("/favicon.ico", "public/favicon.ico");
@@ -694,7 +756,14 @@ app.static_file("/robots.txt", "public/robots.txt");
 
 ## 16. دمج محركات القوالب (Tera / Askama Template Engines)
 
-يمكن دمج أي محرك قوالب HTML بسهولة تامة مع حالة التطبيق المشتركة `app.manage`:
+يمكن دمج أي محرك قوالب HTML بسهولة تامة مع حالة التطبيق المشتركة `app.manage`.
+
+> Aether لا يحتوي محرك قوالب ولا يعتمد على `tera`: لا توجد `tera` في أي `Cargo.toml` ضمن هذا
+> المستودع، فمثال هذه القائمة يفترض أنك أضفتها إلى اعتماديات تطبيقك (`tera = "1"`). ما فُحص
+> بـ `cargo check` هنا هو وجه Aether في الكتلة فقط — `Response::html_dynamic(String)`
+> و`Response::json_status(u16, &'static str, impl Into<Bytes>)` و`req.state::<AppState>()`
+> و`app.get_async(.., |req: RequestContext| async move)`؛ و`Tera`/`Context` لم تُفحص لأنها
+> وأما `Tera` و`Context` فمن الصندوق الخارجي ولم تُفحص هنا.
 
 ```rust
 use tera::{Tera, Context};
@@ -774,6 +843,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
         allow_headers: "Content-Type, Authorization, X-Request-ID",
         max_age_secs: 86400,
+        ..CorsConfig::default()
     }));
 
     // الصفحة الرئيسية HTML
@@ -782,7 +852,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "<!DOCTYPE html><html lang='ar' dir='rtl'><head><meta charset='utf-8'>",
             "<title>⚡ Aether Enterprise Core</title>",
             "<style>body{background:#0b0f19;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}.c{text-align:center;padding:40px;background:#111827;border-radius:16px;border:1px solid #1f2937}h1{color:#38bdf8}a{display:inline-block;margin:8px;padding:8px 16px;background:#2563eb;color:#fff;text-decoration:none;border-radius:6px}</style></head>",
-            "<body><div class='c'><h1>⚡ خادم Aether الفائق يعمل الآن!</h1><p>استجابة بأقل من 1 ميكروثانية</p><a href='/api/v1/health'>Health Check</a><a href='/api/v1/users/101'>User 101</a></div></body></html>"
+            "<body><div class='c'><h1>⚡ خادم Aether الفائق يعمل الآن!</h1><p>خادم HTTP/1.1 و HTTP/2 على نفس المنفذ</p><a href='/api/v1/health'>Health Check</a><a href='/api/v1/users/101'>User 101</a></div></body></html>"
         ))
     });
 

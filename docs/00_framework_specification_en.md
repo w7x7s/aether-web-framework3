@@ -95,7 +95,8 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 - **Radix Trie with Segment Sorting:** Routes are indexed as hierarchical segment trees.
 - **Deterministic Precedence:**
   1. **Static Segments** (`/users/me`) -> Checked first.
-  2. **Parameterized Segments** (`/users/:id` or `/users/{id}`) -> Checked second.
+  2. **Parameterized Segments** (`/users/{id}`) -> Checked second. Braces are the only accepted
+     parameter form; a `/users/:id` route stays a *literal* segment (see `router/src/trie.rs:84`).
   3. **Catch-All Wildcards** (`/static/*filepath`) -> Checked last.
 - **Zero-Allocation Stack Traversal:** Path splitting uses `SmallVec<[&str; 8]>` on the CPU stack.
 - **64-bit Method Bitmask:** Checking whether a route supports `GET`, `POST`, `PUT`, `DELETE`, etc., is executed in a **single CPU instruction**:
@@ -113,7 +114,7 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
-| `param` | `pub fn param(&self, key: &str) -> Option<&str>` | Retrieves route parameter value (e.g. `:id`). |
+| `param` | `pub fn param(&self, key: &str) -> Option<&str>` | Retrieves route parameter value (from `{id}`, key `id`). |
 | `param_parse` | `pub fn param_parse<T: FromStr>(&self, key: &str) -> Option<T>` | Parses a route parameter into a typed primitive (`u32`, `i64`, `bool`). |
 | `query` | `pub fn query(&self, key: &str) -> Option<&str>` | Retrieves query string parameter (`?page=2`). |
 | `header` | `pub fn header(&self, name: &str) -> Option<&str>` | Case-insensitive header lookup. |

@@ -31,7 +31,10 @@
   ```
 
 #### `AetherApp::with_config(config: AetherConfig) -> Self`
-* **الوصف:** ينشئ تطبيقاً مع تخصيص شامل لحدود الذاكرة، العمال (workers)، ومسارات التشغيل.
+* **الوصف:** ينشئ تطبيقاً بالحدود التي يعبّر عنها `AetherConfig` (حجم الجسم والترويسات، عدد أسطر
+  الترويسة، سقف تدفقات HTTP/2، مهلات الطلب/الاستجابة/keep-alive، `X-Request-ID`). الحقول الرقمية
+  تُترجَم كلها عبر اشتقاق واحد إلى `ServerLimits`. أما `workers` فقيمة تُقرأ وتُعرض ولا تُطبَّق على
+  وقت تشغيل Tokio، و`max_connections` و`read_timeout` و`tls_handshake_timeout` لا تُضبط من هنا.
 * **مثال:**
   ```rust
   let mut config = AetherConfig::default();
@@ -54,14 +57,18 @@
 يدعم Aether تسجيل المسارات المتزامنة (Sync) فائقة السرعة للمهام البسيطة، وغير المتزامنة (Async) للمهام التي تتطلب `.await`:
 
 #### `app.get(path, handler)` و `app.get_async(path, handler)`
-* **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse` (مثل `&'static str`, `String`, `Response`, `Json<T>`, `Result<T, E>`).
+* **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse`، وهي ستة أنواع
+  مطبّقة في الشجرة: `Response`، `&'static str`، `String`، `(u16, &'static str)`، `(u16, String)`،
+  و`Result<T, E>` حيث `T: IntoResponse` و`E: Display + Send`. نوع `Json` العام هو مُستخرِج
+  (extractor) يُقرأ به جسم الطلب، ولا يطبّق `IntoResponse`، فلا يمكن إرجاع `Json<T>` من معالج.
 * **مثال:**
   ```rust
   // متزامن (Zero-overhead Synchronous)
   app.get("/health", |_req| "OK");
 
   // غير متزامن (Async Handler with .await)
-  app.get_async("/users/{id}", |req| async move {
+  // المعالج الذي يستقبل السياق مباشرة يجب أن يعلّم وسيطه: |req: RequestContext|
+  app.get_async("/users/{id}", |req: RequestContext| async move {
       let id = req.param("id").unwrap_or("0");
       format!(r#"{{"id":"{}"}}"#, id)
   });
@@ -71,10 +78,10 @@
 * **الوصف:** تسجيل مسار لطلبات `POST`.
 * **مثال:**
   ```rust
-  app.post_async("/api/v1/items", |req| async move {
+  app.post_async("/api/v1/items", |req: RequestContext| async move {
       match req.json::<CreateItemDto>() {
           Ok(dto) => (201, "Item Created"),
-          Err(e) => (400, "Invalid JSON Payload"),
+          Err(_e) => (400, "Invalid JSON Payload"),
       }
   });
   ```
@@ -129,7 +136,8 @@ pub trait IntoResponse: Send {
 ### أهم دوال الاستخراج (Methods):
 
 #### `ctx.param(key: &str) -> Option<&str>`
-* **الوصف:** استخراج قيمة معلمة مسار ديناميكية (مثال: `{id}` أو `:id`).
+* **الوصف:** استخراج قيمة معلمة مسار ديناميكية. الصيغة الوحيدة التي يراها الـ trie كمعلمة هي `{id}`؛
+  `:id` يبقى مقطعًا حرفيًا ولا يُطابَق.
 
 #### `ctx.param_parse<T: FromStr>(key: &str) -> Option<T>`
 * **الوصف:** استخراج وتحويل معلمة المسار مباشرة إلى نوع محدد (مثل `u64`, `i32`, `bool`).
@@ -199,7 +207,7 @@ pub trait IntoResponse: Send {
 ```rust
 app.group("/api/v1", |v1| {
     v1.get("/health", |_| "v1 healthy");
-    v1.get_async("/users/{id}", |req| async move {
+    v1.get_async("/users/{id}", |req: RequestContext| async move {
         format!("User: {}", req.param("id").unwrap_or("0"))
     });
 });
@@ -266,12 +274,18 @@ pub struct AetherConfig {
 ## 7. البرمجيات الوسيطة والأمان (`Middleware & Security`)
 
 ### 1. تفعيل CORS:
+`CorsConfig` سبعة حقول؛ لا يمكن بناؤها بمُنشئ جزئي دون `..CorsConfig::default()` (الحقول الثلاثة
+التي يغفلها هذا المثال — `allowed_origins` و`expose_headers` و`allow_credentials` — لها قيم
+deny-by-default). انتبه: إذا كانت `allowed_origins` غير فارغة فهي authoritative وتتجاهل
+`allow_origin`، و`allow_credentials: true` مع `*` غير صالح حسب Fetch standard.
+
 ```rust
 app.enable_cors(CorsMiddleware::new(CorsConfig {
     allow_origin: "*",
     allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
     allow_headers: "Content-Type, Authorization",
     max_age_secs: 86400,
+    ..CorsConfig::default()
 }));
 ```
 
@@ -287,6 +301,8 @@ app.enable_security_headers();
 يوفر Aether نظام حقن تبعيات آمن ومتوافق مع تعدد الخيوط (Thread-Safe DI Container) معتمداً على `TypeId` دون أي انعكاس ديناميكي بطيء:
 
 ```rust
+use aether::prelude::*;
+
 struct DbConnection {
     url: String,
 }
@@ -301,7 +317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // استهلاك الخدمة داخل المسار
-    app.get_async("/db-info", |req| async move {
+    app.get_async("/db-info", |req: RequestContext| async move {
         if let Some(db) = req.state::<DbConnection>() {
             format!("Database URL: {}", db.url)
         } else {
@@ -312,3 +328,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     app.listen("0.0.0.0:3000").await
 }
 ```
+
+> هذه الكتلة فُحصت بـ `cargo check` بتاريخ 2026-10-22 مقابل `aether` بالمسار (exit 0 بلا تحذيرات).
+> كانت سابقًا تُرفض: `AetherApp` لا يُرى بدون `use aether::prelude::*;`، ومعالم `get_async` يجب أن
+> تُعلَّم (`|req: RequestContext|`) لأن عدد الأنواع وأحجامها في `Handler<Args>` تُقرأ من توقيع
+> الـ closure ولا يمكن استنتاجها من مكان الاستدعاء.
