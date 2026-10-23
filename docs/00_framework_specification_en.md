@@ -39,7 +39,7 @@ Aether executes requests along an explicit, non-blocking asynchronous pipeline d
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
-│ 3. Zero-Copy RequestView Parser         │  -> RFC 9112 validation & Smuggling defense
+│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:262`): RFC 9112 validation & Smuggling defense
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
@@ -72,7 +72,7 @@ TCP is a byte-stream protocol. A single HTTP request may arrive across multiple 
 
 ### The Aether Solution:
 - **Fast-Path (Stack-Read):** Reads into a local 8 KB stack buffer.
-- **Accumulator Buffer (`BytesMut`):** If `RequestView::parse` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited with `read_timeout`.
+- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:1537` for the call, `app.rs:1936-1951` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
 - **Zero-Copy Slicing (`split_to`):** Once a request of length $N$ is consumed, `conn_buf.split_to(consumed)` advances the buffer in $O(1)$ time without memory reallocation, immediately evaluating any remaining pipelined bytes.
 
 ---

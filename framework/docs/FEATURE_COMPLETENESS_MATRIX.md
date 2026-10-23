@@ -20,14 +20,16 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **466 tests, 0 failed, 1 ignored** (re-measured 2026-10-23; the
+- `cargo test --workspace` — **468 tests, 0 failed, 1 ignored** (re-measured 2026-10-23; the
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
-  three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462 and
+  three tests (two `http2_e2e` wire tests, one `aether` derivation unit test) took it to 462,
   PROB-0008's capacity pricing — three `app.rs` unit tests plus one `scheduling` wire test — took
-  it to 466. Every
+  it to 466 and the two `aether-websocket` idle-deadline tests
+  (`silent_peer_is_failed_by_the_idle_deadline`, `a_ping_resets_the_idle_deadline`) took it to
+  468. Every
   number comes from the same per-target `test result:` recount, not from a doc) split as
-  **266 unit tests** in the crates, **195 integration tests across 15 checked-in targets**
+  **268 unit tests** in the crates, **195 integration tests across 15 checked-in targets**
   (`http_e2e` 45 raw-socket wire tests — the WebSocket-middleware/upgrade-gate family, which now
   covers a non-`GET` refused before the chain, a hand-built `101` refused with `500`, that refusal's
   scope, and shutdown aborting a live session; `http2_e2e` 29, whose connections are built three
@@ -304,7 +306,7 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 266 in-crate tests, re-measured 2026-10-23 (`cargo test --workspace`: 466 passed / 0 failed, incl. 195 integration + 5 doc) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 268 in-crate tests, re-measured 2026-10-23 (`cargo test --workspace`: 468 passed / 0 failed, incl. 195 integration + 5 doc) |
 | Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 195 tests across 15 checked-in targets, largest being `tests/http_e2e.rs` (45 raw-socket wire tests), `tests/http2_e2e.rs` (29), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |

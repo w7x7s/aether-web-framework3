@@ -19,7 +19,7 @@
 └──────────────────┬──────────────────────┘
                    ▼
 ┌─────────────────────────────────────────┐
-│      3. RequestView Parser & Security   │  (RFC 9112, No Smuggling, Zero-Copy)
+│      3. Incremental Parser & Security   │  (RFC 9112, No Smuggling, Zero-Copy)
 └──────────────────┬──────────────────────┘
                    ▼
 ┌─────────────────────────────────────────┐
@@ -39,7 +39,7 @@
 └──────────────────┬──────────────────────┘
                    ▼
 ┌─────────────────────────────────────────┐
-│    8. Async TCP Write & Arena Reset     │  (write_timeout applied, buffer split)
+│   8. Async TCP Write & Buffer Advance   │  (write_timeout applied, split_to advance)
 └─────────────────────────────────────────┘
 ```
 

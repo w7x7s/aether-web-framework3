@@ -25,7 +25,7 @@ TCP Socket
 │ Connection Buffer     │ (BytesMut - accumulates stream chunks)
 └───────────┬───────────┘
             ▼
-       RequestView::parse(&conn_buf)
+       parse_request_incremental(&conn_buf, &limits, &mut chunked_body)
             │
      ┌──────┴──────┐
      ▼             ▼

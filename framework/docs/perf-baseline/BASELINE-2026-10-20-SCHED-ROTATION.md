@@ -10,9 +10,12 @@ and the numbers below are what "good" was worth.
 ## 1. The defect
 
 `JobTree::active` was documented as "Active divisible jobs in rotation order" but the engine
-pushed **every job kind** into it at admission (`engine.rs:403 promote_active(id)`, before
-this change), including long-lived keep-alive connections and handler jobs — which can never
-receive a work grant.
+pushed **every job kind** into it at admission, before this change. The site was
+`promote_active(id)` at `framework/scheduler/src/engine.rs:403` **on the pre-fix tree**; the fix
+renamed the helper and the same promotion is now the `if kind.is_divisible()`-gated
+`promote_divisible(id)` inside `Engine::pump`, so that coordinate is deliberately not repeated as
+a current pointer. The pushed kinds included long-lived keep-alive connections and handler jobs —
+which can never receive a work grant.
 
 Consequences, all inside the single global engine `Mutex`, twice per HTTP request:
 

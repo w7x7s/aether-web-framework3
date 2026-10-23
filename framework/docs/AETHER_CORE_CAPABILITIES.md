@@ -17,6 +17,10 @@ This document specifies the core engineering assets, non-negotiable architectura
 
 ### 1.1 Single-Pass Zero-Copy HTTP/1.1 Parser (`RequestView`)
 - **Location:** `framework/http/src/parser.rs`
+- **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:262`), which returns
+  the borrowed `RequestView` plus the decoded body and the consumed-byte count. `RequestView::parse`
+  (`parser.rs:44`) is the `Content-Length`-only variant and is called only by the unused
+  `framework/runtime/src/worker.rs:34`.
 - **Invariant:** Direct slice borrowing (`&'req [u8]`, `&'req str`) from incoming TCP bytes.
 - **Why It Matters:** Eliminates intermediate string and header heap allocations during the critical parsing phase.
 - **RFC 9112 Protections:**

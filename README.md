@@ -17,8 +17,9 @@ records verified
 behavior against Axum and Actix Web and lists every missing feature; do not rely on older
 reports that predate the current audit.
 
-Verified in the current tree (2026-10-23, re-run after PROB-0008 closed; `cargo test --workspace`):
-**466 workspace tests pass, 0 fail, 1 ignored**, including
+Verified in the current tree (2026-10-23, re-run after PROB-0008 closed and again after the two
+WebSocket idle-deadline tests landed; `cargo test --workspace`):
+**468 workspace tests pass, 0 fail, 1 ignored**, including
 45 checked-in raw-socket end-to-end tests, 29 HTTP/2 wire tests and 15 scheduling wire tests. Chunked request framing,
 pipelining, smuggling defenses, 405
 `Allow` generation, panic isolation, CORS, compression, duplicate header retention, multipart

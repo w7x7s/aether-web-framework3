@@ -7,7 +7,12 @@ code claims and what it does NOT claim.
 
 ## 1. Problem and placement (from the architecture audit)
 
-Current serve path (all in `framework/aether/src/app.rs`):
+Serve path **as audited on the 2026-10-18 tree**, before this design was implemented (all in
+`framework/aether/src/app.rs`). Read it as the problem statement, not as current code: the
+blocking-acquire / no-queue / no-independent-handler-limit properties below are precisely the
+ones the scheduler removed, and `app.rs` has grown since, so the four line coordinates no longer
+point at those constructs. Re-derive the current shape from `framework/aether/src/scheduling.rs`
+and the serve loop rather than from these numbers.
 
 - One `tokio::sync::Semaphore(max_connections)` is acquired **blocking** before
   `listener.accept()` (app.rs:847, :873). Over-limit connections wait forever and
