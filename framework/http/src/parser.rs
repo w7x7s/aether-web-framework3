@@ -444,6 +444,15 @@ impl ChunkedBodyDecoder {
         self.body.len()
     }
 
+    /// Bytes the decoder's accumulator has been handed by the allocator. A `Vec` grows by
+    /// doubling, so this reaches the scheduler where [`Self::body_bytes`] would hide the
+    /// difference: a body of 1.5 MiB sits in a 2 MiB block, and both blocks are equally real
+    /// in RSS. A decoder that never saw a byte reports 0, so this is only ever larger than
+    /// `body_bytes()` while a body is genuinely in flight.
+    pub fn body_capacity_bytes(&self) -> usize {
+        self.body.capacity()
+    }
+
     fn take_body(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.body)
     }

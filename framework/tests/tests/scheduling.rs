@@ -653,3 +653,67 @@ async fn idle_sockets_are_charged_what_they_hold_not_what_they_could_reach() {
     );
     let _ = server.stop().await;
 }
+
+/// The allocator hands out a block, not a length. Growing an 8 KiB `BytesMut` in 8 KiB reads
+/// past 1 MiB reserves a 2 MiB block, and charging `conn_buf.len()` priced only the bytes
+/// written. Under that length price this same upload measured a steady
+/// `registered_memory_bytes` of 1,474,617 B for 1,441,792 B written; the block the socket holds
+/// costs `CONN_BASE_MEMORY` + 2 MiB − 8 KiB = 2,121,728 B, so the test asserts the registration
+/// passes 2,000,000 B — a number the length price cannot reach however long the upload runs. The
+/// request is never completed, so no handler job is admitted and the registration is the
+/// socket's alone. The declared body stays under `max_body_bytes` (2 MiB default) so the parser
+/// waits for it instead of refusing it. Sampling runs beside the upload because `write_all`
+/// returns as soon as the kernel takes the bytes — a poll after the upload can land after the
+/// 5 s `read_timeout` has already closed the socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn buffered_body_is_priced_by_the_block_the_allocator_handed_out() {
+    let rcfg = SchedulingResourceConfig {
+        memory_budget_bytes: 8 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    app.post_async("/half", |_req: RequestContext| async move { "never reached" });
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+
+    let mut client = TcpStream::connect(server.addr).await.expect("connect");
+    client
+        .write_all(b"POST /half HTTP/1.1\r\nHost: t\r\nContent-Length: 2000000\r\n\r\n")
+        .await
+        .expect("write head");
+
+    let chunk = vec![7u8; 8 * 1024];
+    // Sampling runs beside the upload: the client's `write_all` returns when the kernel takes
+    // the bytes, so the server's registration lags it, and a poll after the upload can land
+    // after the 5 s read timeout has already closed the socket.
+    let sampler_layer = server.layer.clone();
+    let sampler = tokio::spawn(async move {
+        let mut peak = 0u64;
+        for _ in 0..500 {
+            peak = peak.max(sampler_layer.resources().registered_memory_bytes);
+            if peak >= 2_000_000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        peak
+    });
+    for _ in 0..176 {
+        client.write_all(&chunk).await.expect("write body");
+    }
+    let peak = sampler.await.expect("sampler task");
+    assert!(
+        peak >= 2_000_000,
+        "peak {peak} B for {} B written: the reservation above the written length is unpriced \
+         (capacity price is 2,121,728 B, length price measured 1,474,617 B)",
+        176 * 8 * 1024,
+    );
+
+    drop(client);
+    let metrics = wait_connections(&server, 0).await;
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        0,
+        "the whole reservation must come back with the connection: {metrics:?}"
+    );
+    let _ = server.stop().await;
+}

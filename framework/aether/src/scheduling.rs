@@ -60,6 +60,13 @@ impl SliceProgress {
 /// ever reach for the whole life of the connection.
 pub const CONN_BASE_MEMORY: u64 = 32 * 1024;
 
+/// The read buffer every HTTP/1 connection allocates before it has read a byte. It is part of
+/// what [`CONN_BASE_MEMORY`] pays for, so the buffered charge a connection carries is its
+/// buffer's *capacity* minus this figure — the allocator hands out a block that doubles as a
+/// body grows, and reserving 2 MiB to hold a 1.5 MiB body is 2 MiB of RSS, not 1.5 MiB.
+/// Kept beside the allocation in `app.rs` so the two cannot drift apart.
+pub const CONN_BUF_INITIAL_CAPACITY: usize = 8192;
+
 /// Read-only view of why the queue is not draining. Obtained from
 /// [`SchedulingLayer::queue_diag`]; computing it changes no scheduling decision.
 ///

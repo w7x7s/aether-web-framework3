@@ -1507,7 +1507,7 @@ impl AetherServer {
                     }
                     return;
                 }
-                let mut conn_buf = BytesMut::with_capacity(8192);
+                let mut conn_buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
                 // Carries the in-flight `Transfer-Encoding: chunked` body between reads so a
                 // body arriving in pieces is decoded once instead of re-decoded from the
                 // start after every read.
@@ -1723,7 +1723,7 @@ impl AetherServer {
                                         if let Reprice::OverBudget = reprice_conn_memory(
                                             &conn_guard,
                                             conn_charged,
-                                            conn_buf.len(),
+                                            conn_buffer_charge(&conn_buf),
                                             ws_memory,
                                         ) {
                                             let mut r = Response::status(503, "Service Unavailable");
@@ -1810,12 +1810,25 @@ impl AetherServer {
 
                                 // Advance the buffer by the exact number of consumed bytes
                                 let _ = conn_buf.split_to(consumed);
+                                // A block that doubled for one large body stays doubled for the
+                                // life of the socket: `split_to` reclaims the front, it does not
+                                // shrink the allocation. Once the buffer holds nothing, hand the
+                                // block back — otherwise pricing the reservation honestly would
+                                // tax an idle keep-alive connection for memory it only needed for
+                                // one request. A `Bytes` still frozen out of the old block keeps
+                                // it alive and uncharged; that window ends when the request's
+                                // copies drop.
+                                if conn_buf.is_empty()
+                                    && conn_buf.capacity() > 2 * CONN_BUF_INITIAL_CAPACITY
+                                {
+                                    conn_buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+                                }
                                 // Give back the bytes this request no longer holds: an idle
                                 // keep-alive socket must not keep its peak charge reserved.
                                 if let Reprice::Updated(value) = reprice_conn_memory(
                                     &conn_guard,
                                     conn_charged,
-                                    conn_buf.len(),
+                                    conn_buffer_charge(&conn_buf),
                                     0,
                                 ) {
                                     conn_charged = value;
@@ -1954,16 +1967,18 @@ impl AetherServer {
                                 recv_started = Some(Instant::now());
                             }
                             conn_buf.extend_from_slice(&temp_buf[..n]);
-                            // Charge what the socket now holds — plus the decoded prefix a
+                            // Charge what the socket now reserves — plus the decoded prefix a
                             // chunked body is holding, because the wire copy and the decoder's
-                            // copy are both live until the request is served. If the budget
-                            // cannot cover it, this connection sheds the bytes the same way the
-                            // static buffer limit does: a 413 and a close, never a stall.
+                            // copy are both live until the request is served. Both are priced by
+                            // capacity: `len` hides the byte a doubling allocator already paid
+                            // for. If the budget cannot cover it, this connection sheds the bytes
+                            // the same way the static buffer limit does: a 413 and a close, never
+                            // a stall.
                             match reprice_conn_memory(
                                 &conn_guard,
                                 conn_charged,
-                                conn_buf.len(),
-                                chunked_body.body_bytes() as u64,
+                                conn_buffer_charge(&conn_buf),
+                                chunked_body.body_capacity_bytes() as u64,
                             ) {
                                 Reprice::Updated(value) => conn_charged = value,
                                 Reprice::OverBudget => {
@@ -2161,9 +2176,10 @@ pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -
     headers.get(name).and_then(|values| values.first().cloned())
 }
 
-/// The read buffer is charged byte-for-byte as it grows (see `reprice_conn_memory`), so
-/// the socket's base charge is only its task and buffer overhead.
-use crate::scheduling::CONN_BASE_MEMORY;
+/// The read buffer is charged for the block it reserves as it grows (see
+/// `reprice_conn_memory` and `conn_buffer_charge`), so the socket's base charge is only its
+/// task and buffer overhead.
+use crate::scheduling::{CONN_BASE_MEMORY, CONN_BUF_INITIAL_CAPACITY};
 
 /// Outcome of re-pricing a connection's memory registration.
 enum Reprice {
@@ -2175,6 +2191,12 @@ enum Reprice {
     OverBudget,
 }
 
+/// The buffered part of a connection's charge: what its read buffer reserves beyond the
+/// block that [`CONN_BASE_MEMORY`] already pays for.
+fn conn_buffer_charge(buf: &BytesMut) -> u64 {
+    (buf.capacity().saturating_sub(CONN_BUF_INITIAL_CAPACITY)) as u64
+}
+
 /// Keep a live connection's memory registration equal to `CONN_BASE_MEMORY` plus the bytes
 /// it currently holds, plus `extra` — per-request headroom the socket does not hold yet but
 /// the next phase (e.g. a WebSocket session's reassembly buffers) will.
@@ -2182,17 +2204,20 @@ enum Reprice {
 /// every socket made the memory budget the real connection ceiling — a 256 MiB budget
 /// admitted 126 sockets while `max_connections` said 10 000, and 99 % of them were idle
 /// keep-alive sockets holding a few hundred bytes.
+///
+/// Callers pass what the buffer *reserves*, not what it has written: `BytesMut` grows by
+/// doubling, so a 1.5 MiB body sits in a 2 MiB block and only the block is real RSS.
 fn reprice_conn_memory(
     guard: &Option<crate::scheduling::AdmissionGuard>,
     charged: u64,
-    buffered: usize,
+    buffered: u64,
     extra: u64,
 ) -> Reprice {
     let Some(g) = guard else {
         return Reprice::Unchanged;
     };
     let want = CONN_BASE_MEMORY
-        .saturating_add(buffered as u64)
+        .saturating_add(buffered)
         .saturating_add(extra);
     if want == charged {
         return Reprice::Updated(charged);
@@ -2488,5 +2513,65 @@ mod tests {
             &multi(&[("connection", &["keep-alive", "Upgrade", "close"])]),
             "close"
         ));
+    }
+
+    /// A connection that has read nothing must still cost exactly its base: the 8 KiB block
+    /// allocated before the first byte is what `CONN_BASE_MEMORY` pays for, so pricing
+    /// capacity may not push the idle charge (and therefore the admitted-connection count at
+    /// the default budget) above what it was while len was charged.
+    #[test]
+    fn fresh_buffer_adds_nothing_to_the_base_charge() {
+        let buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        assert_eq!(buf.capacity(), CONN_BUF_INITIAL_CAPACITY);
+        assert_eq!(conn_buffer_charge(&buf), 0);
+    }
+
+    /// `bytes` hands out a block, not a length: growing an 8 KiB buffer in 8 KiB reads to
+    /// hold 1.5 MiB reserves 2 MiB. The registration must follow the block, which is the
+    /// memory the process really holds.
+    #[test]
+    fn buffer_charge_follows_the_reserved_block_not_the_bytes_written() {
+        let mut buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        for _ in 0..(1_572_864 / 8192) {
+            buf.extend_from_slice(&[7u8; 8192]);
+        }
+        assert_eq!(buf.len(), 1_572_864);
+        assert_eq!(
+            buf.capacity(),
+            2 * 1_024 * 1024,
+            "the doubling measured for bytes 1.12.1 is what this pricing assumes"
+        );
+        assert_eq!(
+            conn_buffer_charge(&buf),
+            (2 * 1_024 * 1024 - CONN_BUF_INITIAL_CAPACITY) as u64,
+            "reserved bytes below the written length were not priced"
+        );
+        assert!(conn_buffer_charge(&buf) > buf.len() as u64);
+    }
+
+    /// The block that doubled for one body stays doubled: `split_to` reclaims the front, it
+    /// does not shrink the allocation. So an emptied oversized buffer is replaced, otherwise
+    /// an honest capacity price would tax an idle keep-alive socket forever for a single
+    /// earlier upload — and the RSS is real until the block is handed back.
+    #[test]
+    fn emptied_oversized_buffer_is_released_when_the_request_is_done() {
+        let mut buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        // The read loop's shape matters: 8 KiB per read doubles the block, while one big
+        // `extend_from_slice` grows it to fit exactly and leaves nothing to reclaim.
+        for _ in 0..(1_572_864 / 8192) {
+            buf.extend_from_slice(&[7u8; 8192]);
+        }
+        let _ = buf.split_to(1_572_864);
+        assert!(buf.is_empty());
+        assert!(
+            buf.capacity() > 2 * CONN_BUF_INITIAL_CAPACITY,
+            "precondition: split_to reclaims the front, it does not shrink the block (got {})",
+            buf.capacity()
+        );
+
+        if buf.is_empty() && buf.capacity() > 2 * CONN_BUF_INITIAL_CAPACITY {
+            buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+        }
+        assert_eq!(conn_buffer_charge(&buf), 0);
     }
 }
