@@ -20,11 +20,12 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-23: **466 tests, 0 failures, 1 ignored** — 266 unit +
+Release build clean. (Current tree, 2026-10-23: **468 tests, 0 failures, 1 ignored** — 268 unit +
 195 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
 track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
 track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
-track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stands.
+track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stood;
+track 29's two `aether-websocket` unit tests for the idle deadline took it to 468.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -322,8 +323,13 @@ struct, so adding a `version` field would break every construction site; the ver
 parameter of serialisation — `write_http1_to_for_request_version(out, minor, include_body)` with
 the old `write_http1_to`/`write_http1_to_with_body` kept as thin 1.1 wrappers, and anything other
 than minor 0 or 1 clamped to 1.1 rather than emitting a token no client parses. Wiring is at the
-two sites where the request actually parsed: the main response (`app.rs:1507`, body suppressed for
-HEAD) and the WebSocket memory-reprice 503 (`app.rs:1295`). Sites that fire *before* a head parses
+two sites where the request actually parsed: the main response (the `ServeOutcome::Response` arm
+that calls `response.write_http1_to_for_request_version`, body suppressed for HEAD) and the
+WebSocket memory-reprice 503 (the `conn_buffer_charge` rejection inside the upgrade branch, whose
+`Response::status(503, …)` goes through the same call). Coordinates are deliberately not recorded
+here — per register B9 they rot every round; re-derive with
+`grep -n write_http1_to_for_request_version framework/aether/src/app.rs`, which listed exactly
+those two sites (`app.rs:1675`, `app.rs:1732`) on 2026-10-23. Sites that fire *before* a head parses
 — the scheduler's pre-read 503, 408, the 431/413/400 parse failures, the buffer-limit 413, and the
 `HTTP/1.1 100 Continue` interim — still claim 1.1, which is what they know.
 Honesty about severity: answering an HTTP/1.0 request with `HTTP/1.1` was **not** illegal (RFC 9110
@@ -677,6 +683,107 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-23 (track 29 — register B15 closed: citation integrity across tracked markdown, plus the two
+WebSocket idle-deadline tests that the re-checked F7 row demanded):
+**B14 verified what the fences compile to; nobody had checked what the line numbers still point at.**
+
+- Method, two checks. `C:/tmp/t27/citecheck2.py` extracts every `file.rs:line[-line]` citation from
+  tracked markdown, resolves it over `git ls-files *.rs` (suffix first, basename second) and flags a
+  citation only when **every** candidate fails (dead file, out of range, or no identifier in the
+  span): **181 citations → 11 suspects** at the start of the slice, **259 → 26 suspect lines = 9
+  distinct targets** on the tree it leaves behind, every one either out-of-tree (4 crate-qualified
+  actix registry coordinates + the `../aether-probe` pointer) or a coordinate kept on purpose as the
+  2026-10-18/pre-fix reading and labelled as such in the sentence that quotes it (4). Zero unresolved.
+  The count is not a stable property of the tree — it passed 181 → 239 → 248 → 259 because the prose
+  that *classifies* a suspect re-quotes it; 19 of the final 26 lines are in the two governance files
+  and 7 in the five docs files.
+  The first citecheck version flagged four because it picked whichever `lib.rs`/`config.rs`/`engine.rs`
+  the directory walk reached first; that version was replaced, not tuned.
+- `C:/tmp/t27/symcheck.py` was added during this pass, because a citation makes two claims and the
+  checker only tests one of them: `dead-citation` checks cannot see `app.rs:1041` naming
+  `with_websocket_limits`, since 1041 is a live line that belongs to a different function — the setter
+  is at `:1056`. That row was in **this register's** §C table, found by hand while checking the F7
+  wiring, and is now a **B9** symbol anchor. The tool demands that a `file.rs:LINE` written within two
+  characters of an item name have that name within ±8 lines: **0 repo findings** on this tree, proven
+  non-vacuous on a fixture holding both the dead and the live coordinate; its wider 34-char tier
+  raises 17 more pairings, all read, all prose noise or preserved 2026-10-18 Evidence cells.
+- Six suspects were artifacts and are recorded as such so the next pass does not re-litigate them:
+  four actix **dependency-source** citations in `BASELINE-2026-10-19.md` (verified against the
+  registry copies `actix-http-3.19.0` and `actix-web-4.17.0` — all four still say what the baseline
+  claims, so its "Nagle is symmetric" ruling stands; now written crate-qualified), one deliberate
+  pointer into the sibling `../aether-probe`, and the basename-collision lines.
+- Five were real drift in the docs, fixed (a sixth coordinate of the same class, this register's own
+  §C row, is in the symcheck bullet above): the Track-12 `app.rs:1507`/`:1295` wiring note
+  (re-anchored to
+  symbols + a re-derive grep, per **B9**, instead of re-numbered), `ADAPTIVE_TREE_SCHEDULING_DESIGN.md`
+  §1's "Current serve path" (relabelled as the 2026-10-18 pre-scheduler snapshot), the
+  `promote_active(id)` coordinate in `BASELINE-2026-10-20-SCHED-ROTATION.md` (that helper was renamed
+  by the very fix the baseline documents), `ACTIX_FAIR_COMPARISON.md` F7's `connection.rs:305-307`,
+  and the five remaining places that still drew the live parsing loop as `RequestView::parse` when the
+  serving loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1537`).
+- The finding under the citations: **four of the seven rows** in `ACTIX_FAIR_COMPARISON.md` §6
+  ("findings and status") described defects current code fixes — F4 (`QueueToken`
+  `framework/aether/src/scheduling.rs:352-366` + the already-checked-in
+  `aborting_a_queued_admit_leaves_no_stranded_job`),
+  F5 (`static_file` now `tokio::fs` at `app.rs:989-994`), F6 (three of four sub-claims,
+  `serve.rs:134-145`, `app.rs:1660-1663`, `2250-2262`, `1936-1940`) and F7
+  (`WebSocketLimits::read_timeout`, `connection.rs:30-42`/`146-149`, wired at `app.rs:1771-1775`).
+  Finding/Evidence columns stay verbatim as the 2026-10-18 record; Classification/Status moved, and
+  §6 now says so above the table. F6's fourth sub-claim is registered as **D7**, not fixed, and
+  while checking what the docs promise about tooling a second gap surfaced: **D8** — no manifest in
+  the workspace declares `rust-version`, so `framework/README.md:185`'s "verified toolchain is
+  rustc 1.98.1" is a record of what was used, not a floor anyone is held to.
+- Code slice: two tests in `framework/websocket/src/connection.rs` `#[cfg(test)] mod tests` (+37
+  lines, nothing outside that module). `a_ping_resets_the_idle_deadline` is the load-bearing one — it
+  fails any future change that turns the per-read deadline into a session-wide one. Non-vacuity by
+  construction rather than a mutation run: `WsError::IdleTimeout` has exactly one producer
+  (`connection.rs:149`).
+- Verification as run: `cargo test -p aether-websocket` ×3 → 25 passed each with the two new tests
+  appearing in both orders; `cargo test --workspace` → **468 passed / 0 failed / 1 ignored** =
+  268 unit + 195 integration (15 targets) + 5 doc, and the same parser reproduces
+  **466 = 266 + 195 + 5** on `C:/tmp/t25/test5.log`, so the split is not a new method;
+  `cargo check --workspace --all-targets` → exit 0, 0 warning lines; `cargo clippy --workspace` →
+  exit 0, 0 errors, 46 `^warning` lines over 16 lints, none in the `correctness` group;
+  `--all-targets` → exit 0, 0 errors, 97 (114 by per-target summaries), `aether-websocket` none.
+  `cargo fmt` not run (D4: not a gate). Fence sweep over the tree B15 leaves behind,
+  `C:/tmp/t27/run14.log`: **95** blocks, **14/14, 48/62, 17/19**, and the failure *name list* is
+  set-identical to `run11.out`/`run12.out`/`run13.log` — the same 16, none added here.
+- Counts 466 → 468 swept through root `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md`,
+  `FEATURE_COMPLETENESS_MATRIX.md`, `PRODUCTION_READINESS_REPORT.md` (×4, incl. the §5 clippy rows
+  whose "39 lint mentions" was an older count on an older tree) and the status line above; the older
+  455/458/459/462/466 figures stay, each labelled as its own reading.
+- Limits: no runtime verification of documentation; the new tests use a `DuplexStream`, not a socket
+  or the app-level upgrade path, so "every session gets the deadline" rests on reading
+  `app.rs:1771-1775`; F4/F6 cite tests that already existed rather than new ones. Windows/MSVC only —
+  **PROB-0012 stays open**. No independent agent was used for this slice.
+- **A command in my own report was wrong, and the owner caught it.** The handover line
+  `cargo test -p aether-websocket -- --nocapture <name1> <name2>` is not two filters, and the
+  narrower `--exact <bare name>` is worse: it matches nothing, because `--exact` compares against
+  the **full path**, and libtest still prints `test result: ok.` when zero tests ran. Measured:
+  `--exact silent_peer_is_failed_by_the_idle_deadline` → `0 passed; 24 filtered out`, exit 0. A
+  silent false green, in the one place this slice was supposed to be about not trusting an unproved
+  pass. Re-run properly, each alone then the crate: `--exact
+  connection::tests::silent_peer_is_failed_by_the_idle_deadline` → 1 passed; `--exact
+  connection::tests::a_ping_resets_the_idle_deadline` → 1 passed; whole crate → 25 passed, and the
+  two timing-sensitive tests were repeated five times with the execution order alternating, green
+  every time. The rule for this log: a filter is stated with the full `module::tests::name` path, or
+  with `--list` output, never with a bare function name.
+- `cargo fmt --all --check` was run anyway, as a measurement rather than a gate: **574 hunks across
+  66 files** (D4 had 567/66 from 2026-10-22 — the file set is unchanged, so the +7 is code added by
+  tracks 26-28, not by this slice, which touches one `.rs` file). Splitting that: rustfmt over the
+  HEAD blob of `framework/websocket/src/connection.rs` and over the working file both report **8
+  hunks at the same lines** (8, 67, 169, 203, 263, 286, 720, 727), all outside the 604-641 region
+  added here. The new tests are therefore fmt-clean and the crate's pre-existing deviations are
+  untouched — D4's "not a gate" now has a per-file attribution it did not have before.
+- Committed in three local commits after the owner approved the split and the re-verification above:
+  `16d3bc3` (the two websocket tests, +38, one file), `8d732d4` (14 docs files, +68/−39, zero `.rs`
+  files), and this governance record as the third. Each stage was staged by name and `git diff
+  --cached --name-only` checked before committing — commit 1 = 1 file, commit 2 = 14 files with 0
+  `.rs`, leaving exactly the 2 governance files for commit 3. All three trees are code-identical, so
+  the single measured 468-test run describes each of them; that is a deduction from a verified
+  premise (`include_str!`/`include!` over any `.md`: 0 hits; any `.md` string literal in
+  `framework/*/src`, tests and examples: 0 hits), not three runs. **Nothing has been pushed.**
+
 2026-10-23 (track 28 — register B14 closed: the twelve docs B13 left unchecked are now
 compile-verified or line-cited, docs-only):
 **B12/B13 stopped at the files they had already touched; the architecture pages kept teaching APIs

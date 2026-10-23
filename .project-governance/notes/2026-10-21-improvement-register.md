@@ -471,7 +471,13 @@ compile as written, and `framework/README.md`, `framework/docs/ERROR_HANDLING_GU
   (14 programs, 62 fragments, 19 declaration listings) → **14/14, 48/62, 17/19 compile**.
   Markdown is not a build or doc-test input here (`grep` for `include_str!`/`include!` across
   `framework/*/src` and the test trees returns nothing), so none of this can move a test outcome;
-  the 466-test suite from track 27 still describes the committed tree.
+  the 466-test suite from track 27 described the tree as it stood at that commit. Track 29 added
+  two `aether-websocket` unit tests, taking the current tree to **468 = 268 unit + 195 integration
+  across 15 targets + 5 doc**, 0 failed, 1 ignored (2026-10-23, `C:/tmp/t27/test_ws_467.log`, same
+  per-target `test result:` parser that reproduces **466 = 266 + 195 + 5** on `C:/tmp/t25/test5.log`).
+  The fence sweep re-run over the tree as B14 left it, `C:/tmp/t27/run12.out`, is byte-identical to
+  `run11.out`: **14/14, 48/62, 17/19**. B15 then changed markdown again, so that tally was taken a
+  third and fourth time — see B15's sweep bullet, `C:/tmp/t27/run14.log`.
 - The 16 blocks that do not compile are two named classes, not an unknown remainder:
   1. **crate-internal excerpt (10)** — `00_ar_1`, `00_en_1`, `03_1`, `03_2` (the one-line body of
      `RouteNode::supports_method`, lifted out of its `impl`; `03_1` additionally is an inherent
@@ -540,6 +546,164 @@ The same WS sentence appears in `framework/README.md`, root `README.md`, `ARCHIT
 owner named; each was classified from the test/code evidence, once, and the doc copies inherit that
 one verdict. B3 is what happens when a copy is trusted instead.
 
+### B15. B14 left two doc classes unverified — non-`rust` fences and line citations — and the citations were hiding four stale findings plus a fifth in this register's own table — **CLOSED 2026-10-23**
+
+- Scope: the classes B14 named as unchecked. (1) non-`rust`-tagged fences, (2) every `file.rs:line`
+  citation in tracked markdown, (3) the status tables those citations live in.
+- **Citation method.** `C:/tmp/t27/citecheck2.py` walks `git ls-files *.md`, extracts
+  `path.rs[:a][-b]`, resolves repo-relative suffix first and basename second over `git ls-files *.rs`,
+  and calls a citation suspect only when **every** candidate fails (no such file, out of range, or the
+  span holds no identifier). Result: **181 citations across 22 files → 11 suspects**. The first
+  version, `citecheck.py`, resolved an ambiguous basename to whichever copy `os.walk` reached first
+  and produced four false alarms that way — replaced, not tuned.
+- **Re-run over the tree B15 leaves behind: 259 citations across 22 files → 26 suspect lines, which
+  are 9 distinct targets** (`C:/tmp/t27/citecheck2.out`). The count is not stable and that is worth
+  saying: it passed through 181 → 239 → 248 → 259 across the slice, because the bullet that
+  *classifies* a suspect re-quotes the coordinate and so re-raises it. 19 of the 26 lines are in the
+  two governance files (15 here, 4 in `WORKING_CONTEXT.md`) and 7 in the five docs files; the 9
+  distinct targets fall in two classes and none is an unresolved defect:
+  - **out-of-tree, 5 targets** — the four actix dependency-source coordinates, now written
+    crate-qualified (`actix-http-3.19.0/src/config.rs:207`, `actix-web-4.17.0/src/server.rs:126`,
+    `:665-667`, `actix-http-3.19.0/src/service.rs:28-30`) in `BASELINE-2026-10-19.md` and the register:
+    9 suspect lines between the qualified and the older bare form. The checker walks
+    `git ls-files` and cannot see the registry. The 5th is `../aether-probe/src/main.rs:98` (4 lines,
+    one of them bare `src/main.rs:98` at `WORKING_CONTEXT.md:1213`, whose sentence names
+    `aether-probe` immediately before it). Re-read on 2026-10-23: line 98 still is
+    `app.get_async("/slow", |_| async {`, exactly the unannotated closure the note claims, so that
+    dated claim holds.
+  - **kept on purpose as the historical reading, 4 targets** — `app.rs:1507` and `engine.rs:403`,
+    each quoted twice inside the sentences that record them as drift, plus `connection.rs:305-307`
+    in the F7 Evidence cell and the four `app.rs` coordinates in the design doc's §1, all of which
+    the row text and the §1 header now state are the 2026-10-18/pre-fix view. That the §1 disclaimer
+    is *true* was checked, not assumed: `app.rs:847` is `&mut self,`, `:848` `method: Method,`,
+    `:873` a doc-comment line and `:1157` empty — none is the semaphore, the spawn or the watch.
+- **The class citecheck cannot see, and the one it hid.** A citation is two claims — the line is
+  alive, and it holds what is named. `citecheck2.py` verifies only the first. The §C table row that
+  named the WebSocket setter `with_websocket_limits`, and this register cited it at
+  `framework/aether/src/app.rs:1041`, passed every dead-citation test the checker has, while 1041 is
+  an argument in the *static-asset* closure several functions earlier and the setter is at `:1056`.
+  Found by hand, not by tooling, while checking the F7 wiring claim.
+  `C:/tmp/t27/symcheck.py` now closes that gap: where a `file.rs:LINE` sits within two characters of
+  a snake_case/camelCase item name, that name must occur within ±8 lines of LINE. Run over this tree
+  it reports **0** repo findings; the run that led to the fix reported **1**, and it was this row.
+  Non-vacuity proven on a four-row fixture (`C:/tmp/t27/fixture.md`) carrying both the dead
+  coordinate and the live one: the dead rows report, the live rows stay silent. The tool also needs a
+  second tier — a 34-char window produces **17** further pairings, 4 of them raised by these two
+  governance bullets quoting the row they describe — and all 17 were read. None is a defect: the name
+  belongs to a *different* citation
+  in the same sentence (`lines_for` beside
+  `HeaderLines` at `app.rs:145`, `static_dir` beside the `static_file` span at `app.rs:989`,
+  `keep_alive_timeout` beside the `connection_tokens_…` test at `app.rs:2484`) or the preserved
+  2026-10-18 Evidence cells (`app.rs:1336/1311/1170/678`). Every one of those was re-opened at its
+  cited line and says what the sentence claims: `HeaderLines` is the `pub(crate) type` at `app.rs:145`,
+  `write_http1_response` is at `response.rs:238`, `allowed_methods & method.bitmask()` at
+  `node.rs:42`, `hmac::verify` at `jwt.rs:82`, `tokio::fs::metadata`/`tokio::fs::read` at
+  `static_dir.rs:30`/`:38`. One file is deliberately not cleaned: `notes/2026-10-20-chat-paste.md`
+  is the owner's pasted transcript, kept locally and never published, so its two stale coordinates
+  stay as received.
+- **Six of the eleven were checker artifacts, and naming them is the point.** Four
+  (`config.rs:207`, `server.rs:126`, `server.rs:665`, `service.rs:28-30` in
+  `framework/docs/perf-baseline/BASELINE-2026-10-19.md`) are **actix dependency sources**, not repo
+  paths: read from the registry copies (`actix-http-3.19.0`, `actix-web-4.17.0`) all four still say
+  exactly what the baseline claims — `tcp_nodelay: None` defaults, the `if let Some(enabled)` gate,
+  the `desired_nodelay` passthrough — so the ruling "symmetric, cannot explain the p50 gap" stands.
+  They are now written as `actix-http-3.19.0/src/config.rs:207` etc. so the next reader does not have
+  to re-derive that they are outside this repo. `../aether-probe/src/main.rs:98` points at the
+  sibling downstream crate by design. The `lib.rs`/`engine.rs`/`config.rs`/`scheduling.rs` AMBIGUOUS
+  lines are basename collisions in this workspace, not doc defects.
+- **Five real drifts, fixed:**
+  - `.project-governance/WORKING_CONTEXT.md` Track-12 wiring note cited `app.rs:1507`/`app.rs:1295`;
+    both now sit in unrelated code. Per **B9** the numbers were *replaced by symbol anchors* (the
+    `ServeOutcome::Response` arm and the `conn_buffer_charge` rejection, both calling
+    `write_http1_to_for_request_version`) plus the one grep that re-derives them, rather than
+    re-numbered into the next round of rot.
+  - `framework/docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md` §1 is headed "Current serve path" and cites
+    four `app.rs` coordinates that no longer point at those constructs — and its "no bounded queue,
+    no rejection" bullet describes the *pre-scheduler* tree this design removed. Relabelled as the
+    2026-10-18 audit snapshot with a pointer to `framework/aether/src/scheduling.rs`.
+  - `framework/docs/perf-baseline/BASELINE-2026-10-20-SCHED-ROTATION.md` §1 cited
+    `engine.rs:403 promote_active(id)`; `promote_active` no longer exists (the fix this baseline
+    documents renamed it) and 403 is a brace. Now anchored to `Engine::pump` + `promote_divisible`.
+  - `framework/docs/ACTIX_FAIR_COMPARISON.md` F7 cited `connection.rs:305-307` for a recv path; that
+    span is now the tail of `accept_data_frame` and the `complete_message` header.
+  - `docs/02`, `docs/00_{ar,en}`, `docs/01`, `AETHER_CORE_CAPABILITIES.md`: the live serving loop was
+    still drawn as `RequestView::parse`. `RequestView::parse` (`framework/http/src/parser.rs:44`) is
+    the `Content-Length`-only variant and is called only by the unused `framework/runtime/src/worker.rs:34`;
+    the loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1537`). Diagram boxes and
+    bullets corrected (the Arabic boxes needed re-padding twice — the content rows are 42 columns).
+- **What the citations were hiding — the real finding.** §6 of `ACTIX_FAIR_COMPARISON.md` is a
+  "findings and status" table, and re-checking each row against the code showed **four of its seven
+  rows describing defects that current code fixes**:
+  - **F4** "admit not cancellation-safe" — the exact mitigation the row asks for exists:
+    `QueueToken` (`framework/aether/src/scheduling.rs:352-366`), armed at `:226` to cover the
+    pre-guard window, disarmed on every normal exit, and the row's own "Required test" is checked in
+    as `aborting_a_queued_admit_leaves_no_stranded_job` (`framework/tests/tests/scheduling.rs:228`).
+  - **F5** "`static_file` reads with `std::fs::read` on the worker" — it is now an async route using
+    `tokio::fs::read` (`framework/aether/src/app.rs:989-994`), tested at
+    `static_file_serves_disk_content_over_async_route` (`framework/tests/tests/http_e2e.rs:674`).
+  - **F6** keep-alive conformance — three of four sub-claims closed: per-`Version`
+    `close_after_response` (`framework/aether/src/serve.rs:134-145`), the frontend stating the
+    socket's fate (`app.rs:1660-1663`), comma-tokenised `Connection`
+    (`app.rs:2250-2262`, unit test `app.rs:2484`), `keep_alive_timeout` as the between-request idle
+    deadline (`app.rs:1936-1940`). Wire tests `http10_requests_close_after_one_response_by_default`
+    (`:703`) and `http10_explicit_keepalive_persists_and_is_advertised` (`:756`). The fourth is
+    registered as **D7**.
+  - **F7** "WebSocket session has no recv timeout" — `WebSocketLimits::read_timeout`
+    (`framework/websocket/src/connection.rs:30-42`, 120 s) bounds each socket wait in `recv`
+    (`:146-149`), is handed to every upgraded session (`app.rs:1771-1775`) and is operator-tunable
+    (`app.rs:1053-1056`). **Nothing proved it**, so the row was not just rewritten: two tests were
+    added (see the code slice), and F1's "(259 tests)" was dated as the 2026-10-18 reading.
+  - The Finding and Evidence columns stay verbatim as the 2026-10-18 record; only Classification and
+    Status moved, and §6 now says so above the table.
+- Non-`rust` fences: `C:/tmp/t27/otherlang.py` listed every tag in tracked markdown; 4 `text` fences
+  hold rust-like bodies and all four are explicitly labelled excerpts or reader-owned sketches, so no
+  change. The 9 toml/bash fences were read line by line against the tree for the first time:
+  `docs/DEPLOYMENT.md`'s `[profile.release]` matches `framework/Cargo.toml:47-55` (incl. `panic =
+  "unwind"`, whose cited test `handler_panics_are_isolated_to_one_response` exists at
+  `framework/tests/tests/http_e2e.rs:943`); `basic_api` and `scheduling_demo` are real `[[bin]]`
+  targets (`framework/examples/Cargo.toml:14-24`); the `h2_interop_server` command was actually run
+  here (`cargo build --release -p aether-tests --example h2_interop_server`, 2m36s, artifact
+  3,958,784 B) and that build is what surfaced D6's live cost — `Compiling aether-runtime` on every
+  build; `BASELINE-2026-10-20-SCHED-ROTATION.md`'s `git revert f909c78` names a real commit.
+- **What the docs promise about tooling — registered as D8, not fixed.** Sweeping the toolchain
+  sentences turned up no MSRV anywhere: `git ls-files "*Cargo.toml" | xargs grep -c rust-version`
+  reports 0 for all 19 tracked manifests, while `framework/README.md:185` says the verified toolchain
+  is rustc 1.98.1 (matching `rustc --version` here). The sentence is accurate as a record; it is not
+  a floor, and declaring one across 19 crates plus downstream `my_cool_site` is an owner call.
+- **Code slice**: `framework/websocket/src/connection.rs` +37 lines inside `#[cfg(test)] mod tests`
+  only — `silent_peer_is_failed_by_the_idle_deadline` and `a_ping_resets_the_idle_deadline`. The
+  second one is the load-bearing half: it asserts a ping resets the deadline, so a future change to a
+  session-wide deadline fails it instead of silently killing heartbeats. Non-vacuity argument rather
+  than a mutation run: `WsError::IdleTimeout` is constructed at exactly one place
+  (`connection.rs:149`) and `grep` shows no other producer.
+- Verification, as run: `cargo test -p aether-websocket` ×3 → 25 passed each, and the two new tests
+  appeared in both orders across the repeats; then each test **alone**, which is where the handover
+  command I first wrote turned out to be wrong. `--exact <bare function name>` matches nothing —
+  `--exact` compares against the full `connection::tests::…` path — and libtest prints
+  `test result: ok. 0 passed; 24 filtered out` with exit 0 anyway, so the command I handed the owner
+  would have looked like a pass while running zero tests. Fixed at the source, not in the claim: the
+  full paths were re-listed with `--list` and each test re-ran alone (1 passed each), then five
+  repeats of the crate with alternating order for the two timing assertions. `cargo test --workspace` → **468 passed / 0 failed /
+  1 ignored** = 268 unit + 195 integration across 15 targets + 5 doc; the parser
+  (`C:/tmp/t27/counts.py`) reproduces **466 = 266 + 195 + 5** on `C:/tmp/t25/test5.log`, so the split
+  is the same method, not a new one. `cargo check --workspace --all-targets` → exit 0, 0 warning
+  lines. `cargo clippy --workspace` → exit 0, 46 `^warning` lines, 16 distinct lints, none in the
+  `correctness` group, 0 errors; `--all-targets` → exit 0, 0 errors, 97 top-level warning lines
+  (114 by the per-target summaries), `aether-websocket` contributing none. `cargo fmt` not run — D4
+  records it as a non-gate and the websocket crate alone already had pre-existing diffs. The doc
+  fence harness was re-run over this tree too (`C:/tmp/t27/run14.log`, after `run12`/`run13`): still
+  **95** rust blocks, **14/14** programs, **48/62** fragments, **17/19** declaration listings, and the
+  failure *name list* is set-identical to `run11.out` — the same 16, none added by B15.
+- Count sweep: 466 → 468 updated in root `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md`
+  (its `aether-websocket` row 23 → 25), `FEATURE_COMPLETENESS_MATRIX.md` (×2), `PRODUCTION_READINESS_REPORT.md`
+  (×4) and the WORKING_CONTEXT status line. Every older figure in those same sentences is kept and
+  labelled as its own reading — 455/458/459/462/466 — because they are history, not errors.
+- Limits: no runtime verification of docs (B14's same limit); the new tests exercise
+  `WebSocket::recv` over a `DuplexStream`, not a real socket and not the app-level upgrade path, so
+  "wired into every session" rests on reading `app.rs:1771-1775`, not on a wire test; the F4/F6 rows
+  inherit tests that already existed rather than new ones. Windows/MSVC only — **PROB-0012 stays
+  open**, and no independent agent was used for this slice.
+
 ---
 
 ## C. Gate-5 claims that held up (with the measurement, so they can be re-checked)
@@ -553,7 +717,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
 | clippy, lib scope: 39 warnings, none correctness-class | VERIFIED | `cargo clippy --workspace` → exit 0, family list in B1 |
 | WS defaults 16 MiB message / 16 MiB frame | VERIFIED | `websocket/src/connection.rs:38-39`; re-priced into the scheduler at `serve.rs:306-308` |
 | `max_concurrent_streams` (100) and `max_headers_count` (100) enforced but not operator-configurable | CLOSED 2026-10-22 | was `http/src/limits.rs:15,42` vs `app.rs:567-572` (only 5 fields mapped from `AetherConfig`); now both are `AetherConfig` fields + `AETHER_*` env vars, and `with_config`/`apply_config` share one `AetherApp::limits_for` derivation. `max_connections`, `read_timeout` and `tls_handshake_timeout` still have no public setter |
-| `WebSocketLimits` **is** operator-configurable | VERIFIED | `app.rs:1041 with_websocket_limits` |
+| `WebSocketLimits` **is** operator-configurable | VERIFIED | `AetherApp::with_websocket_limits` — locate with `grep -n "fn with_websocket_limits" aether/src/app.rs` (this row cited `app.rs:1041` until 2026-10-23, when a hand check showed 1041 is an argument in the static-asset closure several functions earlier; the real signature is at `:1056`, doc comment from `:1053`. Per **B9** the row now carries a symbol anchor instead of a fresh coordinate) |
 | subprotocol negotiation / permessage-deflate not implemented | VERIFIED | `websocket/src/lib.rs:6`; no `sec-websocket-protocol` reference anywhere in `websocket/src` or `aether/src` |
 | TLS: OCSP attach-only, no revocation enforced | VERIFIED | `aether/src/tls.rs:19-20, 156-159`; `DEPLOYMENT.md:115` and matrix `:256` state the limit |
 | JWT not reachable from `aether` | VERIFIED | `aether/Cargo.toml` dependencies list has no `aether-security` |
@@ -592,6 +756,12 @@ D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores),
 D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks across 66 files
     (recounted 2026-10-22; 558 before the behaviour-test and `101` slices), all in the
     hand-formatted style the tree already uses; deliberately not run as part of any round.
+    Re-run as a measurement on 2026-10-23: **574 hunks, still 66 files** — the file set has not
+    grown, so the +7 sits in code tracks 26-28 added to already-deviating files. B15's one `.rs`
+    change was attributed rather than assumed: rustfmt over the HEAD blob and over the working
+    `framework/websocket/src/connection.rs` both give 8 hunks at identical lines (8, 67, 169, 203,
+    263, 286, 720, 727), none inside the 604-641 region added there, so the new tests are fmt-clean
+    and the pre-existing deviations are untouched.
 D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
     when work is shed and neither has a test that reads the value today:
     **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
@@ -612,6 +782,21 @@ D6. `framework/aether/Cargo.toml:12` declares `aether-runtime = { path = "../run
     Registered, not removed: deleting a manifest line is a publish-payload change and the owner's
     `2026-10-22` ruling keeps that decision separate from doc work. Found while verifying the
     `docs/02` §2 claim about `RequestArena` (its only live-looking use is in this dead crate).
+
+D7. No `max_requests_per_connection` cap anywhere in the workspace — surfaced 2026-10-23 while
+    re-checking `ACTIX_FAIR_COMPARISON.md` F6, whose four sub-claims turned out to be three fixes
+    plus this one absence (`grep -rn "max_requests|requests_per_connection" --include=*.rs framework`
+    returns nothing). This is a missing operator knob, not a conformance break — RFC 9112 does not
+    require a per-connection request cap. Registered as an owner decision alongside `enable_h2c`
+    naming, not fixed here: adding a cap changes the keep-alive contract every benchmark measures.
+
+D8. No MSRV is declared anywhere, while `framework/README.md:185` states "the verified toolchain is
+    rustc 1.98.1". Checked 2026-10-23 over all 19 tracked manifests
+    (`git ls-files "*Cargo.toml" | xargs grep -c rust-version`): every count is 0. The README sentence
+    is true as a record of what this workspace was built with — it is not a floor, and nothing makes
+    it one, so a consumer on an older 1.85-plus toolchain gets a resolution or compile failure rather
+    than a Cargo error. Registered, not fixed: adding `rust-version` is a public compatibility
+    promise across 19 crates and downstream `my_cool_site`, and choosing the floor is an owner call.
 
 ---
 
