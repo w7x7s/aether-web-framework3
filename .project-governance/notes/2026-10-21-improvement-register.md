@@ -1063,13 +1063,13 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     `event_log.jsonl` too, or stop citing IDs in shipped docs) and that is the owner's call. Note the
     ordering trap this creates: closing 0017/0018 *before* registering 0019 would have handed the
     number straight back to a third problem.
-    **Closed 2026-10-24 (track 53), by the second option.** `next_id()` (`:73`) now takes the maximum
-    over the open items *and* `ledger_ids()` (`:50`) — every `id` the append-only `event_log.jsonl`
-    has ever recorded for that prefix — so a closed number is never handed out again; `add_item()`
-    passes it in (`:282`) and `promote_item()` inherits the fix because it allocates through
-    `add_item()`. A scan of the ledger found the reuse is wider than the one instance recorded here:
-    PROB-0007 was used for the router param merge and then for connection memory, and REQ-0001 for
-    three different requirements. The regression test is
+    **Closed 2026-10-24 (track 53), by the second option.** `next_id()` (`:125`) now takes the
+    maximum over the open items *and* `ledger_ids()` (`:89`) — every `id` the append-only
+    `event_log.jsonl` has ever recorded for that prefix — so a closed number is never handed out
+    again; `add_item()` passes it in (`:334`) and `promote_item()` inherits the fix because it
+    allocates through `add_item()`. A scan of the ledger found the reuse is wider than the one
+    instance recorded here: PROB-0007 was used for the router param merge and then for connection
+    memory, and REQ-0001 for three different requirements. The regression test is
     `.project-governance/tools/tests/test_id_allocation.py` — 6 cases, 4 of which failed against the
     unfixed tool (a closed PROB-0001 returned again; the real PROB-0017 shape returned PROB-0001; an
     open PROB-0005 plus a closed PROB-0009 returned PROB-0006; a malformed ledger line fell back to
@@ -1077,6 +1077,41 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     returns PROB-0023 with the `HEAD` tool and PROB-0024 with the fixed one. History is not
     rewritten: the citations listed above keep their contextual meaning, and the ledger remains the
     only place both meanings coexist.
+    *Coordinates above are the track-54 tree, which inserted above all three functions.*
+    **Limited review before treating the closure as final (2026-10-24, track 54).** Four conditions
+    were set: the reader's corruption behaviour had to be declared rather than incidental, the
+    historical ambiguity had to be stated and not papered over, `validate` itself had to look for
+    reuse (with `promote_item()` covered), and the change had to stay a local commit on a clean tree.
+    Each is addressed below; the last one is the commit record, and nothing was pushed.
+    *Declared corruption behaviour.* `_ledger_records()` (`:60`) is the single reader of
+    `event_log.jsonl`. A line that is not JSON, or JSON that is not an object, is named on stderr
+    with its line number and skipped; every other line still counts; a record whose `id` is not a
+    string contributes nothing; a log that cannot be read at all raises `GovernanceError` instead of
+    being treated as empty (an empty ledger restarts at 0001). The one limit is stated in
+    `ledger_ids()`'s docstring: an ID recorded *only* on a corrupt line is invisible to allocation,
+    and the warning is what makes that gap visible rather than silent.
+    *The same silent reset one level up.* `load_json_list()` (`:36`) read an unparsable
+    `problems.json` as `[]`, so the next allocation restarted at PROB-0001 and then overwrote the
+    damaged file. It now refuses an unreadable, unparsable, or non-list file (a missing file is still
+    `[]` for `init`); the CLI prints `[ERROR] …` on stderr and exits 2.
+    *`validate` checks the ledger itself.* `ledger_allocations()` (`:111`) counts only `new_*`
+    records (`done_and_deleted` and `promoted` carry an ID without allocating one, so counting them
+    would make every closure look like a reuse), and `validate()` (`:399`) reports `[RECYCLED ID]`
+    for any ID allocated more than once, `[OPEN VS HISTORY]` when one use is currently open, and
+    `[UNLOGGED ID]` for an open item with no allocation record. Each sets exit 1. On this repository
+    `validate` therefore **exits 1**: PROB-0007 ×2, PROB-0017 ×2, REQ-0001 ×3, with the open
+    REQ-0001 flagged against history; 0 unlogged IDs, 29 allocations, 0 malformed lines. That red is
+    a factual state — like the repo-wide `fmt` run — and can only change by rewriting history, which
+    stays refused. A bare `PROB-0017` or `REQ-0001` in older text is still not resolved by this fix;
+    the timestamped ledger entry is the authoritative reading.
+    *Tests.* 16 cases (was 6), 10 of them new; run against the `HEAD` tool the current file is 7 red
+    / 3 green. Red: no warning for a malformed line, an `AttributeError` on a valid-JSON non-object
+    line, the two reuse cases and the unlogged-ID case returning 0, `validate` losing a recycle that
+    sits around a corrupt line, and the corrupt-list case raising `AttributeError: GovernanceError`.
+    Green before and kept as guards/coverage: `promote_item()` (it already allocated through
+    `add_item`), a clean ledger, and the duplicate-title check. 16/16 pass with
+    `python -B -m unittest test_id_allocation` (`-B` because the test module's own `.pyc` would
+    otherwise land in `tools/tests/__pycache__`).
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.

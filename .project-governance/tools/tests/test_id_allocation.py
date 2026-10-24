@@ -7,14 +7,18 @@ three such reuses (PROB-0007, PROB-0017, REQ-0001). These tests pin the fix:
 allocation also considers every ID the ledger has ever recorded, so a closed
 number is never handed out twice.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-# Importing the tool would otherwise leave a __pycache__ inside tools/.
+# Importing the tool would otherwise leave a __pycache__ inside tools/. This
+# covers the tool; run the suite with `python -B -m unittest` so the cache for
+# this test module itself is never written either.
 sys.dont_write_bytecode = True
 
 TOOL = Path(__file__).resolve().parents[1] / "project_governance_bootstrap.py"
@@ -101,6 +105,188 @@ class IdAllocationTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(self.add("problem", "after garbage"), "PROB-0006")
+
+    def test_a_malformed_line_is_reported_and_the_valid_lines_still_count(self):
+        # The declared behaviour, not just "allocation survived": the corrupt
+        # line is named on stderr, the records around it are still read, and a
+        # reader is never told the ledger was empty.
+        self.write_json("problems.json", [])
+        path = self.root / ".project-governance" / "event_log.jsonl"
+        path.write_text(
+            '{"action": "new_problem", "id": "PROB-0004", "title": "valid"}\n'
+            "not json at all\n"
+            '{"action": "new_problem", "id": "PROB-0005", "title": "also valid"}\n',
+            encoding="utf-8",
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            ids = pgb.ledger_ids(self.root, "PROB")
+        self.assertEqual(ids, {"PROB-0004", "PROB-0005"})
+        self.assertIn("line 2", err.getvalue())
+
+    def test_non_object_lines_and_non_string_ids_are_ignored(self):
+        self.write_json("problems.json", [])
+        path = self.root / ".project-governance" / "event_log.jsonl"
+        path.write_text(
+            "[1, 2]\n"
+            '{"action": "new_problem", "id": 7, "title": "numeric id"}\n'
+            '{"action": "new_problem", "id": "PROB-0003", "title": "valid"}\n',
+            encoding="utf-8",
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            ids = pgb.ledger_ids(self.root, "PROB")
+        self.assertEqual(ids, {"PROB-0003"})
+        self.assertIn("line 1", err.getvalue())
+        # A numeric id is a well-formed record, only not one of ours: no warning.
+        self.assertNotIn("line 2", err.getvalue())
+        self.assertEqual(self.add("problem", "continues after the noise"), "PROB-0004")
+
+    def test_promote_item_allocates_through_the_ledger(self):
+        # `promote_item` deletes the problem and then calls `add_item`, so the
+        # new requirement's number must clear the ledger, not just the (now
+        # empty) requirements list.
+        self.write_json("requirements.json", [])
+        self.write_json("problems.json", [
+            {"id": "PROB-0001", "title": "the problem", "description": "details",
+             "created_at": "", "status": "open", "type": "problem"},
+        ])
+        self.write_log([
+            {"time": "2026-10-18T00:00:00Z", "action": "new_requirement", "id": "REQ-0001", "title": "old requirement"},
+            {"time": "2026-10-18T00:01:00Z", "action": "done_and_deleted", "id": "REQ-0001", "from": "requirements"},
+            {"time": "2026-10-18T00:02:00Z", "action": "new_problem", "id": "PROB-0001", "title": "the problem"},
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pgb.promote_item(self.root, "PROB-0001", "the promoted work"), 0)
+        reqs = json.loads(
+            (self.root / ".project-governance" / "requirements.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual([r["id"] for r in reqs], ["REQ-0002"])
+        self.assertEqual(reqs[0]["description"], "details")
+        problems = json.loads(
+            (self.root / ".project-governance" / "problems.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(problems, [])
+
+    def run_validate(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pgb.validate(self.root)
+        return code, out.getvalue()
+
+    def test_validate_flags_a_recycled_id_even_when_one_use_is_open(self):
+        self.write_json("requirements.json", [
+            {"id": "REQ-0001", "title": "current mission", "description": "",
+             "created_at": "", "status": "open", "type": "requirement"},
+        ])
+        self.write_log([
+            {"time": "2026-10-18T16:09:29Z", "action": "new_requirement", "id": "REQ-0001", "title": "first mission"},
+            {"time": "2026-10-18T16:17:47Z", "action": "done_and_deleted", "id": "REQ-0001", "from": "requirements"},
+            {"time": "2026-10-18T17:11:49Z", "action": "new_requirement", "id": "REQ-0001", "title": "current mission"},
+        ])
+        code, out = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn("[RECYCLED ID] REQ-0001", out)
+        self.assertIn("[OPEN VS HISTORY] REQ-0001", out)
+
+    def test_validate_flags_a_closed_reuse_too(self):
+        # PROB-0017's real shape: both uses are closed, so no open item is
+        # involved and only the ledger can expose it.
+        self.write_json("problems.json", [])
+        self.write_log([
+            {"time": "2026-10-21T12:45:14Z", "action": "new_problem", "id": "PROB-0017", "title": "websocket bypass"},
+            {"time": "2026-10-21T12:57:10Z", "action": "done_and_deleted", "id": "PROB-0017", "from": "problems"},
+            {"time": "2026-10-23T13:43:59Z", "action": "new_problem", "id": "PROB-0017", "title": "write buffer"},
+            {"time": "2026-10-23T18:59:37Z", "action": "done_and_deleted", "id": "PROB-0017", "from": "problems"},
+        ])
+        code, out = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn("[RECYCLED ID] PROB-0017", out)
+        self.assertNotIn("[OPEN VS HISTORY]", out)
+
+    def test_validate_accepts_a_clean_ledger(self):
+        self.write_json("problems.json", [
+            {"id": "PROB-0002", "title": "still open", "description": "",
+             "created_at": "", "status": "open", "type": "problem"},
+        ])
+        self.write_log([
+            {"time": "2026-10-18T00:00:00Z", "action": "new_problem", "id": "PROB-0001", "title": "closed"},
+            {"time": "2026-10-18T00:01:00Z", "action": "done_and_deleted", "id": "PROB-0001", "from": "problems"},
+            {"time": "2026-10-18T00:02:00Z", "action": "new_problem", "id": "PROB-0002", "title": "still open"},
+        ])
+        code, out = self.run_validate()
+        self.assertEqual(code, 0, out)
+        self.assertIn("[VALID]", out)
+
+    def test_validate_still_flags_duplicate_titles(self):
+        self.write_json("problems.json", [
+            {"id": "PROB-0001", "title": "same words", "description": "",
+             "created_at": "", "status": "open", "type": "problem"},
+            {"id": "PROB-0002", "title": "Same   Words", "description": "",
+             "created_at": "", "status": "open", "type": "problem"},
+        ])
+        code, out = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn("[DUPLICATE TITLE]", out)
+
+    def test_validate_keeps_reading_the_ledger_around_a_corrupt_line(self):
+        # The owner's question, as a test: one corrupt line must not discard the
+        # valid records that surround it.
+        self.write_json("problems.json", [])
+        path = self.root / ".project-governance" / "event_log.jsonl"
+        path.write_text(
+            '{"action": "new_problem", "id": "PROB-0017", "title": "first"}\n'
+            '{"action": "done_and_deleted", "id": "PROB-0017", "from": "problems"}\n'
+            "garbage\n"
+            '{"action": "new_problem", "id": "PROB-0017", "title": "second"}\n',
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pgb.validate(self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("[RECYCLED ID] PROB-0017", out.getvalue())
+        self.assertIn("line 3", err.getvalue())
+
+    def test_validate_flags_an_open_id_with_no_allocation_record(self):
+        # Hand-inserted or merged-in IDs are still counted while open, but they
+        # carry no allocation record, so the high-water mark does not know them.
+        self.write_json("problems.json", [
+            {"id": "PROB-0009", "title": "merged in by hand", "description": "",
+             "created_at": "", "status": "open", "type": "problem"},
+        ])
+        self.write_log([
+            {"time": "2026-10-18T00:00:00Z", "action": "new_problem", "id": "PROB-0002", "title": "closed"},
+            {"time": "2026-10-18T00:01:00Z", "action": "done_and_deleted", "id": "PROB-0002", "from": "problems"},
+        ])
+        code, out = self.run_validate()
+        self.assertEqual(code, 1)
+        self.assertIn("[UNLOGGED ID] PROB-0009", out)
+        self.assertNotIn("[RECYCLED ID]", out)
+
+    def test_a_corrupt_list_file_refuses_instead_of_restarting_numbering(self):
+        # An unparsable list used to be read as [], so the next allocation
+        # started again at PROB-0001 and then overwrote the damaged file: a
+        # silent reset of the high-water mark and a loss of open items.
+        path = self.root / ".project-governance" / "problems.json"
+        path.write_text("{ not a list", encoding="utf-8")
+        with self.assertRaises(pgb.GovernanceError):
+            pgb.add_item(self.root, "problem", "after corruption")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{ not a list")
+
+        # Through the CLI the refusal must be visible and non-zero, not a traceback.
+        err = io.StringIO()
+        old_argv = sys.argv
+        sys.argv = ["governance", "--root", str(self.root), "new", "problem", "after corruption"]
+        try:
+            with contextlib.redirect_stderr(err):
+                code = pgb.main()
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(code, 2)
+        self.assertIn("problems.json", err.getvalue())
+        self.assertEqual(path.read_text(encoding="utf-8"), "{ not a list")
 
 
 if __name__ == "__main__":

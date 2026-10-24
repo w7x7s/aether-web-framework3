@@ -714,6 +714,51 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 54 — **limited review of the governance tool: the reader declares its corruption
+behaviour, and `validate` itself now detects ID reuse**):
+The owner's review accepted the track-53 fix but asked for four things before treating PROB-0019 as
+finally closed. Addressed as follows.
+- **ID-allocation integrity (declared, not incidental).** `_ledger_records()`
+  (`tools/project_governance_bootstrap.py:60`) is now the single reader of `event_log.jsonl`. A line
+  that is not JSON, or JSON that is not an object, is named on stderr with its line number and
+  skipped; every other line still counts, and a record whose `id` is not a string contributes
+  nothing. A log that cannot be read at all is refused (`GovernanceError`) instead of being read as
+  empty, because an empty ledger restarts the numbering at 0001. `ledger_ids()`'s docstring states
+  this as a limit: an ID recorded only on a corrupt line is invisible to allocation, and the warning
+  is what makes that gap visible rather than silent.
+- **The same silent reset existed one level up.** `load_json_list()` (`:36`) read an unparsable
+  `problems.json` as `[]`, so the next allocation restarted at PROB-0001 and then overwrote the
+  damaged file — both a lost high-water mark and lost open items. It now raises `GovernanceError`
+  for an unreadable, unparsable, or non-list file (a *missing* file is still `[]` for `init`), and the
+  CLI prints `[ERROR] …` on stderr and exits 2.
+- **`validate` checks the history, not only the open lists.** New `ledger_allocations()` (`:111`)
+  counts only `new_*` records — `done_and_deleted` and `promoted` carry an ID without handing out a
+  new one, so counting them would make every closed item look like a reuse — and `validate()`
+  (`:399`) reports `[RECYCLED ID]` for any ID allocated more than once, `[OPEN VS HISTORY]` when one
+  of those uses is currently open, and `[UNLOGGED ID]` for an open item with no allocation record
+  (its number is protected only while it stays open). Each sets exit 1.
+- **Tests, failing first.** `tests/test_id_allocation.py` went from 6 cases to 16. Ten are new, and
+  the current file run against the `HEAD` tool gives 7 red / 3 green: red were no warning for a
+  malformed line, an `AttributeError` on a valid-JSON non-object line (a crash, not a skip), the two
+  reuse cases plus the unlogged-ID case returning 0, `validate` losing a recycle that sits around a
+  corrupt line, and the corrupt-list case raising `AttributeError: GovernanceError` before the class
+  existed. Green before the change and kept as guards/coverage: the `promote_item()` allocation path
+  (it already allocated through `add_item`, so it documents the fix rather than proving one), a
+  clean ledger still passing `validate`, and the duplicate-title check. After the change, 16/16 pass
+  with `python -B -m unittest test_id_allocation` (without `-B` the test module's own `.pyc` lands
+  in `tools/tests/__pycache__`; that artifact was removed and is not tracked).
+- **The repository's own `validate` is now red, factually.** It exits 1 with three
+  `[RECYCLED ID]` lines — PROB-0007 ×2, PROB-0017 ×2, REQ-0001 ×3 — and one `[OPEN VS HISTORY]` for
+  the open REQ-0001; 0 `[UNLOGGED ID]`, 29 allocations parsed, 0 malformed lines. This is the
+  historical ambiguity the fix cannot remove without rewriting history, which stays refused. It is
+  a red state like the repo-wide `fmt` run and must not be recorded as green; it can only change by
+  policy, not by a code change.
+- **What the ambiguity means for citations.** A bare `PROB-0017` or `REQ-0001` in older text is not
+  resolved by anything in this track. The authoritative reading is the timestamped ledger entry;
+  the two PROB-0017 uses are the WebSocket middleware bypass and the HTTP/1 write buffer, and the
+  three REQ-0001 uses are three different requirement statements.
+- **Gates.** Python tooling only, so the Rust gates are unchanged and remain tied to the track-52
+  tree (487 / 0 / 1, clippy exit 0, fmt 570 hunks across 66 files). **Nothing pushed.**
 2026-10-24 (track 53 — **PROB-0019 closed: governance IDs are allocated from the append-only ledger,
 not from the items still open**):
 Chosen under the same delegation, because it was the only open problem that could be settled on this
@@ -722,11 +767,11 @@ from the items still in the file and `done_item()` deletes on closure, so closin
 handed its number back out. The ledger shows this happened three times, not once: PROB-0007 (router
 param merge, then connection memory), PROB-0017 (WebSocket middleware bypass, then the HTTP/1 write
 buffer — the instance already registered), and REQ-0001 (three different requirements). The fix is
-one high-water source: `ledger_ids(root, prefix)` (`tools/project_governance_bootstrap.py:50`) reads
-`event_log.jsonl`, `next_id()` (`:73`) takes the maximum over the open items and that set,
-`add_item()` passes it in (`:282`), and `promote_item()` inherits it because it allocates through
+one high-water source: `ledger_ids(root, prefix)` (`tools/project_governance_bootstrap.py:89`) reads
+`event_log.jsonl`, `next_id()` (`:125`) takes the maximum over the open items and that set,
+`add_item()` passes it in (`:334`), and `promote_item()` inherits it because it allocates through
 `add_item`. Closed items stay out of the lists, so nothing downstream of `problems.json` changes
-shape.
+shape. (Coordinates re-derived on the track-54 tree, which inserted above all three.)
 - **Failing-first test.** `.project-governance/tools/tests/test_id_allocation.py` (6 cases) was
   written and run against the unfixed tool: 4 failed — a closed PROB-0001 came back as PROB-0001,
   the real PROB-0017 shape came back as PROB-0001, an open PROB-0005 plus a closed PROB-0009
@@ -735,8 +780,9 @@ shape.
   PROB-0001, and a PROB ID does not advance the REQ counter.
 - **The real ledger shows the difference.** On a copy of `.project-governance`, closing PROB-0023
   and adding a problem gave PROB-0023 with the `HEAD` tool and PROB-0024 with the fixed one. On the
-  repository itself `status` and `validate` still pass, and the tool's own `done` removed PROB-0019,
-  leaving 8 problems.
+  repository itself `status` and `validate` still passed under the tool as it stood then — track 54
+  gives `validate` the ledger check, and it now reports these three reuses as a red state — and the
+  tool's own `done` removed PROB-0019, leaving 8 problems.
 - **What is not fixed.** History is not rewritten: the 14 PROB-0017 citations and the PROB-0007 /
   REQ-0001 ones keep whatever meaning their context gives them, and the ledger is the only place
   both meanings coexist. The fix makes the collision impossible from now on; it does not make an old

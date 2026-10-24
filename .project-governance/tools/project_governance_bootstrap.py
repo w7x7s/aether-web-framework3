@@ -30,11 +30,21 @@ EXCLUDED_NAMES = {".env",".env.local","credentials.json","secrets.json","id_rsa"
 def now(): return datetime.now(timezone.utc).isoformat()[:19]+"Z"
 def norm(s): return re.sub(r'\s+', ' ', s.strip().lower())
 
+class GovernanceError(Exception):
+    """A governance file cannot be trusted: refuse the command instead of guessing."""
+
 def load_json_list(root, key):
     p = root / GOV_DIR / FILES[key]
     if not p.exists(): return []
-    try: return json.loads(p.read_text(encoding='utf-8'))
-    except: return []
+    # An unparsable list used to be read as [], which silently restarted the
+    # numbering at 0001 and then overwrote the file with the new items.
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise GovernanceError(f"{p} cannot be read as JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise GovernanceError(f"{p} must contain a JSON list, found {type(data).__name__}")
+    return data
 
 def save_json_list(root, key, data):
     p = root / GOV_DIR / FILES[key]
@@ -47,27 +57,69 @@ def log(root, action, data):
     rec={"time":now(),"action":action,**data}
     with p.open("a",encoding="utf-8") as f: f.write(json.dumps(rec,ensure_ascii=False)+"\n")
 
+def _ledger_records(root):
+    """Yield the event log's records, naming every line it cannot read.
+
+    Both the high-water mark and the reuse check depend on the whole ledger, so
+    a line that does not parse is reported on stderr with its line number and
+    skipped: the rest of the ledger still counts, and nothing is silently
+    treated as absent. A log that cannot be read at all is refused, because an
+    empty ledger would restart the numbering.
+    """
+    p = root / GOV_DIR / FILES["event_log"]
+    if not p.exists(): return
+    try:
+        text = p.read_text(encoding='utf-8')
+    except OSError as exc:
+        raise GovernanceError(f"{p} cannot be read: {exc}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        line=line.strip()
+        if not line: continue
+        try: rec=json.loads(line)
+        except ValueError:
+            print(f"[WARN] {FILES['event_log']} line {number} is not valid JSON; "
+                  f"any ID it recorded cannot be considered", file=sys.stderr)
+            continue
+        if not isinstance(rec, dict):
+            print(f"[WARN] {FILES['event_log']} line {number} is not a JSON object; "
+                  f"any ID it recorded cannot be considered", file=sys.stderr)
+            continue
+        yield rec
+
 def ledger_ids(root, prefix):
     """Every ID this prefix has ever had, including closed and deleted ones.
 
     `done_item` removes an item from its list, so the list alone is not a
     high-water mark: closing the newest item would hand its number out again.
     The event log is append-only and keeps every allocation.
+
+    Corrupt lines are a declared limit, not an exception: each one is named on
+    stderr and skipped, the valid lines around it still count, and a record
+    whose `id` is not a string contributes nothing. Skipping means an ID that
+    exists only on a corrupt line is invisible here; `validate` reports the
+    same lines, so the gap is visible rather than silent.
     """
-    p = root / GOV_DIR / FILES["event_log"]
-    if not p.exists(): return set()
     found=set()
-    try:
-        for line in p.read_text(encoding='utf-8').splitlines():
-            line=line.strip()
-            if not line: continue
-            try: rec=json.loads(line)
-            except ValueError: continue
-            value=rec.get('id')
-            if isinstance(value, str) and value.upper().startswith(prefix.upper()+"-"):
-                found.add(value.upper())
-    except OSError:
-        return set()
+    for rec in _ledger_records(root):
+        value=rec.get('id')
+        if isinstance(value, str) and value.upper().startswith(prefix.upper()+"-"):
+            found.add(value.upper())
+    return found
+
+ALLOCATION_ACTIONS = {"new_requirement","new_problem","new_proposal","new_criticism"}
+
+def ledger_allocations(root):
+    """How many times each ID was handed out: {ID: [(time, title), ...]}.
+
+    Only allocation records count: `done_and_deleted` and `promoted` carry an
+    ID without handing out a new one, so counting them would make every closed
+    item look like a reuse. Same malformed-line limit as `ledger_ids`.
+    """
+    found={}
+    for rec in _ledger_records(root):
+        action=rec.get('action'); value=rec.get('id')
+        if action in ALLOCATION_ACTIONS and isinstance(value, str):
+            found.setdefault(value.upper(), []).append((rec.get('time',''), rec.get('title','')))
     return found
 
 def next_id(items, prefix, extra_ids=()):
@@ -358,6 +410,22 @@ def validate(root):
             print(f"[DUPLICATE ID] {it['id']}")
             ok=False
         ids[it['id']]=1
+    # The open lists cannot show an ID that was closed and handed out again,
+    # because closing deletes it; only the append-only log can.
+    open_ids={i.upper() for i in ids}
+    allocations=ledger_allocations(root)
+    for item_id, uses in sorted(allocations.items()):
+        if len(uses)<2: continue
+        ok=False
+        print(f"[RECYCLED ID] {item_id} was allocated {len(uses)} times: "
+              + "; ".join(f"{t} {title!r}" for t,title in uses))
+        if item_id in open_ids:
+            print(f"[OPEN VS HISTORY] {item_id} is open now under an ID that earlier items already used")
+    for item_id in sorted(open_ids-set(allocations)):
+        # An item that never passed through `add_item` has no allocation record,
+        # so once it is gone the high-water mark forgets its number entirely.
+        ok=False
+        print(f"[UNLOGGED ID] {item_id} is open with no allocation record in the ledger")
     if ok: print(f"[VALID] Clean state - {len(all_items)} total items.")
     return 0 if ok else 1
 
@@ -382,13 +450,17 @@ def main():
     args=p.parse_args()
     
     root=Path(args.root).resolve()
-    if args.cmd=="init": return init_project(root)
-    if args.cmd=="new": return add_item(root, args.kind, args.title, args.desc)
-    if args.cmd=="done": return done_item(root, args.id)
-    if args.cmd=="promote": return promote_item(root, args.old_id, args.new_title)
-    if args.cmd=="status": return status(root)
-    if args.cmd=="validate": return validate(root)
-    if args.cmd=="map": return map_cmd(root)
+    try:
+        if args.cmd=="init": return init_project(root)
+        if args.cmd=="new": return add_item(root, args.kind, args.title, args.desc)
+        if args.cmd=="done": return done_item(root, args.id)
+        if args.cmd=="promote": return promote_item(root, args.old_id, args.new_title)
+        if args.cmd=="status": return status(root)
+        if args.cmd=="validate": return validate(root)
+        if args.cmd=="map": return map_cmd(root)
+    except GovernanceError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
 
 if __name__=="__main__":
     sys.exit(main())
