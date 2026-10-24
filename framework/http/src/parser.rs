@@ -25,8 +25,8 @@ pub struct RequestView<'req> {
     pub body: &'req [u8],
 }
 
-/// Number of header slots kept on the stack. Requests within this budget never touch the
-/// heap; larger configured limits fall back to a one-shot `Vec`.
+/// Number of header slots kept on the stack. A head estimated to fit within this budget
+/// never touches the heap; a larger one gets a `Vec` of exactly the size being tried.
 const STACK_HEADER_SLOTS: usize = 64;
 
 /// RFC 9112 OWS is SP/HTAB only. `str::trim` also strips Unicode whitespace such as
@@ -81,133 +81,202 @@ impl<'req> RequestView<'req> {
     ) -> Result<Option<(RequestHead<'req>, usize)>, AetherError> {
         let header_budget = limits.max_headers_count.max(1);
 
-        // The slot array must be sized from the configured limit, otherwise
-        // `max_headers_count` is unenforceable and oversized header sections surface as a
-        // generic 400 instead of the RFC-correct 431.
+        // The slot array is sized to the request rather than to the configured ceiling: a
+        // 100-line ceiling would otherwise cost every ordinary request a zeroed 3.2 KiB
+        // array. Sizing it smaller must not make `max_headers_count` weaker, so an attempt
+        // whose array ran out is reported separately from an attempt that proved the request
+        // is over the limit — only the ceiling-sized attempt is allowed to answer 431.
+        let estimate = header_slot_estimate(buf, limits.max_header_bytes, header_budget);
+
         let mut stack_headers = [httparse::EMPTY_HEADER; STACK_HEADER_SLOTS];
-        let mut heap_headers: Vec<httparse::Header<'_>> = Vec::new();
-        if header_budget > STACK_HEADER_SLOTS {
-            heap_headers.resize(header_budget, httparse::EMPTY_HEADER);
-        }
-        let slots: &mut [httparse::Header<'_>] = if header_budget > STACK_HEADER_SLOTS {
-            &mut heap_headers
+        let mut heap_headers: Vec<httparse::Header<'req>> = Vec::new();
+
+        // The ceiling is a second attempt, not a pre-paid cost: it is only tried by a head
+        // that outgrew the estimate, so an oversized request pays for both parses.
+        let attempts: &[usize] = if estimate < header_budget {
+            &[estimate, header_budget]
         } else {
-            &mut stack_headers[..header_budget]
+            &[estimate]
         };
 
-        let mut req = httparse::Request::new(slots);
-
-        let status = match req.parse(buf) {
-            Ok(status) => status,
-            // httparse reports an exhausted slot array distinctly; map it to the limit error
-            // so the server answers 431 rather than 400.
-            Err(httparse::Error::TooManyHeaders) => return Err(AetherError::HeaderTooLarge),
-            Err(_) => return Err(AetherError::MalformedRequest),
-        };
-
-        match status {
-            httparse::Status::Complete(header_len) => {
-                if header_len > limits.max_header_bytes {
-                    return Err(AetherError::HeaderTooLarge);
-                }
-
-                let method_str = req.method.ok_or(AetherError::MalformedRequest)?;
-                let method = Method::from_bytes(method_str.as_bytes())
-                    .ok_or(AetherError::MalformedRequest)?;
-
-                let raw_uri = req.path.ok_or(AetherError::MalformedRequest)?;
-                let version = req.version.unwrap_or(1);
-                let version_minor = request_line_version_minor(&buf[..header_len]);
-
-                // فصل المسار عن معلمات الاستعلام بدون تخصيص: /users?page=1 -> path="/users", query="page=1"
-                let (path, query_str) = if let Some(idx) = raw_uri.find('?') {
-                    (&raw_uri[..idx], Some(&raw_uri[idx + 1..]))
-                } else {
-                    (raw_uri, None)
-                };
-
-                let mut headers = HeaderMap::new();
-                let mut content_length: Option<usize> = None;
-                let mut te_count: usize = 0;
-                let mut te_chunked: usize = 0;
-                let mut te_other = false;
-
-                for h in req.headers.iter() {
-                    headers.push(HeaderView {
-                        name: h.name,
-                        value: h.value,
-                    });
-
-                    if h.name.eq_ignore_ascii_case("content-length") {
-                        if content_length.is_some() {
-                            // الحماية من هجمات Request Smuggling: تم رصد تكرار Content-Length
-                            return Err(AetherError::MalformedRequest);
-                        }
-
-                        let val_str = std::str::from_utf8(h.value)
-                            .map_err(|_| AetherError::MalformedRequest)?;
-                        let trimmed = ows_trim(val_str);
-                        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-                            return Err(AetherError::MalformedRequest);
-                        }
-                        let parsed_len = trimmed.parse::<usize>()
-                            .map_err(|_| AetherError::MalformedRequest)?;
-                        content_length = Some(parsed_len);
-                    } else if h.name.eq_ignore_ascii_case("transfer-encoding") {
-                        te_count += 1;
-                        // Only an exact `chunked` coding is supported. Anything else
-                        // (`gzip`, `identity`, lists) cannot be framed and must be refused.
-                        let value = std::str::from_utf8(h.value)
-                            .map_err(|_| AetherError::MalformedRequest)?;
-                        if ows_trim(value).eq_ignore_ascii_case("chunked") {
-                            te_chunked += 1;
-                        } else {
-                            te_other = true;
-                        }
-                    }
-                }
-
-                // RFC 9112 بند 6.3: حظر الجمع بين Transfer-Encoding و Content-Length (منع ثغرات CL.TE و TE.CL)
-                if headers.len() > limits.max_headers_count {
-                    return Err(AetherError::HeaderTooLarge);
-                }
-                if te_count > 0 && content_length.is_some() {
-                    return Err(AetherError::MalformedRequest);
-                }
-                if te_count > 0 && !allow_transfer_encoding {
-                    return Err(AetherError::MalformedRequest);
-                }
-                if let Some(cl) = content_length {
-                    if cl > limits.max_body_bytes {
-                        return Err(AetherError::BodyLimitExceeded);
-                    }
-                }
-
-                Ok(Some((
-                    RequestHead {
-                        method,
-                        raw_uri,
-                        path,
-                        query_str,
-                        version,
-                        version_minor,
-                        headers,
-                        content_length,
-                        te_count,
-                        te_chunked,
-                        te_other,
-                    },
-                    header_len,
-                )))
+        for &size in attempts {
+            let slots: &mut [httparse::Header<'req>] = if size <= STACK_HEADER_SLOTS {
+                &mut stack_headers[..size]
+            } else {
+                heap_headers.resize(size, httparse::EMPTY_HEADER);
+                &mut heap_headers
+            };
+            match parse_head_into(slots, buf, limits, allow_transfer_encoding)? {
+                Attempt::Head(head) => return Ok(head),
+                Attempt::SlotsRanOut => {}
             }
+        }
+
+        // Reached only when the ceiling-sized array could not hold the head either.
+        Err(AetherError::HeaderTooLarge)
+    }
+}
+
+/// Outcome of one [`parse_head_into`] attempt against a caller-supplied slot array.
+// Only the empty variant makes this a "large" enum; the head is the value `parse_head`
+// already returned by value before the split, and boxing it would add a heap allocation to
+// every request — the exact cost this split exists to remove.
+#[allow(clippy::large_enum_variant)]
+enum Attempt<'req> {
+    /// A complete head, or `None` while the head is still arriving.
+    Head(Option<(RequestHead<'req>, usize)>),
+    /// The array ran out before the head did. This proves nothing about
+    /// `max_headers_count`, so the caller must retry with a larger array rather than answer
+    /// 431 — otherwise a request-sized array would turn a legitimate 70-header gRPC call
+    /// into a rejection.
+    SlotsRanOut,
+}
+
+/// The number of field lines already visible in the head, capped at the configured ceiling.
+///
+/// Counting line terminators is cheaper than zeroing a ceiling-sized array, and the result
+/// is only a starting size: an undercount costs one extra parse attempt, never a wrong
+/// verdict. The scan stops at the blank line that ends the head, so a buffer holding several
+/// pipelined requests is sized by the first one, and it never reads past the byte budget a
+/// slowloris head is already refused for.
+fn header_slot_estimate(buf: &[u8], max_header_bytes: usize, ceiling: usize) -> usize {
+    let scan_to = buf.len().min(max_header_bytes.saturating_add(1));
+    let mut lines = 0usize;
+    let mut at_line_start_after_lf = false;
+    for &b in &buf[..scan_to] {
+        if b == b'\n' {
+            lines += 1;
+            if at_line_start_after_lf {
+                break;
+            }
+            at_line_start_after_lf = true;
+        } else if b != b'\r' {
+            at_line_start_after_lf = false;
+        }
+    }
+    lines.min(ceiling).max(1)
+}
+
+/// One parse attempt, including every framing rule, against the supplied header slots.
+fn parse_head_into<'req>(
+    slots: &mut [httparse::Header<'req>],
+    buf: &'req [u8],
+    limits: &ServerLimits,
+    allow_transfer_encoding: bool,
+) -> Result<Attempt<'req>, AetherError> {
+    let mut req = httparse::Request::new(slots);
+
+    let header_len = match req.parse(buf) {
+        Ok(status) => match status {
+            httparse::Status::Complete(header_len) => header_len,
             httparse::Status::Partial => {
                 if buf.len() > limits.max_header_bytes {
                     return Err(AetherError::HeaderTooLarge);
                 }
-                Ok(None)
+                return Ok(Attempt::Head(None));
+            }
+        },
+        // httparse reports an exhausted slot array distinctly from a malformed head. At the
+        // configured ceiling that is the limit error the server answers as 431; at a smaller
+        // array it only says this attempt could not hold the head.
+        Err(httparse::Error::TooManyHeaders) => return Ok(Attempt::SlotsRanOut),
+        Err(_) => return Err(AetherError::MalformedRequest),
+    };
+
+    if header_len > limits.max_header_bytes {
+        return Err(AetherError::HeaderTooLarge);
+    }
+
+    let method_str = req.method.ok_or(AetherError::MalformedRequest)?;
+    let method = Method::from_bytes(method_str.as_bytes()).ok_or(AetherError::MalformedRequest)?;
+
+    let raw_uri = req.path.ok_or(AetherError::MalformedRequest)?;
+    let version = req.version.unwrap_or(1);
+    let version_minor = request_line_version_minor(&buf[..header_len]);
+
+    // فصل المسار عن معلمات الاستعلام بدون تخصيص: /users?page=1 -> path="/users", query="page=1"
+    let (path, query_str) = if let Some(idx) = raw_uri.find('?') {
+        (&raw_uri[..idx], Some(&raw_uri[idx + 1..]))
+    } else {
+        (raw_uri, None)
+    };
+
+    let mut headers = HeaderMap::new();
+    let mut content_length: Option<usize> = None;
+    let mut te_count: usize = 0;
+    let mut te_chunked: usize = 0;
+    let mut te_other = false;
+
+    for h in req.headers.iter() {
+        headers.push(HeaderView {
+            name: h.name,
+            value: h.value,
+        });
+
+        if h.name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                // الحماية من هجمات Request Smuggling: تم رصد تكرار Content-Length
+                return Err(AetherError::MalformedRequest);
+            }
+
+            let val_str =
+                std::str::from_utf8(h.value).map_err(|_| AetherError::MalformedRequest)?;
+            let trimmed = ows_trim(val_str);
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(AetherError::MalformedRequest);
+            }
+            let parsed_len = trimmed
+                .parse::<usize>()
+                .map_err(|_| AetherError::MalformedRequest)?;
+            content_length = Some(parsed_len);
+        } else if h.name.eq_ignore_ascii_case("transfer-encoding") {
+            te_count += 1;
+            // Only an exact `chunked` coding is supported. Anything else
+            // (`gzip`, `identity`, lists) cannot be framed and must be refused.
+            let value = std::str::from_utf8(h.value).map_err(|_| AetherError::MalformedRequest)?;
+            if ows_trim(value).eq_ignore_ascii_case("chunked") {
+                te_chunked += 1;
+            } else {
+                te_other = true;
             }
         }
     }
+
+    // RFC 9112 بند 6.3: حظر الجمع بين Transfer-Encoding و Content-Length (منع ثغرات CL.TE و TE.CL)
+    // The array is ceiling-sized on the attempt that gets here, so this can only decide the
+    // case `max_headers_count` below 1 (the budget is floored at 1 slot to keep httparse's
+    // own precondition) — the count limit stays enforced either way.
+    if headers.len() > limits.max_headers_count {
+        return Err(AetherError::HeaderTooLarge);
+    }
+    if te_count > 0 && content_length.is_some() {
+        return Err(AetherError::MalformedRequest);
+    }
+    if te_count > 0 && !allow_transfer_encoding {
+        return Err(AetherError::MalformedRequest);
+    }
+    if let Some(cl) = content_length {
+        if cl > limits.max_body_bytes {
+            return Err(AetherError::BodyLimitExceeded);
+        }
+    }
+
+    Ok(Attempt::Head(Some((
+        RequestHead {
+            method,
+            raw_uri,
+            path,
+            query_str,
+            version,
+            version_minor,
+            headers,
+            content_length,
+            te_count,
+            te_chunked,
+            te_other,
+        },
+        header_len,
+    ))))
 }
 
 /// Parsed head plus the framing metadata needed to decide how to read the body.
@@ -752,6 +821,80 @@ mod tests {
             RequestView::parse(&build(101), &limits),
             Err(AetherError::HeaderTooLarge)
         ));
+    }
+
+    /// An array smaller than the head must be reported as *the array* running out, never as
+    /// the configured limit. That distinction is what lets `parse_head` size the first attempt
+    /// to the request and still answer 431 only from a ceiling-sized attempt.
+    #[test]
+    fn test_undersized_slot_array_reports_the_array_not_the_limit() {
+        let limits = ServerLimits::default();
+        let raw = b"GET / HTTP/1.1\r\nHost: t\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n";
+
+        let mut too_few = [httparse::EMPTY_HEADER; 2];
+        assert!(matches!(
+            parse_head_into(&mut too_few, raw, &limits, false),
+            Ok(Attempt::SlotsRanOut)
+        ));
+
+        // The same bytes, same rule, enough slots: parsed, with the framing metadata intact.
+        let mut enough = [httparse::EMPTY_HEADER; STACK_HEADER_SLOTS];
+        let Ok(Attempt::Head(Some((head, header_len)))) =
+            parse_head_into(&mut enough, raw, &limits, false)
+        else {
+            panic!("an array that holds the head must parse it");
+        };
+        assert_eq!(head.headers.len(), 4);
+        assert_eq!(
+            &raw[..header_len],
+            b"GET / HTTP/1.1\r\nHost: t\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n"
+        );
+    }
+
+    /// The stack/heap boundary must not change what a client is allowed to send: 65 field
+    /// lines is legal under the default 100-line ceiling and now sizes the array instead of
+    /// inheriting it.
+    #[test]
+    fn test_head_just_above_the_stack_slots_parses() {
+        let limits = ServerLimits::default();
+        let mut raw = String::from("GET / HTTP/1.1\r\n");
+        for i in 0..65 {
+            raw.push_str(&format!("X-H{i}: v\r\n"));
+        }
+        raw.push_str("\r\n");
+
+        let (req, _) = RequestView::parse(raw.as_bytes(), &limits)
+            .unwrap()
+            .expect("65 field lines must parse under the default 100-line ceiling");
+        assert_eq!(req.headers.len(), 65);
+    }
+
+    /// The estimate is the only new thing on the request path, so its contract is stated:
+    /// it counts the head, stops at the blank line that ends it, and never scans past the
+    /// byte budget a head is already refused for.
+    #[test]
+    fn test_header_slot_estimate_scans_one_head() {
+        let one_head = b"GET / HTTP/1.1\r\nHost: t\r\nA: 1\r\n\r\nGET /x HTTP/1.1\r\nHost: t\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n";
+        // Only the first head is scanned: three field lines plus the terminator line, all
+        // counted, and the pipelined second head never enters the estimate.
+        assert_eq!(header_slot_estimate(one_head, 8192, 100), 4);
+
+        // A bare-LF head terminates the scan the same way.
+        let lf_only = b"GET / HTTP/1.1\nA: 1\n\nGET / HTTP/1.1\nB: 2\n\n";
+        assert_eq!(header_slot_estimate(lf_only, 8192, 100), 3);
+
+        // No terminator at all: the scan is bounded by the byte budget, so a slowloris
+        // buffer cannot make the estimate a second full pass over everything sent.
+        let partial = vec![b'a'; 4096];
+        assert_eq!(header_slot_estimate(&partial, 128, 100), 1);
+
+        // Whatever the head holds, the estimate never exceeds the ceiling it is a
+        // shortcut for, and never drops below the one slot httparse needs.
+        assert_eq!(header_slot_estimate(one_head, 8192, 1), 1);
+        assert_eq!(
+            header_slot_estimate(b"GET / HTTP/1.1\r\n\r\n", 8192, 100),
+            2
+        );
     }
 
     /// Exceeding the header byte budget must yield 431 whether or not the head is complete.
