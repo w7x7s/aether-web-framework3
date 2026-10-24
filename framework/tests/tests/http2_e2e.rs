@@ -920,6 +920,103 @@ async fn a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline() {
+    // PROB-0022's pre-declared Confirm branch, kept as a tripwire: the no-progress deadline and
+    // the keep-alive deadline both elapse several times inside the observation window, so a
+    // stream that survives it is bounded by nothing but progress. When a total bound lands this
+    // test must be inverted, not deleted — otherwise the hazard would silently come back.
+    const BODY: usize = 256 * 1024;
+    const TIMEOUT_MS: u64 = 1000;
+    const GRANT_MS: u64 = 200;
+    const OBSERVE_MS: u64 = 3500;
+    // The premises, as arithmetic rather than as comments: each grant lands well inside the
+    // no-progress deadline (so that deadline never fires), and the window is three whole
+    // deadlines long (so surviving it cannot be an accident of scheduling).
+    const _: () = assert!(GRANT_MS * 4 <= TIMEOUT_MS);
+    const _: () = assert!(OBSERVE_MS > 3 * TIMEOUT_MS);
+
+    let config = AetherConfig {
+        // Both timers are the same value here on purpose: whichever one a reader believes
+        // bounds the stream, it has expired before the first third of the window is over.
+        keep_alive_timeout: Duration::from_millis(TIMEOUT_MS),
+        max_response_time: Duration::from_millis(TIMEOUT_MS),
+        ..AetherConfig::default()
+    };
+    let mut app = build_app(Some(config));
+    app.get("/stall-body", |_| {
+        Response::bytes(Bytes::from(vec![b'x'; BODY]), "application/octet-stream")
+    });
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/stall-body"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, hold) = send.send_request(request, true).expect("stream accepted");
+    let response = response.await.expect("response head");
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body();
+
+    // One read before the loop: the stream is live now, and what follows is progress rather
+    // than a stream that never started. Nothing is released here, so the server writes until
+    // the client's window is spent and then has to wait for the grants below.
+    let first = tokio::time::timeout(Duration::from_secs(2), body.data())
+        .await
+        .expect("the first frame of a 256 KiB body must arrive")
+        .expect("stream end before any data")
+        .expect("first chunk");
+    let mut received = first.len();
+
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(OBSERVE_MS) {
+        tokio::time::sleep(Duration::from_millis(GRANT_MS)).await;
+        // Exactly one byte of credit: enough to renew the server's progress deadline, far too
+        // little to finish a 256 KiB body.
+        body.flow_control()
+            .release_capacity(1)
+            .expect("one byte of credit must be accepted");
+        loop {
+            match tokio::time::timeout(Duration::from_millis(20), body.data()).await {
+                Ok(Some(Ok(chunk))) => received += chunk.len(),
+                // Any end inside the window refutes the confirmed hazard: it would mean the
+                // stream is bounded by something other than progress.
+                Ok(Some(Err(error))) => panic!(
+                    "the stream ended with an error after {received} of {BODY} bytes: {error:?}"
+                ),
+                Ok(None) => panic!("the stream ended cleanly after {received} of {BODY} bytes"),
+                Err(_) => break,
+            }
+        }
+    }
+
+    assert!(
+        received > 0,
+        "no byte moved, so progress is not what kept the stream alive"
+    );
+    assert!(
+        received < BODY,
+        "the body finished inside the window, so this measured throughput rather than the bound"
+    );
+
+    // The connection is still usable, which is the half a per-connection deadline would break:
+    // the trickled stream did not cost the peer its other streams.
+    let after = client.request("HEAD", "/fast", None, &[]).await;
+    assert_eq!(
+        after.status, 200,
+        "a trickling stream took the connection down with it"
+    );
+
+    drop(body);
+    drop(hold);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_h2_connection_still_closes_after_keep_alive_timeout() {
     let config = AetherConfig {
         keep_alive_timeout: Duration::from_millis(300),

@@ -20,19 +20,23 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-24: **484 tests, 0 failures, 1 ignored** — 275 unit +
-204 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
-track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
-track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
-track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stood;
-track 29's two `aether-websocket` unit tests for the idle deadline took it to 468; track 30 changed
-markdown only again, so 468 stood; track 31's six — three `app.rs` write-charge unit tests plus one
-wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474; track 43's one — the
+Release build clean. (Current tree, 2026-10-24, after track 52: **487 tests, 0 failures, 1 ignored**
+— 277 unit + 205 integration + 5 doc, 50 result lines. The per-track history that follows is a
+reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
+tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
+it to 462 and track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took
+it to 466; track 28 changed markdown only, and no markdown in this tree is a build input, so 466
+stood; track 29's two `aether-websocket` unit tests for the idle deadline took it to 468; track 30
+changed markdown only again, so 468 stood; track 31's six — three `app.rs` write-charge unit tests
+plus one wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474; track 43's
+one — the
 `http_e2e` wire test for the `IntoResponseError` status table — took it to 475; the track-45 header-read
 slice's one `http_e2e` test (compression gating on `Accept-Encoding`) took it to 476; track 46's three
 parser slot-estimate tests took it to 479; track 50's four `http2_e2e` response-write tests took it
 to 483, and its fifth, an `http2.rs` unit test that drives `serve` with no listener in the path,
-took it to 484.
+took it to 484 on that day's full working tree (the slice-only export measured 482). The counts were
+then re-read per tree: 483 with the allocation slice, 486 with the parser slice, 487 with track 52's
+trickle test.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -710,6 +714,46 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 52 — **PROB-0022's pre-declared Confirm branch is measured; the hazard is pinned
+by a test that has to be inverted when a policy lands, and the problem stays open by decision**):
+The next slice was chosen under the standing delegation ("ضلك قرر لوحد حسب الانسب والاكثر قوة"):
+PROB-0022 was the only open defect whose Confirm criterion could be settled on this host. No
+production line changed — the missing bound is a policy choice, not a bug to patch — no public API
+or config was added, and no speed claim is made. The slice is one test (+97 lines in
+`framework/tests/tests/http2_e2e.rs`) plus the governance records beside this one.
+- **The test is the pre-declared check, not a new claim.**
+  `a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline` (`http2_e2e.rs:923`)
+  sets both `keep_alive_timeout` and `max_response_time` to 1000 ms, serves 256 KiB, and grants
+  exactly one byte of credit every 200 ms for 3500 ms. No 1000 ms interval passes without a grant,
+  so the no-progress deadline never fires; the window is three whole deadlines, so survival cannot
+  be an accident of scheduling. Both premises are pinned as arithmetic in `const` assertions. Any
+  stream end inside the window fails the test, clean or error; after it the received count must be
+  above zero (progress, not a stream that never started) and below the full body (the bound, not
+  throughput), and a HEAD on the same connection must answer 200 (per-stream survival, not a
+  connection-wide deadline).
+- **It passes on this tree (3.62 s) and it is sensitive.** A mutant that removes the renewal at
+  `http2.rs:658` cuts the stream at about 1.1 s and fails the test; the file was restored
+  byte-for-byte afterwards. Without the mutation the test would only prove "this stream is alive",
+  which is not the hazard.
+- **The hazard is deliberately not fixed here.** The only bound that ends a trickle is a total
+  per-stream cap, and D1 rejected it because it truncates a legitimate long download; the
+  concurrency cap bounds how many streams exist, not how long one lives. So the honest outcome is
+  the confirmed reading plus a tripwire: whoever implements such a policy has to invert this test,
+  and cannot call the hazard closed while it still passes. **PROB-0022 remains open.**
+- **Gates on the tree this commit produces.** `cargo test --workspace` **487 passed / 0 failed /
+  1 ignored** — 277 unit + 205 integration + 5 doc, 50 result lines, exit 0 — with the new test
+  named `ok` in the log. `cargo clippy --workspace --all-targets` exit 0 at 97 warning lines, and
+  all 16 locations inside the two h2 files (`http2.rs:420, :465, :559, :833, :834`;
+  `http2_e2e.rs:166, :185, :456, :546, :547, :596, :597, :617, :618, :1202, :1203`) sit on
+  pre-existing lines, none inside the added range 922–1018. `cargo fmt --all --check` is **still
+  red: exit 1, 570 hunks across 66 files**, and the added-line intersection — recomputed against
+  the lines rustfmt wants to *rewrite*, not the hunk headers — reports 57 rewrite lines across the
+  two files (`http2.rs` 19, `http2_e2e.rs` 38) and **0 among the 97 added lines**. The file count
+  is 66, not the 58 an earlier record carried: the hunk total is the same 570, so that figure was a
+  parsing artifact of the same log, not evidence of a different tree. The full fmt gate is not
+  claimed green.
+- **Nothing pushed.** The test and these records were committed locally only, under the same
+  delegation that covered the earlier tracks.
 2026-10-24 (track 51 — **PROB-0020 closed: an HTTP/2 response body is now priced by the block that
 holds it**; PROB-0022 restated and still open, PROB-0023 registered as the residual):
 The owner's instruction was to fix the cost and the critical point and to make the design call

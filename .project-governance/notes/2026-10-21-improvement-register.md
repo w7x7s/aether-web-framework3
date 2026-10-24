@@ -1132,6 +1132,19 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     That review also pinned the parked-task premise as arithmetic (`const _: () = assert!(BODY >
     65_535)`), and caught the then-false comment in `http2_e2e.rs` ("body bytes stay outside the
     scheduler (PROB-0020)"), whose `during > open` assertion is now `during >= open + 256 KiB`.
+    *PROB-0022's pre-declared check ran and confirmed it (track 52, 2026-10-24):*
+    `a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline`
+    (`framework/tests/tests/http2_e2e.rs:923`) sets both `keep_alive_timeout` and
+    `max_response_time` to 1000 ms and grants exactly one byte of credit every 200 ms — so no
+    1000 ms interval passes without a grant — for 3500 ms, three whole deadlines. The stream is
+    still open at the end (any end inside the window fails the test), more than zero and fewer than
+    all 256 KiB arrived, and a HEAD on the same connection still answers 200, which separates this
+    from a connection-wide deadline. A mutant that removes the renewal at `http2.rs:658` cuts the
+    stream at about 1.1 s and fails the test, so the tripwire is sensitive to the bound it says is
+    missing. The bound itself is still not implemented, deliberately: a total per-stream cap is what
+    would stop the trickle and D1 rejected it for truncating legitimate long downloads.
+    **PROB-0022 stays open as a policy decision**; the test remains so that an implementation has to
+    invert it rather than let the hazard return unnoticed.
     *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
     matches on `AetherError`, and the two other hits (`app.rs:1284`, `tests/src/lib.rs:19`) construct
     single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no
