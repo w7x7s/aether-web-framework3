@@ -1137,14 +1137,20 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     (`framework/tests/tests/http2_e2e.rs:923`) sets both `keep_alive_timeout` and
     `max_response_time` to 1000 ms and grants exactly one byte of credit every 200 ms — so no
     1000 ms interval passes without a grant — for 3500 ms, three whole deadlines. The stream is
-    still open at the end (any end inside the window fails the test), more than zero and fewer than
-    all 256 KiB arrived, and a HEAD on the same connection still answers 200, which separates this
-    from a connection-wide deadline. A mutant that removes the renewal at `http2.rs:658` cuts the
-    stream at about 1.1 s and fails the test, so the tripwire is sensitive to the bound it says is
-    missing. The bound itself is still not implemented, deliberately: a total per-stream cap is what
-    would stop the trickle and D1 rejected it for truncating legitimate long downloads.
-    **PROB-0022 stays open as a policy decision**; the test remains so that an implementation has to
-    invert it rather than let the hazard return unnoticed.
+    still open at the end (any end inside the window fails the test), bytes moved *after* the
+    client's window was drained (progress, not merely an open stream), fewer than all 256 KiB
+    arrived, and a HEAD on the same connection still answers 200, which separates this from a
+    connection-wide deadline. Two mutants are rejected: removing the renewal at `http2.rs:658`
+    cuts the stream with `CANCEL` after 65,537 bytes in 1.29 s, and holding the stream open with
+    no further progress fails the movement assertion in 4.27 s. The independent review (fresh
+    context, not this session) found one SERIOUS defect in the first version — `received > 0` was
+    already satisfied by the pre-loop read, so a stream that hung open without moving a byte would
+    have passed — and the fixed version drains the first burst before the window and asserts
+    movement after it. The bound itself is still not implemented, deliberately: a total per-stream
+    cap is what would stop the trickle and D1 rejected it for truncating legitimate long downloads.
+    **PROB-0022 stays open as a policy decision**; the test remains so that an implementation has
+    to invert it rather than let the hazard return unnoticed, and a total cap longer than the
+    3500 ms window would need a longer window rather than a passing test.
     *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
     matches on `AetherError`, and the two other hits (`app.rs:1284`, `tests/src/lib.rs:19`) construct
     single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no

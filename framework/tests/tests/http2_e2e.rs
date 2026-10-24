@@ -921,23 +921,25 @@ async fn a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline() {
-    // PROB-0022's pre-declared Confirm branch, kept as a tripwire: the no-progress deadline and
-    // the keep-alive deadline both elapse several times inside the observation window, so a
-    // stream that survives it is bounded by nothing but progress. When a total bound lands this
-    // test must be inverted, not deleted — otherwise the hazard would silently come back.
+    // PROB-0022's pre-declared Confirm branch, kept as a tripwire: the write deadline elapses
+    // several times inside the observation window, and a grant lands inside every deadline. What
+    // is measured is survival *plus* movement after the client's window has been drained, so a
+    // stream that merely hangs open without progress does not satisfy it. A total bound shorter
+    // than the window has to invert this test; a longer one would need a longer window.
     const BODY: usize = 256 * 1024;
     const TIMEOUT_MS: u64 = 1000;
     const GRANT_MS: u64 = 200;
     const OBSERVE_MS: u64 = 3500;
-    // The premises, as arithmetic rather than as comments: each grant lands well inside the
-    // no-progress deadline (so that deadline never fires), and the window is three whole
-    // deadlines long (so surviving it cannot be an accident of scheduling).
+    // The premises, as arithmetic rather than as comments: four grant periods still fit inside
+    // one write deadline, so ordinary scheduling jitter cannot let that deadline fire, and the
+    // observation window is more than three whole deadlines long.
     const _: () = assert!(GRANT_MS * 4 <= TIMEOUT_MS);
     const _: () = assert!(OBSERVE_MS > 3 * TIMEOUT_MS);
 
     let config = AetherConfig {
-        // Both timers are the same value here on purpose: whichever one a reader believes
-        // bounds the stream, it has expired before the first third of the window is over.
+        // Both limits are the same value on purpose. The keep-alive timer cannot fire while a
+        // stream exists, so the timer this test isolates is `write_timeout`; the equal keep-alive
+        // value shows the idle timer does not cut a live stream either.
         keep_alive_timeout: Duration::from_millis(TIMEOUT_MS),
         max_response_time: Duration::from_millis(TIMEOUT_MS),
         ..AetherConfig::default()
@@ -970,6 +972,21 @@ async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadl
         .expect("first chunk");
     let mut received = first.len();
 
+    // Drain the rest of the first burst, so that what the progress assertion below measures can
+    // only be credited to the grants: in-flight bytes arriving after the window is closed again
+    // would otherwise satisfy it with no grant having reopened anything.
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), body.data()).await {
+            Ok(Some(Ok(chunk))) => received += chunk.len(),
+            Ok(Some(Err(error))) => {
+                panic!("the stream ended with an error before the grants began: {error:?}")
+            }
+            Ok(None) => panic!("the stream ended cleanly before the grants began"),
+            Err(_) => break,
+        }
+    }
+    let before_window = received;
+
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(OBSERVE_MS) {
         tokio::time::sleep(Duration::from_millis(GRANT_MS)).await;
@@ -992,9 +1009,11 @@ async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadl
         }
     }
 
+    // Progress, not merely a stream that never ended: the body had to move bytes after the
+    // window was drained, and credit was the only way to reopen it.
     assert!(
-        received > 0,
-        "no byte moved, so progress is not what kept the stream alive"
+        received > before_window,
+        "the stream stayed open but moved no byte after the window was drained, so progress is not what renewed the deadline"
     );
     assert!(
         received < BODY,

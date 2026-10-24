@@ -725,16 +725,27 @@ or config was added, and no speed claim is made. The slice is one test (+97 line
   `a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline` (`http2_e2e.rs:923`)
   sets both `keep_alive_timeout` and `max_response_time` to 1000 ms, serves 256 KiB, and grants
   exactly one byte of credit every 200 ms for 3500 ms. No 1000 ms interval passes without a grant,
-  so the no-progress deadline never fires; the window is three whole deadlines, so survival cannot
-  be an accident of scheduling. Both premises are pinned as arithmetic in `const` assertions. Any
-  stream end inside the window fails the test, clean or error; after it the received count must be
-  above zero (progress, not a stream that never started) and below the full body (the bound, not
+  so the write deadline never fires; the window is three whole deadlines, so survival cannot be an
+  accident of scheduling. Both premises are pinned as arithmetic in `const` assertions. The test
+  drains the first burst before the window opens, so in-flight bytes cannot stand in for progress:
+  any stream end inside the window fails it, the count must then have grown past the drained
+  baseline (credit, not a hung-open stream), it must stay below the full body (the bound, not
   throughput), and a HEAD on the same connection must answer 200 (per-stream survival, not a
   connection-wide deadline).
-- **It passes on this tree (3.62 s) and it is sensitive.** A mutant that removes the renewal at
-  `http2.rs:658` cuts the stream at about 1.1 s and fails the test; the file was restored
-  byte-for-byte afterwards. Without the mutation the test would only prove "this stream is alive",
-  which is not the hazard.
+- **It passes on this tree (4.04 s) and two mutants are rejected.** Removing the renewal at
+  `http2.rs:658` cuts the stream with `CANCEL` after 65,537 bytes in 1.29 s and fails the test.
+  Holding the stream open while sending nothing (`std::future::pending` for the rest of the body)
+  fails the movement assertion in 4.27 s — the case the first version of the test would have
+  passed. `http2.rs` was restored byte-for-byte after each run (sha256 `1b08881c…`).
+- **The independent review found a real hole, and it is closed.** A fresh-context agent (not this
+  session) found one SERIOUS defect in the first version: `received > 0` was already satisfied by
+  the pre-loop read, so a server that hung the stream open without moving a byte passed every
+  assertion. The fix is the drain-then-require-movement structure above. The same review judged
+  the wrong-reason routes closed (h2 0.4.20 gives the client a 65,535-byte stream and connection
+  window and replenishes only on `release_capacity`, so the server is genuinely parked), corrected
+  a doc-comment overclaim (a total cap longer than the 3500 ms window would not trip this test),
+  and noted that `keep_alive_timeout` cannot fire while a stream exists — the timer isolated here
+  is `write_timeout`, which the comments now say.
 - **The hazard is deliberately not fixed here.** The only bound that ends a trickle is a total
   per-stream cap, and D1 rejected it because it truncates a legitimate long download; the
   concurrency cap bounds how many streams exist, not how long one lives. So the honest outcome is
@@ -744,14 +755,16 @@ or config was added, and no speed claim is made. The slice is one test (+97 line
   1 ignored** — 277 unit + 205 integration + 5 doc, 50 result lines, exit 0 — with the new test
   named `ok` in the log. `cargo clippy --workspace --all-targets` exit 0 at 97 warning lines, and
   all 16 locations inside the two h2 files (`http2.rs:420, :465, :559, :833, :834`;
-  `http2_e2e.rs:166, :185, :456, :546, :547, :596, :597, :617, :618, :1202, :1203`) sit on
-  pre-existing lines, none inside the added range 922–1018. `cargo fmt --all --check` is **still
+  `http2_e2e.rs:166, :185, :456, :546, :547, :596, :597, :617, :618, :1221, :1222`) sit on
+  pre-existing lines, none inside the added range 922–1037. `cargo fmt --all --check` is **still
   red: exit 1, 570 hunks across 66 files**, and the added-line intersection — recomputed against
   the lines rustfmt wants to *rewrite*, not the hunk headers — reports 57 rewrite lines across the
-  two files (`http2.rs` 19, `http2_e2e.rs` 38) and **0 among the 97 added lines**. The file count
-  is 66, not the 58 an earlier record carried: the hunk total is the same 570, so that figure was a
-  parsing artifact of the same log, not evidence of a different tree. The full fmt gate is not
-  claimed green.
+  two files (`http2.rs` 19, `http2_e2e.rs` 38) and **0 among the 116 added lines**. The review fix
+  first added three such lines itself (a `panic!` arm rustfmt wanted as a block); that was
+  corrected before this reading, which is why the hunk total is back at 570 rather than 571. The
+  file count is 66, not the 58 an earlier record carried: the hunk total is the same 570, so that
+  figure was a parsing artifact of the same log, not evidence of a different tree. The full fmt
+  gate is not claimed green.
 - **Nothing pushed.** The test and these records were committed locally only, under the same
   delegation that covered the earlier tracks.
 2026-10-24 (track 51 — **PROB-0020 closed: an HTTP/2 response body is now priced by the block that
