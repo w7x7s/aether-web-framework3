@@ -11,6 +11,13 @@ This system tracks tasks without relying on external assumptions. Never assume p
 - `proposals.json`: Optional improvements requiring approval.
 - `criticisms.json`: Concerns regarding design, security, or quality.
 
+## Decision Authority
+The repository root `AGENTS.md` carries the owner's *Decision independence* policy (delivered
+2026-10-25, verbatim): act as the engineer responsible for Aether and decide engineering choices on
+evidence instead of requesting approval for each step. Ask the owner only about a material change of
+scope, an irreversible risk, or a personal preference that cannot be inferred. The policy grants no
+exception to the rules above or to the owner rulings recorded in `OWNER_VISION.md`.
+
 ## Mandatory Workflow
 1. Check status: `python3 .project-governance/tools/project_governance_bootstrap.py status`
 2. Inspect `OWNER_VISION.md` and active tasks in `requirements.json`.

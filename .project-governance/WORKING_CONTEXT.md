@@ -714,6 +714,34 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 57 — **the owner's decision-independence policy is now a permanent project
+instruction, not a one-session understanding**):
+The owner delivered the policy in Arabic and asked for it to be kept in permanent memory *and* in a
+durable in-repo instructions file, "so it remains a reference in future sessions and tasks".
+- **Canonical copy: root `AGENTS.md`.** That file is the one loaded as project instructions, so the
+  policy sits there verbatim in the owner's Arabic, followed by a faithful English reading and one
+  paragraph naming what it does *not* change. `.project-governance/SYSTEM_PROMPT.md` gained a short
+  *Decision Authority* section that points to `AGENTS.md` instead of restating the text, so there is
+  one copy to edit and no second version to drift out of sync.
+- **What the policy says.** The agent is the engineer responsible for Aether rather than a literal
+  executor: it takes the engineering decisions the vision needs, does not wait for approval on small
+  steps or ask the owner to pick algorithms and implementation details it can judge itself, traces a
+  problem to its root cause and picks the best-evidenced option — explaining why when that overrides
+  a weaker suggestion — gathers evidence and tests hypotheses when information is incomplete, and
+  asks only about a material change of scope, an irreversible risk, or a personal preference it
+  cannot infer.
+- **What it does not say.** No new permission. The paragraph in `AGENTS.md` lists the constraints
+  that survive untouched: no push, no amend, no history rewrite, no merge or out-of-scope change
+  without approval; no performance number the owner did not measure; a failed gate recorded as
+  failed; the independent reviewer and `C:/tmp` isolation rules of `OWNER_VISION.md` (owner rulings
+  2026-10-24). A policy about how far to decide on its own cannot be read as authorising the
+  operations the owner already reserved to himself.
+- **Persistent memory.** Saved as a `feedback` memory pointing at `AGENTS.md` as the authoritative
+  text, so a later session recalls the rule from memory and reads the full wording from the repo.
+- **Gates.** Markdown and a memory file only: no Rust source, no tests, no governance-tool change, so
+  the track-56 readings stand and were not re-run (487 tests / 0 failures / 1 ignored, clippy exit 0,
+  `fmt` still 570 hunks across 66 files, and `validate` still exit 1 for the three historical ID
+  reuses). **Nothing pushed.**
 2026-10-24 (track 56 — **the last three fixable findings from the track-54 review: a decode failure
 is a refusal, a malformed element is refused where the file is read, and closure rolls back when its
 record cannot be written**):
