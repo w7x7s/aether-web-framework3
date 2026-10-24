@@ -789,7 +789,8 @@ the HTTP/1 policy (`app.rs`) carried onto h2.
   "three `collapsible_if`", "573 hunks across 66 files", 33/60 dirty lines, header-level
   intersection) was taken before the reset and with that offset uncorrected — and its file count came
   from a `grep "^Diff in "` that missed headers carrying ANSI prefixes; the numbers above supersede it.
-- **Commit state: nothing staged, nothing committed, no push.** The code half of the scope is clean and
+- **Commit state at review: nothing staged, nothing committed, no push.** The code half of the scope
+  is clean and
   the governance half is not, and that asymmetry is the decision the owner has to make:
   `git status` lists 13 modified paths. Two are this work — `http2.rs` and `http2_e2e.rs` — and they
   are separable on their own, as the tree above proves. The other eleven split three ways:
@@ -810,6 +811,11 @@ the HTTP/1 policy (`app.rs`) carried onto h2.
   the dependency direction: track 51's change at `http2_e2e.rs:855-865` asserts
   `during >= open + 256 KiB`, which the unpriced track-50 tree cannot satisfy — so that block belongs
   in the second commit, not the first.
+- **Landed the same day, on the owner's delegation ("قرر لوحدك"):** three local commits — `1497cdc`
+  (the two h2 files), `a31b4c0` (the two doc paths), `83bf7b4` (these four governance files) — and no
+  push. After them, every build input (`.rs`, `Cargo.toml`, `Cargo.lock`) in the gated tree compares
+  byte-equal, line endings aside, to the new `HEAD`, so the tree the gates measured is the tree that
+  was committed. The five earlier-track paths stayed out and remain modified in the working copy.
 2026-10-24 (track 50 — **the HTTP/2 write path is paced and the idle timer no longer cuts a live
 response**; PROB-0015 and PROB-0021 closed, PROB-0020 still open):
 The owner's D1–D4 were applied as written: `write_timeout` is the longest *no-progress* interval for
