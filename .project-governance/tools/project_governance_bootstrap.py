@@ -44,6 +44,16 @@ def load_json_list(root, key):
         raise GovernanceError(f"{p} cannot be read as JSON: {exc}") from exc
     if not isinstance(data, list):
         raise GovernanceError(f"{p} must contain a JSON list, found {type(data).__name__}")
+    # The file shape is checked above; these are the fields every reader uses,
+    # so an element that lacks them is refused before `.upper()` or `norm()`
+    # meets it.
+    for number, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            raise GovernanceError(f"{p} item {number} is not a JSON object")
+        if not isinstance(item.get('id'), str) or not isinstance(item.get('title'), str):
+            raise GovernanceError(f"{p} item {number} needs a string \"id\" and \"title\"")
+        if 'description' in item and not isinstance(item['description'], str):
+            raise GovernanceError(f"{p} item {number} has a non-string \"description\"")
     return data
 
 def save_json_list(root, key, data):
@@ -75,7 +85,9 @@ def _ledger_records(root):
     if not p.exists(): return
     try:
         text = p.read_text(encoding='utf-8')
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # `read_text` decodes, so invalid UTF-8 fails with a ValueError, not
+        # an OSError: both are refusals, not tracebacks.
         raise GovernanceError(f"{p} cannot be read: {exc}") from exc
     for number, line in enumerate(text.splitlines(), 1):
         line=line.strip()
@@ -357,7 +369,14 @@ def done_item(root, item_id):
             else: rest.append(it)
         if found:
             save_json_list(root, fk, rest)
-            log(root, "done_and_deleted", {"id":found['id'], "from":fk})
+            try:
+                log(root, "done_and_deleted", {"id":found['id'], "from":fk})
+            except GovernanceError:
+                # The item was removed before its record: put the original list
+                # back, so a refused write does not close it without a ledger
+                # entry.
+                save_json_list(root, fk, items)
+                raise
             print(f"[COMPLETED & REMOVED] {found['id']} from {fk}")
             return 0
     print(f"[NOT FOUND] Item: {item_id}")

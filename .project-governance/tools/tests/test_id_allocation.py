@@ -7,9 +7,10 @@ three such reuses (PROB-0007, PROB-0017, REQ-0001). These tests pin the fix:
 allocation also considers every ID the ledger has ever recorded, so a closed
 number is never handed out twice.
 
-The same file pins the ordering that makes a refused command harmless: promotion
-creates the replacement before deleting the source, and an unwritable ledger is
-a `GovernanceError` rather than a traceback after a list has changed.
+The same file pins the refusal contract: promotion creates the replacement
+before deleting the source, closure rolls back when its record cannot be
+written, and an unreadable or malformed file is a `GovernanceError` rather than
+a traceback after a list has changed.
 """
 import contextlib
 import importlib.util
@@ -372,6 +373,76 @@ class IdAllocationTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("problems.json", err.getvalue())
         self.assertEqual(path.read_text(encoding="utf-8"), "{ not a list")
+
+    def test_a_non_utf8_ledger_is_refused_not_crashed(self):
+        # The decode step raises `UnicodeDecodeError`, which is a ValueError:
+        # the reader guarded only `OSError`, so the CLI printed a traceback.
+        self.write_json("problems.json", [])
+        path = self.root / ".project-governance" / "event_log.jsonl"
+        path.write_bytes(b'{"action": "new_problem", "id": "PROB-0001"}\n\xff\n')
+        with self.assertRaises(pgb.GovernanceError) as raised:
+            pgb.ledger_ids(self.root, "PROB")
+        self.assertIn("cannot be read", str(raised.exception))
+
+        err = io.StringIO()
+        old_argv = sys.argv
+        sys.argv = ["governance", "--root", str(self.root), "validate"]
+        try:
+            with contextlib.redirect_stderr(err):
+                code = pgb.main()
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(code, 2)
+        self.assertIn("[ERROR]", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_a_list_item_that_is_not_an_object_is_refused(self):
+        # The file-level shape (a list) was checked; the element-level shape
+        # was not, so a number in the list crashed every reader downstream.
+        path = self.root / ".project-governance" / "problems.json"
+        path.write_text("[1]", encoding="utf-8")
+        with self.assertRaises(pgb.GovernanceError) as raised:
+            pgb.load_json_list(self.root, "problems")
+        self.assertIn("item 1", str(raised.exception))
+        self.assertEqual(path.read_text(encoding="utf-8"), "[1]")
+
+    def test_a_list_item_must_carry_a_string_id_and_title(self):
+        cases = [
+            {"title": "no id"},
+            {"id": 7, "title": "numeric id"},
+            {"id": "PROB-0001"},
+            {"id": "PROB-0001", "title": 5},
+            {"id": "PROB-0001", "title": "t", "description": None},
+        ]
+        for bad in cases:
+            with self.subTest(item=bad):
+                self.write_json("problems.json", [bad])
+                with self.assertRaises(pgb.GovernanceError):
+                    pgb.validate(self.root)
+        self.assertEqual(self.read_list("problems.json"), [cases[-1]])
+
+    def test_a_bad_element_reaches_the_cli_as_an_error(self):
+        self.write_json("problems.json", [{"id": 7, "title": "numeric"}])
+        err = io.StringIO()
+        old_argv = sys.argv
+        sys.argv = ["governance", "--root", str(self.root), "status"]
+        try:
+            with contextlib.redirect_stderr(err):
+                code = pgb.main()
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(code, 2)
+        self.assertIn("problems.json", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_done_keeps_the_item_when_the_ledger_refuses(self):
+        # `done_item` removed the item and then wrote the record; a refused
+        # write left the item gone with no `done_and_deleted` line.
+        self.write_json("problems.json", [self.problem()])
+        with mock.patch.object(pgb, "log", side_effect=pgb.GovernanceError("ledger is unwritable")):
+            with self.assertRaises(pgb.GovernanceError):
+                pgb.done_item(self.root, "PROB-0001")
+        self.assertEqual(self.read_list("problems.json"), [self.problem()])
 
 
 if __name__ == "__main__":

@@ -1133,7 +1133,7 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     `GovernanceError`, so the CLI prints `[ERROR] …` and exits 2 rather than a traceback after a
     caller has changed a list. Callers are still not atomic: `done_item()` deletes before it logs,
     so a failed write there exits 2 with the item already gone and no `done_and_deleted` record — an
-    open gap, not changed in this track.
+    open gap, not changed in this track. (Closed in track 56.)
     *Tests.* 21 cases (was 16), five new; the current file against `f65d9d5` is **4 red / 17 green**.
     Red: corrupt-file promotion, ledger refusal during promotion, and taken-title promotion (all
     three lost the source), plus `log()` on an unwritable path (`PermissionError`, not
@@ -1147,6 +1147,24 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     read failures, not for a decode failure. (2) A list entry that is not an object, or whose `id`
     is not a string, still crashes `validate()`/`add_item()` (`AttributeError: 'int' object has no
     attribute 'upper'`), so the element shape is unchecked while the file shape is checked.
+    (Both fixed in track 56.)
+    **The remaining three fixable findings closed (2026-10-24, track 56).** D2, F4 and the
+    `done_item` gap were all the same contract — a command that cannot finish must leave the files
+    as they were.
+    *D2 — a decode failure is a refusal.* `_ledger_records()` (`:75`) caught only `OSError`, but
+    `Path.read_text` decodes, so invalid UTF-8 raised `UnicodeDecodeError` (a `ValueError`) and
+    `validate` printed a traceback; it now raises `GovernanceError`, and the CLI exits 2 with
+    `[ERROR] …`. *F4 — elements are checked.* `load_json_list()` (`:36`) now refuses an element that
+    is not an object, lacks a string `id`/`title`, or carries a non-string `description`, naming its
+    1-based position; readers no longer meet `.upper()`/`norm()` with a number or a missing key, and
+    a refused read never rewrites the file. *Closure rolls back.* `done_item()` (`:362`) restores the
+    list it read when the `done_and_deleted` write is refused, instead of leaving the item gone with
+    no record.
+    *Tests.* 26 cases (was 21); the five new ones against `3400db0` give **5 red / 21 green**
+    (unittest prints 4 failures + 5 errors because the shape case is a five-input subtest loop).
+    26/26 pass with `python -B -m unittest test_id_allocation`. The only residual left is the final
+    `promoted` record: a failure there exits 2 with the promotion complete and the number protected
+    by its `new_requirement` record, and cannot be made atomic without a journal.
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.

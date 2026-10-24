@@ -714,6 +714,42 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 56 — **the last three fixable findings from the track-54 review: a decode failure
+is a refusal, a malformed element is refused where the file is read, and closure rolls back when its
+record cannot be written**):
+Track 55 closed `promote_item` and `log`. Three findings remained, all of the same kind — a command
+that cannot finish must leave the files as they were. All three are now fixed and tested; the one
+residual that cannot be fixed without a journal is stated at the end.
+- **A non-UTF-8 ledger is refused.** `_ledger_records()`
+  (`tools/project_governance_bootstrap.py:75`) caught only `OSError`, but `Path.read_text` decodes,
+  so invalid UTF-8 raises `UnicodeDecodeError` (a `ValueError`): `validate` printed a traceback and
+  exited 1 like a failing gate. It now raises `GovernanceError` too, and the CLI prints `[ERROR] …`
+  and exits 2. This closes the caveat track 55 attached to track 54's sentence "a log that cannot be
+  read at all is refused".
+- **Elements are checked, not only the file.** `load_json_list()` (`:36`) verified that the file
+  holds a list, then handed its elements to readers that call `.upper()` and `norm()`: a number, a
+  missing `id` or `title`, or a non-string `description` crashed `validate()`/`add_item()` with
+  `AttributeError`/`TypeError`/`KeyError`. Each element is now refused with its 1-based position
+  unless it is an object with a string `id` and `title` and, when present, a string `description`.
+  A refused read never rewrites the file.
+- **Closure rolls back.** `done_item()` (`:362`) removed the item and then wrote
+  `done_and_deleted`; a refused write left the item gone with no record. It now restores the list it
+  read and re-raises, so the closure either completes with its record or does not happen.
+- **Tests, measured against `3400db0` (track 55).** `tests/test_id_allocation.py` is 26 cases (was
+  21); the five new ones run against the previous tool give **5 red / 21 green** (unittest reports 4
+  failures + 5 errors because the element-shape case covers five inputs as subtests). Red: the
+  non-UTF-8 ledger, the non-object element, each shape case, the CLI element refusal, and the
+  `done_item` rollback. 26/26 pass with `python -B -m unittest test_id_allocation`.
+- **Residual, not fixable by code.** A failure on the final `promoted` record still exits 2 with the
+  promotion complete: the `new_requirement` allocation is already in the ledger, so the number stays
+  protected, but the `promoted` marker is missing. Recording what happened cannot be made atomic
+  against a write failure without a journal, and the ledger stays append-only.
+- **Gates.** Python only; Rust stays at the track-52 tree (487 / 0 / 1, clippy exit 0, fmt 570 hunks
+  across 66 files). The repository's own `validate` still exits 1 for the three historical reuses
+  (PROB-0007 ×2, PROB-0017 ×2, REQ-0001 ×3) and the open REQ-0001 — 0 unlogged, 29 allocations,
+  0 malformed. **Nothing pushed.** Coordinates in the track-55 entry are that tree's; this track
+  moved `load_json_list` to `:36`, `log` to `:64`, `_ledger_records` to `:75`, `add_item` to `:332`,
+  `done_item` to `:362`, `promote_item` to `:385` and `validate` to `:440`.
 2026-10-24 (track 55 — **two follow-up defects in the governance tool: promotion creates its
 replacement before deleting its source, and an unwritable ledger is a reported refusal**):
 The limited review of track 54 found four defects beyond PROB-0019 itself. The owner asked for the
@@ -737,6 +773,7 @@ two in `promote_item` and `log`; the other two are recorded at the end as still 
   caller has already changed a list. It does not make the callers atomic: `done_item()` still
   deletes before it logs, so a failed write there now exits 2 with the item already gone and no
   `done_and_deleted` record. Recorded here as an open gap, deliberately not changed in this track.
+  (Closed in track 56: `done_item()` now restores the list on a refused write.)
 - **Tests, measured against `f65d9d5`.** `tests/test_id_allocation.py` is 21 cases (was 16); five
   are new, and the current file run against the pre-fix tool gives **4 red / 17 green**. Red:
   corrupt-file promotion (source lost), ledger refusal during promotion (source lost), taken-title
@@ -747,9 +784,10 @@ two in `promote_item` and `log`; the other two are recorded at the end as still 
 - **Still open from the same review.** (1) `_ledger_records()` (`:65`) catches only `OSError`, so a
   ledger that is not valid UTF-8 raises `UnicodeDecodeError` before the wrapper and the CLI prints a
   traceback; track 54's "a log that cannot be read at all is refused" holds for OS-level read
-  failures, not for a decode failure. (2) A list entry that is not an object, or whose `id` is not a
+  failures, not for a decode failure. (Fixed in track 56: `UnicodeDecodeError` is refused too.)
+  (2) A list entry that is not an object, or whose `id` is not a
   string, still crashes `validate()`/`add_item()` (`AttributeError: 'int' object has no attribute
-  'upper'`), so the element shape is unchecked while the file shape is checked.
+  'upper'`), so the element shape is unchecked while the file shape is checked. (Fixed in track 56.)
 - **Gates.** Python tooling only; the Rust gates are unchanged and remain tied to the track-52 tree
   (487 / 0 / 1, clippy exit 0, fmt 570 hunks across 66 files). The repository's own `validate` still
   exits 1 for the three historical reuses (PROB-0007 ×2, PROB-0017 ×2, REQ-0001 ×3) and the open
