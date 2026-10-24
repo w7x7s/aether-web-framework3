@@ -1089,7 +1089,8 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     string contributes nothing; a log that cannot be read at all raises `GovernanceError` instead of
     being treated as empty (an empty ledger restarts at 0001). The one limit is stated in
     `ledger_ids()`'s docstring: an ID recorded *only* on a corrupt line is invisible to allocation,
-    and the warning is what makes that gap visible rather than silent.
+    and the warning is what makes that gap visible rather than silent. (Track 55 adds a second
+    limit: only `OSError` is wrapped, so a non-UTF-8 ledger raises `UnicodeDecodeError` first.)
     *The same silent reset one level up.* `load_json_list()` (`:36`) read an unparsable
     `problems.json` as `[]`, so the next allocation restarted at PROB-0001 and then overwrote the
     damaged file. It now refuses an unreadable, unparsable, or non-list file (a missing file is still
@@ -1112,6 +1113,40 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     `add_item`), a clean ledger, and the duplicate-title check. 16/16 pass with
     `python -B -m unittest test_id_allocation` (`-B` because the test module's own `.pyc` would
     otherwise land in `tools/tests/__pycache__`).
+    **The two defects the owner asked to fix, and the two left open (2026-10-24, track 55).** The
+    limited review of track 54 found four defects past PROB-0019 itself; `promote_item` and `log`
+    were the two requested, the other two are recorded below as still open.
+    *Promotion is create-before-delete.* `promote_item()` (`:366`) deleted the source, wrote the
+    `promoted` record, and only then called `add_item()` — which reads (and can refuse) the lists and
+    the ledger. On a copy of the `f65d9d5` tree with a corrupt `requirements.json`, that left the
+    source deleted, `requirements.json` untouched, a `promoted` record in the ledger and CLI exit 2:
+    the ledger claimed a promotion that never happened. It now reads all four lists before its first
+    write, creates the requirement, and deletes the source only after `add_item()` returned 0; a
+    `GovernanceError` from `add_item()` restores `requirements.json` to the IDs that existed before
+    the call, so a refusal inside the creation leaves both sides as they were. A failure on the
+    final `promoted` record still exits 2 with the requirement created and the source gone; the
+    `new_requirement` allocation is already in the ledger, so the number stays protected. The
+    duplicate-title check moved with the creation, so a taken title returns 2 with the
+    source still open (the old order deleted first and failed second). `add_item()` (`:320`) gained
+    `exclude_id`, so a promotion may keep the item's own title without matching itself.
+    *`log()` refuses instead of crashing.* `:54` wraps the append in `except OSError` and raises
+    `GovernanceError`, so the CLI prints `[ERROR] …` and exits 2 rather than a traceback after a
+    caller has changed a list. Callers are still not atomic: `done_item()` deletes before it logs,
+    so a failed write there exits 2 with the item already gone and no `done_and_deleted` record — an
+    open gap, not changed in this track.
+    *Tests.* 21 cases (was 16), five new; the current file against `f65d9d5` is **4 red / 17 green**.
+    Red: corrupt-file promotion, ledger refusal during promotion, and taken-title promotion (all
+    three lost the source), plus `log()` on an unwritable path (`PermissionError`, not
+    `GovernanceError`). Green before and kept as a guard: unchanged-title promotion — it passes on
+    the old code only because the duplicate scan runs after the source is deleted, and it is the
+    test that fails when `exclude_id` is dropped. 21/21 pass with
+    `python -B -m unittest test_id_allocation`.
+    *Still open.* (1) `_ledger_records()` (`:65`) catches only `OSError`, so a ledger that is not
+    valid UTF-8 raises `UnicodeDecodeError` before the wrapper and the CLI prints a traceback. The
+    track-54 sentence "a log that cannot be read at all is refused" therefore holds for OS-level
+    read failures, not for a decode failure. (2) A list entry that is not an object, or whose `id`
+    is not a string, still crashes `validate()`/`add_item()` (`AttributeError: 'int' object has no
+    attribute 'upper'`), so the element shape is unchecked while the file shape is checked.
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.

@@ -714,6 +714,48 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 55 — **two follow-up defects in the governance tool: promotion creates its
+replacement before deleting its source, and an unwritable ledger is a reported refusal**):
+The limited review of track 54 found four defects beyond PROB-0019 itself. The owner asked for the
+two in `promote_item` and `log`; the other two are recorded at the end as still open.
+- **Promotion is create-before-delete.** `promote_item()`
+  (`tools/project_governance_bootstrap.py:366`) deleted the source, wrote the `promoted` record, and
+  only then called `add_item()` — which reads (and can refuse) the lists and the ledger. On a copy of
+  the `f65d9d5` tree with a corrupt `requirements.json` that left the source deleted,
+  `requirements.json` untouched, and a `promoted` record in the ledger (CLI exit 2): the ledger
+  claimed a promotion that never happened. The function now reads all four lists before its first
+  write, creates the requirement, and deletes the source only after `add_item()` returned 0; a
+  `GovernanceError` from `add_item()` restores `requirements.json` to the IDs that existed before the
+  call, so a refusal inside the creation leaves both sides as they were. A failure on the final
+  `promoted` record still exits 2 with the requirement created and the source gone — the
+  `new_requirement` allocation is already in the ledger, so the number stays protected. The
+  duplicate-title check moved with the creation: a taken title now returns 2 with the source still
+  open, where the old order deleted first and failed second. `add_item()` (`:320`) gained
+  `exclude_id` so a promotion may keep the item's own title without matching itself.
+- **`log()` refuses instead of crashing.** `log()` (`:54`) wraps the append in `except OSError` and
+  raises `GovernanceError`, so the CLI prints `[ERROR] …` and exits 2 instead of a traceback after a
+  caller has already changed a list. It does not make the callers atomic: `done_item()` still
+  deletes before it logs, so a failed write there now exits 2 with the item already gone and no
+  `done_and_deleted` record. Recorded here as an open gap, deliberately not changed in this track.
+- **Tests, measured against `f65d9d5`.** `tests/test_id_allocation.py` is 21 cases (was 16); five
+  are new, and the current file run against the pre-fix tool gives **4 red / 17 green**. Red:
+  corrupt-file promotion (source lost), ledger refusal during promotion (source lost), taken-title
+  promotion (source lost), and `log()` against an unwritable path (raised `PermissionError`, not
+  `GovernanceError`). Green before, kept as a guard: unchanged-title promotion — it passes on the
+  old code only because the duplicate scan runs after the source is deleted, and it is the test that
+  fails if `exclude_id` is dropped. 21/21 pass with `python -B -m unittest test_id_allocation`.
+- **Still open from the same review.** (1) `_ledger_records()` (`:65`) catches only `OSError`, so a
+  ledger that is not valid UTF-8 raises `UnicodeDecodeError` before the wrapper and the CLI prints a
+  traceback; track 54's "a log that cannot be read at all is refused" holds for OS-level read
+  failures, not for a decode failure. (2) A list entry that is not an object, or whose `id` is not a
+  string, still crashes `validate()`/`add_item()` (`AttributeError: 'int' object has no attribute
+  'upper'`), so the element shape is unchecked while the file shape is checked.
+- **Gates.** Python tooling only; the Rust gates are unchanged and remain tied to the track-52 tree
+  (487 / 0 / 1, clippy exit 0, fmt 570 hunks across 66 files). The repository's own `validate` still
+  exits 1 for the three historical reuses (PROB-0007 ×2, PROB-0017 ×2, REQ-0001 ×3) and the open
+  REQ-0001, with 0 unlogged IDs, 29 allocations and 0 malformed lines — red by fact, not by this
+  track. Coordinates in the track-54 entry below are that tree's; this track's insertions moved
+  `add_item` to `:320`, `promote_item` to `:366` and `validate` to `:421`. **Nothing pushed.**
 2026-10-24 (track 54 — **limited review of the governance tool: the reader declares its corruption
 behaviour, and `validate` itself now detects ID reuse**):
 The owner's review accepted the track-53 fix but asked for four things before treating PROB-0019 as
@@ -723,7 +765,9 @@ finally closed. Addressed as follows.
   that is not JSON, or JSON that is not an object, is named on stderr with its line number and
   skipped; every other line still counts, and a record whose `id` is not a string contributes
   nothing. A log that cannot be read at all is refused (`GovernanceError`) instead of being read as
-  empty, because an empty ledger restarts the numbering at 0001. `ledger_ids()`'s docstring states
+  empty, because an empty ledger restarts the numbering at 0001. (Limit found in track 55: only
+  `OSError` is wrapped, so a ledger that is not valid UTF-8 raises `UnicodeDecodeError` first.)
+  `ledger_ids()`'s docstring states
   this as a limit: an ID recorded only on a corrupt line is invisible to allocation, and the warning
   is what makes that gap visible rather than silent.
 - **The same silent reset existed one level up.** `load_json_list()` (`:36`) read an unparsable

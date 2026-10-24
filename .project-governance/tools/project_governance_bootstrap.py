@@ -55,7 +55,12 @@ def log(root, action, data):
     p = root / GOV_DIR / FILES["event_log"]
     p.parent.mkdir(parents=True, exist_ok=True)
     rec={"time":now(),"action":action,**data}
-    with p.open("a",encoding="utf-8") as f: f.write(json.dumps(rec,ensure_ascii=False)+"\n")
+    # A write failure is reported like a read failure: the CLI turns it into
+    # `[ERROR] …` and exit 2 instead of a traceback, and callers can roll back.
+    try:
+        with p.open("a",encoding="utf-8") as f: f.write(json.dumps(rec,ensure_ascii=False)+"\n")
+    except OSError as exc:
+        raise GovernanceError(f"{p} cannot be written: {exc}") from exc
 
 def _ledger_records(root):
     """Yield the event log's records, naming every line it cannot read.
@@ -312,7 +317,7 @@ Use the helper script `.project-governance/tools/project_governance_bootstrap.py
     print(f"   {copy_msg}")
     return 0
 
-def add_item(root, kind, title, desc=""):
+def add_item(root, kind, title, desc="", exclude_id=None):
     map_prefix={"requirement":"REQ","problem":"PROB","proposal":"PROP","criticism":"CRIT"}
     prefix=map_prefix.get(kind, "REQ")
     file_key=kind+"s"
@@ -327,6 +332,9 @@ def add_item(root, kind, title, desc=""):
     
     nt=norm(title)
     for it in all_items:
+        # A promotion under an unchanged title must not match the item being
+        # promoted: `exclude_id` names the one entry that may hold that title.
+        if exclude_id is not None and it['id'].upper()==exclude_id.upper(): continue
         if norm(it['title'])==nt:
             print(f"[DUPLICATE ERROR] {it['id']} already exists: {it['title']}")
             return 2
@@ -357,17 +365,31 @@ def done_item(root, item_id):
 
 def promote_item(root, old_id, new_title):
     old_id=old_id.upper()
+    # Read everything the promotion will touch before the first write: a file
+    # that cannot be read must refuse the command, not surface after the source
+    # has already been deleted.
+    for fk in ["requirements","problems","proposals","criticisms"]:
+        load_json_list(root, fk)
     for fk in ["criticisms","problems","proposals"]:
         items=load_json_list(root, fk)
-        found=None; rest=[]
+        found=None
         for it in items:
             if it['id'].upper()==old_id: found=it
-            else: rest.append(it)
-        if found:
-            save_json_list(root, fk, rest)
-            log(root, "promoted", {"from":old_id, "to":new_title})
-            print(f"[PROMOTED] {old_id} converted to requirement.")
-            return add_item(root, "requirement", new_title, found.get('description',''))
+        if found is None: continue
+        before={it['id'] for it in load_json_list(root, "requirements")}
+        try:
+            rc=add_item(root, "requirement", new_title, found.get('description',''), exclude_id=found['id'])
+        except GovernanceError:
+            # `add_item` may have written the requirement before the ledger
+            # refused it: restore the requirement list so nothing is lost.
+            save_json_list(root, "requirements",
+                           [it for it in load_json_list(root, "requirements") if it['id'] in before])
+            raise
+        if rc != 0: return rc
+        save_json_list(root, fk, [it for it in items if it is not found])
+        log(root, "promoted", {"from":found['id'], "to":new_title})
+        print(f"[PROMOTED] {found['id']} converted to requirement.")
+        return 0
     print(f"[NOT FOUND] ID: {old_id}")
     return 2
 

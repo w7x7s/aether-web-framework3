@@ -6,6 +6,10 @@ item therefore made its number available again, and the event log already holds
 three such reuses (PROB-0007, PROB-0017, REQ-0001). These tests pin the fix:
 allocation also considers every ID the ledger has ever recorded, so a closed
 number is never handed out twice.
+
+The same file pins the ordering that makes a refused command harmless: promotion
+creates the replacement before deleting the source, and an unwritable ledger is
+a `GovernanceError` rather than a traceback after a list has changed.
 """
 import contextlib
 import importlib.util
@@ -15,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Importing the tool would otherwise leave a __pycache__ inside tools/. This
 # covers the tool; run the suite with `python -B -m unittest` so the cache for
@@ -52,6 +57,15 @@ class IdAllocationTest(unittest.TestCase):
         return json.loads(
             (self.root / ".project-governance" / (kind + "s.json")).read_text(encoding="utf-8")
         )[-1]["id"]
+
+    def read_list(self, name):
+        return json.loads(
+            (self.root / ".project-governance" / name).read_text(encoding="utf-8")
+        )
+
+    def problem(self, title="the problem"):
+        return {"id": "PROB-0001", "title": title, "description": "details",
+                "created_at": "", "status": "open", "type": "problem"}
 
     def test_closing_the_highest_id_does_not_recycle_it(self):
         self.write_json("problems.json", [])
@@ -167,6 +181,77 @@ class IdAllocationTest(unittest.TestCase):
             (self.root / ".project-governance" / "problems.json").read_text(encoding="utf-8")
         )
         self.assertEqual(problems, [])
+
+    def test_promote_refuses_a_corrupt_file_before_deleting_the_source(self):
+        # The old order deleted the source, logged the promotion, and only then
+        # let `add_item` read the files; a corrupt file therefore cost the item
+        # while the ledger claimed the promotion had happened.
+        self.write_json("problems.json", [self.problem()])
+        reqs = self.root / ".project-governance" / "requirements.json"
+        reqs.write_text("{ not a list", encoding="utf-8")
+
+        with self.assertRaises(pgb.GovernanceError):
+            pgb.promote_item(self.root, "PROB-0001", "promoted work")
+
+        self.assertEqual(self.read_list("problems.json"), [self.problem()])
+        self.assertEqual(reqs.read_text(encoding="utf-8"), "{ not a list")
+        self.assertFalse((self.root / ".project-governance" / "event_log.jsonl").exists())
+
+        err = io.StringIO()
+        old_argv = sys.argv
+        sys.argv = ["governance", "--root", str(self.root), "promote", "PROB-0001", "promoted work"]
+        try:
+            with contextlib.redirect_stderr(err):
+                code = pgb.main()
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(code, 2)
+        self.assertIn("requirements.json", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(self.read_list("problems.json"), [self.problem()])
+
+    def test_promote_rolls_back_the_requirement_when_the_ledger_refuses(self):
+        # The replacement is written before its ledger record. If that record
+        # cannot be written, the replacement must not survive: the promotion
+        # did not happen and the source is still open.
+        self.write_json("requirements.json", [])
+        self.write_json("problems.json", [self.problem()])
+        with mock.patch.object(pgb, "log", side_effect=pgb.GovernanceError("ledger is unwritable")):
+            with self.assertRaises(pgb.GovernanceError):
+                pgb.promote_item(self.root, "PROB-0001", "promoted work")
+        self.assertEqual(self.read_list("requirements.json"), [])
+        self.assertEqual(self.read_list("problems.json"), [self.problem()])
+
+    def test_promote_keeps_the_source_when_the_new_title_is_taken(self):
+        # The duplicate-title check used to run after the source was deleted.
+        existing = {"id": "REQ-0005", "title": "taken title", "description": "",
+                    "created_at": "", "status": "open", "type": "requirement"}
+        self.write_json("requirements.json", [existing])
+        self.write_json("problems.json", [self.problem()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pgb.promote_item(self.root, "PROB-0001", "taken title"), 2)
+        self.assertEqual(self.read_list("requirements.json"), [existing])
+        self.assertEqual(self.read_list("problems.json"), [self.problem()])
+
+    def test_promote_accepts_an_unchanged_title(self):
+        # The duplicate-title check sees the source itself; excluding that one
+        # ID is what lets a promotion keep the item's wording.
+        self.write_json("requirements.json", [])
+        self.write_json("problems.json", [self.problem()])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pgb.promote_item(self.root, "PROB-0001", "the problem"), 0)
+        reqs = self.read_list("requirements.json")
+        self.assertEqual([(r["id"], r["title"]) for r in reqs], [("REQ-0001", "the problem")])
+        self.assertEqual(self.read_list("problems.json"), [])
+
+    def test_log_reports_a_path_it_cannot_append_to(self):
+        # An unwritable ledger used to raise a traceback after the caller had
+        # already changed a list; it is a `GovernanceError` like a bad read.
+        path = self.root / ".project-governance" / "event_log.jsonl"
+        path.mkdir()
+        with self.assertRaises(pgb.GovernanceError) as raised:
+            pgb.log(self.root, "new_problem", {"id": "PROB-0001", "title": "x"})
+        self.assertIn("cannot be written", str(raised.exception))
 
     def run_validate(self):
         out = io.StringIO()
