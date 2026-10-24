@@ -17,6 +17,9 @@ pub enum AetherError {
 }
 
 impl AetherError {
+    /// The diagnostic code per variant. `aether`'s `IntoResponseError for AetherError` answers the
+    /// wire status and delegates the code here, so each arm's class must match the status that
+    /// impl picks for the same variant: `E5xxx` only where the answer is 5xx.
     pub fn error_code(&self) -> ErrorCode {
         match self {
             AetherError::HeaderTooLarge | AetherError::BodyLimitExceeded => {
@@ -28,9 +31,15 @@ impl AetherError {
             AetherError::ValidationFailed(_) => ErrorCode::E4002ValidationFailed,
             AetherError::DependencyCycleDetected(_) => ErrorCode::E5001DependencyCycle,
             AetherError::Timeout => ErrorCode::E5002InternalServerError,
-            AetherError::Io(_) => ErrorCode::E1001ServerStartupFailed,
+            // `E1001` means *server startup failed* (see its own doc in `diagnostic.rs`) and is
+            // built explicitly where a bind fails (`aether/src/app.rs`); an I/O error from a
+            // running handler is an internal failure, which is what `aether` now answers 500 for.
+            AetherError::Io(_) => ErrorCode::E5002InternalServerError,
             AetherError::Serialization(_) => ErrorCode::E4001DeserializationFailed,
-            AetherError::Custom(_) => ErrorCode::E5002InternalServerError,
+            // `Custom`'s `Display` is the caller's own message and `aether` sends it on a 400, so
+            // this code has to be the 4xx one — `E5002` here was the same contradiction PROB-0009
+            // closed in the blanket response.
+            AetherError::Custom(_) => ErrorCode::E4003HandlerReturnedError,
         }
     }
 

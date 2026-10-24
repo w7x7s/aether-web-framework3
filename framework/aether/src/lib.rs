@@ -39,7 +39,10 @@ pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_st
 pub use aether_middleware::{CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware, SecurityHeadersMiddleware};
 pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
-pub use app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn};
+pub use app::{
+    AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError, MiddlewareEntry,
+    Next, RequestContext, RouteGroup, WsHandlerFn,
+};
 pub use config::AetherConfig;
 pub use transport::Stream;
 pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
@@ -54,7 +57,10 @@ pub use aether_scheduler::{
 };
 
 pub mod prelude {
-    pub use crate::app::{AetherApp, AetherServer, AppStateContainer, IntoResponse, MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn};
+    pub use crate::app::{
+        AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError,
+        MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn,
+    };
     pub use crate::config::AetherConfig;
     pub use crate::extract::{
         Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State,

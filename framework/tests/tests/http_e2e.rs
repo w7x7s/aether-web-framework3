@@ -2453,11 +2453,9 @@ async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
 }
 
 /// A handler that returns `Err` is answered by the blanket `IntoResponse for Result<T, E:
-/// Display>`, which can only produce one status: 400. It used to pair that 400 with the
-/// registry's `E5002` "unhandled internal server error", so the body contradicted the status
-/// line and monitoring could not see a handler failure at all — nor trust a 4xx. The status
-/// class stays until the error type is allowed to choose it (PROB-0009's open half); what this
-/// pins is that the two halves now agree.
+/// IntoResponseError>`. `&'static str` implements that trait as a 400 with its own text, and the
+/// body carries the matching 4xx code: the two halves have to agree, which is what this pins. The
+/// contradiction it retires was `E5002` "unhandled internal server error" sitting on a 400.
 #[tokio::test]
 async fn a_handler_error_answers_400_and_says_so_in_the_body() {
     let mut app = AetherApp::new();
@@ -2487,6 +2485,72 @@ async fn a_handler_error_answers_400_and_says_so_in_the_body() {
             .contains("database is unreachable"),
         "the handler message must still reach the caller: {body}"
     );
+
+    server.stop().await;
+}
+
+/// `AetherError` now chooses the status per variant instead of inheriting the blanket's single
+/// guess, so a validation failure and an internal failure are distinguishable on the wire — in the
+/// status line, in the `code`, and in whether the message is sent at all.
+#[tokio::test]
+async fn typed_handler_errors_answer_their_own_class() {
+    let mut app = AetherApp::new();
+    app.get_async("/client-mistake", || async {
+        Err::<&'static str, AetherError>(AetherError::ValidationFailed("name is required".into()))
+    });
+    app.get_async("/too-large", || async {
+        Err::<&'static str, AetherError>(AetherError::BodyLimitExceeded)
+    });
+    app.get_async("/internal", || async {
+        Err::<&'static str, AetherError>(AetherError::Io(std::io::Error::other(
+            "replica db.internal:6379 refused",
+        )))
+    });
+    app.get_async("/deadline", || async {
+        Err::<&'static str, AetherError>(AetherError::Timeout)
+    });
+
+    let server = TestServer::start(app).await;
+
+    async fn ask(addr: SocketAddr, path: &str) -> HttpResponse {
+        let mut client = Client::connect(addr).await;
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        client.response(true).await
+    }
+
+    let mistake = ask(server.addr, "/client-mistake").await;
+    assert_eq!(400, mistake.status);
+    let mistake = mistake.json();
+    assert_eq!("E4002", mistake["code"].as_str().unwrap());
+    assert!(
+        mistake["error"]
+            .as_str()
+            .unwrap()
+            .contains("name is required"),
+        "a 4xx names the caller's own mistake: {mistake}"
+    );
+
+    let too_large = ask(server.addr, "/too-large").await;
+    assert_eq!(413, too_large.status);
+    assert_eq!(
+        "E3002",
+        too_large.json()["code"].as_str().unwrap(),
+        "a 413 must not answer with a 4xx or 5xx code"
+    );
+
+    let internal = ask(server.addr, "/internal").await;
+    assert_eq!(500, internal.status);
+    let internal = internal.json();
+    assert_eq!("E5002", internal["code"].as_str().unwrap());
+    assert_eq!(
+        "Internal Server Error",
+        internal["error"].as_str().unwrap(),
+        "a 5xx must not leak the internal failure: {internal}"
+    );
+
+    let deadline = ask(server.addr, "/deadline").await;
+    assert_eq!(504, deadline.status);
+    assert_eq!("E5002", deadline.json()["code"].as_str().unwrap());
 
     server.stop().await;
 }

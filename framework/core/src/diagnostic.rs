@@ -26,14 +26,14 @@ pub enum ErrorCode {
     E4001DeserializationFailed,
     /// E4002: Input validation or constraint failure
     E4002ValidationFailed,
-    /// E4003: A handler returned `Err` and the blanket `Result` response answered 400. The code
-    /// is separate from `E5002` on purpose: the server cannot tell a client mistake from an
-    /// internal failure when the error type only implements `Display`, so it must not promise a
-    /// 5xx code while sending a 4xx status.
+    /// E4003: A handler returned `Err` and its `IntoResponseError` chose a 4xx status that no
+    /// more specific code covers. It stayed separate from `E5002` because a 4xx body must never
+    /// promise an internal failure — and a 5xx must never be reported as a 4xx.
     E4003HandlerReturnedError,
     /// E5001: Circular dependency in DI graph
     E5001DependencyCycle,
-    /// E5002: Unhandled handler error or internal server failure
+    /// E5002: Internal server failure, produced by `AetherError::Timeout` and `AetherError::Io`
+    /// and sent as 500 or 504 on a handler error
     E5002InternalServerError,
 }
 
@@ -68,7 +68,7 @@ impl ErrorCode {
             ErrorCode::E4002ValidationFailed => "Input validation failed",
             ErrorCode::E4003HandlerReturnedError => "Handler returned an error",
             ErrorCode::E5001DependencyCycle => "Circular dependency detected in DI graph",
-            ErrorCode::E5002InternalServerError => "Internal handler error",
+            ErrorCode::E5002InternalServerError => "Internal server error",
         }
     }
 }

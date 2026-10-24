@@ -80,10 +80,104 @@ impl IntoResponse for (u16, String) {
     }
 }
 
+/// A handler error that decides the HTTP status its own response carries.
+///
+/// The blanket `Result` response used to bound `E: std::fmt::Display` and answer *every* `Err`
+/// with 400, so it guessed a client mistake out of an internal failure and monitoring could not
+/// trust a 4xx. This trait is how an error type joins that contract: it states the status, and
+/// the framework stops guessing it.
+///
+/// Two omissions are deliberate and both are load-bearing:
+/// * It is **not** [`IntoResponse`], and the blanket does not bound `E: IntoResponse`. `&'static
+///   str` and `String` already implement `IntoResponse` as `text/plain` with status 200, so that
+///   bound would answer `Ok` on an `Err` — `Err("database is unreachable")` would reach the caller
+///   as a 200.
+/// * There is **no** blanket impl over `Display`. Restoring one would put the guess back. A
+///   foreign error type (`sqlx::Error` and friends) joins by wrapping it in a local type that
+///   implements this trait; that is a compile-time error for whoever returns it unwrapped, never a
+///   silently wrong status.
+pub trait IntoResponseError: Send {
+    /// The status the response carries.
+    fn error_status(&self) -> u16;
+
+    /// The `code` field of the JSON body. Defaults to the class of [`error_status`](Self::error_status)
+    /// so a 5xx cannot answer with a 4xx code — the contradiction `E5002`-on-a-400 used to ship.
+    fn error_code(&self) -> ErrorCode {
+        let status = self.error_status();
+        if status >= 500 {
+            return ErrorCode::E5002InternalServerError;
+        }
+        match status {
+            404 => ErrorCode::E2002RouteNotFound,
+            405 => ErrorCode::E2003MethodNotAllowed,
+            413 | 431 => ErrorCode::E3002PayloadLimitExceeded,
+            _ => ErrorCode::E4003HandlerReturnedError,
+        }
+    }
+
+    /// The `error` field of the JSON body. `None` redacts it and the status phrase is sent
+    /// instead, because an internal message can name a table, a path or a port.
+    ///
+    /// A redacted message is dropped, not logged: `into_response` runs without the request, so
+    /// there is no logger or request id in scope. A handler that must keep the detail logs it
+    /// before returning `Err`.
+    fn error_detail(&self) -> Option<String> {
+        None
+    }
+}
+
+impl IntoResponseError for &'static str {
+    fn error_status(&self) -> u16 {
+        400
+    }
+
+    fn error_detail(&self) -> Option<String> {
+        Some((*self).to_string())
+    }
+}
+
+impl IntoResponseError for String {
+    fn error_status(&self) -> u16 {
+        400
+    }
+
+    fn error_detail(&self) -> Option<String> {
+        Some(self.clone())
+    }
+}
+
+impl IntoResponseError for AetherError {
+    fn error_status(&self) -> u16 {
+        match self {
+            AetherError::RouteNotFound => 404,
+            AetherError::MethodNotAllowed => 405,
+            AetherError::BodyLimitExceeded => 413,
+            AetherError::HeaderTooLarge => 431,
+            AetherError::Timeout => 504,
+            AetherError::DependencyCycleDetected(_) | AetherError::Io(_) => 500,
+            AetherError::MalformedRequest
+            | AetherError::ValidationFailed(_)
+            | AetherError::Serialization(_)
+            | AetherError::Custom(_) => 400,
+        }
+    }
+
+    fn error_code(&self) -> ErrorCode {
+        AetherError::error_code(self)
+    }
+
+    fn error_detail(&self) -> Option<String> {
+        if self.error_status() >= 500 {
+            return None;
+        }
+        Some(self.to_string())
+    }
+}
+
 impl<T, E> IntoResponse for Result<T, E>
 where
     T: IntoResponse,
-    E: std::fmt::Display + Send,
+    E: IntoResponseError,
 {
     fn into_response(self) -> Response {
         match self {
@@ -93,15 +187,15 @@ where
                 // rejected field, an unknown id). Writing it straight into a JSON template
                 // produced malformed bodies for any message containing `"` or a newline, and
                 // let the error text break out of the value. serde_json escapes it properly.
+                let status = err.error_status();
+                let reason = aether_http::response::canonical_reason(status);
+                let detail = err.error_detail().unwrap_or_else(|| reason.to_string());
                 let body = serde_json::json!({
-                    "error": err.to_string(),
-                    "code": ErrorCode::E4003HandlerReturnedError.code_str(),
+                    "error": detail,
+                    "code": err.error_code().code_str(),
                 })
                 .to_string();
-                let mut res = Response::json(Bytes::from(body));
-                res.status = 400;
-                res.status_text = "Bad Request";
-                res
+                Response::json_status(status, reason, Bytes::from(body))
             }
         }
     }
