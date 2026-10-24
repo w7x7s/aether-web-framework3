@@ -519,10 +519,11 @@ build took 44.26 s.
 3. **No CSRF protection.**
 4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer, so one bucket per
    proxy). **No authentication middleware** (JWT is a library, not middleware).
-5. **Generic handler errors map to 400, not 500**, masking server faults. Since 2026-10-23 the JSON
-   body no longer contradicts that status — it carries `E4003` "Handler returned an error" where it
-   used to carry `E5002` "internal server error" on a 400 — but the status class itself is still the
-   owner's open half of PROB-0009.
+5. **~~Generic handler errors map to 400, not 500~~ — closed 2026-10-24.** The blanket bound is now
+   `E: IntoResponseError`, so the error type declares its status: `AetherError::Io` answers 500 and
+   `Timeout` 504 with the internal message redacted, while `&'static str`/`String` keep the 400 they
+   documented. What remains of PROB-0009 is that a redacted 5xx detail is dropped rather than
+   logged, because `into_response` has no request context.
 6. **Graceful shutdown aborts WebSocket sessions** rather than sending a close frame; HTTP
    connections drain properly, and `SIGTERM`/programmatic shutdown now exist.
 7. **Cookies are parsed but not signed/encrypted.**

@@ -34,9 +34,65 @@
 | **`E3002`** | `PayloadLimitExceeded` | حجم الترويسات أو جسم الطلب تجاوز الحد المسموح | زيادة `max_body_bytes` في `AetherConfig` |
 | **`E4001`** | `DeserializationFailed` | حقول الـ JSON لا تتطابق مع بنية الـ Struct في Rust | مطابقة أسماء وأنواع الحقول في الـ Struct مع الـ Payload |
 | **`E4002`** | `ValidationFailed` | فشل في قيود التحقق من صحة المدخلات (SIMD Validator) | تصحيح البيانات المدخلة لتوافق الشروط المطلوبة |
-| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` فطبّق التطبيق العام `IntoResponse for Result<T, E: Display>` حالة **400 Bad Request** على الرسالة (`aether/src/app.rs:83-108`) | إن أردت حالة أخرى أرجع `(401, "Unauthorized")` أو `Response` مباشرة؛ جعل نوع الخطأ يقرّر حالته قرار مفتوح (PROB-0009). يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
-| **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph |
-| **`E5002`** | `InternalServerError` | ينتجه فقط `AetherError::error_code()` لحالتي `Timeout` و`Custom` (`core/src/error.rs:30,33`)، ولا يُرسل على أي استجابة HTTP اليوم: لا يوجد `IntoResponse for AetherError`، و`Err` من الـ Handler تُرجَم إلى 400 مع `E4003` — أما قبل 2026-10-23 فكانت تحمل هذا الرمز المتناقض مع 400 | لا تعتمد عليه كرمز 5xx على السلك؛ استخدم `Result<T, E>` لإرجاع الأخطاء بشكل منظم و`E4003` لقراءة ما حدث فعليًا |
+| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:99-202`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
+| **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph؛ وإن أرجعه الـ Handler كخطأ فهو **500** مع `E5001` ورسالة مخفّاة |
+| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:149-175`، والرموز في `core/src/error.rs:33,37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ وإن كنت بحاجة إلى التفصيل فسجّله بنفسك في الـ logger قبل `return Err(..)` لأن `into_response` يعمل بلا سياق الطلب |
+
+---
+
+### أ) عقد استجابة أخطاء الـ Handler: سمة `IntoResponseError`
+
+التطبيق العام الذي كان `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>`
+يخمّن: كل `Err` بلا استثناء كان يجيب **400**. الآن الطلب صار `E: IntoResponseError`
+(`aether/src/app.rs:99-127`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
+كما ينفّذه `app.rs:129-202`:
+
+| نوع الخطأ | الحالة | `code` في الجسم | `error` في الجسم |
+| :--- | :--- | :--- | :--- |
+| `&'static str` ، `String` | 400 | `E4003` | الرسالة نفسها |
+| `AetherError::MalformedRequest` | 400 | `E3001` | الرسالة نفسها |
+| `AetherError::Serialization(_)` | 400 | `E4001` | الرسالة نفسها |
+| `AetherError::ValidationFailed(_)` | 400 | `E4002` | الرسالة نفسها |
+| `AetherError::Custom(_)` | 400 | `E4003` | الرسالة نفسها |
+| `AetherError::RouteNotFound` | 404 | `E2002` | الرسالة نفسها |
+| `AetherError::MethodNotAllowed` | 405 | `E2003` | الرسالة نفسها |
+| `AetherError::BodyLimitExceeded` | 413 | `E3002` | الرسالة نفسها |
+| `AetherError::HeaderTooLarge` | 431 | `E3002` | الرسالة نفسها |
+| `AetherError::DependencyCycleDetected(_)` | 500 | `E5001` | `"Internal Server Error"` |
+| `AetherError::Io(_)` | 500 | `E5002` | `"Internal Server Error"` |
+| `AetherError::Timeout` | 504 | `E5002` | `"Gateway Timeout"` |
+
+لسمةٍ واحدة مطلوب تطبيقها (`error_status`) وقيمتان اختياريّتان: `error_code` التي تُشتقّ افتراضيًا
+من صنف الحالة فلا تحمل استجابة 5xx رمزا 4xx ولا العكس، و`error_detail` الذي يُخفي الرسالة عندما
+يكون نصّها تفصيلا داخليا. الحذف في حالات 5xx مقصود: رسالة `Io` قد تسمّي جدولا أو مسارا أو منفذا.
+
+مثال — خطأ معروف الصنف يختار حالته ورمزه بنفسه:
+
+```rust
+app.get_async("/checkout", || async {
+    Err::<&'static str, AetherError>(AetherError::ValidationFailed("cart is empty".into()))
+}); // 400 + `{"error":"Validation failure: cart is empty","code":"E4002"}`
+```
+
+حذفان متعمّدان في السمة يجب معرفتهما قبل تصميم خطأ خاص:
+
+1. السمة **ليست** `IntoResponse`، والتطبيق العام لا يطلب `E: IntoResponse`. لو فعلت لأصبحت
+   `Err("database is unreachable")` تجيب **200** بنص `text/plain`، لأن `&'static str` يطبّق
+   `IntoResponse` أصلا (`app.rs:54-58` و`app.rs:60-65`) — أي أن `Ok` و`Err` يصبّان في نفس
+   الاستجابة الناجحة.
+2. **لا يوجد تطبيق عام فوق `Display`** (كان هو الباب القديم)، لذا نوع خطأ أجنبي مثل `sqlx::Error`
+   يدخل العقد بتغليفه في نوع محلي يطبّق السمة. من يُرجعه بدون تغليف يفشل في الترجمة ولا يوصل حالة
+   خاطئة بصمت. صيغة التشخيص قياس بتاريخ 2026-10-24 على `aether 0.1.0` لنوع واحد `DbFailure`
+   يطبّق `Display` فقط، وفي الحالتين `error[E0277]`:
+   * `app.get(..)` مع نوع مصرّح `-> Result<&'static str, DbFailure>` تقول
+     `the trait bound DbFailure: IntoResponseError is not satisfied` — أي أنها تسمّي السمة وتعدّد
+     تطبيقاتها الثلاثة `&'static str` و`String` و`AetherError` بمواضعها من `app.rs`.
+   * `app.get_async(..)` مع `Err::<&'static str, DbFailure>(..)` داخل `async move` تقول
+     `the trait bound {closure}: Handler<_> is not satisfied` — ولا تذكر اسم السمة، فيُبحث عنها في
+     `aether::IntoResponseError` لا في نص الرسالة.
+
+يثبّت الجدول اختباران على TCP حقيقي: `a_handler_error_answers_400_and_says_so_in_the_body` و
+`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:2460` و`:2496`).
 
 ---
 

@@ -26,7 +26,7 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:1974-1989`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2068-2083`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
 لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
 
@@ -50,8 +50,8 @@ match read_result {
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:1992` ثم يُضمّ المخزون عند
-`app.rs:2007`.)
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2086` ثم يُضمّ المخزون عند
+`app.rs:2101`.)
 إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
 انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
 
@@ -60,7 +60,7 @@ match read_result {
 
 ### 3. سقف الاتصالات المتزامنة (Connection Limiting via Semaphore):
 يتم تقييد حلقة الاستقبال `accept()` بـ `tokio::sync::Semaphore`. كما في
-`framework/aether/src/app.rs:1377-1384`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
+`framework/aether/src/app.rs:1471-1478`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
 الإيقاف، وفشل الـ acquire يُنهي حلقة القبول ولا يفشل الخدمة بـ `unwrap`:
 
 ```rust
@@ -81,4 +81,4 @@ let permit = tokio::select! {
 إذا تجاوزت الترويسات 8 KB، يتم الرد بـ `431 Request Header Fields Too Large`.  
 إذا تجاوز الجسم 2 MB، يتم الرد بـ `413 Payload Too Large`.
 السقف المحسوب على المقبس هو مجموعهما: `conn_buf.len() + n > max_header_bytes + max_body_bytes`
-(`app.rs:1991`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل أن يكبر البافر أكثر.
+(`app.rs:2086`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل أن يكبر البافر أكثر.

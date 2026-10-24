@@ -232,7 +232,7 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 | JSON error responses, escaped | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `serde_json` escaping; live quote/newline check |
 | Canonical reason phrases | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 418 "I'm a Teapot" live check |
 | Panic isolation → 500 | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Spawned handler + `JoinError`; `panic = "unwind"`; live panic check, server survives |
-| Typed error → status mapping | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Any `Result<T, E: Display>` maps to 400 with body code `E4003` (`HandlerReturnedError`), including internal failures; the code now agrees with the status it was previously contradicting (`E5002` claimed an unhandled internal error on a 400). Letting the error type pick its own status needs `E: IntoResponse`, a breaking change — PROB-0009's remaining half. No `IntoResponse for AetherError`. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` |
+| Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` (`aether/src/app.rs:99-127`), so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:129-147`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:149-175`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` |
 | Request diagnostics | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | `Diagnostic` with hint/suggestions; startup banner |
 | Access logging | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `LoggerMiddleware` exists and is wired, but defaults to disabled and `AetherApp` exposes no enable method |
 
@@ -360,8 +360,8 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 97 |
-| PARTIALLY_IMPLEMENTED | 12 |
+| VERIFIED_IMPLEMENTED | 98 |
+| PARTIALLY_IMPLEMENTED | 11 |
 | NOT_IMPLEMENTED | 20 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -370,22 +370,26 @@ scratch script against the protocol-stage tree: evidence, not a gate a reviewer 
 
 Total: 134 rows.
 
-The totals are the literal row counts in the tables above (recounted mechanically 2026-10-21 by
+The totals are the literal row counts in the tables above (recounted mechanically 2026-10-24 by
 parsing the Aether column, not by hand). The previous pair of numbers in this table was itself
 already stale by two rows — the 2026-10-20 recount did not survive the rows added afterwards —
 which is why the count is produced from the file rather than maintained beside it. They are not a
 quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a deficiency, and several
 `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The row added by the
-WebSocket-middleware round (PROB-0017) is the only change since the previous recount: it took
-`VERIFIED_IMPLEMENTED` from 96 to 97 and the total from 133 to 134.
+WebSocket-middleware round (PROB-0017) took `VERIFIED_IMPLEMENTED` from 96 to 97 and the total from
+133 to 134; the error-contract round (PROB-0009, 2026-10-24) then flipped *Typed error → status
+mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, so 97→98 and 12→11 with the total
+still 134 — no row was added or removed by that change.
 
 ---
 
 ## Highest-priority remaining work
 
 ### Correctness / security
-1. **Typed error mapping.** `Result<T, E>` always produces 400. Add `IntoResponse for
-   AetherError` (and let embedders control `E`) so internal failures produce 500.
+1. **Error detail is dropped, not logged.** Since `E: IntoResponseError` a 5xx keeps its message
+   off the wire (`aether/src/app.rs:169-174`), but `into_response` runs with no request in scope,
+   so there is no logger and no request id to hand it to. Routing the redacted detail to the access
+   log under the same `X-Request-ID` is the remaining half of PROB-0009.
 2. **Separate receive deadlines.** The total receive deadline currently reuses
    `max_request_time` (also the handler timeout), so a legitimately slow large upload and a
    slow handler share one budget. A dedicated header/body timeout setting is preferable.

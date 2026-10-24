@@ -359,7 +359,7 @@ app.group("/admin", |admin| {
 | `Response::json(bytes)` | 200 OK مع ترويسة JSON |
 | `"نص مباشر"` أو `String` | 200 OK نصي |
 | `(404, "Not Found")` | 404 Not Found مع كود الحالة |
-| `Result<T, MyError>` | إذا كان `Ok` يعيد الرد، وإذا كان `Err` يعيد 400 Bad Request بتفاصيل الخطأ تلقائياً |
+| `Result<T, MyError>` | إذا كان `Ok` يعيد الرد، وإذا كان `Err` فالحالة تختارها سمة `IntoResponseError`: `&'static str` و`String` تجيب 400 برسالتها، و`AetherError` تجيب 400/404/405/413/431/500/504 حسب حالتها، و5xx تُخفي رسالة الخطأ |
 
 ```rust
 app.get("/check-balance", |_req| -> Result<&'static str, &'static str> {

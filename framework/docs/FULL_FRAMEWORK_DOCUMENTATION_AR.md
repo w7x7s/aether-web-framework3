@@ -333,7 +333,7 @@ app.get("/text", |_req| "نص عادي بترميز UTF-8");
 // كود حالة مع نص
 app.get("/forbidden", |_req| (403, "غير مصرح بالدخول"));
 
-// معالجة الأخطاء عبر Result — الخطأ يجب أن يطبّق Display + Send، والوسيط tuple لا يطبّقه
+// معالجة الأخطاء عبر Result — نوع الخطأ يجب أن يطبّق IntoResponseError، والوسيط tuple لا يطبّقه
 app.get("/check", |_req| -> Result<&'static str, &'static str> {
     let authorized = true;
     if authorized {
@@ -344,17 +344,18 @@ app.get("/check", |_req| -> Result<&'static str, &'static str> {
 });
 ```
 
-> فُحص هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 (exit 0 بلا تحذيرات). نوع الخطأ في النسخة
-> السابقة كان `(u16, &'static str)` أي `Result<&'static str, (u16, &'static str)>`، وهو مرفوض:
-> التطبيق العام `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>` يستدعي
-> `err.to_string()`، والـ tuple لا يطبّق `Display` (`E0277`). والسلوك الذي يجب معرفته:
-> `Err` تُرجَم دائمًا إلى **400 Bad Request** مع جسم JSON
-> `{"error":"<الرسالة>","code":"E4003"}` (التصريف في `aether/src/app.rs:83-108`) — لا يمكن
-> إظهار رمز خطأ مخصص عبر `Result`؛ إن أردت `401` أرجع `(401, "Unauthorized")` أو `Response` مباشرة.
-> الرمز كان `E5002` («خطأ داخلي غير معالج») حتى 2026-10-23 وهو يتناقض مع حالة 400؛ الآن `E4003`
-> («Handler returned an error») يطابق ما يقوله الرمز. جعل نوع الخطأ يختار حالته ما زال قرارًا
-> مفتوحًا يغيّر واجهة Handler (PROB-0009)، والاختبار
-> `a_handler_error_answers_400_and_says_so_in_the_body` يثبّت هذا السلوك.
+> فُحص هذا المقطع بـ `cargo check` بتاريخ 2026-10-24 (exit 0 بلا تحذيرات). نوع الخطأ في النسخة
+> السابقة كان `(u16, &'static str)` أي `Result<&'static str, (u16, &'static str)>`، وهو مرفوض
+> بـ `E0277` — أعيد قياس الرفض بعد التغيير وسببه أن `(u16, &'static str)` لا يطبّق
+> `IntoResponseError` (قبل التغيير كان الرفض لأن الـ tuple لا يطبّق `Display`). والسلوك الحالي:
+> التطبيق العام (`aether/src/app.rs:177-202`) يسأل الخطأ عن حالته عبر `IntoResponseError`
+> (`app.rs:99-127`)، فـ `&'static str` و`String` تجيب **400** مع جسم JSON
+> `{"error":"<الرسالة>","code":"E4003"}`، و`AetherError` تجيب 400 أو 404 أو 405 أو 413 أو 431 أو
+> 500 أو 504 بحسب الحالة (الجدول كامل في `ERROR_HANDLING_GUIDE_AR.md` قسم 1أ). قبل 2026-10-24 كان
+> الطلب `E: Display + Send` فيُجبر كل `Err` على 400. لحالة خاصة لخطأك طبّق عليه
+> `aether::IntoResponseError`. الاختباران
+> `a_handler_error_answers_400_and_says_so_in_the_body` و`typed_handler_errors_answer_their_own_class`
+> يثبّتان الجدول على TCP حقيقي.
 
 ---
 
