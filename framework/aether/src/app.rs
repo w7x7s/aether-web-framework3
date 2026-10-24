@@ -2396,10 +2396,22 @@ fn reprice_conn_memory(
 }
 
 /// Combine repeated field lines for a list-valued header (RFC 9110 §5.3).
-pub(crate) fn header_value_multi(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
-    headers
-        .get(&name.to_ascii_lowercase())
-        .map(|values| values.join(", "))
+pub(crate) fn header_value_multi<'a>(
+    headers: &'a HashMap<String, HeaderLines>,
+    name: &str,
+) -> Option<std::borrow::Cow<'a, str>> {
+    // `header_multi` is keyed by the lowercased field name, so a caller that already passes a
+    // lowercase literal - every framework caller does - needs no temporary to look it up.
+    let hit = match headers.get(name) {
+        Some(values) => values,
+        None => headers.get(&name.to_ascii_lowercase())?,
+    };
+    // One field line is the common case and is already a contiguous string in the store;
+    // joining it would copy it for nothing.
+    match hit.len() {
+        1 => Some(std::borrow::Cow::Borrowed(&hit[0])),
+        _ => Some(std::borrow::Cow::Owned(hit.join(", "))),
+    }
 }
 
 /// True when the comma-separated `Connection` header lists `token` (RFC 9110 §5.3, §7.3.1).

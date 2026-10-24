@@ -2554,3 +2554,57 @@ async fn typed_handler_errors_answer_their_own_class() {
 
     server.stop().await;
 }
+
+/// The serving core reads `Accept-Encoding` only when a compression layer is configured, so
+/// this is the test that a configured layer still receives the header: the middleware's own
+/// unit tests call `apply` directly and cannot see the read disappear. The second half pins
+/// the other side of the same gate - an app with no compression layer never compresses.
+#[tokio::test]
+async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
+    let mut app = AetherApp::new();
+    app.enable_compression();
+    app.get("/big", |_| "a".repeat(8_000));
+    let server = TestServer::start(app).await;
+
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = client.response(true).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        resp.header("Content-Encoding"),
+        Some("gzip"),
+        "a configured compression layer lost the Accept-Encoding read: {:?}",
+        resp.header("Content-Encoding")
+    );
+    assert!(
+        resp.header("Vary")
+            .is_some_and(|vary| vary.contains("Accept-Encoding")),
+        "a compressed answer must still tell a cache the body is encoding-dependent"
+    );
+    assert!(
+        resp.header("X-Request-ID").is_some(),
+        "the core still tags every response with the request it generated"
+    );
+    server.stop().await;
+
+    let mut plain = AetherApp::new();
+    plain.get("/big", |_| "a".repeat(8_000));
+    let server = TestServer::start(plain).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let resp = client.response(true).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        resp.header("Content-Encoding"),
+        None,
+        "an app that never enabled compression must not answer with a coded body"
+    );
+    assert_eq!(resp.body.len(), 8_000);
+    server.stop().await;
+}

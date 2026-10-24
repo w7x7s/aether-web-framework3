@@ -115,17 +115,38 @@ impl ServiceCore {
             allows_upgrade,
         } = head;
 
+        // Both are clones, not moves, because the same value has to reach the handler: the
+        // core keeps a copy for the access log and the `X-Request-ID` field, and `parts`
+        // carries the original into the `RequestContext`.
         let path_str = parts.path.clone();
         let method_enum = parts.method;
         let req_id_str = parts.request_id.clone();
-        // Taken by value so the single store the helpers below read is the same one that
-        // ends up inside the `RequestContext` — a handler and a security decision can never
-        // see different header sets for one request.
-        let header_multi = parts.header_multi.clone();
+        // Read from the store `parts` owns instead of a deep clone: every use below happens
+        // before `parts` moves into the dispatch, and the values that have to outlive that
+        // move are already owned Strings. Cloning the header map costs the table plus one
+        // allocation per stored field, on every request of every protocol.
+        //
+        // The single store the helpers below read is still the one that ends up inside the
+        // `RequestContext`, so a handler and a security decision can never see different
+        // header sets for one request.
+        let header_multi = &parts.header_multi;
 
         let start_time = self.logger.start();
-        let accept_encoding = header_value_multi(&header_multi, "accept-encoding");
-        let origin = header_first(&header_multi, "origin");
+        // Only read what a configured feature will look at: with no compression and no CORS
+        // layer these strings are produced for every request and then dropped unread, and
+        // each one is a heap allocation on a hot path.
+        let accept_encoding = if self.compression.is_some() {
+            // Owned, not borrowed: the choice has to outlive the move of `parts` into the
+            // dispatch. Only a compression-enabled app pays for it.
+            header_value_multi(header_multi, "accept-encoding").map(std::borrow::Cow::into_owned)
+        } else {
+            None
+        };
+        let origin = if self.cors.is_some() {
+            header_first(header_multi, "origin")
+        } else {
+            None
+        };
 
         // Connection-close semantics are an HTTP/1.x concept only. In HTTP/2 a `Connection`
         // field is invalid (RFC 7540 §8.1), and honouring `close` there would let any client
@@ -134,12 +155,12 @@ impl ServiceCore {
         let mut close_after_response = match version {
             Version::Http2 => false,
             Version::Http10 | Version::Http11 => {
-                let close_requested = connection_has_token(&header_multi, "close");
+                let close_requested = connection_has_token(header_multi, "close");
                 // RFC 9112 §6.1 / RFC 9110 §9.6: HTTP/1.0 connections are closed after one
                 // response unless the client explicitly asked for keep-alive; HTTP/1.1
                 // persists unless the client asks to close.
                 let keepalive_requested =
-                    version == Version::Http10 && connection_has_token(&header_multi, "keep-alive");
+                    version == Version::Http10 && connection_has_token(header_multi, "keep-alive");
                 close_requested || (version == Version::Http10 && !keepalive_requested)
             }
         };
@@ -162,10 +183,19 @@ impl ServiceCore {
         // pays for router work either. Host first: it is a pure header comparison, while
         // the limiter takes a lock, and the cheapest refusal should be the one an off-list
         // host gets.
-        let host_header = header_first(&header_multi, "host");
+        // The host value is only needed by the validator, so it is read inside its arm:
+        // an app with no host allow-list should not pay a String per request for a check
+        // it never runs.
         let rejection: Option<Response> = match &self.host_validation {
-            Some(hv) if !hv.accepts(host_header.as_deref()) => hv.reject(host_header.as_deref()),
-            _ => None,
+            Some(hv) => {
+                let host_header = header_first(header_multi, "host");
+                if hv.accepts(host_header.as_deref()) {
+                    None
+                } else {
+                    hv.reject(host_header.as_deref())
+                }
+            }
+            None => None,
         }
         .or_else(|| match &self.rate_limit {
             Some(rl) => match rl.check(peer.ip(), Instant::now()) {
@@ -191,10 +221,9 @@ impl ServiceCore {
         let mut preflight: Option<Response> = None;
         if method_enum == Method::Options && !matches!(match_result, MatchResult::Found { .. }) {
             if let Some(ref cors_mw) = self.cors {
-                let requested_method =
-                    header_first(&header_multi, "access-control-request-method");
+                let requested_method = header_first(header_multi, "access-control-request-method");
                 let requested_headers =
-                    header_first(&header_multi, "access-control-request-headers");
+                    header_first(header_multi, "access-control-request-headers");
 
                 if origin.is_some() && requested_method.is_some() {
                     // A preflight only succeeds if the actual request would have been
@@ -366,7 +395,7 @@ impl ServiceCore {
             &mut response,
             &mut close_after_response,
             PostFix {
-                req_id: &req_id_str,
+                req_id: req_id_str,
                 origin: origin.as_deref(),
                 accept_encoding: accept_encoding.as_deref(),
                 is_preflight,
@@ -438,9 +467,7 @@ impl ServiceCore {
         close_after_response: &mut bool,
         fix: PostFix<'_>,
     ) {
-        response
-            .headers
-            .push(("X-Request-ID", fix.req_id.to_string()));
+        response.headers.push(("X-Request-ID", fix.req_id));
 
         if !fix.is_preflight {
             if let Some(ref c) = self.cors {
@@ -483,7 +510,9 @@ impl ServiceCore {
 
 /// Inputs to [`ServiceCore::post_process`].
 struct PostFix<'a> {
-    req_id: &'a str,
+    /// The id the core generated for this request, moved rather than copied into the
+    /// response's `X-Request-ID` field.
+    req_id: String,
     origin: Option<&'a str>,
     accept_encoding: Option<&'a str>,
     is_preflight: bool,
