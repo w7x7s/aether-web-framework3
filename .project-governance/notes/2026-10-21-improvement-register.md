@@ -1053,8 +1053,8 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     is permitted by semver convention; the cost is documentation and downstream good faith, not
     version-rule violation.
     **D5b — a governance defect found while closing these two.** `next_id()` in
-    `.project-governance/tools/project_governance_bootstrap.py:50-56` numbers from the items *still in
-    the file*, and `done_item()` (:265-279) deletes on closure, so closed IDs are recycled — measured:
+    `.project-governance/tools/project_governance_bootstrap.py` numbers from the items *still in
+    the file*, and `done_item()` deletes on closure, so closed IDs are recycled — measured:
     PROB-0017 "WebSocket upgrade routes bypassed the user middleware chain" (created
     2026-10-21T12:45:14Z, deleted 12:57:10Z) and PROB-0017 "HTTP/1 response write buffer…"
     (created 2026-10-23T13:43:59Z). Eleven citations in four docs and `WORKING_CONTEXT.md` still mean
@@ -1063,6 +1063,20 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     `event_log.jsonl` too, or stop citing IDs in shipped docs) and that is the owner's call. Note the
     ordering trap this creates: closing 0017/0018 *before* registering 0019 would have handed the
     number straight back to a third problem.
+    **Closed 2026-10-24 (track 53), by the second option.** `next_id()` (`:73`) now takes the maximum
+    over the open items *and* `ledger_ids()` (`:50`) — every `id` the append-only `event_log.jsonl`
+    has ever recorded for that prefix — so a closed number is never handed out again; `add_item()`
+    passes it in (`:282`) and `promote_item()` inherits the fix because it allocates through
+    `add_item()`. A scan of the ledger found the reuse is wider than the one instance recorded here:
+    PROB-0007 was used for the router param merge and then for connection memory, and REQ-0001 for
+    three different requirements. The regression test is
+    `.project-governance/tools/tests/test_id_allocation.py` — 6 cases, 4 of which failed against the
+    unfixed tool (a closed PROB-0001 returned again; the real PROB-0017 shape returned PROB-0001; an
+    open PROB-0005 plus a closed PROB-0009 returned PROB-0006; a malformed ledger line fell back to
+    PROB-0001). On a copy of the real governance directory, closing PROB-0023 and adding a problem
+    returns PROB-0023 with the `HEAD` tool and PROB-0024 with the fixed one. History is not
+    rewritten: the citations listed above keep their contextual meaning, and the ledger remains the
+    only place both meanings coexist.
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.

@@ -39,7 +39,7 @@ def load_json_list(root, key):
 def save_json_list(root, key, data):
     p = root / GOV_DIR / FILES[key]
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding='utf-8')
 
 def log(root, action, data):
     p = root / GOV_DIR / FILES["event_log"]
@@ -47,11 +47,36 @@ def log(root, action, data):
     rec={"time":now(),"action":action,**data}
     with p.open("a",encoding="utf-8") as f: f.write(json.dumps(rec,ensure_ascii=False)+"\n")
 
-def next_id(items, prefix):
-    if not items: return f"{prefix}-0001"
+def ledger_ids(root, prefix):
+    """Every ID this prefix has ever had, including closed and deleted ones.
+
+    `done_item` removes an item from its list, so the list alone is not a
+    high-water mark: closing the newest item would hand its number out again.
+    The event log is append-only and keeps every allocation.
+    """
+    p = root / GOV_DIR / FILES["event_log"]
+    if not p.exists(): return set()
+    found=set()
+    try:
+        for line in p.read_text(encoding='utf-8').splitlines():
+            line=line.strip()
+            if not line: continue
+            try: rec=json.loads(line)
+            except ValueError: continue
+            value=rec.get('id')
+            if isinstance(value, str) and value.upper().startswith(prefix.upper()+"-"):
+                found.add(value.upper())
+    except OSError:
+        return set()
+    return found
+
+def next_id(items, prefix, extra_ids=()):
     nums=[]
     for it in items:
         m=re.search(r'(\d+)', it.get('id',''))
+        if m: nums.append(int(m.group(1)))
+    for i in extra_ids:
+        m=re.search(r'(\d+)', i)
         if m: nums.append(int(m.group(1)))
     return f"{prefix}-{max(nums)+1:04d}" if nums else f"{prefix}-0001"
 
@@ -254,7 +279,7 @@ def add_item(root, kind, title, desc=""):
             print(f"[DUPLICATE ERROR] {it['id']} already exists: {it['title']}")
             return 2
             
-    new_id=next_id(items, prefix)
+    new_id=next_id(items, prefix, ledger_ids(root, prefix))
     item={"id":new_id, "title":title.strip(), "description":desc.strip(), "created_at":now(), "status":"open", "type":kind}
     items.append(item)
     save_json_list(root, file_key, items)

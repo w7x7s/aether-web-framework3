@@ -714,6 +714,39 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 53 — **PROB-0019 closed: governance IDs are allocated from the append-only ledger,
+not from the items still open**):
+Chosen under the same delegation, because it was the only open problem that could be settled on this
+host without a production change, a public API, or the D2 accounting surface. `next_id()` numbered
+from the items still in the file and `done_item()` deletes on closure, so closing the newest item
+handed its number back out. The ledger shows this happened three times, not once: PROB-0007 (router
+param merge, then connection memory), PROB-0017 (WebSocket middleware bypass, then the HTTP/1 write
+buffer — the instance already registered), and REQ-0001 (three different requirements). The fix is
+one high-water source: `ledger_ids(root, prefix)` (`tools/project_governance_bootstrap.py:50`) reads
+`event_log.jsonl`, `next_id()` (`:73`) takes the maximum over the open items and that set,
+`add_item()` passes it in (`:282`), and `promote_item()` inherits it because it allocates through
+`add_item`. Closed items stay out of the lists, so nothing downstream of `problems.json` changes
+shape.
+- **Failing-first test.** `.project-governance/tools/tests/test_id_allocation.py` (6 cases) was
+  written and run against the unfixed tool: 4 failed — a closed PROB-0001 came back as PROB-0001,
+  the real PROB-0017 shape came back as PROB-0001, an open PROB-0005 plus a closed PROB-0009
+  produced PROB-0006 instead of PROB-0010, and a malformed ledger line fell back to PROB-0001. After
+  the fix all 6 pass. The two that passed before are guards, not evidence: no ledger still yields
+  PROB-0001, and a PROB ID does not advance the REQ counter.
+- **The real ledger shows the difference.** On a copy of `.project-governance`, closing PROB-0023
+  and adding a problem gave PROB-0023 with the `HEAD` tool and PROB-0024 with the fixed one. On the
+  repository itself `status` and `validate` still pass, and the tool's own `done` removed PROB-0019,
+  leaving 8 problems.
+- **What is not fixed.** History is not rewritten: the 14 PROB-0017 citations and the PROB-0007 /
+  REQ-0001 ones keep whatever meaning their context gives them, and the ledger is the only place
+  both meanings coexist. The fix makes the collision impossible from now on; it does not make an old
+  bare reference unambiguous. No shipped doc is renumbered and no closed item is resurrected into
+  `problems.json`.
+- **Gates.** The changed file is Python tooling, so the Rust gates are unchanged by this track; the
+  last full measurement stands as recorded under track 52 (487 / 0 / 1, clippy exit 0, fmt 570 hunks
+  across 66 files). The evidence here is the 6 unittest cases (4 red before, 6 green after) and the
+  copy-of-ledger before/after above.
+- **Nothing pushed.** Local commit only, under the same delegation.
 2026-10-24 (track 52 — **PROB-0022's pre-declared Confirm branch is measured; the hazard is pinned
 by a test that has to be inverted when a policy lands, and the problem stays open by decision**):
 The next slice was chosen under the standing delegation ("ضلك قرر لوحد حسب الانسب والاكثر قوة"):
