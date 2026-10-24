@@ -46,10 +46,11 @@ use crate::transport::Stream;
 /// buffered anything: the `h2` stream record, its flow-control accounting, and the cost of a
 /// request head and a response head.
 ///
-/// Deliberately not the largest body the stream could reach. Body bytes are charged as they
-/// arrive ([`StreamCharge::buffer_set`]), which is the rule HTTP/1 already applies to an idle
-/// keep-alive socket: a connection pays for what it holds, not for what it might be asked to
-/// hold.
+/// Deliberately not the largest body the stream could reach. Body bytes are charged for the
+/// block that holds them ([`StreamCharge::buffer_set`]): the request as it arrives, the response
+/// when the stream is handed the body ([`price_response_body`]). That is the rule HTTP/1 already
+/// applies to an idle keep-alive socket: a connection pays for what it holds, not for what it
+/// might be asked to hold.
 const STREAM_BASE_MEMORY: u64 = 16 * 1024;
 
 /// Field names HTTP/2 does not allow on the wire. RFC 9113 §8.2.2 forbids connection-specific
@@ -109,6 +110,8 @@ pub(crate) async fn serve(
     let mut streams: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
     let mut served_any = false;
     let mut draining = false;
+    // Fixed when draining starts, so a stream that keeps the loop busy cannot extend the budget.
+    let mut drain_deadline: Option<Instant> = None;
 
     loop {
         while streams.try_join_next().is_some() {}
@@ -116,34 +119,63 @@ pub(crate) async fn serve(
         if !draining && *shutdown.borrow_and_update() {
             conn.graceful_shutdown();
             draining = true;
+            drain_deadline = Some(Instant::now() + drain_budget(&limits));
         }
 
-        // Before the first request this connection is a slowloris candidate and `read_timeout`
-        // bounds it; between keep-alive requests it is an idle socket on `keep_alive_timeout`;
-        // while draining it gets the same budget the listener gives a draining socket.
-        let wait = if draining {
-            drain_budget(&limits)
-        } else if served_any {
-            limits.keep_alive_timeout
-        } else {
-            limits.read_timeout
-        };
-
-        let accepted = tokio::select! {
-            biased;
-            _ = shutdown.changed(), if !draining => {
-                conn.graceful_shutdown();
-                draining = true;
-                continue;
+        // A connection with a stream in flight is not idle, even when the client sends nothing:
+        // that stream's task may be waiting for send capacity, and `accept()` is what polls the
+        // connection that grants it. The idle timers below are therefore only for a connection
+        // whose stream tasks have all finished — a response that keeps making progress may
+        // outlive `keep_alive_timeout`, and one that stops making it is bounded by
+        // `write_timeout` on the stream instead.
+        let accepted = if !streams.is_empty() || draining {
+            let drain_at = drain_deadline.unwrap_or_else(Instant::now);
+            tokio::select! {
+                biased;
+                _ = shutdown.changed(), if !draining => {
+                    conn.graceful_shutdown();
+                    draining = true;
+                    drain_deadline = Some(Instant::now() + drain_budget(&limits));
+                    continue;
+                }
+                // Reap a finished stream so the idle timers resume the moment the last one ends.
+                // `JoinSet::join_next` is cancel safe; the `Some(_)` pattern disables the branch,
+                // rather than spinning, when the set is empty.
+                Some(_) = streams.join_next() => continue,
+                // The budget is absolute: an in-flight stream accepted during shutdown does not
+                // buy the connection more time.
+                _ = tokio::time::sleep_until(drain_at.into()), if draining => break,
+                got = conn.accept() => got,
             }
-            got = tokio::time::timeout(wait, conn.accept()) => got,
+        } else {
+            // Before the first request this connection is a slowloris candidate and
+            // `read_timeout` bounds it; between keep-alive requests it is an idle socket on
+            // `keep_alive_timeout`.
+            let wait = if served_any {
+                limits.keep_alive_timeout
+            } else {
+                limits.read_timeout
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.changed(), if !draining => {
+                    conn.graceful_shutdown();
+                    draining = true;
+                    drain_deadline = Some(Instant::now() + drain_budget(&limits));
+                    continue;
+                }
+                got = tokio::time::timeout(wait, conn.accept()) => match got {
+                    Ok(got) => got,
+                    // Nobody answered in the whole idle window.
+                    Err(_) => break,
+                },
+            }
         };
 
         match accepted {
-            // Nobody answered in the whole window, the peer closed, or the connection faulted.
-            // In all three cases there is nothing further to drive.
-            Err(_) | Ok(None) | Ok(Some(Err(_))) => break,
-            Ok(Some(Ok((request, mut response)))) => {
+            // The peer closed or the connection faulted: there is nothing further to drive.
+            None | Some(Err(_)) => break,
+            Some(Ok((request, mut response))) => {
                 served_any = true;
                 let core = Arc::clone(&core);
                 streams.spawn(async move {
@@ -156,7 +188,10 @@ pub(crate) async fn serve(
                             &mut response,
                             Method::Get,
                             over_budget(),
-                        );
+                            core.limits.write_timeout,
+                            None,
+                        )
+                        .await;
                         return;
                     }
                     serve_request(core, peer, request, response, &mut charge).await;
@@ -165,13 +200,18 @@ pub(crate) async fn serve(
         }
     }
 
-    // In-flight streams get the drain budget; stragglers are aborted. Their `StreamCharge`
-    // releases on drop either way, so the budget never keeps accounting for work that stopped
-    // running.
-    let budget = drain_budget(&limits);
-    if tokio::time::timeout(budget, async { while streams.join_next().await.is_some() {} })
-        .await
-        .is_err()
+    // In-flight streams get what is left of the drain budget — or a fresh one when the loop ended
+    // for another reason; stragglers are aborted. Their `StreamCharge` releases on drop either
+    // way, so the budget never keeps accounting for work that stopped running.
+    let budget = match drain_deadline {
+        Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+        None => drain_budget(&limits),
+    };
+    if tokio::time::timeout(budget, async {
+        while streams.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
     {
         streams.shutdown().await;
     }
@@ -212,24 +252,39 @@ async fn serve_request(
     let Some(method) = Method::from_bytes(parts.method.as_ref().as_bytes()) else {
         // The HTTP/1 request line rejects an unknown method token the same way, and the router
         // cannot hold a route for a method the framework cannot name.
-        send(&mut response, Method::Get, AetherResponse::status(400, "Bad Request"));
+        send(
+            &mut response,
+            Method::Get,
+            AetherResponse::status(400, "Bad Request"),
+            limits.write_timeout,
+            None,
+        )
+        .await;
         return;
     };
 
     // A stream whose body never finishes is the h2 form of a trickling upload: bounded by the
     // same request timeout that bounds the HTTP/1 receive phase.
     let deadline = Instant::now() + limits.request_timeout;
-    let stream_charge = match charge {
+    let mut stream_charge = match charge {
         Charge::Held(c) => Some(c),
         _ => None,
     };
-    let body_bytes = match read_body(&mut body, &limits, deadline, stream_charge).await {
-        Ok(bytes) => bytes,
-        Err(refusal) => {
-            send(&mut response, method, refusal.into_response());
-            return;
-        }
-    };
+    let body_bytes =
+        match read_body(&mut body, &limits, deadline, stream_charge.as_deref_mut()).await {
+            Ok(bytes) => bytes,
+            Err(refusal) => {
+                send(
+                    &mut response,
+                    method,
+                    refusal.into_response(),
+                    limits.write_timeout,
+                    None,
+                )
+                .await;
+                return;
+            }
+        };
 
     let Some((headers, header_multi)) = header_maps(&parts, &limits) else {
         // More field lines than `max_headers_count`. HTTP/1 answers this with 431, not 400.
@@ -237,7 +292,10 @@ async fn serve_request(
             &mut response,
             method,
             AetherResponse::status(431, "Request Header Fields Too Large"),
-        );
+            limits.write_timeout,
+            None,
+        )
+        .await;
         return;
     };
 
@@ -272,13 +330,29 @@ async fn serve_request(
         .await;
 
     match outcome {
-        ServeOutcome::Response { response: out, .. } => send(&mut response, method, out),
+        ServeOutcome::Response { response: out, .. } => {
+            send(
+                &mut response,
+                method,
+                out,
+                limits.write_timeout,
+                stream_charge,
+            )
+            .await
+        }
         ServeOutcome::WebSocketUpgrade { .. } => {
             // Unreachable by construction: `allows_upgrade: false` makes the core produce a 400
             // response. Landing here would mean the core changed underneath this frontend, and a
             // raw-stream handover onto a multiplexed stream is not something that can be
             // attempted half-heartedly.
-            send(&mut response, method, AetherResponse::status(500, "Internal Server Error"));
+            send(
+                &mut response,
+                method,
+                AetherResponse::status(500, "Internal Server Error"),
+                limits.write_timeout,
+                None,
+            )
+            .await;
         }
     }
 }
@@ -401,11 +475,47 @@ fn header_maps(
     Some((headers, header_multi))
 }
 
+/// Most `h2` is asked to reserve per capacity wait, and the most handed to one `send_data` call.
+/// This bounds our step, not the buffer: `h2`'s own `max_send_buffer_size` (400 KiB on the server
+/// default) is what bounds one stream's unflushed data.
+const WRITE_CHUNK: usize = 64 * 1024;
+
 /// Write the core's response onto the stream.
 ///
 /// Returns quietly on any `h2` error: a stream the peer reset, or a connection already closed, is
 /// a response nobody is waiting for.
-fn send(response: &mut SendResponse<Bytes>, method: Method, out: AetherResponse) {
+///
+/// The body is paced by the peer's send capacity rather than handed to `h2` in one call. That is
+/// what makes `write_timeout` meaningful here, and it diverges from HTTP/1 on purpose: HTTP/1
+/// wraps the whole write in one `timeout(write_timeout, ...)`, a *total* cap, because one socket
+/// carries one response. HTTP/2 multiplexes responses on one connection, so a total per-response
+/// cap would cut the wrong unit. Here `write_timeout` is the longest interval the peer may leave
+/// this stream with no send progress; the response may take any total time while every wait stays
+/// inside the budget. A wait that expires resets only this stream. One edge is outside the budget:
+/// after the final `send_data` the flush belongs to `h2`, so the buffer's worth of leftover bytes
+/// (at most `max_send_buffer_size`, 400 KiB by default) is bounded by the connection's idle timer,
+/// not by `write_timeout`.
+///
+/// The body's block is registered against the connection before the response head is queued, for
+/// as long as this stream's task holds it, and released with the stream's [`StreamCharge`]. The
+/// slices `h2` may still hold after `write_body` returns are the leftover the paragraph above
+/// bounds. A response that writes no payload — HEAD, or a status that forbids one — prices no
+/// block: the bytes are dropped when this function returns instead of being held by the stream.
+///
+/// `charge` is `None` in two situations: this server has no scheduling layer at all, and the
+/// framework answers before a handler body exists (the budget-refused 503, the unnameable-method
+/// 400, the 413/408 body refusal, 431, the 500 upgrade answer). The first two never had a body
+/// charge to keep. The last three are reached after `read_body`, so the stream still carries
+/// whatever the inbound buffer last registered, and an error response is written while a request
+/// block that is already dropped stays charged — an over-registration bounded by that write, not a
+/// leak: the task's [`StreamCharge`] releases it when it returns.
+async fn send(
+    response: &mut SendResponse<Bytes>,
+    method: Method,
+    out: AetherResponse,
+    write_timeout: Duration,
+    charge: Option<&mut StreamCharge>,
+) {
     let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = http::Response::builder().status(status);
 
@@ -455,12 +565,97 @@ fn send(response: &mut SendResponse<Bytes>, method: Method, out: AetherResponse)
         head.headers.insert("content-length", HeaderValue::from(body_len));
     }
 
+    // Priced before the head is queued, so whoever holds the response head can also see the
+    // registration that covers the body it is about to receive.
+    let body = if carries_payload {
+        price_response_body(out.body, charge)
+    } else {
+        out.body
+    };
     let mut sender = match response.send_response(http::Response::from_parts(head, ()), !carries_payload) {
         Ok(sender) => sender,
         Err(_) => return,
     };
     if carries_payload {
-        let _ = sender.send_data(out.body, true);
+        write_body(&mut sender, body, write_timeout).await;
+    }
+}
+
+/// Price the block a response body keeps alive while this stream writes it.
+///
+/// `Bytes` exposes no capacity, and its length is not the block: a handler can hand over a 1 MiB
+/// payload inside a 2 MiB allocation. `try_into_mut` recovers the block only when this handle is
+/// the allocation's sole owner — and without copying when it is — so `capacity()` is then a
+/// number the budget can trust. A body that fails that check is left uncharged rather than
+/// copied into fresh memory just to have something to register: a `&'static` slice is not
+/// per-stream heap, and a block shared with another holder is not this stream's to price. A body
+/// sliced from a larger unique buffer is priced from its first byte to the end of that buffer;
+/// the dropped prefix is not reported by `Bytes` and stays unpriced.
+///
+/// Best effort, like the HTTP/1 write buffer: a budget that refuses is not a reason to withhold
+/// an answer the handler already produced — the charge is best-effort, the response is not.
+///
+/// The stream carries one variable block, not a sum: [`StreamCharge::buffer_set`] sets the
+/// registration, so pricing the response replaces the inbound buffer's charge. A handler that
+/// returns a fresh body *and* keeps the request body alive (buffering it into state, say) is
+/// therefore priced by the response block alone — the same shape the inbound reading had while
+/// the request was arriving, and the reason this charge is a bound on the stream's live block
+/// rather than an exact heap census.
+fn price_response_body(body: Bytes, charge: Option<&mut StreamCharge>) -> Bytes {
+    let block = match body.try_into_mut() {
+        Ok(block) => block,
+        Err(body) => return body,
+    };
+    if let Some(charge) = charge {
+        // A refusal leaves the registration where it was and does not shorten the response.
+        let _ = charge.buffer_set(block.capacity() as u64);
+    }
+    block.freeze()
+}
+
+/// Hand the payload to `h2` at the pace its send buffer allows.
+///
+/// The deadline is renewed only after `send_data` succeeded with data taken from real capacity —
+/// never on a wake that produced none. `h2` reports capacity as
+/// `min(flow-control window, 400 KiB) - buffered`, and `poll_capacity` returns `Pending`, not
+/// `Ready(0)`, when that is zero, so a wake with capacity means the connection either received a
+/// window update or reclaimed send-buffer space by writing frames out. A wake that produces
+/// nothing keeps the old deadline.
+async fn write_body(sender: &mut h2::SendStream<Bytes>, body: Bytes, write_timeout: Duration) {
+    let mut remaining = body;
+    let mut deadline = Instant::now() + write_timeout;
+    while !remaining.is_empty() {
+        let mut capacity = sender.capacity();
+        if capacity == 0 {
+            sender.reserve_capacity(remaining.len().min(WRITE_CHUNK));
+            capacity = match tokio::time::timeout_at(
+                deadline.into(),
+                std::future::poll_fn(|cx| sender.poll_capacity(cx)),
+            )
+            .await
+            {
+                // No capacity in the whole interval: the peer has stopped consuming this stream.
+                // Shed the stream, never the connection or its other streams.
+                Err(_) => {
+                    sender.send_reset(h2::Reason::CANCEL);
+                    return;
+                }
+                // The stream or the connection ended while waiting; nobody is left to receive
+                // the rest.
+                Ok(None) | Ok(Some(Err(_))) => return,
+                // `poll_capacity` guarantees a ready value greater than zero.
+                Ok(Some(Ok(capacity))) => capacity,
+            };
+        }
+        let len = capacity.min(remaining.len()).min(WRITE_CHUNK);
+        let chunk = remaining.slice(..len);
+        let last = len == remaining.len();
+        if sender.send_data(chunk, last).is_err() {
+            return;
+        }
+        remaining = remaining.slice(len..);
+        // Renewed here and nowhere else: this is the point where the stream actually moved.
+        deadline = Instant::now() + write_timeout;
     }
 }
 
@@ -551,6 +746,13 @@ impl Drop for StreamCharge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{AppStateContainer, AsyncHandlerFn};
+    use crate::scheduling::{CONN_BASE_MEMORY, SchedulingLayer};
+
+    use aether_middleware::LoggerMiddleware;
+    use aether_router::trie::RadixRouter;
+    use aether_scheduler::{NewJob, ResourceConfig, SchedulingConfig};
+    use aether_websocket::WebSocketLimits;
 
     fn parts(headers: &[(&str, &str)], uri: &str) -> http::request::Parts {
         let mut builder = http::Request::builder().uri(uri);
@@ -657,5 +859,560 @@ mod tests {
             "got {:?}",
             single.get("host")
         );
+    }
+
+    /// The e2e drain test goes through `TestServer`, where the listener's watchdog is armed with
+    /// the same budget and force-aborts the connection at it, so it cannot say which timer fired.
+    /// Here `serve` is driven directly with no listener in the path: the connection's own drain
+    /// deadline (and the post-loop budget derived from it) is the only timer that can end it.
+    ///
+    /// A cut that lands inside "one budget" cannot be checked by one run: any constant cut time
+    /// fits some window. The case therefore runs at 200, 300 and 600 ms with disjoint acceptance
+    /// windows — `[200, 300)`, `[300, 450)` and `[600, 750)` — so no constant can satisfy all
+    /// three. The lowest budget also catches a floor that only raises small budgets: a 400 ms
+    /// floor measured 423 ms, and even a 300 ms floor cuts past the window's top (measured
+    /// 318 ms); a floor below ~270 ms fits inside that window's slack and is not claimed. The two
+    /// that spend a second budget land outside every window: after an early exit the post-loop
+    /// timeout adds one more budget (~2×), and a deadline re-armed on each iteration cuts at
+    /// ~1.75× or later, since the wake has to finish the delayed read first. An append of ~100 ms
+    /// after the deadline is caught by the lowest window, but a 50 ms append still fits inside
+    /// every window and is not claimed: the windows leave ~70 ms of slack over the measured
+    /// deadline-to-observation overhead.
+    ///
+    /// The re-armed shape needs a loop iteration during the drain, so each case carries a second
+    /// stream whose read is delayed to 75% of the budget: its task finishes *during* the drain and
+    /// wakes the loop. That stream also pins the other half of the claim — it can only finish
+    /// while `conn.accept()` keeps being polled, which the exit-and-wait-for-the-post-loop-timeout
+    /// shape stops doing. Both bodies are sized against h2's 65,535-byte default stream window
+    /// (the client's connection window is raised explicitly), so a 0.4.x release that changed
+    /// that default would invalidate the stall this test relies on.
+    ///
+    /// One limitation is recorded rather than tested: for a connection with live streams, routing
+    /// a draining connection into the idle branch is observationally identical, because
+    /// `drain_budget` is `keep_alive_timeout.min(30 s)` and every budget here is below the cap —
+    /// the idle timer and the drain timer expire at the same instant. The routing is pinned by
+    /// the source until a test drives a draining connection that accepted no request, where the
+    /// idle branch would wait `read_timeout` instead.
+    #[tokio::test]
+    async fn the_connection_cuts_a_stalled_stream_at_its_own_drain_deadline() {
+        let low = drain_case(Duration::from_millis(200)).await;
+        assert!(
+            (Duration::from_millis(200)..Duration::from_millis(300)).contains(&low),
+            "a 200 ms budget cut at {low:?}, outside the one-budget window"
+        );
+        let fast = drain_case(Duration::from_millis(300)).await;
+        assert!(
+            (Duration::from_millis(300)..Duration::from_millis(450)).contains(&fast),
+            "a 300 ms budget cut at {fast:?}, outside the one-budget window"
+        );
+        let slow = drain_case(Duration::from_millis(600)).await;
+        assert!(
+            (Duration::from_millis(600)..Duration::from_millis(750)).contains(&slow),
+            "a 600 ms budget cut at {slow:?}, outside the one-budget window"
+        );
+    }
+
+    /// One connection, two streams, cut off by a drain signal sent after `2 × budget + 150 ms` of
+    /// live streaming. The stalled stream never releases capacity past its first window; the
+    /// progressing stream (128 KiB, more than one stream window) is read only after 75% of the
+    /// budget. Returns how long the connection took to end after the signal.
+    async fn drain_case(budget: Duration) -> Duration {
+        const STALLED_BODY: usize = 1024 * 1024;
+        const PROGRESSING_BODY: usize = 128 * 1024;
+        let progress_delay = budget * 3 / 4;
+
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/stall-body", 0);
+        router.add_route(Method::Get, "/progress-body", 1);
+        let mut handlers: HashMap<u32, AsyncHandlerFn> = HashMap::new();
+        handlers.insert(
+            0,
+            Arc::new(|_ctx: crate::app::RequestContext| {
+                Box::pin(async {
+                    AetherResponse::bytes(
+                        Bytes::from(vec![b'x'; STALLED_BODY]),
+                        "application/octet-stream",
+                    )
+                })
+            }),
+        );
+        handlers.insert(
+            1,
+            Arc::new(|_ctx: crate::app::RequestContext| {
+                Box::pin(async {
+                    AetherResponse::bytes(
+                        Bytes::from(vec![b'y'; PROGRESSING_BODY]),
+                        "application/octet-stream",
+                    )
+                })
+            }),
+        );
+        let core = Arc::new(ServiceCore {
+            router,
+            handlers,
+            ws_handlers: HashMap::new(),
+            ws_middleware: HashMap::new(),
+            state: Arc::new(AppStateContainer::default()),
+            limits: Arc::new(ServerLimits {
+                keep_alive_timeout: budget,
+                // The stream's own per-stream bound must outlast this case, so a cut at the
+                // drain deadline cannot be mistaken for `write_timeout` expiring.
+                write_timeout: Duration::from_secs(10),
+                ..ServerLimits::default()
+            }),
+            cors: None,
+            compression: None,
+            security: None,
+            host_validation: None,
+            rate_limit: None,
+            logger: Arc::new(LoggerMiddleware::default()),
+            scheduling: None,
+            websocket_limits: WebSocketLimits::default(),
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let connection = tokio::spawn(async move {
+            let (tcp, peer) = listener.accept().await.expect("accept");
+            serve(Stream::Plain(tcp), core, peer, None, shutdown_rx).await;
+        });
+
+        let tcp =
+            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+                .await
+                .expect("connect timed out")
+                .expect("connect");
+        // The connection window must hold both streams' first windows at once: the stalled stream
+        // keeps its 65,535-byte share and never releases it, so the default 65,535-byte connection
+        // window would leave the progressing stream no room to move at all. The stream-level
+        // window stays at h2's default, which is what keeps the first stream stalled.
+        let mut builder = h2::client::Builder::new();
+        builder.initial_connection_window_size(4 * 1024 * 1024);
+        let (mut sender, driver) =
+            tokio::time::timeout(Duration::from_secs(2), builder.handshake::<_, Bytes>(tcp))
+                .await
+                .expect("h2 handshake timed out")
+                .expect("h2 handshake");
+        let driver = tokio::spawn(async move {
+            let _ = driver.await;
+        });
+
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("http://{addr}/stall-body"))
+            .body(())
+            .expect("request");
+        // The client never releases this stream's receive capacity, so its handler task parks on
+        // `poll_capacity` from the first window on.
+        let (stalled_response, stalled_hold) =
+            sender.send_request(request, true).expect("send request");
+        let stalled_response = tokio::time::timeout(Duration::from_secs(2), stalled_response)
+            .await
+            .expect("response head timed out")
+            .expect("response head");
+        assert_eq!(stalled_response.status(), 200);
+        let mut stalled_body = stalled_response.into_body();
+
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("http://{addr}/progress-body"))
+            .body(())
+            .expect("request");
+        // Requested before shutdown but not read until `progress_delay` after it: it cannot
+        // finish early, and afterwards it can only finish while `conn.accept()` is still being
+        // polled. Finishing mid-drain is the point; finishing before the drain would leave a
+        // sliding deadline indistinguishable from an absolute one.
+        let (progressing_response, progressing_hold) =
+            sender.send_request(request, true).expect("send request");
+        let progressing_response =
+            tokio::time::timeout(Duration::from_secs(2), progressing_response)
+                .await
+                .expect("response head timed out")
+                .expect("response head");
+        assert_eq!(progressing_response.status(), 200);
+        let mut progressing_body = progressing_response.into_body();
+
+        // The stalled stream must outlive the keep-alive timer: that timer is for an idle
+        // connection, and this one has live streams. Waiting 2× the budget also leaves the old
+        // shape (idle break at one budget, then a second post-loop budget) finished with 150 ms
+        // to spare, so a pass here is evidence that the idle branch was not taken.
+        tokio::time::sleep(budget * 2 + Duration::from_millis(150)).await;
+        assert!(
+            !connection.is_finished(),
+            "a connection with live streams was cut before its drain was signalled"
+        );
+        assert!(
+            !driver.is_finished(),
+            "the client driver died on its own, so the cut below would prove nothing"
+        );
+
+        let started = Instant::now();
+        shutdown_tx.send(true).expect("signal shutdown");
+        let read_progress = async {
+            tokio::time::sleep(progress_delay).await;
+            let mut delivered = 0usize;
+            while let Some(chunk) = progressing_body.data().await {
+                let chunk = chunk.expect(
+                    "the drain cut a stream that still had credit instead of letting it finish",
+                );
+                delivered += chunk.len();
+                progressing_body
+                    .flow_control()
+                    .release_capacity(chunk.len())
+                    .expect("release capacity");
+            }
+            delivered
+        };
+        let (connection_outcome, progress_outcome) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(2), connection),
+            tokio::time::timeout(Duration::from_secs(2), read_progress),
+        );
+        connection_outcome
+            .expect("the connection task outlived its drain deadline")
+            .expect("connection task");
+        let cut = started.elapsed();
+        // Read before the next await, so on this single-threaded runtime the driver task cannot
+        // have been scheduled since the connection ended: this is the cut's cause, not cleanup.
+        assert!(
+            !driver.is_finished(),
+            "the connection ended because the client side went away, not at its own deadline"
+        );
+        let delivered_progress = progress_outcome
+            .expect("the progressing stream did not finish inside the drain window");
+        assert_eq!(
+            delivered_progress, PROGRESSING_BODY,
+            "the drain stopped driving the connection before a stream with credit finished"
+        );
+
+        // Only the initial 65,535-byte stream window ever moved; the rest never got credit, so
+        // the stream was cut mid-write rather than finished. `delivered > 0` keeps the
+        // `delivered < 1 MiB` assertion from passing vacuously when nothing arrived at all.
+        drop(stalled_hold);
+        let mut delivered = 0usize;
+        let clean_end = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(chunk) = stalled_body.data().await {
+                match chunk {
+                    Ok(chunk) => delivered += chunk.len(),
+                    Err(_) => return false,
+                }
+            }
+            true
+        })
+        .await
+        .expect("the cut stream never ended after its connection was gone");
+        assert!(
+            !clean_end,
+            "the cut stream ended cleanly as if the whole body had been written"
+        );
+        assert!(
+            delivered > 0 && delivered < STALLED_BODY,
+            "delivered {delivered} bytes of a 1 MiB body that was supposed to be cut mid-write"
+        );
+
+        drop(progressing_hold);
+        drop(sender);
+        driver.abort();
+        let _ = driver.await;
+        cut
+    }
+
+    /// A route that answers with `body` bytes held in a `body + spare` allocation. The spare
+    /// capacity is what separates a length-based charge from a block-based one: only the block
+    /// is what the allocator reserves.
+    fn body_router(body: usize, spare: usize) -> (RadixRouter, HashMap<u32, AsyncHandlerFn>) {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/body", 0);
+        let mut handlers: HashMap<u32, AsyncHandlerFn> = HashMap::new();
+        handlers.insert(
+            0,
+            Arc::new(move |_ctx: crate::app::RequestContext| {
+                Box::pin(async move {
+                    let mut block = Vec::with_capacity(body + spare);
+                    block.resize(body, b'x');
+                    AetherResponse::bytes(Bytes::from(block), "application/octet-stream")
+                })
+            }),
+        );
+        (router, handlers)
+    }
+
+    /// A core whose frontend and handler admissions share one scheduling layer, so every
+    /// registration the test reads is the sum of the jobs actually running.
+    fn scheduled_core(
+        layer: &Arc<SchedulingLayer>,
+        router: RadixRouter,
+        handlers: HashMap<u32, AsyncHandlerFn>,
+        write_timeout: Duration,
+    ) -> Arc<ServiceCore> {
+        Arc::new(ServiceCore {
+            router,
+            handlers,
+            ws_handlers: HashMap::new(),
+            ws_middleware: HashMap::new(),
+            state: Arc::new(AppStateContainer::default()),
+            limits: Arc::new(ServerLimits {
+                write_timeout,
+                // Short enough that a test which drops the connection never waits on a stream
+                // that is parked on send capacity; no test here relies on the idle timer.
+                keep_alive_timeout: Duration::from_millis(300),
+                ..ServerLimits::default()
+            }),
+            cors: None,
+            compression: None,
+            security: None,
+            host_validation: None,
+            rate_limit: None,
+            logger: Arc::new(LoggerMiddleware::default()),
+            scheduling: Some(Arc::clone(layer)),
+            websocket_limits: WebSocketLimits::default(),
+        })
+    }
+
+    /// One served h2c connection, with the connection job registered on the test's layer.
+    struct ScheduledConn {
+        addr: std::net::SocketAddr,
+        send: h2::client::SendRequest<Bytes>,
+        driver: tokio::task::JoinHandle<()>,
+        connection: tokio::task::JoinHandle<()>,
+        shutdown: tokio::sync::watch::Sender<bool>,
+    }
+
+    impl ScheduledConn {
+        async fn close(self) {
+            let _ = self.shutdown.send(true);
+            self.driver.abort();
+            let _ = self.driver.await;
+            tokio::time::timeout(Duration::from_secs(2), self.connection)
+                .await
+                .expect("connection task outlived its shutdown")
+                .expect("connection task");
+        }
+    }
+
+    async fn scheduled_connection(core: Arc<ServiceCore>, job: JobId) -> ScheduledConn {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let connection = tokio::spawn(async move {
+            let (tcp, peer) = listener.accept().await.expect("accept");
+            serve(Stream::Plain(tcp), core, peer, Some(job), shutdown_rx).await;
+        });
+
+        let tcp =
+            tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+                .await
+                .expect("connect timed out")
+                .expect("connect");
+        let builder = h2::client::Builder::new();
+        let (send, driver) =
+            tokio::time::timeout(Duration::from_secs(2), builder.handshake::<_, Bytes>(tcp))
+                .await
+                .expect("h2 handshake timed out")
+                .expect("h2 handshake");
+        let driver = tokio::spawn(async move {
+            let _ = driver.await;
+        });
+        ScheduledConn {
+            addr,
+            send,
+            driver,
+            connection,
+            shutdown,
+        }
+    }
+
+    /// Registration moves inside the stream task, so a just-ended stream can be seen a few
+    /// scheduling points after its reset reaches the client.
+    async fn registered_until(layer: &SchedulingLayer, want: u64) -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let got = layer.resources().registered_memory_bytes;
+            if got == want {
+                return got;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "registration stuck at {got}, wanted {want}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The block a response body keeps alive is registered while the stream holds it, priced
+    /// from the allocation rather than from the payload length, and released when the stream
+    /// ends.
+    ///
+    /// The body is 1 MiB inside a 1.25 MiB allocation on purpose: a charge computed from
+    /// `len()` would register 1 MiB and fail the exact assertion. The head can only reach the
+    /// client after the stream task has priced the body, so the reading is not a sample of a
+    /// race. The client never reads, and 1 MiB cannot fit its 65,535-byte stream window, so the
+    /// task is still parked on send capacity when the shutdown drain expires and the connection
+    /// aborts it in place — the harshest exit a `StreamCharge` has to release on. The reset path
+    /// is covered against the same registration by
+    /// `a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection`.
+    ///
+    /// A body this stream does not uniquely own is not priced, and that limit is deliberate:
+    /// static bytes are not per-stream heap, and a block shared with another holder is not this
+    /// stream's to charge; copying either into fresh memory just to have a block to register
+    /// would allocate exactly what the charge exists to bound.
+    #[tokio::test]
+    async fn a_response_body_is_registered_by_its_block_while_the_stream_holds_it() {
+        const BODY: usize = 1024 * 1024;
+        const SPARE: usize = 256 * 1024;
+        const BLOCK: u64 = (BODY + SPARE) as u64;
+        // The premise of the parked task, pinned as arithmetic rather than trusted from a comment:
+        // a client that never calls `release_capacity` can hand back at most its default 65,535-byte
+        // stream window, so a body larger than that cannot be written and the stream task can only
+        // end when the drain aborts it.
+        const _: () = assert!(BODY > 65_535);
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let (router, handlers) = body_router(BODY, SPARE);
+        // No write deadline races the reading below: while the body is held, the task is parked
+        // on the client's 65,535-byte stream window.
+        let core = scheduled_core(&layer, router, handlers, Duration::from_secs(30));
+        let mut conn = scheduled_connection(core, conn_guard.id()).await;
+
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("http://{}/body", conn.addr))
+            .body(())
+            .expect("request");
+        let (response, hold) = conn
+            .send
+            .send_request(request, true)
+            .expect("stream accepted");
+        let response = tokio::time::timeout(Duration::from_secs(2), response)
+            .await
+            .expect("response head timed out")
+            .expect("response head");
+        assert_eq!(response.status(), 200);
+
+        let during = layer.resources().registered_memory_bytes;
+        assert_eq!(
+            during,
+            CONN_BASE_MEMORY + STREAM_BASE_MEMORY + BLOCK,
+            "a held response body must be registered by its block, not by its length"
+        );
+
+        // Both client halves stay alive: dropping either would reset the stream from this side
+        // and end the server's task through `poll_capacity`. The client socket also stays open,
+        // so the only thing that can end the parked task is the drain's own abort — the one exit
+        // no other test drives while a response body is registered. `keep_alive_timeout` is the
+        // drain budget here, so this ends in about 300 ms, not at `write_timeout`.
+        let body = response.into_body();
+        let _ = conn.shutdown.send(true);
+        tokio::time::timeout(Duration::from_secs(2), conn.connection)
+            .await
+            .expect("the connection's drain outlived its budget")
+            .expect("connection task");
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            CONN_BASE_MEMORY,
+            "the stream's base and the body's block stayed registered after the stream was aborted"
+        );
+        drop(body);
+        drop(hold);
+        conn.driver.abort();
+        let _ = conn.driver.await;
+
+        drop(conn_guard);
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            0,
+            "the connection's base registration outlived its guard"
+        );
+    }
+
+    /// A body the budget refuses to price is still sent in full. The charge is best-effort —
+    /// the same policy the HTTP/1 write buffer follows — so a refusal may leave the bytes
+    /// unregistered but must never withhold an answer the handler already produced.
+    ///
+    /// The budget covers the connection (32 KiB), the stream base (16 KiB) and the handler job
+    /// (16 KiB), and is two orders of magnitude below the body's block. Three separate readings
+    /// pin the policy: `memory_shed` proves the block was actually offered and refused (without
+    /// it, the exact registration below is equally produced by pricing that never ran), the
+    /// registration proves the refused growth was not applied as phantom memory, and the full
+    /// 512 KiB read proves the refusal was not treated as a reason to shed the answer.
+    #[tokio::test]
+    async fn a_response_body_over_the_budget_is_sent_anyway() {
+        const BODY: usize = 512 * 1024;
+        const SPARE: usize = 64 * 1024;
+        const BLOCK: u64 = (BODY + SPARE) as u64;
+
+        let resources = ResourceConfig {
+            memory_budget_bytes: 128 * 1024,
+            ..ResourceConfig::default()
+        };
+        assert!(BLOCK > resources.memory_budget_bytes);
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), resources);
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let (router, handlers) = body_router(BODY, SPARE);
+        let core = scheduled_core(&layer, router, handlers, Duration::from_secs(5));
+        let mut conn = scheduled_connection(core, conn_guard.id()).await;
+
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("http://{}/body", conn.addr))
+            .body(())
+            .expect("request");
+        let (response, hold) = conn
+            .send
+            .send_request(request, true)
+            .expect("stream accepted");
+        let response = tokio::time::timeout(Duration::from_secs(2), response)
+            .await
+            .expect("response head timed out")
+            .expect("response head");
+        assert_eq!(response.status(), 200);
+
+        let during = layer.resources().registered_memory_bytes;
+        assert_eq!(
+            during,
+            CONN_BASE_MEMORY + STREAM_BASE_MEMORY,
+            "a refused body must not be registered as if the growth had been applied"
+        );
+        // Without this, the reading above is vacuous: a pricing step that never ran produces the
+        // same registration as one the budget refused. Only an attempted grow that the budget
+        // could not cover bumps `memory_shed`, so it is what proves the refusal happened here.
+        assert!(
+            layer.metrics().memory_shed > 0,
+            "the body's block was never offered to the budget, so nothing was refused"
+        );
+
+        let mut body = response.into_body();
+        let mut received = 0usize;
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), body.data())
+                .await
+                .expect("a body the budget only refused to price must still arrive");
+            let Some(chunk) = next else { break };
+            let chunk = chunk.expect("the response was cut although only its charge was refused");
+            received += chunk.len();
+            body.flow_control()
+                .release_capacity(chunk.len())
+                .expect("release capacity");
+        }
+        assert_eq!(received, BODY, "the whole body must arrive");
+
+        let settled = registered_until(&layer, CONN_BASE_MEMORY).await;
+        assert_eq!(settled, CONN_BASE_MEMORY);
+
+        drop(hold);
+        conn.close().await;
+        drop(conn_guard);
+        assert_eq!(layer.resources().registered_memory_bytes, 0);
     }
 }

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aether::prelude::*;
+use aether::scheduling::CONN_BASE_MEMORY;
 use aether::tls::{TlsAcceptor, TlsCertSet};
 use aether::{SchedulingConfig, SchedulingLayer, SchedulingResourceConfig};
 use bytes::Bytes;
@@ -713,6 +714,321 @@ async fn graceful_shutdown_drains_streams_in_flight() {
         Err(join) => panic!("serve task failed: {join}"),
         Ok(Err(error)) => panic!("serve returned an error: {error}"),
     }
+    client.close().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// PROB-0021: the idle timer on a connection is not a progress timer for its streams.
+//
+// Measured before the fix: a 64 MiB h2 response was dropped at `keep_alive_timeout` (60 s)
+// with the client having consumed 0 bytes. These four tests pin the required behaviour: a
+// stream that keeps being read outlives the idle timeout; a reader that stops consuming is
+// bounded by `write_timeout` once h2's send buffer is full, with an RST_STREAM(CANCEL) rather
+// than a silent cut; and the connection itself stays usable. A body that fits h2's send buffer
+// never arms that timer and is bounded by the connection's idle timer instead (see the
+// `write_timeout` note on `send` in http2.rs). Shutdown is a separate cut: the listener shares
+// the same drain budget and force-aborts at it, so T6 below pins the combined path; the
+// connection's own deadline is pinned separately by the unit test in http2.rs, which drives
+// `serve` with no listener in the path.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_active_response_outlives_the_idle_keep_alive_timeout() {
+    let config = AetherConfig {
+        // The transfer below takes ~2.4 s (16 chunks, 150 ms apart), so it outlives this twice
+        // over. The margin above the client's local drain is deliberate: flow control lets the
+        // server finish up to one window (64 KiB = four chunks, ~600 ms here) ahead of the
+        // application, and the idle timer legitimately starts when the server's stream closes.
+        // The request that asserts the connection is still usable must not race that close.
+        keep_alive_timeout: Duration::from_millis(1000),
+        // Deliberately below the ~2.4 s transfer: this pins the *interval* semantics. A total
+        // per-response cap would reset the stream, while an interval renewed by real send
+        // progress must not.
+        max_response_time: Duration::from_millis(800),
+        ..AetherConfig::default()
+    };
+    let mut app = build_app(Some(config));
+    app.get("/slow-body", |_| {
+        Response::bytes(
+            Bytes::from(vec![b'x'; 256 * 1024]),
+            "application/octet-stream",
+        )
+    });
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/slow-body"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, hold) = send.send_request(request, true).expect("stream accepted");
+    let response = response.await.expect("response head");
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body();
+
+    let started = Instant::now();
+    let mut received = 0usize;
+    let mut multiplexed = false;
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk.expect("an actively read stream must not be cut by the idle timer");
+        received += chunk.len();
+        body.flow_control()
+            .release_capacity(chunk.len())
+            .expect("release capacity");
+        if !multiplexed {
+            // While this stream waits for the next window, the connection must still accept
+            // and answer another stream. HEAD keeps that answer free of flow-controlled DATA,
+            // so this assertion is about connection progress, not about window credit.
+            let second = client.request("HEAD", "/fast", None, &[]).await;
+            assert_eq!(
+                second.status, 200,
+                "a second stream waited behind the slow one"
+            );
+            multiplexed = true;
+        }
+        if received < 256 * 1024 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+    assert_eq!(received, 256 * 1024, "the whole body must arrive");
+    assert!(
+        started.elapsed() > Duration::from_millis(1000),
+        "the transfer must have outlived keep_alive_timeout to prove the point"
+    );
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        after.status, 200,
+        "the connection must still serve after the slow response"
+    );
+
+    drop(hold);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection() {
+    let config = AetherConfig {
+        // Longer than this test: only the response-progress bound may end the stream. The bound
+        // is wide enough (1 s) that the registration read below cannot race it on a loaded host.
+        keep_alive_timeout: Duration::from_secs(30),
+        max_response_time: Duration::from_millis(1000),
+        ..AetherConfig::default()
+    };
+    let mut app = build_app(Some(config));
+    app.get("/stall-body", |_| {
+        Response::bytes(
+            Bytes::from(vec![b'x'; 256 * 1024]),
+            "application/octet-stream",
+        )
+    });
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // The connection's own registration lands on the server's schedule, not on the client's
+    // handshake, so the baseline is taken only once it is actually there.
+    let open = wait_for_registration(&layer, CONN_BASE_MEMORY).await;
+    assert_eq!(
+        open, CONN_BASE_MEMORY,
+        "the idle connection's own charge is the baseline this test measures against"
+    );
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/stall-body"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, hold) = send.send_request(request, true).expect("stream accepted");
+    let response = response.await.expect("response head");
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body();
+
+    // The response head exists only because the stream's task is alive, and that task holds the
+    // stream's own charge while it writes — and the charge now covers the body's block, because
+    // `Response::bytes` hands the stream a uniquely-owned allocation. So this reading is a lower
+    // bound on the body, not just on the stream: the 256 KiB it keeps alive must be registered on
+    // top of the connection's base. Reading it here is deterministic, unlike sampling before the
+    // server has admitted the connection.
+    let during = layer.resources().registered_memory_bytes;
+    assert!(
+        during >= open + 256 * 1024,
+        "the stream writing a stalled response must keep its body's block registered: {during} vs {open}"
+    );
+
+    // The h2 driver keeps reading the socket; the application stops consuming and never
+    // releases capacity. Releasing here would reopen the window and turn this into the
+    // active case above.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let mut received = 0usize;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(1), body.data()).await {
+            Ok(Some(Ok(chunk))) => received += chunk.len(),
+            // The stream error must be the RST_STREAM(CANCEL) this test is about, not an IO
+            // failure or a connection-wide error wearing the same result type.
+            Ok(Some(Err(error))) => {
+                assert_eq!(
+                    error.reason(),
+                    Some(h2::Reason::CANCEL),
+                    "the stalled stream was not reset with CANCEL: {error:?}"
+                );
+                break;
+            }
+            // A clean end would mean the server framed a truncated body as complete, which is
+            // the opposite claim.
+            Ok(None) => panic!(
+                "the stream ended cleanly after {received} of {} bytes",
+                256 * 1024
+            ),
+            Err(_) => panic!("the server never reset a reader that stopped consuming"),
+        }
+    }
+    assert!(
+        received < 256 * 1024,
+        "a reset stream must not have delivered the whole body"
+    );
+
+    // The bytes the stalled stream received still count against the *connection* window. `h2`
+    // returns that credit when the closed stream's last handle is dropped, so a client that
+    // discards a dead stream — both halves of it — is what makes the connection usable for the
+    // next response; holding either handle would leave the connection without send credit and
+    // prove nothing about the reset.
+    drop(body);
+    drop(hold);
+
+    let settled = wait_for_registration(&layer, open).await;
+    assert_eq!(settled, open, "a reset stream kept its memory registration");
+
+    let after = client.request("HEAD", "/fast", None, &[]).await;
+    assert_eq!(
+        after.status, 200,
+        "resetting one stream must not kill the connection"
+    );
+
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_h2_connection_still_closes_after_keep_alive_timeout() {
+    let config = AetherConfig {
+        keep_alive_timeout: Duration::from_millis(300),
+        ..AetherConfig::default()
+    };
+    let app = build_app(Some(config));
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let response = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(response.status, 200);
+
+    // Keep `client.send` alive: dropping it would close the client side and prove nothing.
+    let started = Instant::now();
+    let driver = client.driver.take().expect("client driver");
+    let outcome = tokio::time::timeout(Duration::from_secs(2), driver)
+        .await
+        .expect("an idle h2 connection must close at keep_alive_timeout");
+    match outcome {
+        Ok(_) => {}
+        Err(join) => panic!("h2 client driver failed: {join}"),
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(150),
+        "the connection closed before the keep-alive timeout"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the idle connection outlived its keep-alive timeout by too much"
+    );
+
+    drop(client.send);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draining_h2_connection_abandons_a_stream_at_the_drain_budget() {
+    // `drain_budget` is `keep_alive_timeout.min(30s)` for the h2 connection, so 300 ms here
+    // makes the drain budget 300 ms; the listener uses the same expression for its own bound.
+    let config = AetherConfig {
+        keep_alive_timeout: Duration::from_millis(300),
+        ..AetherConfig::default()
+    };
+    let mut app = build_app(Some(config));
+    app.get("/stall-body", |_| {
+        Response::bytes(
+            Bytes::from(vec![b'x'; 1024 * 1024]),
+            "application/octet-stream",
+        )
+    });
+    let mut server = TestServer::start(app.enable_h2c()).await;
+    let client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/stall-body"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, hold) = send.send_request(request, true).expect("stream accepted");
+    let response = response.await.expect("response head");
+    // Not released: the stream is mid-write when shutdown starts, so its task is waiting for
+    // flow-control credit rather than progressing.
+    let mut body = response.into_body();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    drop(server.shutdown.take().expect("shutdown sender"));
+
+    let stopped = tokio::time::timeout(Duration::from_secs(2), server.task)
+        .await
+        .expect("the listener must finish even with a stalled stream in flight");
+    match stopped {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => panic!("serve returned an error: {error}"),
+        Err(join) => panic!("serve task failed: {join}"),
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "a stream in flight was cut before its drain budget"
+    );
+
+    // The listener is gone; the body must not end as if it had been written whole. This is the
+    // connection-level cut of a shutdown, not the per-stream CANCEL that `write_timeout` sends,
+    // and the listener's drain uses the same budget as the connection's, so the timing below
+    // pins the combined path rather than the connection deadline in isolation. The unit test
+    // `the_connection_cuts_a_stalled_stream_at_its_own_drain_deadline` covers that isolation.
+    let mut delivered = 0usize;
+    let clean_end = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(chunk) = body.data().await {
+            match chunk {
+                Ok(chunk) => delivered += chunk.len(),
+                Err(_) => return false,
+            }
+        }
+        true
+    })
+    .await
+    .expect("the abandoned stream must end after its connection is gone");
+    assert!(
+        !clean_end,
+        "the abandoned stream ended cleanly instead of being cut"
+    );
+    assert!(
+        delivered < 1024 * 1024,
+        "the abandoned stream delivered its whole body"
+    );
+
+    drop(hold);
+    drop(send);
     client.close().await;
 }
 
