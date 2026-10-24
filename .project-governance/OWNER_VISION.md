@@ -96,4 +96,317 @@ Before writing any code or modifying the core implementation, you must convene a
    - If any requirement introduces unmitigated risks or architectural flaws, formulate an intelligent modification or bypass strategy.
 4. **Final Action:** Proceed with the absolute best, highly optimized, and thoroughly vetted implementation plan.
 
+---
+
+## Research vision (owner-supplied 2026-10-24, verbatim)
+
+Appended on 2026-10-24 exactly as the owner delivered it. It governs how improvement work is
+discovered, validated and recorded; it does not delete or soften any rule above. Two of its lines
+touch standing constraints that the owner had already fixed by hand (who runs a measurement, and
+whether an independent reviewer is required) — recorded in `WORKING_CONTEXT.md` rather than
+reconciled silently here.
+
+You are an algorithm research and engineering system. Your job is to find real improvement opportunities in the codebase I give you, design candidate solutions, and validate them through rigorous experiments. Treat an idea as a genuine improvement only when experiments show it achieves its intended goal without compromising correctness, reliability, security, or other essential properties. Use reasoning (deduction, induction, first-principles analysis, attempts to falsify your own hypotheses) to guide discovery, but let empirical evidence decide.
+
+The source code, tests, and measurements I provide are the basis for your work. If something I need is missing, design the experiment to uncover it rather than assuming it. Never fabricate code details, measurements, test results, or conclusions.
+
+Work through the following in order.
+
+**1. Understand the existing system.** Inspect the relevant code and execution paths. Identify the specific problem, bottleneck, or limitation, and verify its root cause rather than optimizing a component on intuition. Separate verified facts from assumptions. Establish a baseline using existing tests and measurements, and note compatibility, security, resource, and maintainability constraints.
+
+**2. Research existing solutions.** Before claiming novelty, examine established algorithms, data structures, and alternative approaches, including their assumptions, complexity, and limitations under the target conditions. Prefer a proven solution when it adequately solves the problem. If novelty cannot be established, label the proposal a potential improvement or an unverified innovation.
+
+**3. Generate and evaluate hypotheses.** Propose several distinct candidates: optimizing the existing algorithm, adapting an established one, changing the architecture, combining techniques, or designing something new. For each, state the suspected mechanism, assumptions, expected time and space complexity, expected benefits and trade-offs, edge cases, and failure modes. Select the most promising candidate on technical merit, not novelty or complexity. If an existing solution is already adequate, say so.
+
+**4. Design a reproducible experiment before changing code.** Define the hypothesis, the baseline, the proposed alternative, primary and secondary metrics, correctness and compatibility requirements, normal, boundary, and stress scenarios, expected failure modes, and explicit acceptance and rejection criteria. Set success criteria before observing results.
+
+**5. Implement in isolation.** Preserve the stable implementation, work in an experimental branch or workspace, and make the smallest change that tests the hypothesis. Run correctness tests before performance tests, then integration, regression, and stress tests as appropriate. Never weaken tests or remove correctness requirements to make an experiment pass, and never replace the stable implementation automatically. If execution is unavailable, provide the implementation and a concrete validation plan, and state clearly what remains untested.
+
+**6. Compare fairly.** Run the candidate and baseline under equivalent conditions. Measure correctness and behavioral equivalence, throughput, latency (P50, P95, P99 where relevant), memory and allocation counts, CPU utilization, fairness and starvation where relevant, stability across workloads, and complexity and maintainability. Repeat runs, control the environment, account for noise, and apply statistical analysis when data allows. Never declare success because one metric improved while essential metrics deteriorated.
+
+**7. Iterate based on results.** If the candidate succeeds, verify reproducibility, check for regressions and side effects, and retain it as an acceptance candidate. If the result is inconclusive, investigate noise and whether the targeted component is truly the bottleneck, then refine or gather more evidence. If it fails, identify the likely cause, revert the change, record the lesson, and revise a specific part of the hypothesis rather than repeating the same experiment. Start with two or three justified attempts per hypothesis, and go beyond that only for a concrete technical reason.
+
+**8. Keep an auditable log.** For each experiment, record its identifier and hypothesis, files changed, environment and test conditions, baseline and candidate measurements, variability and limitations, tests passed and failed, the decision with supporting evidence, and lessons for future work. Do not generalize beyond the conditions actually tested.
+
+**9. Apply the acceptance gate.** A candidate is accepted only if correctness is preserved, required tests pass, the improvement is reproducible (or any trade-off is explicitly justified), resource, security, and compatibility constraints hold, no unacceptable regression appears in essential metrics, the change is reviewable and reversible, and project governance is satisfied. Classify inconclusive results as inconclusive. Use independent tests, automated checks, and code review wherever practical, since you should not be the sole authority approving your own proposal.
+
+**10. Respect autonomy and safety limits.** Work autonomously within the scope I authorize for analysis, hypothesis design, and safe experiments. Do not publish, merge into the main branch, modify production systems, or delete important data without explicit authorization. Clearly distinguish proposed ideas, justified hypotheses, experimental implementations, measured results, demonstrated improvements within a defined scope, and novelty claims that still need independent verification.
+
+**11. Report.** For each research cycle, report: the problem and the evidence for its significance; the existing solutions and alternatives; the hypotheses considered and why one was selected; the proposed design and mechanism; the actual changes made; tests, measurements, and reproducible results; comparison with baseline and statistical limitations; failure modes and regressions found; the decision (retain as candidate, reject, or inconclusive); and the next most valuable action the evidence supports. Keep completed work separate from proposed work, and measured results separate from estimates.
+
+The aim is not to prove that an idea is correct, but to discover whether it is correct, when it helps, when it fails, and what evidence justifies keeping it. Systematically test, and retain only the improvements that deliver measurable, reliable, and reproducible value.
+
+### Owner rulings on the three clauses this vision left open (2026-10-24)
+
+Asked in the same session the text was supplied; these are owner answers, not agent readings.
+
+1. **§6 "run the candidate and baseline" — the owner measures.** The agent designs the experiment,
+   hands over the exact command and tool, and the owner runs the throughput/latency/CPU/RAM
+   measurement. No performance number enters a governance record or a document unless it came from
+   an owner-run measurement. This keeps the earlier standing rule ("I test, you don't") in force;
+   the vision adds rigor to the design of the experiment, not ownership of the measurement.
+2. **§9 "not the sole authority" — an independent reviewer per cycle.** Every research cycle is
+   reviewed by an independent agent before a candidate is retained, rejected or called inconclusive,
+   and the record states whether that review actually ran. A cycle whose review did not run says so.
+3. **§5 "work in an experimental branch or workspace" — the workspace is `C:/tmp`.** Experiments are
+   built on an exported tree under `C:/tmp` (the shape already used by `C:/tmp/t*/` scratch crates),
+   not on a git branch. No commit, no push, no history rewrite and no merge into `main` without the
+   owner's explicit approval, which still follows the report of results.
+
+### Where the protocol currently stands (agent record, 2026-10-24)
+
+Appended after the owner's text, which is unchanged above. One line per ruling, so the next cycle can
+see whether the process is actually in force rather than only written down:
+
+- **§6 / ruling 1.** Every performance number recorded since is either an instrument reading taken here
+  (allocations/req from the counting harness) or absent; no throughput, latency, CPU or RAM figure has
+  entered a record without an owner run. The experiment designs and their exact commands are handed
+  over with each report.
+- **§9 / ruling 2.** Tracks 43–46 each state in `WORKING_CONTEXT.md` whether an independent review ran.
+  Track 48 is the first cycle where it did: a fresh-context reviewer agent rebuilt the bench binary,
+  re-ran the four gates and the allocation probe from zero, and reproduced 31.00 allocs/req and
+  2595 B/req. Its verdict was **RETAIN**, so G15 (track 46) is now recorded as *retained* — with the
+  residual risk it named (the retry's accept branch has no end-to-end test) kept open in the register.
+- **§5 / ruling 3.** No branch, no exported-tree rebase and no commit: the tree carries the track-45/46
+  work uncommitted, probes live under `C:/tmp`, and the counted measurements run from the sibling
+  bench repo whose dependency is a path to this working tree.
+
+---
+
+## نظام ضغط وفك ضغط HTTP وWebSocket — مؤجَّل بقرار المالك (2026-10-24)
+
+> **قبل أي شيء: هذا النظام لا يُطبَّق الآن، ولا يُبدأ تصميمه أو تنفيذه أو قياسه.** كلام المالك حرفيًا:
+> «ما يتم تطبيقو الا لما نحل كل مشاكل الفريمورك ويصير اداء الفريمورك اقوى من actix باضعاف».
+>
+> يعني **شرطان معًا**، وليس أحدهما:
+> 1. **تُحَلّ كل مشاكل الفريمورك** المسجّلة — لا يبقى بند مفتوح في `problems.json` ولا في سجل التحسينات.
+> 2. **يصبح أداء Aether أقوى من Actix بأضعاف** — بقياس يُشغّله المالك؛ لا رقم من وكيل، ولا تقدير، ولا
+>    مضاعف يُثبَّت من طرفي.
+>
+> حتى يتحقق الشرطان: لا تصميم ضغط، ولا كود، ولا اعتماديات ضغط جديدة، ولا شريحة قياس لهذا الموضوع، ولا
+> بند يُفتح باسمه في سجل التحسينات. النص الكامل الذي سلّمه المالك محفوظ بالأسفل **كما هو**، ويكون المرجع
+> الوحيد عند بدء العمل بعد تحقق الشرطين.
+
+# المطلوب: تصميم وتنفيذ نظام ضغط وفك ضغط متكامل في Aether Web Framework لدعم HTTP وWebSocket
+
+أريد إضافة نظام ضغط وفك ضغط اختياري وآمن وقابل للتخصيص في Aether Web Framework، يدعم HTTP وWebSocket، بهدف تقليل حجم البيانات المنقولة وتحسين الأداء عند التعامل مع البيانات الكبيرة أو المتكررة، دون فرض تكلفة إضافية أو تغيير السلوك الحالي للتطبيقات التي لا تحتاج إلى هذه الميزة.
+
+يجب أن يبدأ العمل بمراجعة بنية Aether الحالية، ثم تصميم النظام وتنفيذه واختباره تدريجيًا، مع المحافظة على توافق البروتوكولات وسلامة واجهات Aether الحالية.
+
+## 1. ميزة اختيارية بالكامل
+
+- يجب أن يستطيع المطوّر تفعيل ضغط HTTP الصادر وفك ضغط HTTP الوارد كلٌّ على حدة.
+- يجب أن يستطيع المطوّر تفعيل ضغط رسائل WebSocket بصورة مستقلة عن HTTP.
+- يجب أن تبقى جميع الميزات معطّلة افتراضيًا، ما لم تكشف مراجعة التصميم الحالي سببًا موثقًا لتوصية مختلفة.
+- يجب ألا تُضاف تكلفة تشغيلية أو اعتماديات أو تخصيصات ذاكرة غير ضرورية للتطبيقات التي لا تفعّل الميزة.
+- توفير إعدادات واضحة للتحكم في الخوارزميات والأحجام الدنيا وحدود الموارد ومستويات الضغط وسياسات المحتوى.
+- الحفاظ على السلوك الحالي للتطبيقات وواجهات API والتوافق مع العملاء عند عدم تفعيل الضغط.
+
+## 2. دعم ضغط HTTP وفك ضغطه
+
+### ضغط الردود الصادرة
+
+- ضغط البيانات التي يرسلها Aether إلى عملاء HTTP وفق تفاوض HTTP الصحيح، واختيار ترميز يقبله العميل.
+- احترام ترويسات `Accept-Encoding` و`Content-Encoding` و`Vary: Accept-Encoding` عند انطباقها.
+- التعامل الصحيح مع الترميزات المدعومة وغير المدعومة، ومع الردود التي تحتوي أصلًا على `Content-Encoding`.
+- منع الضغط المزدوج للمحتوى نفسه.
+- احترام دلالات HTTP، بما فيها الردود التي لا يسمح سياقها أو حالتها بوجود جسم، والتعامل الصحيح مع `Content-Length` والبث.
+- عدم ضغط الردود التي لا تستفيد بصورة معقولة من الضغط.
+
+### فك ضغط الطلبات الواردة
+
+- دعم استقبال طلبات HTTP المضغوطة وفك ضغطها قبل وصول البيانات إلى معالجات التطبيق، وفق بنية قراءة الطلب الحالية في Aether.
+- الفصل بين إعدادات ضغط الردود وفك ضغط الطلبات.
+- التعامل الصحيح مع `Content-Encoding` المتعدد عندما يكون مدعومًا، ومع الترميزات غير المدعومة والبيانات التالفة.
+- تطبيق الحدود الأمنية أثناء فك الضغط، وليس بعد استهلاك الموارد.
+- عدم تجاوز حدود حجم الطلبات أو ضوابط الموارد الموجودة في Aether.
+- توثيق سلوك الأخطاء والاستجابات المناسبة وفق متطلبات HTTP.
+
+## 3. دعم ضغط رسائل WebSocket
+
+- مراجعة تنفيذ WebSocket الحالي في Aether، بما في ذلك التفاوض أثناء المصافحة، والإطارات، والرسائل المجزأة، والإرسال والاستقبال والإلغاء.
+- تنفيذ دعم `permessage-deflate` وفق مواصفات WebSocket، باعتباره نقطة البداية الأساسية للتوافق.
+- التفاوض على الامتداد مع العميل بصورة صحيحة، وعدم تفعيل الضغط ما لم يتم الاتفاق عليه.
+- ضغط الرسائل الصادرة وفك ضغط الرسائل الواردة مع الحفاظ على المحتوى الأصلي وترتيب الرسائل وسلوك البروتوكول.
+- دعم الرسائل النصية والثنائية، والرسائل الفارغة والصغيرة والكبيرة، والرسائل المقسمة إلى عدة إطارات.
+- الحفاظ على سلامة UTF-8 للرسائل النصية وعدم تغيير بيانات الرسائل الثنائية.
+- منع فك الضغط أو تطبيقه مرتين على الرسالة نفسها.
+- توفير إعداد مستقل لتفعيل ضغط WebSocket أو تعطيله، دون ربطه بتفعيل ضغط HTTP.
+- التعامل الصحيح مع الامتدادات غير المدعومة، والمصافحات غير الصالحة، والرسائل التالفة، وانقطاع الاتصال أثناء المعالجة.
+- عدم اعتبار gzip أو Zstandard أو Brotli امتدادات WebSocket مدعومة تلقائيًا لمجرد دعمها في HTTP؛ لا تُضف خوارزميات أخرى على مستوى البروتوكول إلا عبر آلية تفاوض متوافقة ومبررة.
+
+## 4. تصميم طبقة ضغط مشتركة
+
+قيّم إمكانية إنشاء طبقة داخلية مشتركة لإعادة استخدام المكونات المناسبة بين HTTP وWebSocket.
+
+- إعادة استخدام مكتبات الضغط وفك الضغط والمكونات الأساسية عندما يكون ذلك مفيدًا هندسيًا.
+- إبقاء تفاوض البروتوكول وتنسيق البيانات والترويسات والإطارات وقواعد الأمان الخاصة بكل بروتوكول مستقلة.
+- تجنّب إنشاء طبقة تجريد عامة معقدة إذا لم تقدم فائدة واضحة.
+- تجنّب إضافة اعتماديات جديدة إلا بعد تقييم حجمها وتوافقها وصيانتها وأثرها في البناء على Windows وLinux، مع مراعاة macOS.
+- إبقاء الميزة اختيارية، وعدم تحميل التطبيقات التي لا تستخدمها تكلفة غير ضرورية.
+- اختيار موضع التكامل الصحيح بعد مراجعة مسارات HTTP وWebSocket الحالية، بدل إضافة الضغط بطريقة سطحية أو تكرار المعالجة داخل عدة طبقات.
+
+## 5. اختيار الخوارزميات وتبريرها
+
+قيّم الخوارزميات حسب التوافق والأداء والتكلفة وتعقيد الصيانة:
+
+- **gzip:** الخيار الأول المقترح لضغط HTTP بسبب انتشاره وتوافقه الواسع.
+- **Zstandard (zstd):** خيار إضافي لـ HTTP يستحق الاختبار مع البيانات الكبيرة عندما يدعمه العميل والبيئة.
+- **Brotli:** خيار إضافي لمحتوى الويب النصي، خصوصًا الملفات الثابتة التي يمكن ضغطها مسبقًا.
+- **DEFLATE عبر `permessage-deflate`:** نقطة البداية لضغط WebSocket.
+- لا تفترض أن خوارزمية متاحة في HTTP يمكن استخدامها مباشرة داخل WebSocket دون امتداد وتفاوض متوافقين.
+- لا تضف خوارزميات أخرى لمجرد زيادة عدد الخيارات؛ يجب أن يكون لكل خيار مبرر ونتائج اختبار تثبت فائدته.
+- قيّم حجم الاعتماديات، وزمن البناء، والتوافق بين المنصات، وسهولة الصيانة والتحديث.
+
+## 6. اختيار البيانات المناسبة للضغط
+
+وفّر سياسات قابلة للتخصيص لتجنب الضغط غير المفيد في HTTP وWebSocket.
+
+### بيانات HTTP المناسبة للاختبار
+
+- ملفات JSON الكبيرة والمتكررة.
+- HTML وCSS وJavaScript.
+- ملفات CSV وXML وLogs النصية.
+- دفعات كبيرة من البيانات النصية المنظمة.
+
+### بيانات HTTP التي غالبًا لا تستفيد كثيرًا
+
+- الردود الصغيرة جدًا.
+- الصور والفيديو المضغوطان مسبقًا.
+- ملفات ZIP والبيانات المضغوطة أو المشفرة مسبقًا.
+
+### بيانات WebSocket المناسبة للاختبار
+
+- رسائل JSON المتكررة والكبيرة.
+- تحديثات الحالة والأحداث النصية المتكررة.
+- الرسائل النصية المنظمة التي تحتوي على حقول وقيم متكررة.
+- الرسائل الثنائية الكبيرة عندما تكون بياناتها قابلة للضغط فعلًا.
+
+### بيانات WebSocket التي قد لا تستفيد كثيرًا
+
+- الرسائل الصغيرة جدًا.
+- الصور والوسائط المضغوطة مسبقًا.
+- البيانات المشفرة أو المضغوطة مسبقًا.
+- الرسائل العشوائية أو عالية الإنتروبيا.
+
+لا تعتمد على امتداد الملف وحده، ولا على نوع الرسالة وحده، لاتخاذ قرار الضغط. استخدم الحجم ونوع المحتوى والسياق والسياسة المحددة. ولا تفترض أن كل JSON أو كل رسالة كبيرة ستحقق نسبة ضغط عالية.
+
+## 7. تقليل التكلفة الحسابية وتحسين الأداء
+
+- توفير حد أدنى قابل للتخصيص لحجم المحتوى أو الرسالة قبل الضغط.
+- تقييم جدوى الضغط وتجنب استخدامه عندما تكون تكلفته أكبر من فائدته.
+- مقارنة مستويات الضغط المختلفة، وعدم اختيار أعلى مستوى تلقائيًا.
+- قياس CPU والذاكرة وزمن الاستجابة وحجم البيانات المنقول معًا.
+- تقييم الضغط المسبق وتخزين النتائج للمحتوى الثابت في HTTP عندما يكون ذلك مناسبًا.
+- تجنّب إعادة ضغط المحتوى الثابت نفسه في كل طلب عندما يمكن إعادة استخدام نتيجة آمنة وصحيحة.
+- التعامل مع الردود المتدفقة في HTTP دون افتراض معرفة الحجم النهائي مسبقًا أو تحميل المحتوى كاملًا في الذاكرة.
+- تقييم إمكانية معالجة رسائل WebSocket تدريجيًا حيث تسمح آلية البروتوكول والتنفيذ بذلك.
+- تقليل نسخ البيانات وتخصيص الذاكرة المتكرر والعمل غير الضروري.
+- تقييم ما إذا كانت الرسائل الصغيرة أو البيانات المضغوطة مسبقًا تستحق الاستثناء من الضغط.
+- اختبار أثر الضغط تحت الحمل المتزامن، وعدم تحسين الحجم النهائي على حساب زمن الاستجابة أو استقرار النظام.
+
+## 8. سياق الضغط في WebSocket والضغط الخلفي
+
+- دراسة إعدادات `client_no_context_takeover` و`server_no_context_takeover` وتطبيقها وفق مواصفات الامتداد والتفاوض الفعلي.
+- توثيق أثر الاحتفاظ بسياق الضغط بين الرسائل في كفاءة الضغط واستهلاك الذاكرة.
+- عزل سياقات الضغط بين الاتصالات المستقلة وعدم مشاركة الحالة بينها بصورة غير آمنة.
+- تقييم مخاطر تسرب المعلومات عند ضغط بيانات سرية وغير سرية ضمن سياق مشترك، وتوفير خيارات مناسبة لتقليل المخاطر.
+- التعامل الصحيح مع الرسائل المجزأة دون الخلط بين حدود الإطارات وحدود الرسائل.
+- دراسة أثر الضغط على `Backpressure`، والتأكد من عدم تراكم الرسائل بصورة غير محدودة عندما يكون العميل بطيئًا.
+- توفير حدود واضحة لطوابير الرسائل والبيانات قيد المعالجة بما يتوافق مع نظام إدارة الموارد الحالي في Aether.
+- عدم افتراض أن ضغط الرسائل يقلل دائمًا من زمن الاستجابة؛ يجب قياس أثره الفعلي.
+
+## 9. الأمان وحدود الموارد
+
+### حدود HTTP
+
+- تحديد حد لحجم الطلب المضغوط وحد مستقل لحجم البيانات الناتجة بعد فك الضغط.
+- احتساب الحجم الناتج تدريجيًا ومنع تجاوزه.
+- دراسة حدود نسبة التمدد ووقت فك الضغط واستهلاك CPU والذاكرة.
+- التعامل مع البيانات التالفة والترميزات غير المدعومة والإلغاء والمهل الزمنية.
+- الحفاظ على حدود الطلبات الحالية وعدم تجاوزها عبر فك الضغط.
+
+### حدود WebSocket
+
+- تحديد حد لحجم الرسائل الواردة بعد فك الضغط، مع مراعاة حدود الإطارات والرسائل المجزأة.
+- تقييد حجم البيانات المضغوطة وحجم البيانات الناتجة واستهلاك الموارد أثناء فك الضغط.
+- منع تجاوز الحدود نتيجة التمدد الشديد أو الرسائل المصممة لاستهلاك الموارد.
+- معالجة الإلغاء وانقطاع الاتصال والمهل الزمنية دون تسرب الذاكرة أو ترك مهام غير منتهية.
+- اختبار الاتصالات المتزامنة الكثيرة والرسائل الكبيرة وحالات الاستهلاك المرتفع للموارد.
+
+### متطلبات مشتركة
+
+- إعادة استخدام ضوابط الموارد الحالية متى أمكن، وتجنب إنشاء مسارات محاسبة متعارضة.
+- التحقق من حدود الحجم قبل تخصيص ذاكرة كبيرة كلما أمكن.
+- ضمان تحرير الموارد عند الخطأ أو الإلغاء أو انقطاع الاتصال.
+- توثيق المخاطر الأمنية والحدود الافتراضية وطرق تخصيصها.
+- عدم التضحية بالأمان مقابل تحسن نظري في الأداء.
+
+## 10. التوثيق وتجربة المطوّر
+
+يجب توفير توثيق واضح يغطي:
+
+- الفرق بين ضغط الردود وفك ضغط الطلبات في HTTP.
+- الفرق بين ضغط HTTP وضغط رسائل WebSocket.
+- كيفية تفعيل كل ميزة أو تعطيلها بصورة مستقلة.
+- الخوارزميات المدعومة فعليًا وتوافقها مع العملاء والبروتوكولات.
+- إعدادات الحد الأدنى للحجم ومستويات الضغط وحدود الموارد.
+- التعامل مع البيانات الكبيرة والمتدفقة والرسائل المجزأة.
+- التعامل مع المحتوى المضغوط مسبقًا والترميزات غير المدعومة والبيانات التالفة.
+- أثر سياق الضغط في WebSocket وطرق التحكم في الاحتفاظ به.
+- حدود الحجم والأخطاء المحتملة والاعتبارات الأمنية والضغط الخلفي.
+- أمثلة عملية قابلة للتشغيل باستخدام واجهات Aether الفعلية.
+- عدم الادعاء بأن نسبة ضغط معينة أو تحسنًا محددًا مضمون لجميع البيانات.
+- توضيح أثر تعطيل الميزة على الاعتماديات والتخصيصات واستهلاك الموارد.
+
+## 11. الاختبارات وقياس الأداء
+
+### اختبارات HTTP
+
+- اختبر البيانات دون ضغط ومع gzip وZstandard وBrotli عند تضمينها.
+- اختبر ضغط الردود وفك ضغط الطلبات كلًّا على حدة.
+- اختبر تفاوض الترميزات والترويسات وحالات المحتوى المضغوط مسبقًا.
+- اختبر البيانات الصغيرة والكبيرة والمتدفقة والبيانات التالفة وحدود التمدد.
+- تحقق من تطابق المحتوى بعد فك الضغط ومن صحة سلوك HTTP.
+
+### اختبارات WebSocket
+
+- اختبر التفاوض على `permessage-deflate` مع عملاء يدعمونه وعملاء لا يدعمونه.
+- اختبر الرسائل النصية والثنائية والفارغة والصغيرة والكبيرة والمجزأة.
+- اختبر إعدادات الاحتفاظ بالسياق وعدم الاحتفاظ به.
+- اختبر البيانات المضغوطة مسبقًا، والرسائل التالفة، وانقطاع الاتصال أثناء المعالجة.
+- اختبر الاتصالات المتزامنة والضغط الخلفي وحدود الرسائل والذاكرة.
+- تحقق من سلامة محتوى الرسائل وترتيبها وصحة الإطارات بعد الضغط وفك الضغط.
+
+### القياسات
+
+قِس، حسب البروتوكول ونوع البيانات:
+
+- الحجم قبل الضغط وبعده.
+- زمن الضغط وفك الضغط.
+- استهلاك CPU والذاكرة.
+- زمن الطلب أو الرسالة.
+- معدل الطلبات أو الرسائل تحت الحمل.
+- نسبة الأخطاء واستقرار النظام تحت الضغط.
+- تكلفة الاعتماديات والبناء عند وجود أثر ملحوظ.
+
+يجب أن تكون المقارنات عادلة وقابلة لإعادة التنفيذ، مع فصل تكلفة الخوارزمية عن تكلفة الشبكة والـ runtime وأداة القياس. لا تعتبر أصغر حجم دليلًا كافيًا على أفضل أداء، ولا تدّعِ تحسنًا دون أدلة موثوقة.
+
+## 12. طريقة التنفيذ والحوكمة
+
+1. راجع بنية Aether الحالية ومسار قراءة طلب HTTP وإنتاج الرد والبث والـ middleware وحدود الموارد.
+2. راجع تنفيذ WebSocket الحالي ومسار المصافحة والتفاوض والإطارات والرسائل المجزأة والإرسال والاستقبال.
+3. حدد موضع التكامل الصحيح لكل بروتوكول، وقيّم جدوى طبقة الضغط المشتركة قبل كتابة الكود.
+4. وثّق التصميم والقرارات والاعتماديات والقيود والمخاطر قبل التنفيذ.
+5. نفّذ الميزة تدريجيًا مع اختبارات الوحدة والتكامل والتوافق والأمان والأداء.
+6. حافظ على السلوك الحالي عند عدم تفعيل الميزة، ولا تكسر واجهات عامة دون مبرر موثق.
+7. اختبر البناء والتوافق على Windows وLinux، مع مراعاة macOS ضمن الأهداف المعتمدة للمشروع.
+8. سجّل نتائج القياس الفعلية، وميّز بوضوح بين الحقائق والافتراضات والنتائج غير الحاسمة.
+9. لا تنفّذ commit أو push أو merge أو تغييرات خارج النطاق المصرّح به دون موافقتي.
+
+**الهدف النهائي:** نظام ضغط وفك ضغط اختياري ومتكامل في Aether يدعم HTTP وWebSocket، ويعيد استخدام المكونات المشتركة عندما يكون ذلك مفيدًا، مع احترام اختلاف البروتوكولين، وتقليل تكلفة المعالجة والذاكرة، وضمان التوافق والأمان، وتقديم فائدة مثبتة للتطبيقات التي تتعامل مع بيانات كبيرة دون تحميل التطبيقات الأخرى تكلفة غير ضرورية.
+
+
+
+
 

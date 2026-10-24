@@ -816,6 +816,18 @@ the HTTP/1 policy (`app.rs`) carried onto h2.
   push. After them, every build input (`.rs`, `Cargo.toml`, `Cargo.lock`) in the gated tree compares
   byte-equal, line endings aside, to the new `HEAD`, so the tree the gates measured is the tree that
   was committed. The five earlier-track paths stayed out and remain modified in the working copy.
+- **The five earlier-track paths followed, on the same delegation.** `c097db0` takes the allocation
+  slice (`app.rs` 16/4, `serve.rs` 48/19, `tests/http_e2e.rs` 54/0) and `23999a7` the parser's
+  request-sized slot array (`parser.rs` 254/111); this commit takes `OWNER_VISION.md` (313/0), which
+  also makes the citations already in this record (`OWNER_VISION.md:148-150`, the per-cycle reviewer
+  rule) resolve in history. Gates, each on its own exact tree: HEAD + the allocation slice →
+  `cargo test --workspace` **483 / 0 / 1** over 50 result lines and clippy `--workspace --all-targets`
+  exit 0; that tree plus `parser.rs` → **486 / 0 / 1** and clippy exit 0 at the same 97 warning lines.
+  Repo-wide `cargo fmt --all --check`: old HEAD 576 hunks, with the h2 slice 573, with these two
+  **570**, all across 58 files — still red, as recorded above. No added line in any of the four files
+  has a fmt hunk. One clippy location does land on an added line: the `collapsible_if` the parser
+  split relocated verbatim (`parser.rs:180` at HEAD → `:258` now), left alone rather than editing
+  another track's code for a cosmetic lint. Nothing pushed.
 2026-10-24 (track 50 — **the HTTP/2 write path is paced and the idle timer no longer cuts a live
 response**; PROB-0015 and PROB-0021 closed, PROB-0020 still open):
 The owner's D1–D4 were applied as written: `write_timeout` is the longest *no-progress* interval for
