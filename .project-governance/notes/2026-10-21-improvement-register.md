@@ -377,10 +377,10 @@ cannot compile against the crate they document:
   serializes nothing; `Response::ok()` takes no body (`framework/http/src/response.rs:49-136`).
   There is no `.with_json`.
 - `app.state_container.insert(..)` and `AetherApp::with_state(..)` — neither is public; state is
-  `app.manage::<T>(state)` plus `ctx.state::<T>() -> Option<Arc<T>>` (`framework/aether/src/app.rs:626`,
+  `app.manage::<T>(state)` plus `ctx.state::<T>() -> Option<Arc<T>>` (`framework/aether/src/app.rs:720`,
   `:484`), and `ctx.state.counter` is wrong because the handle is an `Option<Arc<_>>`.
 - `app.with_logger(LoggerMiddleware::new().enabled(true))` — no `with_logger`; the switch is
-  `app.enable_request_logging(bool)` (`framework/aether/src/app.rs:694-700`).
+  `app.enable_request_logging(bool)` (`framework/aether/src/app.rs:788-794`).
 - `app.get("/x", |ctx| async move { .. })` — the sync `get` requires a non-async handler taking one
   argument (E0593); async closures belong to `get_async`/`post_async` (`:703`, `:735`).
 - `/users/:id` — the router only treats `{name}` as a parameter (`framework/router/src/trie.rs:84`).
@@ -430,7 +430,9 @@ so `app`/`req` are the real types, and `cargo check` runs against path dependenc
   `group`, `static_asset`, both `ServerLimits` (10 fields) and `AetherConfig` field lists, and the
   documented `Err` → 400 + `{"error":…,"code":"E5002"}` behaviour (accurate as of that check; track 31
   changed the code on 2026-10-23 to `E4003` while keeping 400, so the docs this bullet cleared were
-  re-edited and no longer say `E5002`).
+  re-edited and no longer say `E5002`; **track 43 changed the bound on 2026-10-24** — the six
+  implementors are the same set, the sixth is now `Result<T, E: IntoResponseError>` (D9), and 400 is no
+  longer what it guarantees: the status is the error's own).
 - `FULL_FRAMEWORK_DOCUMENTATION_AR.md`: `ServerLimits { max_headers: 64, …}` (the type is not
   re-exported from `aether` at all, the field is `max_headers_count`, the literal lacked seven
   fields, and the value was never passed to anything) → `AetherConfig` + `with_config`;
@@ -445,7 +447,7 @@ so `app`/`req` are the real types, and `cargo check` runs against path dependenc
   in this repo, so the block only compiles in a project that owns it; and `tera`, which is in no
   `Cargo.toml` in the workspace, now says so explicitly.
 - `GETTING_STARTED_AR.md`: the logger was documented as printing timings "تلقائياً" — it is opt-in
-  (`enable_request_logging(bool)`, `app.rs:694`), and the shown line format
+  (`enable_request_logging(bool)`, `app.rs:788`), and the shown line format
   `⚡ [Aether] {METHOD} {path} -> {status} ({n}µs)` was verified against `middleware/src/logger.rs:44`;
   `let raw_bytes: &[u8] = req.body;` (E0308 — `body` is `Bytes`; the borrow is `&req.body`); the same
   partial `CorsConfig` literal and the same missing prelude.
@@ -622,14 +624,16 @@ one verdict. B3 is what happens when a copy is trusted instead.
   governance bullets quoting the row they describe — and all 17 were read. None is a defect: the name
   belongs to a *different* citation
   in the same sentence (`lines_for` beside
-  `HeaderLines` at `app.rs:145`, `static_dir` beside the `static_file` span at `app.rs:989`,
-  `keep_alive_timeout` beside the `connection_tokens_…` test at `app.rs:2551`) or the preserved
+  `HeaderLines` at `app.rs:239`, `static_dir` beside the `static_file` span at `app.rs:1083-1088`,
+  `keep_alive_timeout` beside the `connection_tokens_…` test at `app.rs:2645`) or the preserved
   2026-10-18 Evidence cells (`app.rs:1336/1311/1170/678`). Every one of those was re-opened at its
   cited line and says what the sentence claims — **as re-numbered on 2026-10-23**: the track-31
   insertion moved three of the numbers in this very bullet list (the test `2484`→`2551`,
-  `connection_has_token` `2250-2262`→`2317-2329`, the idle deadline `1936-1940`→`1974-1978`), which is
+  `connection_has_token` `2250-2262`→`2317-2329`, the idle deadline `1936-1940`→`1974-1978`), and the
+  track-43 insertion moved those same three again (`2551`→`2645`, `2317-2329`→`2411-2423`,
+  `1974-1978`→`2068-2072`), which is
   what the sentence below claims and why a coordinate is a *dated* claim: `HeaderLines` is the
-  `pub(crate) type` at `app.rs:145`,
+  `pub(crate) type` at `app.rs:239`,
   `write_http1_response` is at `response.rs:238`, `allowed_methods & method.bitmask()` at
   `node.rs:42`, `hmac::verify` at `jwt.rs:82`, `tokio::fs::metadata`/`tokio::fs::read` at
   `static_dir.rs:30`/`:38`. One file is deliberately not cleaned: `notes/2026-10-20-chat-paste.md`
@@ -663,7 +667,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
   - `docs/02`, `docs/00_{ar,en}`, `docs/01`, `AETHER_CORE_CAPABILITIES.md`: the live serving loop was
     still drawn as `RequestView::parse`. `RequestView::parse` (`framework/http/src/parser.rs:44`) is
     the `Content-Length`-only variant and is called only by the unused `framework/runtime/src/worker.rs:34`;
-    the loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1537`). Diagram boxes and
+    the loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1631`). Diagram boxes and
     bullets corrected (the Arabic boxes needed re-padding twice — the content rows are 42 columns).
 - **What the citations were hiding — the real finding.** §6 of `ACTIX_FAIR_COMPARISON.md` is a
   "findings and status" table, and re-checking each row against the code showed **four of its seven
@@ -673,19 +677,19 @@ one verdict. B3 is what happens when a copy is trusted instead.
     pre-guard window, disarmed on every normal exit, and the row's own "Required test" is checked in
     as `aborting_a_queued_admit_leaves_no_stranded_job` (`framework/tests/tests/scheduling.rs:228`).
   - **F5** "`static_file` reads with `std::fs::read` on the worker" — it is now an async route using
-    `tokio::fs::read` (`framework/aether/src/app.rs:989-994`), tested at
+    `tokio::fs::read` (`framework/aether/src/app.rs:1083-1088`), tested at
     `static_file_serves_disk_content_over_async_route` (`framework/tests/tests/http_e2e.rs:674`).
   - **F6** keep-alive conformance — three of four sub-claims closed: per-`Version`
     `close_after_response` (`framework/aether/src/serve.rs:134-145`), the frontend stating the
-    socket's fate (`app.rs:1660-1663`), comma-tokenised `Connection`
-    (`app.rs:2317-2329`, unit test `app.rs:2551`), `keep_alive_timeout` as the between-request idle
-    deadline (`app.rs:1974-1978`). Wire tests `http10_requests_close_after_one_response_by_default`
+    socket's fate (`app.rs:1754-1757`), comma-tokenised `Connection`
+    (`app.rs:2411-2423`, unit test `app.rs:2645`), `keep_alive_timeout` as the between-request idle
+    deadline (`app.rs:2068-2072`). Wire tests `http10_requests_close_after_one_response_by_default`
     (`:703`) and `http10_explicit_keepalive_persists_and_is_advertised` (`:756`). The fourth is
     registered as **D7**.
   - **F7** "WebSocket session has no recv timeout" — `WebSocketLimits::read_timeout`
     (`framework/websocket/src/connection.rs:30-42`, 120 s) bounds each socket wait in `recv`
-    (`:146-149`), is handed to every upgraded session (`app.rs:1802-1806`) and is operator-tunable
-    (`app.rs:1053-1056`). **Nothing proved it**, so the row was not just rewritten: two tests were
+    (`:146-149`), is handed to every upgraded session (`app.rs:1896-1900`) and is operator-tunable
+    (`app.rs:1147-1150`). **Nothing proved it**, so the row was not just rewritten: two tests were
     added (see the code slice), and F1's "(259 tests)" was dated as the 2026-10-18 reading.
   - The Finding and Evidence columns stay verbatim as the 2026-10-18 record; only Classification and
     Status moved, and §6 now says so above the table.
@@ -734,7 +738,7 @@ one verdict. B3 is what happens when a copy is trusted instead.
   labelled as its own reading — 455/458/459/462/466 — because they are history, not errors.
 - Limits: no runtime verification of docs (B14's same limit); the new tests exercise
   `WebSocket::recv` over a `DuplexStream`, not a real socket and not the app-level upgrade path, so
-  "wired into every session" rests on reading `app.rs:1802-1806`, not on a wire test; the F4/F6 rows
+  "wired into every session" rests on reading `app.rs:1896-1900`, not on a wire test; the F4/F6 rows
   inherit tests that already existed rather than new ones. Windows/MSVC only — **PROB-0012 stays
   open**, and no independent agent was used for this slice.
 
@@ -963,9 +967,82 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     answering 400 but stopped claiming `E5002` "unhandled internal server error"; it now emits the new
     `ErrorCode::E4003HandlerReturnedError`, pinned by `a_handler_error_answers_400_and_says_so_in_the_body`.
     The status class itself is untouched: flipping 400 → 500 would rewrite the published contract for
-    every `Display`-only error, 19 test functions in `framework/tests/tests` assert a 400 today (not
-    all from this path — parser refusals must stay 400) and five doc lines across four files document
-    "Err → 400 Bad Request". That half is still the owner's.
+    every `Display`-only error. That half is still the owner's.
+    **Superseded the next day for the status-class half.** On 2026-10-24 the owner chose option C′ and
+    **D9** below records it executed: `E: Display + Send` is gone, the blanket now bounds a local
+    `IntoResponseError`, and each error type states its own status. What D5a actually closed — the
+    `E5002`-on-a-400 body — is unchanged by that; what was "still the owner's" was the decision, and it
+    has been made.
+    **Re-measured on 2026-10-24, and the first record of this surface was wrong.** The review surface
+    is **14 test functions / 15 assert sites** in `framework/tests/tests` — extractors 4,
+    `http_e2e` 7, `http2_e2e` 3 — not "19 (extractors 4, http_e2e 9, http2_e2e 4, scheduling 1,
+    tls_e2e 1)"; `scheduling.rs` and `tls_e2e.rs` contain no 400 assertion at all (their 400s are
+    `sleep(Duration::from_millis(400))`), and the extra five were the count of lines matching the
+    digits, not of tests asserting the status. Deriving it properly meant brace-matching each test
+    body and testing the assert argument, which also separates the two classes the earlier number
+    blurred: **exactly one** of those tests pins the blanket
+    (`a_handler_error_answers_400_and_says_so_in_the_body`, `http_e2e.rs:2462`); the other 13 come from
+    five *other* 400 producers — extractor rejections build their own `Response`
+    (`extract.rs:474, 502, 543, 560, 577`), request-head parse failures
+    (`app.rs:2032`, `http2.rs:215` for an unnamed method token), upgrade refusals (`serve.rs:252, 342`)
+    and host validation (`middleware/src/host_validation.rs:101`) — and all of those are correct 4xx
+    whatever happens to the blanket. The published contract is **six lines in five documents**, not
+    five in four: `FEATURE_COMPLETENESS_MATRIX.md:235`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md:351-352`,
+    `ERROR_HANDLING_GUIDE_AR.md:37`, `PRODUCTION_READINESS_REPORT.md:523-525`, and
+    `docs/09_api_reference.md:116` — the last is the one the earlier sweep missed, and it is the doc
+    readers copy from.
+    **And that count was wrong too, corrected on 2026-10-24 while sweeping for `Display` to rewrite
+    the contract.** The real surface is **eight statement sites in six documents**, measured on the
+    tree this slice branched from (`c34e313`, i.e. `git show c34e313:<path>`):
+    `FEATURE_COMPLETENESS_MATRIX.md:235`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md:336` and `:349-350`,
+    `ERROR_HANDLING_GUIDE_AR.md:37`, `PRODUCTION_READINESS_REPORT.md:522-525`,
+    `GETTING_STARTED_AR.md:362`, and `docs/09_api_reference.md:62` and `:116`. Two more documents
+    joined the list — `GETTING_STARTED_AR.md`'s handler-return table and `docs/09_api_reference.md`'s
+    item 6 — and neither names `Display`, which is why a word-based sweep misses them: they say
+    "`Err` gives 400" in prose. `FULL_FRAMEWORK_DOCUMENTATION_AR.md:351-352` is also not the blockquote
+    span; `349-350` is, and `336` is a third statement in the code comment above it. The failure mode
+    is the one this register has now hit four times: a count taken from one search term, recorded as
+    though it were a count of the thing.
+    **Four more facts the 2026-10-24 review measured, because each one changes the shape of the
+    decision, not just its size.**
+    (i) **The framework already distinguishes the two failure kinds — on the panic side.** A handler
+    task that panics or is cancelled answers **500** (`serve.rs:422`), a request that outlives
+    `request_timeout` answers **504** (`serve.rs:425`), a `State<T>`/`Extension<T>` the app never
+    registered answers **500** (`extract.rs:510, 521`), a route pointing at a missing handler id
+    answers **500** (`serve.rs:351`), and a `101` that never handed a socket over is replaced by an
+    honest **500** (`serve.rs:299`). Only `Err` from a handler is 400. So "the server's own failure is
+    invisible as 5xx" is too strong: what is invisible is a *reported* server failure, and the
+    contract today reads `panic → 500`, `Err → 400`.
+    (ii) **`E: IntoResponse`, the fix this register itself proposed, has a measured trap.** `&'static
+    str` and `String` already implement `IntoResponse` as `Response::text` / `Response::bytes`
+    (`app.rs:54-65`), i.e. status **200**; the test pinning the current behaviour returns
+    `Err::<&'static str, &'static str>` (`http_e2e.rs:2463`), so re-bounding the blanket to
+    `E: IntoResponse` would answer that handler **200 "database is unreachable"**. A bound change has
+    to come with a status-carrying trait of its own, not with the general `IntoResponse`.
+    (iii) **There is no additive door.** `impl IntoResponse for AetherError` would change nothing,
+    because the blanket is on `Result<T, E>` with `E: Display + Send` and that impl is selected for
+    every `E` regardless of what `E` itself implements; and a second `impl IntoResponse for
+    Result<T, AetherError>` overlaps it. `AetherError::error_code()` (`core/src/error.rs:20-35`) is
+    therefore dead weight on the wire — it has no consumer — and two of its arms read wrong next to
+    the statuses the framework actually sends (`Io → E1001ServerStartupFailed`, `HeaderTooLarge →
+    E3002PayloadLimitExceeded` against a 431). With it, `diagnostic.rs:36` still calls `E5002`
+    "Unhandled handler error" and `:71` titles it "Internal handler error" although `E4003` took that
+    role on 2026-10-23; nothing asserts either string, and nothing sends `E5002`.
+    **D9 made every clause of that paragraph false, which is the point of the fix.** `error_code()`
+    has a consumer now (`IntoResponseError for AetherError` delegates to it, `app.rs:166`), `Io` reads
+    `E5002` and `Custom` reads `E4003`, the `E5002` doc says what sends it, and the `:71` title reads
+    "Internal server error" — three lines above its own doc comment, which said "Internal server
+    failure". `E5002` is sent: `typed_handler_errors_answer_their_own_class` asserts it on a 500 and a
+    504. `HeaderTooLarge → E3002` against a 431 was checked and left: `E3xxx` is the request/limit
+    class, the code agrees with the *kind*, and the register's own class rule reads the digit prefix
+    against the status class (4xx/5xx), not against the exact number.
+    (iv) **The blast radius outside this repository measured zero.** `my_cool_site` (package
+    `threekway`, the live consumer) registers **43** `_async` handlers and **none** returns `Result` —
+    it maps its own errors to `Response::status(400, …)` or returns the inner error's `Response`
+    (`src/main.rs:450, 476, 646, 707, 1005, 1023, 1282, 1424`), so no handler there depends on the
+    blanket. The workspace version is `0.1.0` (`framework/Cargo.toml:26`), so a breaking bound change
+    is permitted by semver convention; the cost is documentation and downstream good faith, not
+    version-rule violation.
     **D5b — a governance defect found while closing these two.** `next_id()` in
     `.project-governance/tools/project_governance_bootstrap.py:50-56` numbers from the items *still in
     the file*, and `done_item()` (:265-279) deletes on closure, so closed IDs are recycled — measured:
@@ -980,7 +1057,7 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.
-    *Double counting:* `reprice_conn_memory` (`app.rs:2277-2302`) is target-based — it recomputes
+    *Double counting:* `reprice_conn_memory` (`app.rs:2371-2396`) is target-based — it recomputes
     `CONN_BASE_MEMORY + buffered + extra` and applies a delta against the locally tracked `charged`,
     so nothing accumulates and the only way to double-price is to name the same allocation twice. The
     buffers are three distinct objects: `conn_buf`, `write_buf`, and the chunked decoder's own `Vec`
@@ -988,15 +1065,15 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     because both are live RSS; `ws_memory` comes from `serve.rs:323` (`max_message_bytes`-derived),
     not from either buffer.
     *The other write paths:* four sites reuse `write_buf` outside the success emitter —
-    `app.rs:1892` (408), `:1942` (400/413/431 parse refusals), `:1996` (buffer-limit 413), `:2026`
+    `app.rs:1986` (408), `:2036` (400/413/431 parse refusals), `:2090` (buffer-limit 413), `:2120`
     (budget 413). Each writes a `Response::status`, which is head-only by construction
     (`http/src/response.rs:126-133`, `body: Bytes::new()`), so `write_buffer_charge` is 0 there and
     cannot grow the block, and each closes the socket immediately after (`return`/`break`, buffers
-    drop with the task). The 101 handshake writes `handshake.as_bytes()` (`app.rs:1783`) and the shed
+    drop with the task). The 101 handshake writes `handshake.as_bytes()` (`app.rs:1877`) and the shed
     path writes `rej_buf` (`:1452`, `:1770`) — neither touches `write_buf`. So **no release is
-    missing on any of them**, but that is now a stated invariant (comment `app.rs:1888-1890`) rather
+    missing on any of them**, but that is now a stated invariant (comment `app.rs:1982-1984`) rather
     than a coincidence of small bodies.
-    *Write failure and close:* `return` at `app.rs:1711` sits after the pre-write charge and before
+    *Write failure and close:* `return` at `app.rs:1805` sits after the pre-write charge and before
     the release, and `AdmissionGuard::drop` (`scheduling.rs:350-357`) releases the registration while
     `conn_charged` is task-local — a failed write cannot strand a charge. The release at `:1716` runs
     while the guard is still alive, i.e. before `conn_guard.take()` at `:1730`, which is the order a
@@ -1008,7 +1085,7 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     not folded into 0017's closure. `runtime/src/worker.rs:126` carries the same pattern inside the
     crate D6 already proved dead, so it is not a live path.
     *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
-    matches on `AetherError`, and the two other hits (`app.rs:1190`, `tests/src/lib.rs:19`) construct
+    matches on `AetherError`, and the two other hits (`app.rs:1284`, `tests/src/lib.rs:19`) construct
     single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no
     `#[repr]`, so the wire form is `code_str()` alone and no numbered discriminant shifts. It **is**
     re-exported publicly (`aether/src/lib.rs:33`, prelude `:67`) without `#[non_exhaustive]`, so any
@@ -1124,7 +1201,7 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     `symcheck` → **108 pairs, 17 reports, 0 STRICT**; `shiftcheck` → **139 citations to changed
     files**, `{AS_CITED 53, MOVED 79, NOSYM 2, AMBIGFILE 4, SHIFTED 1, DEAD 0}`. The one SHIFTED is
     the tool re-shifting a number it had already corrected (`docs/00_framework_specification_ar.md:73`
-    → `app.rs:1974-1989`, verified at both ends: `let read_limit` at 1974, inside the read `match` at
+    → `app.rs:2068-2083`, verified at both ends: `let read_limit` at 2068, inside the read `match` at
     1989); the two NOSYM are `docs/07`'s Arabic-prose anchors to **1992** and **2007**, both verified
     by printing the lines — 1992 is the `conn_buf.len() + n > max_header_bytes + max_body_bytes`
     check and 2007 is `conn_buf.extend_from_slice(&temp_buf[..n])`. The 79 MOVED are the prose-noise
@@ -1158,6 +1235,98 @@ D8. No MSRV is declared anywhere, while `framework/README.md:185` states "the ve
     it one, so a consumer on an older 1.85-plus toolchain gets a resolution or compile failure rather
     than a Cargo error. Registered, not fixed: adding `rust-version` is a public compatibility
     promise across 19 crates and downstream `my_cool_site`, and choosing the floor is an owner call.
+
+D9. **PROB-0009's decision half executed 2026-10-24 — option C′, a dedicated `IntoResponseError`
+    trait.** The owner chose C′ over the two alternatives this register put forward: flipping the
+    blanket's status to 500, which would rewrite the published contract for every error that is a
+    genuine client mistake, and re-bounding `E: IntoResponse`, which the (ii) measurement above shows
+    answers `Err` with **200**. C′ is a third thing: a *local* trait that carries a status and nothing
+    else, so the 200 path cannot open and the orphan rule still lets the framework implement it for
+    `aether_core`'s `AetherError` — the door D5a's (iii) said had no additive opening.
+    **What shipped, with the coordinates as they read on this tree.** `framework/aether/src/app.rs`:
+    doc comment **83-98** (states both deliberate omissions), trait **99-127** — required
+    `error_status()` at 101, `error_code()` default at **105-116** deriving the code from the status
+    class (`>= 500` → `E5002`; 404/405/413|431 → `E2002`/`E2003`/`E3002`; anything else 4xx → `E4003`),
+    `error_detail()` default at **124-126** returning `None`. Impls: `&'static str` **129-137** and
+    `String` **139-147** (400 + their own message), `AetherError` **149-175** (the per-variant status
+    match at 151-162: 404, 405, 413, 431, 504, 500×2, 400×4; the code delegated to
+    `AetherError::error_code` at **165-167**; the 5xx redaction at **169-174**). The blanket
+    `impl<T, E> IntoResponse for Result<T, E>` **177-202** now bounds `E: IntoResponseError` and builds
+    `Response::json_status(status, canonical_reason(status), {"error": …, "code": …})`. Re-exported at
+    `framework/aether/src/lib.rs:42-45` and in the prelude at `:60-63`.
+    **The rule that makes the wire self-consistent:** the `code` in the body comes from the *class of
+    the status*, never from a separate guess, so a 4xx cannot carry `E5002` and a 5xx cannot carry
+    `E4003`; and a 5xx body reads `"Internal Server Error"` instead of the internal message, because
+    an `Io` detail can name a table, a path or a port. `to_diagnostic()`'s redaction note says the
+    same thing from the other side.
+    **Three supporting changes the decision forced, each measured before it was made.**
+    (a) `framework/core/src/error.rs`: `error_code()` **23-43** gained a doc comment at **20-22**
+    recording the cross-crate invariant (the arms must agree with the statuses `app.rs:151-162` picks),
+    `Io` moved `E1001ServerStartupFailed` → `E5002` at **:37** (`E1001` means *startup failed* and is
+    still built where a bind fails) and `Custom` moved `E5002` → `E4003` at **:42** (its `Display` is
+    the caller's message and answers 400).
+    (b) `framework/core/src/diagnostic.rs`: `E4003`'s doc rewritten at **29-31**, `E5002`'s at **35-36**
+    to name what sends it, and the `title()` arm at **:71** changed from "Internal handler error" to
+    "Internal server error" — it sat three lines under a doc comment that says "Internal server
+    failure", and `E4003` at :69 already owns the handler wording. `grep` for the old string across
+    `framework`, `docs` and `.project-governance` found only its own definition and D5a's citation of
+    it, and **no test asserts `title()`** — `title()` has exactly one consumer, `format_terminal()` at
+    `diagnostic.rs:118`, and the wire body text comes from `canonical_reason`, which is a different
+    function (`http/src/response.rs:320`, asserted at `:831`).
+    (c) `framework/tests/tests/http_e2e.rs`: `a_handler_error_answers_400_and_says_so_in_the_body`
+    **:2460** rewritten to name the trait it now pins, and one new wire test
+    `typed_handler_errors_answer_their_own_class` **:2496** registers four routes on a real TCP server
+    and asserts status *and* `code` *and* body text for each — `ValidationFailed` 400/`E4002`/message
+    shown, `BodyLimitExceeded` 413/`E3002`, `Io` 500/`E5002`/`"Internal Server Error"` (detail
+    redacted), `Timeout` 504/`E5002`.
+    **The breaking edge, measured rather than asserted.** Four handler shapes compiled against this
+    tree in a scratch crate (`C:/tmp/t43/probe`, one `Display`-only type `DbFailure`):
+    `-> Result<&'static str, &'static str>` **compiles** (exit 0 — proof the 200 trap stayed shut: the
+    `&'static str` `IntoResponse` impl is still there and the blanket still answers it 400),
+    `-> Result<&'static str, AetherError>` **compiles** (exit 0), `app.get` with a declared
+    `-> Result<&'static str, DbFailure>` **fails** `E0277: DbFailure: IntoResponseError is not
+    satisfied`, and `app.get_async` with `Err::<&'static str, DbFailure>` inside an inferred
+    `async move` **fails** `E0277: {closure}: Handler<_> is not satisfied` — that diagnostic does not
+    name the trait (the string `IntoResponseError` appears 6× in the first log and **0×** in the
+    second), so `get_async` users find the trait in `aether::IntoResponseError`, not in the error text.
+    Both shapes are written into `ERROR_HANDLING_GUIDE_AR.md` §1أ and `FEATURE_COMPLETENESS_MATRIX.md:235`.
+    **The live consumer still builds.** `my_cool_site` (package `threekway`) `cargo check` with
+    `framework/aether/src/app.rs` and `framework/core/src/diagnostic.rs` touched first so nothing could
+    be served from cache: **9 `Checking aether…`/`Checking threekway` lines, exit 0, 0 warning lines**.
+    Its 43 `_async` handlers return no `Result`, which is why D5a's (iv) predicted zero blast radius —
+    and the prediction was tested, not trusted.
+    **Gates, all re-run on the final tree after the `title()` edit, so every number here belongs to the
+    tree this record describes.** `cargo test --workspace`: **475 passed / 0 failed / 1 ignored**, 50
+    `test result:` lines, exit 0 — unit 271, integration 199, doc 5; `http_e2e` moved 46 → 47 with the
+    new test, both named tests `ok` in the log. `cargo check --workspace --all-targets`: exit 0, **0**
+    warning lines. Force-cold `cargo clippy --workspace --all-targets` (every `.rs` touched first): 18
+    `Checking` lines, **97** warning lines, **35** `clippy::` instances across **22** distinct lints,
+    **0** errors, exit 0 — byte-for-byte the same aggregates as the pre-slice baseline log
+    `C:/tmp/clippy31-alltargets.txt`, so nothing in this slice added a lint. `cargo fmt --all --check`:
+    **576 hunks across 66 files** vs the HEAD tree's **574 / 66** (HEAD measured from a `git archive`
+    export at `C:/tmp/t43/headtree`); the whole +2 is `framework/aether/src/lib.rs` **5 → 7**, because
+    the re-export I added made rustfmt re-wrap two import blocks that were already dirty — 66 files on
+    both sides, and `app.rs` 40, `http_e2e.rs` 49, `error.rs` 2, `diagnostic.rs` 1 unchanged.
+    `C:/tmp/fmt_probe.py` on the final tree reports `inside-my-additions=[]` for all five changed `.rs`
+    files: **fmt is still not a gate (D4), but no line this slice wrote is a hunk.** The doc fences were
+    re-compiled too (`C:/tmp/t43/doccheck.py`, one scratch crate over the workspace path deps): **66
+    fences → 45 compiled, 34 passed, 21 skipped as declarations, 11 failed**, and all 11 sit in the four
+    classes that run has always had — 3 harness preamble re-imports (`E0252` on `Duration`/`Serialize`/
+    `Deserialize`), 4 `?` conversions the harness declares against `AetherError` (`E0277`, fences in
+    `FULL_FRAMEWORK_DOCUMENTATION_AR.md` §TLS and `GETTING_STARTED_AR.md`), 3 snippets that reference
+    the reader's own undeclared types (`CheckoutDto`, `DatabasePool`, `CreateItemDto`) and 1 `include_str!`
+    resolved from the scratch crate instead of the site root. **None of them is a fence this slice
+    wrote**: the new `ERROR_HANDLING_GUIDE_AR.md` example (§1أ, the `ValidationFailed` → 400/`E4002`
+    handler) compiled and passed.
+    **Not done, and registered as such.** The redacted 5xx detail is *dropped*, not logged:
+    `into_response()` has no request in scope, so there is no logger handle and no `X-Request-ID` to
+    attach. `PROB-0009` therefore stays **open** with that residual, and `LoggerMiddleware` remains
+    println-based in the connection loop (`framework/middleware`) — turning the drop into a log is a
+    request-context change, not an error-contract one. Six documents carry the new contract:
+    `ERROR_HANDLING_GUIDE_AR.md` (rows :37/:38/:39 + the §1أ table and example),
+    `FEATURE_COMPLETENESS_MATRIX.md:235`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md` (the blockquote and code
+    comment), `GETTING_STARTED_AR.md:362`, `PRODUCTION_READINESS_REPORT.md` §12 item 5, and
+    `docs/09_api_reference.md` (:62 and item 6).
 
 ---
 

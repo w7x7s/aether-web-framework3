@@ -20,14 +20,15 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-23: **474 tests, 0 failures, 1 ignored** — 271 unit +
-198 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
+Release build clean. (Current tree, 2026-10-24: **475 tests, 0 failures, 1 ignored** — 271 unit +
+199 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
 track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
 track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
 track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stood;
 track 29's two `aether-websocket` unit tests for the idle deadline took it to 468; track 30 changed
 markdown only again, so 468 stood; track 31's six — three `app.rs` write-charge unit tests plus one
-wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474.
+wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474; track 43's one — the
+`http_e2e` wire test for the `IntoResponseError` status table — took it to 475.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -337,7 +338,7 @@ WebSocket memory-reprice 503 (the `conn_buffer_charge` rejection inside the upgr
 `Response::status(503, …)` goes through the same call). Coordinates are deliberately not recorded
 here — per register B9 they rot every round; re-derive with
 `grep -n write_http1_to_for_request_version framework/aether/src/app.rs`, which listed exactly
-those two sites (`app.rs:1675`, `app.rs:1763`) on 2026-10-23. Sites that fire *before* a head parses
+those two sites (`app.rs:1769`, `app.rs:1857`) on 2026-10-23. Sites that fire *before* a head parses
 — the scheduler's pre-read 503, 408, the 431/413/400 parse failures, the buffer-limit 413, and the
 `HTTP/1.1 100 Continue` interim — still claim 1.1, which is what they know.
 Honesty about severity: answering an HTTP/1.0 request with `HTTP/1.1` was **not** illegal (RFC 9110
@@ -632,7 +633,11 @@ true single ownership means a breaking accessor — owner decision), PROB-0009 (
 answers 400 — the body claimed `E5002` until track 31 replaced it with `E4003` on 2026-10-23, so only
 the status class is left: a non-breaking specialization is impossible under coherence
 rules against the blanket `Result<T, E: Display + Send>` impl, so the status mapping is a breaking API
-decision), and PROB-0010 (added 2026-10-20: `framework/target` is version-controlled — 10,101 tracked
+decision — **and that is how it went: the owner chose option C′ and track 43 executed it on
+2026-10-24**, so the bound is `E: IntoResponseError` now, `Display`-only errors no longer compile
+unwrapped, and the entry stays open for one residual only (the redacted 5xx detail is dropped, not
+logged). The `Display + Send` blanket quoted above is the 2026-10-20 reading, kept because the
+sentence records why the decision was waiting), and PROB-0010 (added 2026-10-20: `framework/target` is version-controlled — 10,101 tracked
 files, 8.3 GB, no `.gitignore` — and the Windows `os error 1224` / `LNK1104` build failures recur
 while it is scanned; **closed 2026-10-21 by commit `01e79ef`** — the tree is untracked and a root
 `.gitignore` exists, so this entry no longer lives in `problems.json`),
@@ -701,6 +706,46 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 43 — PROB-0009's decision half, executed as the owner's option C′):
+**the blanket `Result` response no longer guesses the status of a handler error.** `E: Display + Send`
+is gone from `framework/aether/src/app.rs:177-202`; the bound is now a local trait,
+`IntoResponseError` (`:99-127`, doc `:83-98`), which states `error_status()` and gets its `code`
+derived from that status's class and its body detail redacted when the status is 5xx. Full record in
+this register's **D9**, including why `E: IntoResponse` was rejected (the measured 200 trap: `&'static
+str`/`String` already answer 200 through `IntoResponse`, so bounding the general trait would have made
+`Err("database is unreachable")` a success) and why no additive door existed (orphan rule + overlap),
+which is exactly what makes a *local* trait the only shape that works.
+- Three impls ship: `&'static str` `:129-137` and `String` `:139-147` (400 + their message), and
+  `AetherError` `:149-175` — 404, 405, 413, 431, 504, 500 (`DependencyCycleDetected`, `Io`) and 400
+  (`MalformedRequest`, `ValidationFailed`, `Serialization`, `Custom`), with the code delegated to
+  `AetherError::error_code` (`core/src/error.rs:23-43`) and that function's two wrong arms corrected
+  (`Io` `E1001`→`E5002` at `:37`, `Custom` `E5002`→`E4003` at `:42`) so the cross-crate invariant holds.
+  `E5002`'s `title()` at `core/src/diagnostic.rs:71` reads "Internal server error"; no test asserts
+  `title()` and its only consumer is `format_terminal` (`:118`).
+  Re-exported at `framework/aether/src/lib.rs:42-45` and in the prelude at `:60-63`.
+- **Breaking by design, and the break is compile-time.** Measured on four handler shapes in a scratch
+  crate against this tree: `&'static str` and `AetherError` errors compile (exit 0), an unwrapped
+  foreign `Display`-only type fails in both handler forms — `app.get` names `IntoResponseError`,
+  `app.get_async` reports only `Handler<_>` and never names the trait. Both diagnostics are in the docs.
+  `my_cool_site` (`threekway`) re-checked with `app.rs`/`diagnostic.rs` touched first: 9 `Checking`
+  lines, exit 0, 0 warnings.
+- **Gates, all re-measured on the final tree** (`cargo test --workspace` **475 / 0 / 1**, 50 result
+  lines, exit 0 — 271 unit + 199 integration + 5 doc, `http_e2e` 46 → 47; `cargo check --workspace
+  --all-targets` exit 0 with 0 warning lines; force-cold `cargo clippy --workspace --all-targets` 18
+  `Checking`, **97** warning lines, 35 instances / 22 distinct `clippy::` lints, 0 errors — identical
+  aggregates to the pre-slice baseline `C:/tmp/clippy31-alltargets.txt`, so no new lint; `cargo fmt
+  --all --check` **576 hunks / 66 files** against HEAD's **574 / 66**, the whole +2 in `lib.rs` 5 → 7
+  from re-wrapping pre-existing dirty imports, `inside-my-additions=[]` on all five changed `.rs`; doc
+  fences 66 → 45 compiled / 34 passed / 11 failed, all 11 in the four classes that pass has always had
+  and none a fence this track wrote).
+- **PROB-0009 stays open.** The redacted 5xx detail is *dropped*, not logged — `into_response()` runs
+  without the request, so there is no logger handle and no `X-Request-ID`; making it a log is a
+  request-context change, not an error-contract one. Six documents carry the new contract (register D9
+  lists them). No performance claim: nothing was benchmarked (the owner measures). **No independent
+  agent was used for this track**; every number came from a command run in this session. Windows/MSVC
+  only — **PROB-0012 stays open**. No commit made, per the owner's rule that the commit decision
+  follows the report.
+
 2026-10-23 (track 31 — the problems the owner pointed at and said "solve them the best way"):
 **two of the nine open registry entries were defect-repair items and are now closed, a third
 (PROB-0009) was closed as far as the published contract allows, and six need a
@@ -754,14 +799,14 @@ does not reach — found by the path verification written below, so the registry
 - **Path verification asked for before the commit (2026-10-23).** The review accepted the split only
   after two questions were answered on the code, not by the green test: *can the read and write
   charges price the same memory twice*, and *does `E4003` break a consumer*. Findings, all in
-  register **D5c**: `reprice_conn_memory` (`app.rs:2277-2302`) is target-based (`BASE + buffered +
+  register **D5c**: `reprice_conn_memory` (`app.rs:2371-2396`) is target-based (`BASE + buffered +
   extra`, delta against the local `charged`), so nothing accumulates, and the three charged
   allocations are distinct objects — `conn_buf`, `write_buf`, and the chunked decoder's own `Vec`
   (`parser.rs:452`), plus `ws_memory` from `serve.rs:323`; four other sites reuse `write_buf` outside
-  the success emitter (`app.rs:1892/1942/1996/2026`) and all write a `Response::status`, which is
+  the success emitter (`app.rs:1986/2036/2090/2120`) and all write a `Response::status`, which is
   head-only by construction (`http/src/response.rs:126-133`), so neither a charge nor a release is
-  missing there — now stated as an invariant comment at `app.rs:1888-1890` instead of left to the
-  small body; the write-failure `return` (`app.rs:1711`) cannot strand a charge because
+  missing there — now stated as an invariant comment at `app.rs:1982-1984` instead of left to the
+  small body; the write-failure `return` (`app.rs:1805`) cannot strand a charge because
   `AdmissionGuard::drop` (`scheduling.rs:350-357`) releases the registration and `conn_charged` is
   task-local, and the release at `:1716` runs before `conn_guard.take()` at `:1730`, the order a
   downward reprice needs. `E4003`: no exhaustive `match` on `ErrorCode` exists in the workspace and
@@ -786,10 +831,16 @@ does not reach — found by the path verification written below, so the registry
   JSON body no longer claims `E5002` "unhandled internal server error" while doing it: the blanket
   emits the new `ErrorCode::E4003HandlerReturnedError` (`framework/core/src/diagnostic.rs`), pinned by
   `a_handler_error_answers_400_and_says_so_in_the_body` (`http_e2e.rs:2462`). The status class was
-  *not* flipped: measured review surface is 19 test functions in `framework/tests/tests` that assert a
-  400 today (extractors 4, http_e2e 9, http2_e2e 4, scheduling 1, tls_e2e 1 — parser refusals among
-  them, which must stay 400) plus five lines in four docs that publish the 400 contract, and
-  `E: IntoResponse` for every handler error is a breaking API change. That decision stays the owner's;
+  *not* flipped. Re-measured 2026-10-24 (register **D5a** carries the derivation): the review surface
+  is **14 test functions / 15 assert sites** — extractors 4, `http_e2e` 7, `http2_e2e` 3, and *zero* in
+  `scheduling.rs` / `tls_e2e.rs`, whose 400s are `sleep(400 ms)`; the earlier "19 (… scheduling 1,
+  tls_e2e 1)" counted lines holding the digits, not tests asserting the status. **One** of those tests
+  pins the blanket; the other 13 come from the five other 400 producers (extractor `reject()`,
+  request-head parse, upgrade refusal, host validation, unnamed method token over h2) and stay 4xx
+  either way. The published contract is **six lines in five docs**, `docs/09_api_reference.md:116`
+  included. And `E: IntoResponse` — the fix this file proposed — is not safe as written: `String` and
+  `&'static str` already implement it as a **200** text response, and the pinning test's own error type
+  is `&'static str`, so that handler would start answering 200. That decision stays the owner's;
   `PROB-0009` remains open with this written into it.
 - **Gates, re-measured on this tree.** `cargo test --workspace` → **474 passed / 0 failed / 1
   ignored**, exit 0, 50 `test result:` lines, reproduced on a second consecutive run with identical
@@ -896,14 +947,14 @@ WebSocket idle-deadline tests that the re-checked F7 row demanded):
   `promote_active(id)` coordinate in `BASELINE-2026-10-20-SCHED-ROTATION.md` (that helper was renamed
   by the very fix the baseline documents), `ACTIX_FAIR_COMPARISON.md` F7's `connection.rs:305-307`,
   and the five remaining places that still drew the live parsing loop as `RequestView::parse` when the
-  serving loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1537`).
+  serving loop calls `parse_request_incremental` (`parser.rs:262`, `app.rs:1631`).
 - The finding under the citations: **four of the seven rows** in `ACTIX_FAIR_COMPARISON.md` §6
   ("findings and status") described defects current code fixes — F4 (`QueueToken`
   `framework/aether/src/scheduling.rs:359-366` + the already-checked-in
   `aborting_a_queued_admit_leaves_no_stranded_job`),
-  F5 (`static_file` now `tokio::fs` at `app.rs:989-994`), F6 (three of four sub-claims,
-  `serve.rs:134-145`, `app.rs:1660-1663`, `2317-2329`, `1974-1978`) and F7
-  (`WebSocketLimits::read_timeout`, `connection.rs:30-42`/`146-149`, wired at `app.rs:1802-1806`).
+  F5 (`static_file` now `tokio::fs` at `app.rs:1083-1088`), F6 (three of four sub-claims,
+  `serve.rs:134-145`, `app.rs:1754-1757`, `2411-2423`, `2068-2072`) and F7
+  (`WebSocketLimits::read_timeout`, `connection.rs:30-42`/`146-149`, wired at `app.rs:1896-1900`).
   Finding/Evidence columns stay verbatim as the 2026-10-18 record; Classification/Status moved, and
   §6 now says so above the table. F6's fourth sub-claim is registered as **D7**, not fixed, and
   while checking what the docs promise about tooling a second gap surfaced: **D8** — no manifest in
@@ -930,7 +981,7 @@ WebSocket idle-deadline tests that the re-checked F7 row demanded):
   455/458/459/462/466 figures stay, each labelled as its own reading.
 - Limits: no runtime verification of documentation; the new tests use a `DuplexStream`, not a socket
   or the app-level upgrade path, so "every session gets the deadline" rests on reading
-  `app.rs:1802-1806`; F4/F6 cite tests that already existed rather than new ones. Windows/MSVC only —
+  `app.rs:1896-1900`; F4/F6 cite tests that already existed rather than new ones. Windows/MSVC only —
   **PROB-0012 stays open**. No independent agent was used for this slice.
 - **A command in my own report was wrong, and the owner caught it.** The handover line
   `cargo test -p aether-websocket -- --nocapture <name1> <name2>` is not two filters, and the
@@ -991,14 +1042,14 @@ the crate does not expose.**
   `MalformedRequest`/`HeaderTooLarge`/`BodyLimitExceeded` branches of `parser.rs:129-184`;
   `subtle::ConstantTimeEq` → `ring::hmac::verify` (`jwt.rs:82`) + `constant_time_eq`
   (`constant_time.rs:6`) — `subtle` is not a dependency of any crate here; the 10-field
-  `RequestContext` listing → all 12 fields (`app.rs:191-228`); the hand-written response serializer →
+  `RequestContext` listing → all 12 fields (`app.rs:285-322`); the hand-written response serializer →
   `write_http1_to` → `write_http1_response` (`response.rs:206-236`) with its CL/TE skip, Date
   injection, 1xx/204/304 body suppression and CR/LF/NUL sanitisation; `read_timeout` on "every read"
-  → the real `read_limit` choice between `read_timeout` and `keep_alive_timeout` (`app.rs:1974-1978`);
-  `acquire().await.unwrap()` → the shutdown-arm `select!` (`app.rs:1377-1384`);
+  → the real `read_limit` choice between `read_timeout` and `keep_alive_timeout` (`app.rs:2068-2072`);
+  `acquire().await.unwrap()` → the shutdown-arm `select!` (`app.rs:1471-1478`);
   `RequestView::parse` → `parse_request_incremental` as the parser the serving loop calls
-  (`app.rs:1537`); and `app.get("/", |_| async { "hello" })` in DEPLOYMENT §4 → `get_async`, because
-  `get` requires `R: IntoResponse` on the returned value, not the future (`app.rs:703-723`).
+  (`app.rs:1631`); and `app.get("/", |_| async { "hello" })` in DEPLOYMENT §4 → `get_async`, because
+  `get` requires `R: IntoResponse` on the returned value, not the future (`app.rs:797-817`).
 - Counts re-derived from the test file, not inherited: `http2_e2e` is **29** `#[tokio::test]` —
   17 ALPN-`h2` over TLS, 9 cleartext prior-knowledge h2 through the `h2` client, 3 raw-frame-only
   (one stops at the preface); 4 hand-arrange bytes. A first classifier said 0 because it matched only
@@ -1035,7 +1086,7 @@ handed out, code + tests + the counts that track's run re-derived):
   beside `CONN_BASE_MEMORY`; `aether/src/app.rs` adds `conn_buffer_charge(&BytesMut) -> u64`
   (`capacity() − CONN_BUF_INITIAL_CAPACITY`, saturating), switches the three reprice sites to it,
   widens `reprice_conn_memory`'s private `buffered` parameter from `usize` to `u64`, and releases an
-  emptied oversized read buffer after `split_to` (`app.rs:1852-1856`) so an idle keep-alive socket
+  emptied oversized read buffer after `split_to` (`app.rs:1946-1950`) so an idle keep-alive socket
   does not keep the block one request needed; `http/src/parser.rs` adds
   `ChunkedBodyDecoder::body_capacity_bytes()` so the decoder's `Vec` block is priced the same way.
   Both public additions are additive; nothing existing changed signature or behaviour.
@@ -1285,7 +1336,7 @@ two bounds the protocol stage advertised are now operator-settable.**
   The HTTP/1 half of `max_headers_count` is exercised at the `ServerLimits` level
   (`http/src/parser.rs` unit tests), not through `AetherConfig`; the h2 tests are what prove the
   derivation reaches a frontend. Windows/MSVC only — **PROB-0012 (Linux/macOS) stays open**, and the
-  one platform-conditional block in the workspace, `#[cfg(unix)]` in `aether/src/app.rs:2380` (the
+  one platform-conditional block in the workspace, `#[cfg(unix)]` in `aether/src/app.rs:2474` (the
   SIGTERM arm of `wait_for_shutdown_signal`; `grep -rn "cfg(unix)" framework` returns exactly this
   line), is a compile surface this host has never type-checked: `cfg`-ed-out code is parsed but not
   checked, so a green `cargo check --workspace` says nothing about it. No performance claim: nothing
