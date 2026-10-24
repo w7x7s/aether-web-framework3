@@ -381,9 +381,12 @@ The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipel
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
 handshake/echo/fragmentation/ping/close, handshake/unmasked-frame rejection, and the scheduler's
-memory budget pricing both the block a request body reserves (HTTP/1 and h2) and the block an answer
-reserves (HTTP/1's emitter only — the h2 answer is handed to the `h2` crate's own buffers and that
-side is open as PROB-0020). The earlier
+memory budget pricing both the block a request body reserves and the block an answer
+reserves, on both emitters (since 2026-10-24 the h2 write path registers the allocation behind the
+body it hands to the `h2` crate before queueing the response head and releases it with the stream;
+what it declines to price — a `&'static` body, a block another handle shares, a stream holding two
+blocks — is registered as PROB-0023, and a peer that trickles flow-control credit is PROB-0022).
+The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
 
