@@ -20,15 +20,19 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-24: **475 tests, 0 failures, 1 ignored** — 271 unit +
-199 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
+Release build clean. (Current tree, 2026-10-24: **484 tests, 0 failures, 1 ignored** — 275 unit +
+204 integration + 5 doc; the 2026-10-21 tree measured 455, §14's behaviour tests took it to 458,
 track 23's two HTTP/2 configuration tests plus one derivation unit test took it to 462 and
 track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took it to 466;
 track 28 changed markdown only, and no markdown in this tree is a build input, so 466 stood;
 track 29's two `aether-websocket` unit tests for the idle deadline took it to 468; track 30 changed
 markdown only again, so 468 stood; track 31's six — three `app.rs` write-charge unit tests plus one
 wire test each in `scheduling`, `http2_e2e` and `http_e2e` — took it to 474; track 43's one — the
-`http_e2e` wire test for the `IntoResponseError` status table — took it to 475.
+`http_e2e` wire test for the `IntoResponseError` status table — took it to 475; the track-45 header-read
+slice's one `http_e2e` test (compression gating on `Accept-Encoding`) took it to 476; track 46's three
+parser slot-estimate tests took it to 479; track 50's four `http2_e2e` response-write tests took it
+to 483, and its fifth, an `http2.rs` unit test that drives `serve` with no listener in the path,
+took it to 484.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -706,6 +710,480 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-24 (track 51 — **PROB-0020 closed: an HTTP/2 response body is now priced by the block that
+holds it**; PROB-0022 restated and still open, PROB-0023 registered as the residual):
+The owner's instruction was to fix the cost and the critical point and to make the design call
+here rather than ask again. The critical point was that a stream carrying a 64 MiB body registered
+49,152 B — its base and nothing else — while the process held 67,257,004 B. The change is confined
+to two files (+387/−20 in `framework/aether/src/http2.rs`, 14 lines in
+`framework/tests/tests/http2_e2e.rs`), keeps `StreamCharge`
+internals and the accounting path untouched (D2), and adds no public API or config.
+`price_response_body` (`http2.rs:604`) recovers the allocation with `Bytes::try_into_mut()` and
+registers `block.capacity()`, never `len()`; `send` (`http2.rs:512`) prices **before** queueing the
+response head (`http2.rs:568-574`), so a client that can hold the head can also see the charge that
+covers the body under it. `try_into_mut` is zero-copy and succeeds only when this stream is the
+block's sole owner, so the two shapes that decline it are left uncharged on purpose rather than
+copied into fresh memory to create something to charge: `.rodata` is not per-stream heap, and a
+block another handle shares is not this stream's to price. The charge is best-effort, the response
+is not — a budget that refuses does not withhold an answer the handler already produced, which is
+the HTTP/1 policy (`app.rs`) carried onto h2.
+- **Tests first, against the old tree.**
+  `a_response_body_is_registered_by_its_block_while_the_stream_holds_it` (`http2.rs:1264`) was run
+  before the production change and failed reading **49,152 against 1,359,872**. It serves 1 MiB
+  from a 1.25 MiB `Vec` on purpose: a length-based charge registers 1 MiB and cannot satisfy the
+  exact total `CONN_BASE + STREAM_BASE + BLOCK`. `a_response_body_over_the_budget_is_sent_anyway`
+  (`http2.rs:1347`) puts a 576 KiB block into a 128 KiB budget. Both drive `serve` directly through
+  helpers new to this slice (`body_router:1125`, `scheduled_core:1144`, `ScheduledConn:1175`,
+  `scheduled_connection:1195`, `registered_until:1231`).
+- **Four mutants, each rejected by a named test** (`C:\tmp\mutate_price.py`, restored byte-for-byte
+  each time): charge `len()` instead of `capacity()` → test 1 fails 1,097,728 vs 1,359,872; treat a
+  refusal as a reason to shed → test 2 fails 32,768 vs 49,152; release nothing on `Drop` → both
+  fail, test 1 at 1,359,872 vs 32,768 after the drain and test 2 in `registered_until`; delete the
+  pricing call entirely → test 2 fails on `memory_shed` (`http2.rs:1391`), test 1 fails 49,152 vs
+  1,359,872, **and** the end-to-end `a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection`
+  fails at `49,152 vs 32,768`.
+- **The independent review ran, and changed the tests.** A fresh-context agent (not this session;
+  the first attempt died on a credit limit, the second completed) returned one SERIOUS finding:
+  test 2's registration reading was vacuous, because pricing that never ran and pricing the budget
+  refused produce the same number. It now also asserts `layer.metrics().memory_shed > 0`
+  (`http2.rs:1391`), which only an attempted-and-refused grow moves
+  (`scheduler/src/engine.rs:301-311`), and the same agent's premise complaint is pinned as
+  arithmetic — `const _: () = assert!(BODY > 65_535)` (`http2.rs:1272`) — because the parked-task
+  claim depends on the client's default stream window and on this test never calling
+  `release_capacity`. Its fourth finding was documentation rot outside this file:
+  `http2_e2e.rs:855-866` still asserted `during > open` and commented that body bytes "stay outside
+  the scheduler (PROB-0020)" — that comment is now false, so the assertion is `during >= open +
+  256 KiB`, which is exactly what the no-pricing mutant fails. Three further findings were
+  judged rather than obeyed: the set-semantics single-block charge, the stale inbound charge on
+  the framework error paths, and the `from_owner` gap are real, documented and now written into
+  `send`'s and `price_response_body`'s doc comments (`http2.rs:505-511`, `:584-603`) and into
+  **PROB-0023**; repricing them would have widened D2 for no measured gain.
+- **The probe reverses the measurement (D4).** `aether-bench-compare/examples/h2_stall` rebuilt
+  against the fixed tree, 64 MiB body, h2c, client withholding every WINDOW_UPDATE: registered
+  holds **67,158,016 B = CONN_BASE + STREAM_BASE + the exact 67,108,864 B block** for the whole
+  8 s stall while the counting allocator reads 67,257,761 B live; a second pass at 5 s stall reads
+  the same registered figure against 67,258,081 B live. After the client resumes, all
+  67,108,864 bytes arrive and the connection ends at `keep_alive_timeout` with live 92,372 B and
+  registered 0. Track 50 read 49,152 B registered against 67,257,004 B live on the same harness, so
+  PROB-0020's pre-declared Refute branch is what was measured. Throughput, latency and CPU/RAM were
+  not measured here — that is the owner's bench, and no speed claim is made.
+- **Gates on the tree a commit would actually produce.** The export had drifted: `C:\tmp\track50-tree`
+  was copied at 03:04 and the working tree's `serve.rs`, `app.rs`, `http_e2e.rs` and `parser.rs` were
+  last written at 04:07-14:51, so the tree that had been gated was not the tree a commit would make.
+  Those four were reset to their `HEAD` bytes and the whole tree re-verified against
+  `git ls-files` — 194 tracked files compared, none missing, and exactly two differing from `HEAD`:
+  `http2.rs` (sha256 `1b08881c…`) and `http2_e2e.rs` (`17eef00f…`). On that tree:
+  `cargo test --workspace` **482 passed / 0 failed / 1 ignored** over 50 result lines (15 of them
+  doctest targets), exit 0; `cargo test --workspace --all-targets` **477 / 0 / 1** over 38 result
+  lines, exit 0, with all five slice tests named in the log; `cargo clippy --workspace --all-targets`
+  exit 0 with 97 warning lines, and every one of the 16 locations inside the two slice files
+  (`http2.rs:420, :465, :559, :833, :834`; `http2_e2e.rs:166, :185, :456, :546, :547, :596, :597,
+  :617, :618, :1105, :1106`) sits on a line this slice did not add. `cargo fmt --all --check` **still
+  fails: exit 1, 573 hunks across 58 files** — and the same command on the HEAD-only tree, with these
+  two files reset, reports **576 hunks across 58 files**, so the slice removes 3 fmt hunks rather than
+  adding any (`http2.rs` 14 → 11, `http2_e2e.rs` 18 → 18). The added-line intersection was recomputed
+  against the lines rustfmt wants to *rewrite* instead of the hunk headers (a header names the first
+  context line, three above the change, so header-level intersecting silently mis-attributes): **57
+  rewrite lines across the two files (`http2.rs` 19, `http2_e2e.rs` 38), 0 of them among the
+  804 + 316 lines the slice added.** The first reading of this gate (482 on a drifted tree,
+  "three `collapsible_if`", "573 hunks across 66 files", 33/60 dirty lines, header-level
+  intersection) was taken before the reset and with that offset uncorrected — and its file count came
+  from a `grep "^Diff in "` that missed headers carrying ANSI prefixes; the numbers above supersede it.
+- **Commit state: nothing staged, nothing committed, no push.** The code half of the scope is clean and
+  the governance half is not, and that asymmetry is the decision the owner has to make:
+  `git status` lists 13 modified paths. Two are this work — `http2.rs` and `http2_e2e.rs` — and they
+  are separable on their own, as the tree above proves. The other eleven split three ways:
+  four governance paths (`WORKING_CONTEXT.md`, `event_log.jsonl`, `problems.json`, this register) that
+  hold **eight uncommitted dated records, tracks 44–51**, mixed in the same files, so no per-track
+  governance commit is available without splitting blocks by hand; two doc paths
+  (`FEATURE_COMPLETENESS_MATRIX.md` one row, `PRODUCTION_READINESS_REPORT.md` one paragraph) that this
+  track edited and that were *not* in the owner-approved scope; and five paths belonging to earlier
+  tracks (`parser.rs`, `serve.rs`, `app.rs`, `tests/http_e2e.rs`, `OWNER_VISION.md`) that are
+  G15/harness/vision work never committed and must stay out. The exact split (`git diff --numstat`,
+  additions/deletions against `HEAD`): this slice is `http2.rs` 804/47 and `http2_e2e.rs` 316/0; the
+  governance paths are `WORKING_CONTEXT.md` 476/3, `notes/…-improvement-register.md` 111/2,
+  `problems.json` 13/13, `event_log.jsonl` 6/0; the two docs are `FEATURE_COMPLETENESS_MATRIX.md` 1/1
+  and `PRODUCTION_READINESS_REPORT.md` 6/3; the five earlier-track paths are `parser.rs` 254/111,
+  `serve.rs` 48/19, `app.rs` 16/4, `tests/http_e2e.rs` 54/0, `OWNER_VISION.md` 313/0. Splitting the
+  two code tracks into two commits is still possible (`C:\tmp\http2-final-clean.rs`
+  is track 50's `http2.rs`, sha256 `a390085d…`, and `C:\tmp\track50-e2e.diff` its test half), but note
+  the dependency direction: track 51's change at `http2_e2e.rs:855-865` asserts
+  `during >= open + 256 KiB`, which the unpriced track-50 tree cannot satisfy — so that block belongs
+  in the second commit, not the first.
+2026-10-24 (track 50 — **the HTTP/2 write path is paced and the idle timer no longer cuts a live
+response**; PROB-0015 and PROB-0021 closed, PROB-0020 still open):
+The owner's D1–D4 were applied as written: `write_timeout` is the longest *no-progress* interval for
+an h2 write (never a total response cap), no public API or config changed, and the slice is confined
+to `http2.rs` (no touch to `StreamCharge::buffer_set` or the accounting path). The connection loop now
+keeps `conn.accept()` as the driver whenever streams exist and gives shutdown its own `draining`
+state with `drain_budget` (`framework/aether/src/http2.rs:130-213`, the same
+`keep_alive_timeout.min(30s)` expression the listener uses at `app.rs:2149`); `write_body`
+(`http2.rs:556`) hands `h2` at most 64 KiB per `send_data`, reserves capacity per wait, and renews
+its deadline only after a `send_data` that consumed real capacity, so a stalled peer gets
+`RST_STREAM(CANCEL)` on that stream and the connection survives. The HTTP/1 *total* cap versus
+HTTP/2 *no-progress interval* divergence is stated at the function as intentional
+(`http2.rs:474-483`).
+- **Tests first, against the old tree.** The four tests were added and run before the production
+  change: `an_active_response_outlives_the_idle_keep_alive_timeout` failed at ~0.96 s with
+  `ConnectionAborted` while the body was still being read;
+  `a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection` failed with "server never
+  reset a reader that stopped consuming" at 2.54 s; the two guards
+  `an_idle_h2_connection_still_closes_after_keep_alive_timeout` (0.31 s) and
+  `a_draining_h2_connection_abandons_a_stream_at_the_drain_budget` (0.43 s) passed on the old tree
+  and had to keep passing. After the fix all four pass (`http2_e2e.rs:736, 814, 921, 957`): T1
+  multiplexes a HEAD while the slow stream waits for credit, and runs with an 800 ms
+  `write_timeout` against a ~2.4 s transfer so a total per-response cap would fail it; T2 asserts
+  the reset reason is CANCEL, the release of the stream's registration and a HEAD on the same
+  connection; T3 keeps the idle close between 150 ms and 1 s; and T6 proves the combined shutdown
+  path honours the 300 ms budget and cuts the stalled stream with an error, not a clean end. T6
+  cannot isolate the connection-level deadline: the listener shares the same expression and
+  force-aborts the connection at it.
+- **The owner-requested isolation of that deadline** is now its own test:
+  `the_connection_cuts_a_stalled_stream_at_its_own_drain_deadline` (`http2.rs:794-1051`) builds a
+  minimal `ServiceCore` inside the crate's unit tests and calls `serve` directly over a loopback
+  socket, with no listener in the path. It opens two streams: a 1 MiB body whose client never
+  releases capacity (so its task parks on `poll_capacity`) and a 128 KiB body that is read only
+  after 75% of the budget, on a client that advertises a 4 MiB *connection* window so the stalled
+  stream cannot starve the second one. The case runs at three budgets — 200, 300 and 600 ms — with
+  pairwise-disjoint acceptance windows `[200, 300)`, `[300, 450)` and `[600, 750)`, so no constant
+  cut time can satisfy all three (a hardcoded 400 ms cut measured 405.3 ms, a
+  `max(budget, 400 ms)` floor 423.1 ms, and a 300 ms floor 318.2 ms, outside the lowest window).
+  The connection is still alive after `2 × budget + 150 ms` against a `budget`
+  `keep_alive_timeout`; shutdown then ends it inside one budget (baseline over three passes:
+  203-232 / 325-330 / 606-627 ms) while the progressing stream delivers all 128 KiB, the client
+  driver is still alive at the cut (so the end came from the server's deadline, not a client
+  close), and the stalled stream ends with an error after delivering more than 0 and less than
+  1 MiB. The delayed read is what separates the two deadline shapes: without a mid-drain wake a
+  sliding deadline is indistinguishable from an absolute one, and with it the re-armed shape cuts
+  at ~1.75× (381.4 ms at a 200 ms budget) and fails, while the absolute one stays inside the
+  window. The test also pins `conn.accept()` as the driver — a loop that exits at shutdown
+  reproduces the cut time through the post-loop budget but stops accepting, so the progressing
+  stream cannot finish. Eleven mutation shapes were run against a scratch copy and every one
+  measured fails: constant 400 ms (405.3), `max(budget, 400 ms)` (423.1), 300 ms floor (318.2),
+  sliding deadline (381.4), fresh post-loop budget (422.1), appended 100 ms post-loop grace
+  (312.6), the old loop shape, `drain_deadline = None`, a disarmed loop timer (2 s outer timeout),
+  a client abort, and break-at-shutdown. Two wrong shapes pass and are recorded, not claimed: an
+  appended 50 ms post-loop grace (267.2 / 379.7 / 676.1 ms) and routing a draining connection with
+  live streams into the idle branch (223.4 / 320.0 / 631.2 ms) — the latter is observationally
+  identical because `drain_budget` is `keep_alive_timeout.min(30 s)`, so the idle timer and the
+  drain timer expire at the same instant at every budget below the cap; that routing is pinned by
+  the source until a test drives a draining connection that accepted no request. Every mutation
+  was reverted and the baseline re-run.
+- **T7 on real defaults** (`keep_alive_timeout` 60 s, `write_timeout` 10 s, h2c; a scratch h2 client
+  outside the repo reading 64 KiB every 300 ms): 24 MiB (25,165,824 B) arrived whole in **95,906 ms**
+  — 35.9 s past the old 60 s cut — and a HEAD at 95,925 ms on the same connection answered 200. The
+  earlier 16 MiB run: 16,777,216 B in 63,948 ms, HEAD 200 at 63,967 ms.
+- **The stall probe re-run twice, not inferred.** Same harness as track 49, 64 MiB body, client
+  consumes 0 B for 15 s: HANDLER at t=835 ms; during the stall **live = 67,257,004 B** while
+  **registered = 49,152 B = `CONN_BASE_MEMORY` + `STREAM_BASE_MEMORY`** — the stream charge is now
+  held for the duration of the write (track 49 read 32,768 B with `active_handlers = 0`), but the
+  body bytes are still unpriced. At **~10.2 s** (the default `write_timeout`) live fell to
+  144,789 B, registered to 32,768 B, and the connection stayed open (conns = 1) until the client
+  exited; the client's resumed read returns `Reset(StreamId(1), CANCEL, Remote)`. OS memory from
+  `Get-Process` during the stall: WorkingSet ≈73.56 MB / Private ≈68.75 MB, falling to ≈6.49 MB /
+  ≈1.54 MB after the reset (second run 73,068,544→5,963,776 and 68,702,208→1,458,176). The two
+  claims separate cleanly: for a body larger than h2's send buffer the stream is reset at
+  `write_timeout` once that buffer fills (a body that fits the buffer never arms the timer and
+  stays bounded by the idle timer), and the *bytes* remain unpriced. T7's steady reader is
+  evidence about the idle-timer cut only; it says nothing about PROB-0022, where a peer granting
+  one byte per interval keeps renewing the deadline.
+- **Gates on the exported commit tree** (HEAD + the final `http2.rs` and `http2_e2e.rs`; this
+  slice's four governance files are not build inputs, and the five remaining modified paths are
+  outside the slice and held at HEAD): `cargo test --workspace` **480 / 0 / 1** — 272 unit + 203
+  integration + 5 doc, 50 result lines, exit 0 — `cargo clippy --all-targets` exit 0 with the only
+  `http2.rs` warnings the pre-existing `collapsible_if` at 406/451/530 (none in changed code), and
+  `cargo fmt --all --check` still red repo-wide — **572 hunks across 66 files**, exit 1 — with an
+  added-line intersection probe (`git diff -U0` ranges against rustfmt's affected lines) reporting
+  **zero** of this slice's added lines inside any hunk, in either `http2.rs` (10 hunks, 34
+  fmt-dirty lines file-wide) or `http2_e2e.rs` (18 hunks, 60). The full fmt gate is not claimed
+  green. The 11-file working tree measures 484 / 0 / 1 (275 + 204 + 5) and 569 fmt hunks; T7 and
+  the stall probe above were measured on that tree, not on the exported one.
+- **Independent review.** A fresh-context, read-only reviewer agent with no access to this
+  session's reasoning read the diff and the pinned `h2` 0.4.20 source and returned **no blocker**:
+  it confirmed the loop cannot spin, starve shutdown, or extend the drain deadline, and that
+  `poll_capacity` never resolves `Ready(0)`. Its five findings were applied — T2 now waits for the
+  connection's own registration and asserts a mid-write registration, its follow-up is HEAD (no
+  DATA credit needed), T3 gained an upper bound, T6 observes the actual reset, and the
+  `WRITE_CHUNK`/`write_timeout` comments now name what really bounds buffered bytes (h2's 400 KiB
+  send buffer; the idle timer after the final `send_data`). Every test was re-run after those edits.
+- **Second independent review of the final diff** (owner-requested, fresh context, read-only):
+  verdict **SHOULD-FIX** with no blocker. It confirmed from the pinned `h2` 0.4.20 source that
+  `send_reset` is stream-scoped and cannot GOAWAY, and that the stream charge is acquired once and
+  released once by `Drop` on every exit path (normal, error, reset, panic, `JoinSet::shutdown`).
+  Its three substantive findings were corrected in the tests: T2 no longer claims the stream's
+  charge pays for the body (it held only the 16 KiB stream charge then — track 51 priced the body and
+  the assertion at `http2_e2e.rs:855` now requires it, so this sentence describes the old tree), T6 is
+  documented as the combined listener+connection shutdown path, and T1 now pins interval-vs-total
+  semantics with an 800 ms `write_timeout` against a ~2.4 s transfer; T2 also asserts `CANCEL` and
+  its observation window widened to 1 s. After the corrections the target passed 34/34 in the
+  workspace run and in three further consecutive runs (5.02 s each), and the full workspace still
+  reported 483 / 0 / 1 at that point (484 after the drain-isolation test above).
+- **Independent reviews of the isolation test** (owner-requested, fresh context, read-only; four
+  rounds). Round 1 ran the baseline 10/10 (cuts 323.9-331.0 ms) and confirmed that a client abort
+  at 280 ms fails, so the test cannot pass via a client-side close; it also confirmed the old loop
+  shape, a fresh post-loop budget (624.0 ms), `drain_at = now`, `drain_deadline = None`, and a
+  disarmed loop timer all fail. Its blocking finding was that a *sliding* deadline — re-armed at
+  the top of every drain iteration — passed at 329.0 ms because nothing woke the loop after the
+  first iteration, so absolute and sliding deadlines cut at the same instant. The delayed read
+  above closes that hole: the same mutation now cuts at 381.4 ms at a 200 ms budget and fails the
+  300 ms window. Round 2 found that a hardcoded 400 ms budget passed the then-window and that the
+  idle-branch routing was not discussed; round 3 found that a `max(budget, 400 ms)` floor and a
+  +50/+100 ms post-loop grace passed, that the claim "no constant can pass" was overbroad, and
+  that the 75% read delay left fragile margins; round 4 found that the `[250, 350)` and
+  `[300, 450)` windows overlap (the doc wrongly said "disjoint"), that `max(budget, 300 ms)` still
+  passed, and that the stated slack was overstated. Each finding was fixed by changing the test,
+  not by weakening the claim: the lowest budget moved to 200 ms, giving three pairwise-disjoint
+  windows; the 300 ms floor now falls outside the lowest window; and the doc records both wrong
+  shapes that still pass plus the limits that are not claimed (a 50 ms post-loop grace, a floor
+  below ~270 ms, the idle-branch routing). No fifth review was run after that final change; it is
+  covered by the mutation matrix and the baseline runs above instead.
+- **Status.** PROB-0015 and PROB-0021 are closed by the evidence above. PROB-0020 stays **open**
+  (keeping the stream's 16 KiB charge is not pricing the body), and PROB-0022 stays **open** (a peer
+  that grants one byte per interval renews the no-progress deadline indefinitely; D1 rejected a
+  total cap). PROB-0012 stays open; Windows/MSVC only. No commit, no push.
+
+2026-10-24 (track 49 — **PROB-0020 measured: Confirm**, and a second h2 defect found while testing it):
+The owner approved `h2 = { version = "0.4.20", default-features = false }` as a **dev-dependency of
+the bench crate** for this probe; nothing in the framework's dependency graph changed. The harness is
+`C:/Users/hamza/Desktop/nwfm/aether-bench-compare/examples/h2_stall.rs`: an h2c server with scheduling
+enabled and a counting allocator that reports **live heap bytes** next to the scheduler's own
+`registered_memory_bytes` every 250 ms, plus an h2c client that takes the response headers and then
+stops consuming for a chosen window.
+- **The measurement.** `/big` returns 64 MiB (67,108,864 B) of `'x'`. Client withholds every
+  WINDOW_UPDATE for 10 s. Server-side readings in that window: **live = 67,257,145 B**,
+  **registered = 32,768 B = `CONN_BASE_MEMORY`** (`framework/aether/src/scheduling.rs:61`), with
+  `active_handlers = 0` — so the stream's own charge had already been released and not one byte of
+  the body was priced. When the client resumed, all **67,108,864** bytes arrived intact and live fell
+  to **148,281 B** (h2 connection buffers) within one sample. Reproduced twice (client wall 15,202 ms
+  and 15,072 ms); the two runs' readings are identical to the byte.
+- **Why it is not a client artefact.** The first attempt hung and produced a `BrokenPipe` that looked
+  like a server fault. It was the harness: `h2` credits the peer only on an explicit
+  `RecvStream::flow_control().release_capacity(len)`, exactly the rule the repo's own h2 tests state
+  (`framework/tests/tests/http2_e2e.rs:300-306`); a drain loop that consumes chunks without releasing
+  stalls its own server after one window. Fixed in the harness before any number was recorded.
+- **The second defect, registered as PROB-0021.** With the client withholding credit for 65 s, the
+  server drops the connection between **t=60,162 ms and t=60,412 ms** (handler returned at t=207 ms):
+  `http2.rs:124-145` races `conn.accept()` against `keep_alive_timeout` even while a response is in
+  flight, so a slow but healthy client is cut mid-body (BrokenPipe, 0 of 67,108,864 bytes consumed).
+  This is the *time* bound on PROB-0020's retention, and a data-truncation bug in its own right.
+  Not fixed: it needs a design (idle timer must not apply to in-flight streams; a non-progressing
+  response needs its own deadline), and it must not be mixed with the pricing decision.
+- **Status.** PROB-0020 and PROB-0021 both stay **open**; no production code changed in this track;
+  no commit, no push. (Superseded by the two records above: this was the state at the probe session.
+  PROB-0021 was closed by track 50's paced write path and `draining` state; PROB-0020 was closed by
+  track 51's response-body pricing.) The numbers here are instrument readings from the harness and the
+  framework's own counter, not OS RSS — the owner's RSS command is in the report (`Get-Process`
+  WorkingSet64 /
+  PrivateMemorySize64 sampled during the stall), per ruling 1. Windows/MSVC only.
+
+2026-10-24 (track 48 — **G15 is retained**: the independent review ran and reproduced every number):
+Under `OWNER_VISION.md:148-150` (an independent reviewer per cycle, and the record states whether it
+ran), a fresh-context reviewer agent with no access to this session's reasoning redid the cycle from
+zero: it read the parser diff, ran all four gates, killed stale servers, rebuilt the bench binary
+itself, and re-ran the allocation probe. Verdict: **RETAIN**.
+- **Its own artifacts, not mine.** Release build `2b34eb40e9322c3a8d9680ba0f7d3f381b075dd235c05d248d5d27105c0bc6dd`
+  (recompiled `aether-http`, `aether` and the bench crate in 2m31s — a different hash from track 46's
+  `4e0fb32b…` is expected: a rebuild is not a bit-reproducible artifact here), process **21056**
+  owning `127.0.0.1:3101`, **283** STATS lines all carrying `counting=1`, and
+  `INSTRUMENT counting=armed`. It confirmed no stale server existed before its build.
+- **The measurement reproduced exactly.** Two independent probe invocations, each solving a 20k/60k
+  slope at 8 connections: both print **31.00 allocs/req and 2595 B/req**; slope spread 0.0002
+  allocs/req and 0.001 B/req; per-connection intercepts 9.4 and 10.8 allocs/conn. The raw 20k points
+  read 31.0057/31.0059 allocs and 2607.37 B, which is the intercept amortised over fewer requests —
+  the estimator, not a drift.
+- **The gates reproduced exactly**: **479 / 0 / 1** (50 result lines, exit 0), `check --all-targets`
+  exit 0 with **0** warning lines, `clippy --all-targets` exit 0 with **97** warning lines,
+  `fmt --all --check` **573** hunks with **zero inside the new parser ranges** (84–280, 826–898).
+- **Wire behaviour re-verified on the running server**, not only in tests: 64/65/100 total field lines
+  → 200, 101 → 431, an LF-only head → 200, two pipelined requests → 200/200, CL+TE and duplicate CL
+  → 400. Its code review found no blocking correctness or security defect and confirmed the CL/TE,
+  OWS, byte-budget and Partial-ordering code is moved rather than rewritten.
+- **Residual risk it named, kept open rather than closed**: the retry's *accept* branch cannot be
+  reached end-to-end by a legal head (the estimate over-counts by the request and terminator lines),
+  so it is a safety net with no test that exercises acceptance after a retry; the byte-budget retry
+  path is exercised by the existing 431 test. Its stated limitations: it did not rebuild the pre-G15
+  baseline (uncommitted), and it observed no OS RSS.
+- **Consequences.** G15 moves from *measured+gated* to *retained*; the register entry and the vision's
+  §9 status line now say so. Still **no commit, no push, no history rewrite** — retention is a
+  governance status, not a merge. Next: **PROB-0020** (the owner's approved h2 dev-dependency in the
+  bench crate), then **G14 / PROB-0005** as the owner's decision.
+
+2026-10-24 (track 47 — the owner's compression/decompression specification is stored in the vision,
+**not scheduled**):
+The owner supplied a 218-line Arabic specification for an optional HTTP + WebSocket
+compression/decompression system and asked that it be kept in the project vision **with the deferral
+condition above it**. It is stored verbatim at `OWNER_VISION.md:174-405`, under the heading
+`## نظام ضغط وفك ضغط HTTP وWebSocket — مؤجَّل بقرار المالك (2026-10-24)`, which opens by quoting the owner
+verbatim: «ما يتم تطبيقو الا لما نحل كل مشاكل الفريمورك ويصير اداء الفريمورك اقوى من actix باضعاف».
+- **Both conditions are joint and both are unmet as of this entry**: (a) every framework problem
+  closed — no open item in `problems.json` or the improvement register; (b) performance stronger than
+  Actix **by multiples**, shown by an owner-run measurement (ruling 1). Until both hold, no design,
+  code, compression dependency, measurement slice or register item is opened for it, and nothing in
+  the roadmap is reordered around it.
+- **Fidelity check before recording it.** The pasted text was compared byte-for-byte against the
+  attachment (`86f0de01…txt`): 218/218 lines identical after correcting two combining-mark order
+  differences the paste had normalised (`كلٌّ` and `كلًّا`). The vision diff against HEAD is purely
+  additive (311 lines, one hunk at `@@ -98,0 +99,311 @@`); no owner-written text or ruling was
+  modified.
+- No code, no dependency, no benchmark, no commit. The suite was not re-run for this entry: every
+  file it touches is markdown, and no markdown in this tree is a build input.
+
+2026-10-24 (track 46 — G15 closed: the parser's per-request 3.2 KB header-slot array is gone):
+**Aether now serves 31.00 allocations/request and 2595 B/request on `/plaintext`, down from 32.00 and
+5795 that the pre-G15 tree read with the same counted-vs-counted estimator (8 connections, 20k/60k
+slopes, four trials, allocation spread 0.00).** The comparison point is track 45's Actix arm (10.04
+allocs/req, ≈700 B); its code did not change, but it was **not** re-run in this cycle. Allocation counts
+only; no throughput, latency, CPU or RSS claim is made here — the owner runs those.
+- **The defect.** `parse_head` sized the httparse slot array from the configured ceiling, not the
+  request: with the default `max_headers_count = 100` (`framework/http/src/limits.rs:36`) above the 64
+  stack slots, every request built a zeroed `Vec<Header>` of 100 × 32 B = 3200 B, whatever its real
+  header count. Ordinary requests paid it in full.
+- **The fix** (`framework/http/src/parser.rs`, all crate-private): `parse_head` now takes a line
+  estimate from `header_slot_estimate` — the LF terminators already in the buffer, capped at the
+  ceiling, floored at one slot, scanned only up to `max_header_bytes + 1` and stopped at the blank line
+  that ends the head, so a pipelined buffer is sized by its first head and a slowloris buffer cannot
+  make the estimate a second pass over everything sent. That size is tried first: the 64-slot stack
+  array when it fits (no allocation for the head at all), otherwise a `Vec` of exactly that size. Only
+  a head that outgrows its own estimate reaches a second attempt at `header_budget`.
+- **431 is as enforceable as before, by construction rather than by argument.** The parse tail was
+  factored into `parse_head_into`, which returns `Attempt::Head(..)` or `Attempt::SlotsRanOut` — the
+  array running out is a separate signal from the limit, and only an attempt made at the ceiling is
+  allowed to turn it into `HeaderTooLarge`. The post-parse `headers.len() > limits.max_headers_count`
+  check is retained for the `max_headers_count < 1` case that the floored budget cannot express. The
+  CL/TE rules, the duplicate-CL refusal, the OWS handling, the `max_header_bytes` checks and the
+  Partial ordering are moved code, not rewritten code.
+- Three tests added and green: `test_undersized_slot_array_reports_the_array_not_the_limit` (a short
+  array reports the array, never the limit — the retry signal itself),
+  `test_head_just_above_the_stack_slots_parses` (65 field lines still legal under the 100 ceiling),
+  `test_header_slot_estimate_scans_one_head` (one head per estimate, LF-only heads, no-terminator
+  bound, ceiling and floor). The pre-existing count-limit tests (4/5 lines, 100/101 lines, default
+  budget) run through the new path unchanged, as does `test_header_byte_budget_enforced`.
+- **The measured delta corrects the ladder's price.** Removing the array is worth exactly **1.00
+  alloc/req and 3200 B/req** (5795 − 2595 = 3200), so the L1 rung's "+2.00 allocs" over-attributed one
+  allocation to this array; the register's G15 entry carries the correction.
+- **How the number is produced, and on which binary.** `loadtest.py` is only the traffic generator; the
+  measurement is the server's own counting allocator (`aether-bench-compare/src/counting.rs`), whose
+  `STATS allocs= bytes= counting=1` lines the probe (`C:/tmp/t44_one.py`) differences around each load
+  window and solves as a slope over 20k and 60k requests. Four runs on an attested instance: tree HEAD
+  `b70ce7c` with this work uncommitted (code-diff sha256 `8fc611c3…`, `parser.rs` sha256 `3f8b1b06…`),
+  binary `target/release/aether_server.exe` sha256 `4e0fb32b…` rebuilt with nothing left to compile,
+  process 26608 owning `127.0.0.1:3101` (path and start time read from the process, not assumed), log
+  showing `INSTRUMENT counting=armed` and `counting=1`. **31.00 allocs/req and 2595 B/req in all four
+  runs** (`C:/tmp/t46_g15_runs.txt`); per-connection intercept 9.2–11.3 allocs/conn — idle keep-alive
+  allocations, G16's territory, not per-request cost. No stale server was running before the build
+  (`tasklist` and `netstat` both empty for 3101), so the numbers cannot be an older process's.
+- **Gates on the final tree**: `cargo test --workspace` **479 / 0 / 1** (50 result lines, exit 0 — the
+  pre-slice 476 plus these three), `cargo check --workspace --all-targets` exit 0 with **0** warning
+  lines, `cargo clippy --workspace --all-targets` exit 0 with **97** warning lines (the pre-slice
+  baseline; one `#[allow(clippy::large_enum_variant)]` was needed on `Attempt`, and it was **measured,
+  not only argued**: `Attempt` is 624 B, exactly what `Option<(RequestHead, usize)>` — the value
+  `parse_head` returned by value before the split — already was, so the discriminant fits existing
+  padding and the split adds no bytes; boxing it would add the very allocation this change removes),
+  `cargo fmt --all --check` with `inside-my-additions=[]` on all four changed `.rs` files and **573**
+  pre-existing hunks against the pre-G15 tree's 574 (the dedented parse tail became fmt-clean; no
+  legacy line was reformatted). The size probe was a temporary test, run and then removed: the tree
+  passed the gates at `parser.rs` sha256 `3f8b1b06…` and returned to that hash afterwards.
+  Diff is 7 files, all intended; **no commit, no push, no history rewrite**.
+- No public item changed (`parse_head`, `parse_head_into`, `Attempt` and `header_slot_estimate` are
+  module-private), so the downstream `my_cool_site` re-check was not re-run — same limitation as
+  track 45, stated rather than papered over. Windows/MSVC only; **PROB-0012 stays open**.
+- **Process, per `OWNER_VISION.md:139-154`**: the experiment was designed here and the allocation
+  measurement was run here through the existing counting harness in the sibling bench repo
+  (`aether-bench-compare`, whose dependency is a path to this working tree), with probes in `C:/tmp`;
+  no new exported tree was created for this slice. **No independent reviewer agent ran for this
+  cycle**, so under §9 it is measured and gated but **not yet retained**. The next valuable action is
+  unchanged and is the owner's: **G14 / PROB-0005**, the double header store, which is the remaining
+  ~18 allocs/req and the only route below ~14 allocations for a 3-line request.
+
+2026-10-24 (track 45 — "صلح المشاكل وحسن الاداء": the two benchmark-harness defects are fixed, and the
+first root-caused allocation win is measured):
+**Aether served 45.00 allocations/request where Actix served 10.04, on byte-identical responses; the
+tree now serves 32.00.** Both numbers are counted-vs-counted instrument readings (never throughput
+claims — the owner measures), taken at 8 connections, two request counts (20k/60k) per arm to separate
+allocations-per-request from allocations-per-connection, reproducible to ±4 allocations across four
+trials per arm (allocation spread 0.00).
+- The instrument had to be fixed before it could be trusted, and one of the two defects had already
+  produced a wrong claim in track 44: the comparison read a *counted* Aether arm against an
+  *uncounted* Actix arm, which `aether-bench-compare/src/counting.rs:8-10` forbids. `actix_server.rs`
+  now calls the same `counting::stats_task(1500, "Actix")` the Aether arms call — that also settled
+  the open question from track 44: the lib-level `#[global_allocator]` at `src/lib.rs:6-7` does reach
+  the sibling crate's binaries, proven by `counting=1` and by allocation counts that move with load.
+  `arm()` now prints one `INSTRUMENT counting=armed|off` line per process so a counted run cannot be
+  mistaken for a control, and reads `CP_COUNT` once (`OnceLock`) because `cost_probe` calls `arm()`
+  per accepted socket and `println!` allocates.
+- `loadtest.py` returned **0** while its own dump showed 200/200 responses failing the body check. It
+  now exits 1 on any `failures` and names the reasons on stderr. Verified in both directions on a live
+  server: correct body → exit 0, wrong body → exit 1 with `body_mismatch(len=13): 200`. `mp_loadtest.py`
+  already collects child exits into `child_errors`, so the change surfaces rather than crashes drivers.
+- The fix itself (this tree, uncommitted): the serving core deep-cloned the whole header store on
+  every request (`framework/aether/src/serve.rs:124-132` — the clone existed only so the header reads
+  could outlive the move of `parts` into the dispatch, but every value that must outlive it is already
+  an owned String). Reading `&parts.header_multi` instead: 45 → 36.00 allocs/req. Then `origin` is read
+  only when a CORS layer is configured, `accept-encoding` only when a compression layer is configured,
+  `host` only inside the host-validation arm, `header_value_multi` no longer allocates a lowercase
+  temporary for an already-lowercase name and returns `Cow` for the single-line case, and `X-Request-ID`
+  is moved into the response instead of re-formatted: 36 → **32.00 allocs/req**, 6672 → 5795 B/req.
+  No public item changed; the `Cow` helper and `PostFix` are crate-internal.
+- `accept_encoding_reaches_compression_only_when_a_layer_is_configured`
+  (`framework/tests/tests/http_e2e.rs:2557-2610`) is new because the suite never drove compression
+  through the core — every `compression::tests::*` case calls `apply()` directly, so a lost
+  `Accept-Encoding` read would have passed the whole suite. It asserts gzip actually arrives when a
+  layer is configured, `Vary` stays, `X-Request-ID` is still emitted, and an app with no layer answers
+  identity at full length. CORS and host-validation have real e2e coverage already
+  (`cors_preflight_reads_the_first_request_method_line`, `host_validation_refuses_an_off_list_host_before_routing`).
+- Gates on the final tree: `cargo test --workspace` **476 / 0 / 1** (50 result lines, exit 0 — the
+  pre-slice 475 plus this test), `cargo check --workspace --all-targets` exit 0 with 0 warning lines,
+  force-cold `cargo clippy --workspace --all-targets` exit 0 with 18 `Checking` and **97** warning
+  lines (identical to the pre-slice baseline — no new lint), `cargo fmt --all --check` back to HEAD's
+  **574** hunks with `inside-my-additions=[]` on all three changed `.rs`. The downstream `my_cool_site`
+  re-check was **not** re-run: no public signature changed.
+- **The 32 − 10 gap is now attributed, and the rest is a decision, not a task.** The existing stage
+  ladder (`aether-bench-compare/src/bin/cost_probe.rs`, run through `layer_ladder.py --conns 8`) prices
+  header materialisation at **+18.00 allocs/req** (spread 0.00) and is the single largest remaining
+  site; it comes from `RequestContext` carrying **two** owned header stores — the public
+  `headers: HashMap<String, String>` and the private `header_multi: HashMap<String, HeaderLines>` —
+  which cost two key Strings and two value Strings per field line plus two table allocations. With the
+  double store kept, a 3-line request cannot go below roughly 14 allocations, so closing the gap needs
+  **PROB-0005** (merge the stores / remove a public field), which is an API break the owner has
+  deliberately kept open. Second site, measured not guessed: the parser sizes its httparse slot array
+  to the *configured ceiling*, not to the request — `http/src/parser.rs:82-96` resizes to
+  `max_headers_count` (default 100, `limits.rs:36`) whenever that exceeds the 64 stack slots, so every
+  request writes a 3.2 KB array (L1 = +2.00 allocs, **+3264 B/req**). The fix is a bounded line count
+  with a retry to the ceiling so `TooManyHeaders → 431` stays exact; it needs the ~80-line parse tail
+  factored out first, which is security-critical code and was not attempted in this track.
+- Also measured and registered, not fixed: an idle connection with live keep-alive sockets allocates
+  **21.6 times/second** with nothing in flight (`C:/tmp/t44_idle.py`) — small next to the per-request
+  number, but it is a per-connection cost that scales with connection count, which is PROB-0020's
+  territory. **No independent reviewer agent ran for this cycle** (vision §9 treats the cycle as not
+  yet finished). No throughput/latency claim: every rps figure in this session's runs was contaminated
+  by other processes on this box and is recorded nowhere. **No commit made.** Windows/MSVC only —
+  PROB-0012 stays open.
+
+2026-10-24 (track 44 — the owner handed over a research methodology and three rulings that make it
+operable here):
+**`OWNER_VISION.md` now carries an ordered 11-step improvement-research protocol, appended verbatim
+as delivered (`:101-137`), followed by the owner's answers to the three clauses that collided with
+standing constraints (`:139-154`).** Nothing above it was edited or softened. The rulings, in the
+owner's own selection:
+- **The owner measures.** §6's "run the candidate and baseline" does not move measurement to the
+  agent: the agent designs the experiment and hands over the exact command and tool. No
+  throughput/latency/CPU/RAM number enters a record or a document unless an owner run produced it.
+  This restates the pre-existing rule rather than replacing it — the vision hardens the *design* of
+  the experiment, not ownership of the result.
+- **An independent reviewer per cycle.** §9's "you should not be the sole authority approving your
+  own proposal" is now mandatory for every research cycle before it is retained, rejected or called
+  inconclusive, and the cycle's record says whether the review actually ran. This changes practice
+  from track 43 downward: track 43 and everything before it recorded "no independent agent was used"
+  as a limitation, which §9 now treats as not yet a finished cycle.
+- **The isolated workspace is `C:/tmp`.** §5's "experimental branch or workspace" is executed as an
+  exported tree under `C:/tmp/t*/` — the shape already used by the compile probes and the doc-fence
+  harness — not as a git branch. No commit, push, history rewrite or merge into `main` without the
+  owner's explicit approval, and that approval still follows the report of results.
+Experiment records follow §8 into `.project-governance/notes/` beside the improvement register, and
+§11's "keep measured results separate from estimates" is the same line the register's E-table already
+enforces (E1-E9 stay unmeasured, so they stay unauthorized). No code, test or document changed in this
+track; only `OWNER_VISION.md` and this entry.
+
 2026-10-24 (track 43 — PROB-0009's decision half, executed as the owner's option C′):
 **the blanket `Result` response no longer guesses the status of a handler error.** `E: Display + Send`
 is gone from `framework/aether/src/app.rs:177-202`; the bound is now a local trait,

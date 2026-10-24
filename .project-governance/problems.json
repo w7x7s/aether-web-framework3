@@ -40,14 +40,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0015",
-    "title": "The HTTP/2 response side has no bounded write: a whole payload is handed to h2 in one send_data call",
-    "description": "aether/src/http2.rs::send() calls sender.send_data(body, true) once and never poll_reserve/reserve_capacity, so for a client that reads slowly the entire response payload sits in h2's internal send buffer. Nothing charges that memory to the scheduler, and unlike a request body it is not bounded by max_body_bytes - a handler returning a 5 MiB body gets all 5 MiB buffered per stream. Verified reachable (the Node interop run transfers 5 MiB intact), not verified as a leak: the buffer empties as the peer credits. Fixing it means chunked writes with reserved capacity, which is also the prerequisite for streaming responses; deliberately not attempted in the protocol stage.",
-    "created_at": "2026-10-20T23:53:06Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0016",
     "title": "Extension payloads are not priced by the scheduler memory budget",
     "description": "aether/src/extensions.rs stores middleware-supplied per-request values in a TypeId map that rides RequestParts/RequestContext. The map itself is lazy (nothing is allocated until the first insert, asserted by a_fresh_map_holds_nothing_and_has_not_allocated), but the bytes a value holds are never reported to the scheduler, which prices connections, streams, socket buffers and request bodies only. A handler or middleware can therefore attach an arbitrarily large per-request value that no admission decision sees - the same accounting class as PROB-0008. Not fixed by guessing a size: an arbitrary Send + Sync type has no measurable size, so pricing needs an operator-supplied estimate, which is an API decision. Documented as a stated limit in the feature matrix (remaining-work item 17), the module docs, and PRODUCTION_READINESS section 12 rather than implied to be handled.",
@@ -64,10 +56,18 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0020",
-    "title": "HTTP/2 responses are unpriced: send_data hands the whole body to the h2 crate's buffers",
-    "description": "Scope limit found while verifying PROB-0017's closure (2026-10-23). The HTTP/1 fix works because the framework owns write_buf and can read its capacity(); the HTTP/2 emitter (framework/aether/src/http2.rs:463) calls SendStream::send_data(out.body, true), moving the whole response Bytes into the h2 crate (0.4.20), which frames it into per-connection send buffers the scheduler never sees. So an h2 client that stops reading DATA frames retains queued frames at zero registration cost, exactly the class PROB-0017 described, on the other protocol path. NOT FIXED, because the first step is a measurement with pre-declared criteria, not a guess: the bytes a stalled peer can pin are bounded by (peer-advertised initial window + whatever the framework queues before send_data fails) times the concurrent-stream count, and neither the window the peer advertises nor h2's queued-frame total is currently observed anywhere in this tree. Confirm = a wire test that stops reading on an h2 stream, shows registered_memory_bytes stays at base while the framework has handed N MiB to send_data; Refute = the same test shows send_data failing/queuing bounded by the window, i.e. nothing beyond it is retained. Do not close by pricing out.body's length at the call site: that re-introduces the length-vs-block error PROB-0018 was opened for.",
-    "created_at": "2026-10-23T19:19:57Z",
+    "id": "PROB-0022",
+    "title": "HTTP/2 write_timeout can be renewed forever by a peer that trickles flow-control credit",
+    "description": "Residual risk recorded under D3 (2026-10-24) while fixing PROB-0021, and restated 2026-10-24 (track 51) after PROB-0020 closed. The fix bounds an h2 response with write_timeout as a no-progress interval: the absolute deadline is renewed only after a successful send_data that took real capacity. That is the correct unit for a multiplexed protocol, but it is a progress bound, not a byte or time bound: a peer that sends any WINDOW_UPDATE before each write_timeout expiry (even one byte of credit) keeps the stream alive indefinitely. The memory half of that hazard is now priced - a uniquely-owned response block is registered for as long as the stream holds it - so what remains is the lifetime itself: an willing peer can hold a stream, its registration and its send-buffer leftover open for as long as it likes, at the cost of one credit per interval. The per-stream total cap needed to stop it was rejected in D1 because it would truncate legitimate long downloads; the concurrency cap bounds the stream count, not the bytes per stream. Pre-declared check when addressed: Confirm = a client that grants one byte of credit per interval below write_timeout keeps a multi-MiB response alive past any total bound, whether or not the bytes are priced; Refute = the stream is bounded independently of elapsed time, by a byte or rate bound or by an absolute cap that does not truncate ordinary downloads. Do not treat PROB-0020's closure as mitigating this: pricing makes a trickling stream visible to the budget, it does not end one.",
+    "created_at": "2026-10-24T13:46:59Z",
+    "status": "open",
+    "type": "problem"
+  },
+  {
+    "id": "PROB-0023",
+    "title": "HTTP/2 response blocks the stream does not uniquely own are still unpriced, and a stream holding two blocks is priced by one",
+    "description": "Residual scope of the PROB-0020 fix, recorded 2026-10-24 (track 51) so that closing PROB-0020 does not read as closing the whole subject. `price_response_body` (`framework/aether/src/http2.rs:604`) can only price a block this stream uniquely owns: `Bytes::try_into_mut()` is the zero-copy way to recover a capacity, and it declines for a `&'static` body and for a block another handle shares (a handler that keeps a clone, `Bytes::from_owner`). Those bodies stay at the stream's base charge while they are being written. Two further shapes are imprecise by the same design: a body sliced from a larger unique buffer is priced from its first byte to the end of the buffer, because `Bytes` reports no prefix; and `StreamCharge::buffer_set` is set-semantics, so a stream that still holds the inbound request block while it writes a response is priced by the response block alone. The framework's own error answers (413/408, 431, the 500 upgrade) go further the other way: they pass no charge and so keep the last inbound block registered after that buffer has been dropped, for the length of one error response. None of these are measured as safe - they are bounded, documented refusals to guess. Pre-declared check when addressed: Confirm = a wire test in which a handler returns a `Bytes` whose block is also retained elsewhere (a clone, or `Bytes::from_owner`) and `registered_memory_bytes` stays at CONN_BASE_MEMORY + STREAM_BASE_MEMORY while a counting allocator shows the body live; Refute = those shapes are priced, or an API change makes a response body that this stream does not own unreachable from the write path. Static bytes are a stated non-goal: `.rodata` is not per-stream heap, and copying a shared block into fresh memory to have something to register would allocate exactly what the charge exists to bound.",
+    "created_at": "2026-10-24T19:18:06Z",
     "status": "open",
     "type": "problem"
   }

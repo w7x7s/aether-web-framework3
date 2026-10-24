@@ -51,3 +51,9 @@
 {"time": "2026-10-23T18:59:37Z", "action": "done_and_deleted", "id": "PROB-0017", "from": "problems"}
 {"time": "2026-10-23T18:59:37Z", "action": "done_and_deleted", "id": "PROB-0018", "from": "problems"}
 {"time": "2026-10-23T19:19:57Z", "action": "new_problem", "id": "PROB-0020", "title": "HTTP/2 responses are unpriced: send_data hands the whole body to the h2 crate's buffers"}
+{"time": "2026-10-24T12:51:39Z", "action": "new_problem", "id": "PROB-0021", "title": "HTTP/2 tears a connection down at keep_alive_timeout while a response is still unflushed"}
+{"time": "2026-10-24T13:46:59Z", "action": "new_problem", "id": "PROB-0022", "title": "HTTP/2 write_timeout can be renewed forever by a peer that trickles flow-control credit"}
+{"time": "2026-10-24T14:16:43Z", "action": "done_and_deleted", "id": "PROB-0015", "from": "problems"}
+{"time": "2026-10-24T14:16:44Z", "action": "done_and_deleted", "id": "PROB-0021", "from": "problems"}
+{"time": "2026-10-24T19:18:06Z", "action": "done_and_deleted", "id": "PROB-0020", "from": "problems"}
+{"time": "2026-10-24T19:18:06Z", "action": "new_problem", "id": "PROB-0023", "title": "HTTP/2 response blocks the stream does not uniquely own are still unpriced, and a stream holding two blocks is priced by one"}

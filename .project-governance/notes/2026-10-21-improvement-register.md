@@ -888,9 +888,11 @@ D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSoc
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
     client-influenced stderr write.
 D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores),
-    PROB-0009 (only its status-class half — see D5a), PROB-0011, PROB-0015, PROB-0016 (extension
+    PROB-0009 (only its status-class half — see D5a), PROB-0011, PROB-0016 (extension
     pricing), PROB-0019 (recycled problem IDs — see D5b),
-    PROP-0001, and the `enable_h2c` naming. (PROB-0014 was decided and closed 2026-10-22: the configuration object was
+    PROP-0001, and the `enable_h2c` naming. (PROB-0015 was not a decision after all: the track-50
+    paced-write slice implemented and closed it on 2026-10-24 together with PROB-0021; see
+    WORKING_CONTEXT track 50. PROB-0014 was decided and closed 2026-10-22: the configuration object was
     chosen over a new `AetherApp::with_limits` setter. PROB-0008 was decided and closed 2026-10-23:
     the connection charge follows the allocator's block, and the idle-socket price is untouched
     because the initial 8 KiB sits inside `CONN_BASE_MEMORY`, so no admitted-connection count moves.
@@ -935,6 +937,13 @@ D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks
     probe's added ranges for `app.rs` were 13 regions (`98`, `1516`, `1680-1696`, `1713-1726`,
     `1757`, `1857-1862`, `1866`, `1888-1890`, `2018`, `2217-2218`, `2220`, `2238-2266`, `2644-2714`)
     against 96 fmt-dirty lines in that file — none of the slice's own lines among them.
+    Sixth re-run, 2026-10-24 after the h2 write-path slice: the 11-file working tree reports
+    **569 hunks across 66 files** and the exported six-file tree (the track-45/46 edits held at
+    HEAD) reports **572 hunks across 66 files** (`grep -c '^Diff in'`); the added-line intersection
+    probe reports `inside-additions=[]` on both trees for both touched Rust files (`http2.rs`,
+    `http2_e2e.rs`). The working-tree count is five below the last recorded 574; the difference was
+    not investigated and is left as measured — the load-bearing result is the intersection, which
+    is empty, and the repo-wide fmt gate is red on both trees.
 D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
     when work is shed and neither had a test that reads the value. **Both closed 2026-10-23.**
     **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
@@ -1084,6 +1093,45 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     stalled h2 reader can pin there. That is **PROB-0020**, with its confirm/refute test spelled out,
     not folded into 0017's closure. `runtime/src/worker.rs:126` carries the same pattern inside the
     crate D6 already proved dead, so it is not a live path.
+    *PROB-0020 is now measured (track 49, Confirm):* an h2c client that withholds WINDOW_UPDATE for
+    10 s leaves 67,257,145 B live in the server while `registered_memory_bytes` reads 32,768 B —
+    exactly `CONN_BASE_MEMORY`, with no stream charge — and all 67,108,864 bytes arrive intact once
+    the client resumes. The same harness found **PROB-0021**: the connection is torn down at
+    `keep_alive_timeout` (60 s) even with the response still unflushed, so a slow client is
+    truncated. **Both addressed 2026-10-24 (track 50), differently:** the write path is now paced
+    (`write_body`, at most 64 KiB per `send_data`, `RST_STREAM(CANCEL)` when `write_timeout` expires
+    with no progress), which closed PROB-0015 and PROB-0021 — T7 read 24 MiB over 95.9 s on the
+    60 s/10 s defaults, and a stalled reader is reset at ~10.2 s while the connection survives. The
+    re-run shows the stream charge held during the write (registered 49,152 B) with the body still
+    unpriced (live 67,257,004 B): **PROB-0020 remains open**, and **PROB-0022** (a trickling peer
+    renews the no-progress deadline) is registered separately. T7's steady reader is evidence
+    about the idle-timer cut only and is not evidence about that trickle path.
+    *PROB-0020 is now closed (track 51, 2026-10-24):* the response body is priced from the block
+    that holds it, not from its length — `price_response_body` (`http2.rs:604`) recovers the
+    allocation with `Bytes::try_into_mut()`, which is zero-copy and succeeds only when this stream
+    is the block's sole owner, and `StreamCharge::buffer_set` registers `block.capacity()` before
+    the response head is queued. The same harness re-run against the fixed tree reverses the
+    reading: during an 8 s stall with a 64 MiB body, `registered_memory_bytes` holds
+    **67,158,016 B = CONN_BASE + STREAM_BASE + the exact 67,108,864 B block** while the counting
+    allocator reads 67,257,761 B live (second pass, 5 s stall: registered identical, live
+    67,258,081 B); once the client resumed the full 67,108,864 B arrived, and after the connection
+    closed at `keep_alive_timeout` live fell to 92,372 B and registered to 0. Track 50's reading of that harness was
+    registered 49,152 B against the same live 67,257,004 B, so the pre-declared Refute criterion —
+    "the retained bytes are priced by the scheduler" — is the branch measured.
+    **PROB-0022 stays open and is restated**, because pricing does not end a trickling stream, it
+    only makes it visible to the budget; and the residual pricing gaps are registered as
+    **PROB-0023** rather than folded into the closure: `Bytes::from_static` and shared-block bodies
+    (a handler that keeps a clone, `Bytes::from_owner`) stay unpriced, a body sliced from a larger
+    unique buffer is priced from its first byte only, `buffer_set`'s set-semantics prices a stream
+    that holds two blocks by one of them, and the framework's own error answers keep the last
+    inbound block registered for the length of one error response. The independent review of this
+    slice (fresh-context agent, not this session) found one SERIOUS defect that is now fixed:
+    `a_response_body_over_the_budget_is_sent_anyway` proved "not registered" but not "refused",
+    because a pricing step that never ran produces the same registration as one the budget refused
+    — it now asserts `metrics().memory_shed > 0`, which only an attempted-and-refused grow bumps.
+    That review also pinned the parked-task premise as arithmetic (`const _: () = assert!(BODY >
+    65_535)`), and caught the then-false comment in `http2_e2e.rs` ("body bytes stay outside the
+    scheduler (PROB-0020)"), whose `during > open` assertion is now `during >= open + 256 KiB`.
     *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
     matches on `AetherError`, and the two other hits (`app.rs:1284`, `tests/src/lib.rs:19`) construct
     single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no
@@ -1435,3 +1483,64 @@ and a forced order (F2). The **docs do not** split cleanly by stage, and the gov
 (`problems.json`, `event_log.jsonl`, `WORKING_CONTEXT.md`) are append-only histories of all three
 rounds. So the plan is 3 code commits + 1 docs/governance commit, and the claim "each commit is
 independently reviewable and testable" is true for the code and **not** true for the documentation.
+
+## Allocations-per-request: what is closed and what is a decision (2026-10-24, track 45)
+
+Measured counted-vs-counted at 8 connections with two request counts per arm (20k/60k) to separate
+per-request from per-connection cost; allocation spread 0.00 across four trials per arm. Actix served
+10.04 allocs/req (~700 B) on a byte-identical `/plaintext` and `/json` response; Aether served 45.00
+(6672 B), then **32.00 (5795 B)** after this tree removed the per-request deep clone of the header
+store and gated three header reads behind the features that consume them, and **31.00 (2595 B)** after
+G15 below. Remaining work, priced:
+
+- **G14 — the double header store is the largest measured site (+18.00 allocs/req, the stage ladder at
+  `aether-bench-compare/src/bin/cost_probe.rs`).** `RequestContext` owns both the public
+  `headers: HashMap<String, String>` and the private `header_multi: HashMap<String, HeaderLines>`, which
+  costs two key Strings plus two value Strings per field line and two table allocations per request; a
+  3-line request cannot fall below ~14 allocations while both exist. Closing it is **PROB-0005** (remove
+  or merge a public field), an API break deliberately left open for the owner. Not a task: a decision.
+- **G15 — CLOSED and RETAINED 2026-10-24 (tracks 46, 48): the parser no longer sizes its httparse
+  slot array to the configured ceiling.** `parse_head` estimates the head's field lines from the line terminators already
+  in the buffer (`parser.rs:header_slot_estimate` — bounded by `max_header_bytes`, stops at the blank
+  line that ends the head), tries that size first, and reaches the ceiling only when httparse reports
+  `TooManyHeaders` below it. An ordinary request now fits the 64-slot stack array and allocates nothing
+  for its head; a request that outgrows its estimate — the oversized request itself — pays one retry.
+  **`TooManyHeaders → 431` keeps exactly its old force**: an exhausted array is reported as
+  `Attempt::SlotsRanOut` (never as the limit), only the ceiling-sized attempt can answer 431, and the
+  post-parse `headers.len() > limits.max_headers_count` check stays for the `max_headers_count < 1`
+  case the floored budget cannot represent. The byte-budget checks, the Partial/Complete ordering, the
+  CL/TE rules and the host rule are the same code moved into `parse_head_into`, not rewritten.
+  Measured on the final tree, counted-vs-counted as above: **32.00 → 31.00 allocs/req and 5795 →
+  2595 B/req**, 31.00 in **four runs against one attested binary** (exe sha256 `4e0fb32b…`, process
+  owning `127.0.0.1:3101`, `counting=1`; evidence in `C:/tmp/t46_g15_runs.txt`), plus the two earlier
+  runs on the pre-format binary at the same numbers.
+  The 3200 B is exactly the 100-header array, so the array was worth **one** allocation, not the
+  ladder's `+2.00` — that rung over-attributed one allocation this change did not remove; the
+  remaining 2595 B/req and 31 allocs/req stand as measured. Three parser tests lock it:
+  `test_undersized_slot_array_reports_the_array_not_the_limit` (the retry signal is the array, not the
+  limit), `test_head_just_above_the_stack_slots_parses` (65 lines still legal at the 100 ceiling),
+  `test_header_slot_estimate_scans_one_head` (one head, LF-only heads, no-terminator bound, ceiling
+  and floor), and the pre-existing `test_header_count_limit_is_enforced` /
+  `test_header_count_limit_above_stack_slots` / `test_default_header_budget_is_a_hundred_field_lines`
+  now exercise the new path unchanged.
+  **Independently reviewed and retained 2026-10-24 (track 48).** A fresh-context reviewer agent
+  re-derived the cycle from zero: its own release build (sha256 `2b34eb40…`), its own process (21056
+  owning `127.0.0.1:3101`, 283 `STATS` lines all `counting=1`), two probe invocations that both printed
+  **31.00 allocs/req and 2595 B/req** (slope spread 0.0002 allocs/req, 0.001 B/req; intercepts 9.4 and
+  10.8), the same gate counts (**479/0/1**, check 0 warnings, clippy 97, fmt 573 hunks with none in
+  the new ranges), and the same wire answers (101 field lines → 431; 64/65/100 → 200; LF-only → 200;
+  pipelining → 200/200; CL+TE and duplicate CL → 400). It found no blocking correctness or security
+  defect and named one residual risk: the retry's *accept* branch is unreachable end-to-end for a legal
+  head (the estimate over-counts by the request and terminator lines), so it is an untested safety net.
+- **G16 — a keep-alive connection with nothing in flight allocates 21.6 times/second**
+  (`C:/tmp/t44_idle.py`, 8 live idle sockets). Small against the per-request number at 5k rps, but it is
+  per-connection and scales with connection count, so it belongs with **PROB-0022**'s live-stream
+  pressure work rather than the CPU hunt. (Written when this pointed at **PROB-0020**; that problem was
+  closed on 2026-10-24 by the response-body pricing in track 51, and the residuals it left are
+  **PROB-0023** — an idle connection's allocations are still unpriced by either.)
+- **G17 — the harness was the first defect, and it had already produced one wrong claim.** A counted arm
+  compared against an uncounted one is forbidden by `src/counting.rs:8-10` and was exactly what track 44
+  measured; `actix_server.rs` now carries the same instrument, `arm()` announces `counting=armed|off`
+  once per process, and `loadtest.py` exits non-zero when responses fail their own body check (it
+  returned 0 while 200/200 responses mismatched). Do not read any pre-track-45 cross-framework CPU or
+  allocation number as a comparison of the same kind of run.
