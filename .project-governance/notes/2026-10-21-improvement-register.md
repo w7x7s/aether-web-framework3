@@ -915,6 +915,35 @@ include the `touch` step or it is not the measurement the doc describes. Same cl
 the sentence is true, the instruction is not executable as written. Windows/MSVC only — **PROB-0012
 stays open**; no independent agent was used.
 
+### B19. The phantom-API method cannot see a phantom *output sample* — FIXED 2026-10-25 (track 64)
+B12–B15 killed the phantom-API class by extracting every `rust` fence from the docs and compiling it.
+That method has a blind spot it never named: a fence tagged `text`/`console` is **pasted output**,
+nothing compiles it, and a reader trusts it more than any prose because it looks like the program
+actually ran. `framework/docs/ERROR_HANDLING_GUIDE_AR.md` §2a carried exactly such a block — a startup
+banner reading `Rust Native Zero-Copy Engine`, `Workers : 8 (Thread-per-Core Async Epoll)` and
+`Allocator : RequestArena (O(1) Bump Reset - Zero Heap)`. Three claims, all three false on this tree:
+the runtime is tokio work-stealing (track 62), there is no epoll in a Windows/MSVC-only build
+(**PROB-0012** still open), and no request arena is in the serving path — `aether_core::RequestArena`
+exists as a type (`core/src/arena.rs:24`) and is used by nothing outside a doc sentence saying it is
+"available" (`aether/src/lib.rs:17`), which is the opposite of the banner's claim that every request
+is bump-allocated on it. §2b's E1001
+sample was the same class of error: `os error 98` and a different field order — a Linux errno printed
+from a doc that documents a Windows-only product.
+- **Method, since the fence cannot be compiled:** re-run the command that would have produced it and
+  paste what comes out. Both samples were replaced with captures taken during the track-64 ladder from
+  the checked-in binary (`AETHER_PORT=3211 AETHER_WORKERS=1 framework\target\release\basic_api.exe` for
+  the banner; the same binary given a second listener on 3212 for E1001 → `os error 10048`, exit 1), and
+  the three refuted
+  claims are named in Arabic next to the replacement so the correction is legible in the doc's own
+  language rather than only in this register.
+- **Rule for the rest of this class:** every pasted-output fence is a claim about runtime behaviour and
+  is falsified by running, not by type-checking the code around it. `ERROR_HANDLING_GUIDE_AR.md` §2a/§2b
+  are now the only two converted; the other docs' samples were not swept, and a sweep should start with
+  `grep -rn "```text\|```console" framework/docs`.
+- **Same class, still open:** **PROB-0024** — the E1001 hint tells the user to run `lsof -t:i:$AETHER_PORT | xargs kill -9`,
+  commands that do not exist on the only platform this tree builds. Advice written for a platform the
+  product does not run on, in the same doc that shipped the phantom banner.
+
 ---
 
 ## C. Gate-5 claims that held up (with the measurement, so they can be re-checked)

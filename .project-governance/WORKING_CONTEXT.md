@@ -716,6 +716,141 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 64 — **the owner's verification ladder ran in order, and its last step deleted the
+PGO speed claim before it could be published**):
+Tracks 62 and 63 shipped a real worker setting and a runnable PGO route. The owner separated the two
+kinds of proof they had produced — 491 green tests prove the code does what it says, nothing proves it
+is *faster* — and set a five-step ladder: (1) confirm `AETHER_WORKERS=1` reaches the runtime, (2) train
+PGO under representative load with a natural exit, (3) verify the profile is valid before trusting a
+build against it, (4) measure release-vs-release from one source under one shape, (5) isolate the worker
+effect from the PGO effect and combine only if worth it. All five ran; **no performance number on this
+track is claimed as a project result** and every figure below is agent-run, this session, this 8-core
+box, generator co-located.
+- **Step 1 found a defect before measuring anything.** `framework/examples/basic_api.rs` built its
+  config with `AetherConfig::default()`, so every env var the README documents — `AETHER_WORKERS`,
+  `AETHER_PORT` — was parsed by a code path this example never entered. It now uses `from_env()` and
+  binds `config.host:config.port`, and the live banner on port 3210 reported `Workers : 1 (active;
+  tokio work-stealing)` with no mismatch note. `framework/README.md` gained the two-condition rule a
+  reader needed: an env var must be *read* (`from_env`, not `default`) and *acted on*.
+- **Step 2 became a tool, because a detached server cannot be trained by hand.** The flush rule was
+  measured four ways on one scratch binary: counters are written when the process **returns from
+  `main`** — even with threads still running — and `std::process::exit(0)`, `Stop-Process -Force` and
+  `taskkill` without `/F` each write **0** `*.profraw`. A server started detached has no console to
+  receive Ctrl+C, so "stop it with Ctrl+C" was not a recipe the harness could follow. `pgo.ps1`
+  gained `-Action train` and `framework/tests/examples/pgo_train.rs`: a deterministic in-process
+  training run that builds its runtime through `AetherApp::build_runtime` (so the worker setting
+  applies exactly as in `basic_api`), serves the same routes on an ephemeral port, drives its own
+  keep-alive load, shuts down via `serve_with_shutdown` and returns. Measured: 5,000 req / 8 conns →
+  536 ms, 9 `*.profraw` (7,561 KiB); 50,000 / 16 → 1 file (2,326 KiB). Its printed rate is the
+  in-process client's, labelled in its own output as not a server throughput figure.
+- **Step 3 is what made step 4 honest.** `merge` runs `llvm-profdata show` and exits 2 on a profile
+  that records nothing, so a successful command can never stand in for a valid profile. The merged
+  50,000-request profile is still re-checkable on disk at `framework\target\pgo-profile\merged.profdata`
+  (`functions=648`, `max_function_count=7,404,024`, `total_count=131,387,411`). The trap found here is
+  that **`Total functions` is not a quality signal**: the 5,000-request pass merged 9 files and
+  reported *five times* the functions (3,341) of the 50,000-request pass that merged 1 — host
+  artifacts from `RUSTFLAGS` reaching build scripts and dependencies, not deeper training. Cost of the
+  route, measured: **68 m 52 s** for the `-Cprofile-use` build vs **2 m 55 s** plain (≈23×), artifact
+  3,647,488 B vs 3,242,496 B (**+12.5%**, md5 `82059eb4…` / `e9127f96…`).
+- **Step 4: the build delta is +5.0% µs CPU/request at +0.0% rps — and the harness cannot resolve 5%.**
+  `framework/tools/pgo_ab.ps1` holds shape fixed and swaps only the binary, rotates arm order every
+  rep, reads the *server process'* own CPU seconds before/after plus peak RSS, and treats
+  µs CPU/request as the metric with rps as the control (an rps read by a co-located generator
+  describes the pair, not the server).
+- **Step 5 killed it, and that is the result.** `-Self` — both arms on the *same binary*, same shape
+  (`AETHER_WORKERS=1`, pinned to one core, 5,000/s, 64 conns, 3 reps) — printed a noise floor of
+  **+0.0% rps and +4.5% µs/request**, i.e. the harness's own zero is nearly as large as the effect
+  step 4 attributed to PGO. Within-arm per-rep spread (baseline 89.8–123.0, PGO 91.8–114.5, self
+  65.2–85.9) is wider than either figure. So: **PGO has no measured gain in this repository**, only a
+  route that runs end to end and a cost that is known. The fix is more reps, not a friendlier reading
+  of three. This is the outcome the owner's own instruction predicted, recorded as a null rather than
+  dressed as a win.
+- **The worker effect, isolated with one binary in one session, reproduced — and it is 3×.** At a rate
+  both arms hold (5,000/s): 1 worker 84.4 µs CPU/req, 8 workers 251.2, both at ~4,999 rps. Near
+  saturation (20,000/s offered): 1 worker answered 17,699/s and *missed the rate* (exit 2) while 8
+  answered 19,939/s (exit 0). Process CPU is the sum over worker threads, so wakeups and work-stealing
+  are charged, not hidden: the count is a **trade** — headroom under load, paid per request — not the
+  win track 62's wording implied.
+- **No rps ceiling is established, and the ladder was not allowed to invent one.** Growing the client
+  pool made the same server shape *worse*: 17,699/s at 128 conns → 14,707/s at 256, and the 1-worker
+  arm collapsed to 8,522/s at 512 with `latency p50` 39 ms and `lag p95` 6.2 s. The criterion declared
+  before the run was refuted by the data, so the number is withheld and only the direction is stated.
+- **The combined run was deliberately not run**, with the reason written into §5: PGO's term sits
+  inside the noise floor, the worker term is a structural factor of three, and no build flag moves it —
+  so combining would spend 69-minute rebuilds to re-measure the term the harness cannot resolve. Next
+  useful measurement: more reps at one shape, or the generator on another host.
+- **Four defects the ladder exposed, all fixed.** (1) A body-equality check that could not survive its
+  own shell: the A/B driver passed `--expect {"status":"healthy",…}` and every rep reported a mismatch,
+  because PowerShell 5.1 hands a native exe that 43-byte JSON as **35 bytes with every quote stripped**.
+  The generator gained `--expect-file PATH` (same bytes, same slot, last flag wins) so the driver reads
+  the body from a file — §4 now says a JSON `--expect` is not safe from PowerShell. (2) `openloop_loadgen.rs`'s exit-2 message asserted
+  *"this run does not measure the server"* — an attribution the four diagnostic runs (512/128/64/48
+  conns) disproved. It first grew a symmetric rule, which was itself wrong: `pool capacity < offered
+  rate` is *not* decisive, because under saturation the measured latency is queue delay, so inflating
+  the pool can make things worse. It now fires only the asymmetric, genuinely decisive branch (capacity
+  ≥ offered rate rules the pool out → read the shortfall as evidence about the server) and otherwise
+  says "inconclusive, publish neither". (3) `ServerBanner::render`'s box was mis-sized on every row —
+  border 61 dashes, content rows 61 chars (two short of the frame), title 62, and only the literal
+  Allocator row reaching 63: two opposite errors hid each other in the printed output. It is now
+  width-driven from one `INNER` constant. (4) `pgo_ab.ps1` could only compare builds; it now takes
+  `-WorkersB`/`-AffinityB` so a *runtime-shape* delta is measured in one session without a second
+  build, with a three-way verdict (noise floor / shape delta / build delta) that prints the ratio so a
+  sign convention cannot be misread.
+- **The banner fix found a bug a green test could not see.** The first width-parameterised version
+  printed the literal `{:<12}` in place of the `Allocator` label — a 63-character row, correctly boxed,
+  that passed the width assertion and the corner assertion. It was caught only by running the binary.
+  `test_server_banner` now checks equal row widths, the frame characters per row index, all five labels
+  by name, and refuses an unrendered `{:`; both mutations (hand-padded `Routes` row, `.to_string()`
+  label) were proved to fail.
+- **Docs corrected against measured output** (improvement-register item **B19**). A pasted-output fence
+  is a claim about runtime behaviour: nothing compiles it, so B12–B15's extract-and-compile method was
+  structurally blind to it, and the only falsifier is running the command. `ERROR_HANDLING_GUIDE_AR.md`
+  §2a carried a banner the binary has never printed (`Rust Native Zero-Copy Engine`,
+  `Workers : 8 (Thread-per-Core Async Epoll)`,
+  `Allocator : RequestArena (O(1) Bump Reset - Zero Heap)`) — three claims refuted by the code (the
+  runtime is tokio work-stealing, this is a Windows/MSVC build with no epoll, and
+  `aether_core::RequestArena` exists but nothing in the serving path allocates on it), replaced by the
+  real `AETHER_WORKERS=1` capture with the refutation named in Arabic beside it. §2b's Linux-shaped
+  E1001 sample (`os error 98`) was replaced by the real Windows one (`os error 10048`, exit 1).
+  **Both samples were re-produced on the final tree before committing**: the banner re-captured from
+  `target\release\basic_api.exe` at `AETHER_PORT=3211 AETHER_WORKERS=1`, so the doc's provenance line
+  names the binary and port actually run and each of its nine rows measures 63 characters (64 display
+  cells only on the ⚡ row); the E1001 block re-run by starting a second listener on 3212, byte-identical
+  to what the doc now prints apart from the port. `BENCHMARKS.md` §4/§5 carry the null result and the
+  worker trade with their conditions stated. The product still prints `lsof … | xargs kill -9` inside
+  the E1001 hint on a Windows-only build, with the port hard-coded to 3000 even when a different one
+  failed → **PROB-0024**.
+- **Governance footgun, hit and registered: PROB-0025.** Running
+  `project_governance_bootstrap.py new` with the shell's cwd inside `framework/` created a parallel
+  `framework/.project-governance/` tree and minted **PROB-0001** from its empty `problems.json` — a
+  live ID reused in a second ledger the root `validate` cannot see. The root ledger was untouched; the
+  stray tree (files created minutes earlier in this session) was deleted and the registration redone
+  from the repo root. The tool should refuse to initialise a second ledger inside the repo.
+- **Coordinates re-derived for what this track shifted** (the track-42 precedent): the `Workers` label
+  in `framework/core/src/diagnostic.rs` moved `:175`→`:196` and `app.run` in
+  `framework/examples/basic_api.rs` `:53`→`:57`; both corrected inside the track-62 record. A sweep for
+  `name.rs:<n>` citations of every file this track touched found no other live reference.
+- **Gates, measured after the last edit, not inherited.** `cargo test --workspace` three times on this
+  track's trees: **491 passed / 0 failed / 1 ignored** across 50 `test result:` lines every time — 280
+  unit + 206 integration + 5 doc, identical to the documented claim (`pgo_train.rs` adds an example,
+  not a test). `cargo fmt --all --check`: **still red, 570 `Diff in` headers across 65 files** (the
+  recorded figure said 66 — formatting the three files this track changed moved one out of the list;
+  only own hunks were formatted, and the 3 pre-existing hunks in `tests/src/lib.rs` plus
+  `arena.rs`/`error.rs` were
+  left alone; one `cargo fmt -p aether-core` over-reach did reformat those two and both were reverted
+  with `git checkout` after confirming they were clean minutes earlier). `clippy`: the banner rewrite
+  initially added **two lints of its own** in `core/src/diagnostic.rs` — `useless_format` and
+  `format_specifiers_have_no_effect_on_format_args` — both worth fixing rather than suppressing: the
+  inner `{:<44}` wrapped a `format_args!` value, which clippy reports as a no-op, and the row's padding
+  provably comes from `row()`'s `{:<INNER}` anyway, so the code read as if the width came from a place
+  it did not. Fixed, and `cargo clippy -p aether-core --all-targets` is now clean for
+  that file; `aether-tests` keeps its pre-existing warnings (`http_e2e.rs`, the `collapsible_if` at
+  `openloop_loadgen.rs:632` and two `redundant_pattern_matching` at `tests/src/lib.rs:231,235`, all
+  outside this track's edits). Repo-wide `clippy -D warnings` stays red exactly as B1 recorded.
+  `validate` still exits **1** for the same three historical ID reuses (PROB-0007, PROB-0017,
+  REQ-0001) and raised nothing about PROB-0024/0025. The live banner was re-captured from the rebuilt
+  release binary after the rewrite, not inferred from the passing test. **Nothing pushed; no amend; the
+  owner's :3000 process was never touched.**
 2026-10-25 (track 63 — **PGO went from "blocked, the tool is missing" to "runnable, with its four
 traps written down"**):
 Track 61 left the owner's rps-ceiling path with two blockers: the pinned-one-core server (closed by
@@ -781,13 +916,17 @@ number in the banner was a wish.
   runtime owns the thread count, and that is the right division.
 - **The banner tells the truth now.** `serve_with_shutdown` reads
   `Handle::try_current().metrics().num_workers()` (`:1424`) — what the running runtime has — and the
-  `Workers` field's label in `framework/core/src/diagnostic.rs:175` went from "(configured; tokio
+  `Workers` field's label in `framework/core/src/diagnostic.rs:196` went from "(configured; tokio
   work-stealing)" to "(active; tokio work-stealing)". When the active count differs from the
   configured one, a note is printed after the banner (`:1444`) saying the count is applied by
   `AetherApp::run`, not on a caller-built runtime.
 - **The example shows the supported path.** `framework/examples/basic_api.rs` went from
-  `#[tokio::main] async fn main` to `fn main` + `app.run("0.0.0.0:3000")` (`:3`, `:53`), so
-  `AETHER_WORKERS=1 … basic_api` is the pinned-single-core server the ceiling recipe needs.
+  `#[tokio::main] async fn main` to `fn main` + `app.run(…)` (`:3`, `:57`), so
+  `AETHER_WORKERS=1 … basic_api` is the pinned-single-core server the ceiling recipe needs. (Track 64
+  re-derived both coordinates: `app.run` moved `:53`→`:57` when the example switched to
+  `AetherConfig::from_env()`, so the address it binds is now `config.host:config.port` rather than a
+  literal, and the `Workers` label row below moved `:175`→`:196` when the banner box became
+  width-driven.)
 - **Three tests, and their sensitivity was proved.** `build_runtime_starts_the_configured_number_of_workers`
   (`:2609`, asks for 3 and reads 3 back from the live handle),
   `zero_workers_is_served_by_one_instead_of_a_builder_error` (`:2616`), and

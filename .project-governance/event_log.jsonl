@@ -58,3 +58,5 @@
 {"time": "2026-10-24T19:18:06Z", "action": "done_and_deleted", "id": "PROB-0020", "from": "problems"}
 {"time": "2026-10-24T19:18:06Z", "action": "new_problem", "id": "PROB-0023", "title": "HTTP/2 response blocks the stream does not uniquely own are still unpriced, and a stream holding two blocks is priced by one"}
 {"time": "2026-10-24T20:50:34Z", "action": "done_and_deleted", "id": "PROB-0019", "from": "problems"}
+{"time": "2026-10-25T14:40:33Z", "action": "new_problem", "id": "PROB-0024", "title": "E1001 hint recommends lsof/xargs kill on a Windows-only build"}
+{"time": "2026-10-25T14:40:49Z", "action": "new_problem", "id": "PROB-0025", "title": "Governance tool creates a parallel ledger tree when run from a subdirectory, and recycles live IDs in it"}
