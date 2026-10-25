@@ -715,6 +715,60 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 61 — **the rps ceiling can be offered from the repository now, open-loop, and the
+generator refuses to publish its own limits as the server's**):
+The owner's recorded goal for 2026-10-25 is the server's open-loop rps ceiling, and the only
+generator the project had lived outside the tree (a scratch `loadtest.py` in `C:/tmp`). This track
+checks one in: `framework/tests/examples/openloop_loadgen.rs`, an HTTP/1.1 fixed-rate generator.
+It is an example, not a test — it has no assertions and needs a live listener — so no suite count
+moves; `cargo test --workspace` is unchanged at 488.
+- **The schedule is absolute.** Request *k* goes out at `t0 + k / rate` whether or not request
+  *k−1* has returned; connections only cap capacity. Each connection keeps one request in flight,
+  reconnects solely after a transport failure, and drains the body by `Content-Length` before
+  reusing the socket. Two clocks are reported separately: `lag` (send − due) and `latency`
+  (send → last body byte).
+- **Exit codes are the contract.** `0` = the offered rate was delivered and every response was
+  2xx with the expected body (`--expect`); `1` = a request failed, answered non-2xx or returned
+  the wrong body; `2` = the run describes the client — answered < 99% of the offered rate, or
+  median `lag` above one per-connection slot (`connections / rate`), or the connections could not
+  be opened. No number from a run that exits 2 is a server measurement.
+- **Sizing is stated, not defaulted.** The header and `BENCHMARKS.md` §4 say `connections ≳ rate ×
+  expected latency`, and Windows additionally needs `rate / connections ≤ 500/s` (1 ms timer
+  floor); the run refuses a pool that cannot pace before it starts.
+- **Five defects found by running it, each fixed in the same file.** (1) The first draft opened a
+  connection per request — no keep-alive; restructured to split halves with reconnect only on
+  transport failure. (2) Windows sleeps in ~15.6 ms quanta: at 2000/s the run reported `lag` p50
+  13.7 ms and 1846.9/s; fixed with an RAII `timeBeginPeriod(1)` guard (per-process since Win10
+  2004), after which the same offer delivered 1989.9/s. (3) The generator-bound check compared
+  `lag` p99 against the *global* slot (500 µs) instead of the per-connection slot, so a 1998.6/s
+  run was refused; corrected. (4) `lag` p99 against one slot was then too strict for Windows
+  jitter (a run that delivered 1994.5/s — 99.7% — failed at p99 4.7 ms vs a 4 ms slot); the gate
+  is now answered-rate ≥ 99% plus `lag` p50 ≤ per-connection slot, with every percentile still
+  printed as the run's own error bars. (5) The runtime default took every core, competing with a
+  co-located server; `--client-threads` was added (default: half the cores, clamped 2..=4) after
+  2 threads showed p99 13 ms in two of six runs at 2000/s while 4 and 8 stayed at 2.4–3.1 ms.
+- **Verified live** against `basic_api` (release) on 127.0.0.1:3000, `/health`, body checked:
+  2000/s × 3 s × 8 connections → `scheduled=started=completed=6000`, `lag` p50 735 µs / p99
+  4249 µs, `latency` p50 339 µs, `wall_s=3.013`, answered 1991.1/s, **exit 0** (and 2000/s × 2 s
+  answered 1999.0/s, exit 0, after formatting). Negative cases: wrong `--expect` → 1000/1000
+  mismatches, **exit 1**; `--rate 5000 --connections 8` → refused with "625/s per connection …
+  raise --connections to at least 10", **exit 2**; dead port 3999 → connect refused, **exit 2**;
+  `--client-threads 0` → usage, **exit 2**; offered 20000/s over 120 connections → answered
+  10082.8/s with a 5.951 s wall for a 3 s schedule, **exit 2**.
+- **Not a result.** On this one 8-core box, offering 20 000/s with the generator co-located
+  pushed measured `latency` p50 to 9.0 ms at 120 connections and 17.4 ms at 240, and the answered
+  rate fell to ~10–11 k/s — the generator and the server are competing for the same cores, so
+  neither number belongs to the server. Recorded here as a hypothesis about the harness, not as a
+  throughput claim; the owner runs the measurement, ideally with the generator off-box.
+- **Gates.** New file + `BENCHMARKS.md` §4, which states the sizing rule, the exit codes and that
+  no number in that document comes from this tool. `rustfmt --check --edition 2024` clean on the
+  new file. `cargo clippy -p aether-tests --all-targets -- -D warnings` is **red on this tree for
+  pre-existing reasons** — reproduced with `cargo clippy -p aether-http --lib -- -D warnings`
+  alone (9 errors: collapsible `if`, `map_or`, `type_complexity`, …), with the workspace run also
+  failing in `aether-scheduler` (2) and `aether-validation` (1), i.e. none from this file and
+  none from anything this track touched; it is the current toolchain's lints on code no track has
+  re-linted since, and it stays red rather than being silenced. `fmt` repo-wide is still 570 hunks
+  / 66 files and `validate` still exits 1 for the three historical ID reuses. **Nothing pushed.**
 2026-10-25 (track 60 — **the counts the docs called current were re-derived, not carried forward; the
 suite is 488, and the per-target split moved again**):
 Every doc claim about the suite was a number copied from an earlier recount. The suite kept growing
