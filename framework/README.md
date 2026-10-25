@@ -195,7 +195,7 @@ The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 | `AETHER_ENV` | `development` | Environment name |
 | `AETHER_MAX_BODY_BYTES` | `2097152` | Request body budget |
 | `AETHER_MAX_HEADER_BYTES` | `8192` | Request head budget |
-| `AETHER_WORKERS` | CPU count | **Parsed and displayed, but not applied** to the Tokio runtime |
+| `AETHER_WORKERS` | CPU count | Tokio worker threads. Applied when the app builds its own runtime (`AetherApp::run`, as `basic_api` does); on `listen`/`serve` the caller's runtime decides the count and the banner says so |
 | `AETHER_MAX_REQUEST_TIME_SECS` | `30` | Per-handler timeout |
 | `AETHER_MAX_RESPONSE_TIME_SECS` | `10` | Response write timeout |
 | `AETHER_KEEP_ALIVE_TIMEOUT_SECS` | `60` | Idle keep-alive bound before a connection is closed |
@@ -328,7 +328,7 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-25) is **488 tests, 0 failures, 1 ignored** — 277 unit +
+The suite (re-measured 2026-10-25) is **491 tests, 0 failures, 1 ignored** — 280 unit +
 206 integration + 5 doc tests — with
 the integration half spread over 15 checked-in targets: 48 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 36 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in

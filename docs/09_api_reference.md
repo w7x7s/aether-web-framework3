@@ -33,14 +33,33 @@
 #### `AetherApp::with_config(config: AetherConfig) -> Self`
 * **الوصف:** ينشئ تطبيقاً بالحدود التي يعبّر عنها `AetherConfig` (حجم الجسم والترويسات، عدد أسطر
   الترويسة، سقف تدفقات HTTP/2، مهلات الطلب/الاستجابة/keep-alive، `X-Request-ID`). الحقول الرقمية
-  تُترجَم كلها عبر اشتقاق واحد إلى `ServerLimits`. أما `workers` فقيمة تُقرأ وتُعرض ولا تُطبَّق على
-  وقت تشغيل Tokio، و`max_connections` و`read_timeout` و`tls_handshake_timeout` لا تُضبط من هنا.
+  تُترجَم كلها عبر اشتقاق واحد إلى `ServerLimits`. أما `workers` فيُطبَّق فقط حين يبني التطبيق
+  وقت تشغيله بنفسه عبر `app.run(...)`؛ `listen` و`bind` و`serve` تعمل على وقت تشغيل المُضيف ولا
+  يمكنها تغيير عدد عمّاله. و`max_connections` و`read_timeout` و`tls_handshake_timeout` لا تُضبط من هنا.
 * **مثال:**
   ```rust
   let mut config = AetherConfig::default();
   config.port = 3000;
   config.max_body_bytes = 10 * 1024 * 1024; // 10MB
   let mut app = AetherApp::with_config(config);
+  ```
+
+#### `app.run(addr: &str) -> Result<(), Box<dyn Error + Send + Sync>>`
+* **الوصف:** نقطة تشغيل تحجز الخيط الحالي: تبني وقت تشغيل Tokio من `config.workers` ثم تخدم حتى
+  إشعار الإيقاف. وهي **النقطة الوحيدة** التي يطبَّق فيها عدد العمّال (و`AETHER_WORKERS`)؛ إذا
+  استُدعيت من داخل وقت تشغيل قائم تُرجِع خطأً بدلاً من أن ينهار، لأن أوقات التشغيل لا تتداخل.
+  `listen` و`bind` و`serve` تبقى على وقت تشغيل المُضيف كما هو.
+* **مثال:**
+  ```rust
+  use aether::prelude::*;
+
+  fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+      let mut config = AetherConfig::default();
+      config.workers = 1; // قياس على نواة منطقية واحدة
+      let mut app = AetherApp::with_config(config);
+      app.get("/health", |_req| Response::json(bytes::Bytes::from("{}")));
+      app.run("0.0.0.0:3000")
+  }
   ```
 
 #### `app.manage<T: Send + Sync + 'static>(state: T) -> &mut Self`
@@ -263,7 +282,7 @@ pub struct AetherConfig {
     pub max_header_bytes: usize,         // 8KB
     pub max_headers_count: usize,        // 100 سطر ترويسة لكل طلب
     pub max_concurrent_streams: u32,     // 100 تدفقة HTTP/2 لكل اتصال
-    pub workers: usize,                  // يُقرأ ويُعرض، ولا يُطبَّق على وقت تشغيل Tokio
+    pub workers: usize,                  // عمّال Tokio؛ يُطبَّق عبر app.run فقط
     pub max_request_time: Duration,      // 30s
     pub max_response_time: Duration,     // 10s
     pub keep_alive_timeout: Duration,    // 60s

@@ -562,7 +562,10 @@ Behavioral changes (not signature breaks) that embedders must know:
   aborted).
 - CORS preflight now checks that the requested method is routable.
 - `AETHER_MAX_HEADER_BYTES`, `AETHER_WORKERS`, and the two time variables are now read by
-  `from_env`; `AETHER_WORKERS` is still **not applied** to the Tokio runtime.
+  `from_env`. `AETHER_WORKERS` was displayed and ignored for a long time; it is now applied by
+  `AetherApp::run`, the entry point that builds the runtime from the configuration (track 62),
+  while `listen`/`bind`/`serve` still run on the caller's runtime and the banner prints that
+  runtime's active worker count with a note when it differs from the configured one.
 - Response `Connection: close` is emitted once, not twice.
 - `RequestContext::header()` returns the first field line; the legacy `headers` map is keyed
   by the wire casing and resolves a duplicated field to that same first line. Use
