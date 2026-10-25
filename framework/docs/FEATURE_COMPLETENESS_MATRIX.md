@@ -20,7 +20,7 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **491 tests, 0 failed, 1 ignored** on the current tree (re-measured
+- `cargo test --workspace` — **492 tests, 0 failed, 1 ignored** on the current tree (re-measured
   2026-10-25; the same per-target recount was 474 on 2026-10-23, twice, identical, and the 17 tests
   added since are the slices recorded per track in `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
@@ -31,11 +31,10 @@ row was exercised by tests or a live server check.
   (`silent_peer_is_failed_by_the_idle_deadline`, `a_ping_resets_the_idle_deadline`) took it to
   468, and the response-block price plus the h2 block price plus the handler-error body test —
   three `app.rs` unit tests, one `scheduling`, one `http2_e2e` and one `http_e2e` wire test — took
-  it to 474. The recount track 60 published was 488, and track 62's three `app.rs` worker-count
-  tests make this tree
-  491. Every
+  it to 474. The recount track 60 published was 488, track 62's three `app.rs` worker-count tests took it to
+  491 and track 65's one `app.rs` bind-advice test took it to 492. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **280 unit tests** in the crates, **206 integration tests
+  **281 unit tests** in the crates, **206 integration tests
   across 15 checked-in targets** (`http_e2e` 48 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, and shutdown aborting a live session;
@@ -45,8 +44,8 @@ row was exercised by tests or a live server check.
   `scheduler/tests/engine.rs` 21, `extractors` 18, `scheduling` 16, `test_client` 12, `tls_e2e` 9,
   `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7,
   **`extensions_e2e` 6**, `memory_reprice` 4, `stress` 2, `policy_extension` 2) and **5 doc tests**.
-  Inside the 42-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
-  TLS unit tests, `app.rs` 16, `extensions.rs` 8 and `http2.rs` 8 HTTP/2 unit tests (5 request-head
+  Inside the 43-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
+  TLS unit tests, `app.rs` 17, `extensions.rs` 8 and `http2.rs` 8 HTTP/2 unit tests (5 request-head
   translation, 2 response-body pricing, 1 drain deadline) — earlier versions of this line said 9 TLS
   unit tests, then 5 `http2.rs` tests, which were stale counts, not different definitions.
 - An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
@@ -320,7 +319,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 280 in-crate tests, re-measured 2026-10-25 (`cargo test --workspace`: 491 passed / 0 failed / 1 ignored, incl. 206 integration + 5 doc) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 281 in-crate tests, re-measured 2026-10-25 (`cargo test --workspace`: 492 passed / 0 failed / 1 ignored, incl. 206 integration + 5 doc) |
 | Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 206 tests across 15 checked-in targets (counted from the test attributes, 2026-10-25), largest being `tests/http_e2e.rs` (48 raw-socket wire tests), `tests/http2_e2e.rs` (36), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |

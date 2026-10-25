@@ -126,24 +126,32 @@ work-stealing وليس thread-per-core (`ARCHITECTURE.md` §1، وصف `§1` ا�
 تسمية `Allocator` أفشلت الاختبار، ونسخة بسطر `Routes` مباعد أفشلته أيضًا).
 
 ### ب) رسالة الخطأ التفاعلية عند حجز المنفذ (`E1001`):
-من تشغيل فعلي على Windows بتاريخ 2026-10-25 (ثانيةٌ على نفس المنفذ 3209، الخروج `1`):
+من تشغيل فعلي على Windows بتاريخ 2026-10-25: `framework\target\release\basic_api.exe` مع
+`AETHER_PORT=3213 AETHER_WORKERS=1` فوق منفذ مشغول، الخروج `1`. النص هو ما طبعه البرنامج حرفيًا
+بعد إزالة رموز التلوين (`format_terminal(true)` يلوّن السطر الأول، والرموز لا تُرى في الطرفية):
 ```text
 ERROR [E1001] Server startup failed
-  Address: 0.0.0.0:3209
+  Address: 0.0.0.0:3213
   Reason : TCP Bind failed: Only one usage of each socket address (protocol/network address/port) is normally permitted. (os error 10048)
 
   Hint:
   Port is already occupied by another running application or requires elevated privileges.
 
   Try:
-  • Change port via AETHER_PORT environment variable (e.g. AETHER_PORT=3210)
-  • Kill conflicting process: lsof -ti:3000 | xargs kill -9
+  • Change port via AETHER_PORT environment variable (e.g. AETHER_PORT=3214)
+  • Find what holds it: netstat -ano | findstr LISTENING | findstr :3213
+  • Stop it: taskkill /PID <pid> /F, the PID being the last column above
 
 Error: Io(Os { code: 10048, kind: AddrInUse, message: "Only one usage of each socket address (protocol/network address/port) is normally permitted." })
 ```
-النص السابق هنا كان لينكسيًا (`os error 98`، و`Address: 0.0.0.0:3000`، وترتيب مختلف). ملاحظة
-صادقة تبقى مفتوحة: رسالة المنتج نفسها ما زالت تعرض `lsof … | xargs kill -9` على Windows، وهو
-أمر غير موجود هناك — عيب في نص التلميح وليس في هذا الدليل، ومسجَّل كمفتوح.
+النص الذي كان هنا قبل ذلك كان لينكسيًا (`os error 98`، و`Address: 0.0.0.0:3000`، وترتيب مختلف).
+وأحد سطري `Try:` كان هو الآخر لينكسيًا داخل منتج لا يُبنى إلا على Windows: كان يطبع
+`lsof -ti:3000 | xargs kill -9` — أمران غير موجودين هناك، ومنفذ 3000 ثابت مهما كان المنفذ الذي
+فشل. أُصلح ذلك في الكود (PROB-0024) وصار السطران يُنتَجان من المنفذ الذي فشل فعلًا، والطُبع ما
+فوق من الباينري بعد الإصلاح. بقيت ملاحظتان صادقان: `netstat` بلا مرشّح `LISTENING` يعيد أيضًا
+اتصالات `TIME_WAIT` موجَّهة إلى نفس المنفذ وعمود الـ PID فيها صفر، أي أن قتل ما يطبعه سيعني
+عملية النظام؛ ولهذا يُصفّى الناتج بـ `LISTENING` قبل أن يُعرض. والملاحظة الثانية أن هذا الدليل
+لم يُسحَب منه بقية أمثلة المخرجات: بقية المقاطع الملتصقة في الوثائق الأخرى لم تُتحقَّق بالتشغيل.
 
 ---
 

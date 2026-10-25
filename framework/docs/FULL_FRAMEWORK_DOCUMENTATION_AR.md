@@ -731,10 +731,16 @@ let diag = Diagnostic::new(ErrorCode::E1001ServerStartupFailed, "TCP Bind failed
     .with_context("Port", "3000")
     .with_hint("Port 3000 is occupied by another process.")
     .with_suggestion("Set AETHER_PORT=3001 to run on a different port.")
-    .with_suggestion("Kill the conflicting process: lsof -ti:3000 | xargs kill -9");
+    .with_suggestion("Find what holds it: netstat -ano | findstr LISTENING | findstr :3000")
+    .with_suggestion("Stop it: taskkill /PID <pid> /F, the PID being the last column above");
 
 eprintln!("{}", diag.format_terminal(true));
 ```
+
+> هذان السطران ليسا زينة: كانا يطبعان `lsof -ti:3000 | xargs kill -9`، وهما أمران لا وجود لهما على
+> Windows وهو النظام الوحيد الذي يُبنى عليه هذا الإطار. الكود نفسه يبنيهما الآن من المنفذ الذي فشل
+> ومن نظام التشغيل (`port_holder_advice` في `framework/aether/src/app.rs`)، والمرشّح `LISTENING`
+> لازم لأن `netstat` بلا مرشّح يعيد أيضًا اتصالات `TIME_WAIT` إلى نفس المنفذ وعمود الـ PID فيها صفر.
 
 ---
 
