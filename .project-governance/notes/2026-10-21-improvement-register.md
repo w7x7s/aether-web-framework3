@@ -2132,3 +2132,138 @@ making param names per-registration.
   `[OPEN VS HISTORY] REQ-0001`. PROB-0028…0031 added no new violation.
   `fmt`, `clippy` and `validate` are **still red** for these recorded reasons; the project is not
   green overall.
+
+## Track 70 — PROB-0029 closed: a refusal has to reach the client (2026-10-26)
+
+### The defect, re-measured before it was touched
+
+Track 69 registered this as "a buffer-limit 413 is never delivered". The first thing done here was
+to reproduce it as a test on the unmodified tree:
+`an_over_budget_chunked_upload_is_still_answered_with_413` (400 000 payload bytes in one-byte
+chunks = 2,400,000 wire bytes against the 2,105,344-byte default connection budget) failed in 0.15 s
+with **`An established connection was aborted by the software in your host machine. (os error
+10053)`** and `upload write: Ok(())` — the client had finished queueing its upload and read nothing
+for a request the server had already decided about (`C:/tmp/t70_probe_before.log`).
+
+That reproduction corrected PROB-0029's own diagnosis in one respect. The registered text said the
+buffer-limit path "writes the response and breaks, leaving the socket to Drop", as if no FIN were
+sent. It is sent: `break` falls to the loop tail, and `framework/aether/src/app.rs:2206` shuts the
+stream down before the guard completes. So a graceful FIN alone was never the missing piece — what
+is missing is the **discard of the bytes the peer already queued**. Windows aborts a socket that is
+closed with received data still unread, however politely it was shut down first, and that abort
+takes the just-written response with it. Track 69's own hedge ("a graceful FIN is not obviously
+sufficient here either") was the right instinct, and it is why `error_responses_survive_unread_pipelined_bytes`
+(still green) survives at 20 KB of unread header and this fails at 2.4 MB of unread body.
+
+### Fixed
+
+One helper, called from the two sites that refuse a request on bytes:
+
+- `refuse_over_budget` — `framework/aether/src/app.rs:2466`. Serializes the 413 + `Connection: close`,
+  releases the refused request's blocks, writes the answer under `write_timeout`, shuts the write half
+  down (FIN), then reads the peer's queued bytes into the caller's 8 KiB buffer and throws them away
+  until EOF or error, bounded by `read_timeout`.
+- the static connection bound — `framework/aether/src/app.rs:2158-2166` (was an inline 413 + `break`);
+- the scheduler re-price refusal — `framework/aether/src/app.rs:2188-2199` (same inline shape).
+
+The candidate fixes the problem text weighed were (a) drain under a bounded timeout, (b) close
+immediately and document that an over-budget request may be reset, (c) refuse at the first read past
+the budget. (a) was chosen, and the exhaustion objection that made track 69 hesitate does not bite,
+because the objection is about *memory* and this drain grows none:
+
+- the bound exists to stop `conn_buf` growing; every discard pass reads into the fixed 8 KiB
+  `temp_buf` and drops it, so resident bytes only go down;
+- the refused request's own 2 MiB block and the chunked decoder's copy are released **before** the
+  wait, so the connection stops holding what it decided never to use rather than holding it through
+  the drain;
+- the wait is bounded by `read_timeout` (5 s default), which is already the bound the same loop
+  applies to a request that has not finished arriving, while holding the same permit and the same
+  admission slot. A client that keeps sending junk therefore cannot pin a task for longer than a
+  client that trickles a legitimate request — which is the exposure the tree already accepts.
+
+(b) was rejected because the code would keep claiming an HTTP answer for a request it cannot reply
+to; (c) is not a fix at all, since the refusal point is already the first read past the budget —
+that is exactly why 287 KB were still in flight.
+
+### Tests, and what each one actually pins
+
+| test | site | pins | mutant readings (4 repeats each) |
+|---|---|---|---|
+| `an_over_budget_chunked_upload_is_still_answered_with_413` (`framework/tests/tests/http_e2e.rs:1450`) | static bound | the status line is read, `Connection: close` is there, the handler never runs | **M1** (FIN, no drain) → 4/4 FAILED, `os error 10053`; M2, M3 → green |
+| `a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_client` (`…/http_e2e.rs:1523`) | static bound | the FIN goes out *before* the drain: a client that keeps its half open reads answer + close inside 2 s | **M2** (drain, no early FIN) → 4/4 FAILED at the 2 s deadline (2.02 s); M1 → 4/4 FAILED, `expected a 413 status line, got ""`; M3 → green |
+| `a_memory_budget_refusal_reaches_a_client_that_is_still_sending` (`framework/tests/tests/scheduling.rs:741`) | re-price | the re-price refusal reaches the client with 413 + close, no handler, and `memory_shed ≥ 1`, `completed ≥ 1`, `cancelled == 0` | **M1** → 3/4 FAILED (the weaker detector, stated as such in its own doc); M2, M3 → green |
+
+Readings from `C:/tmp/t70_mutants.log`, `C:/tmp/t70_mutants2.log` and the repeat run; every mutant
+was applied to `app.rs` on the final tree and restored byte-identically (`restored identical: True`,
+147 839 bytes, 0 CR — `app.rs` is LF, unlike `transport.rs`).
+
+**Stated as unverified, not silently claimed:** M3 — removing the release of the refused blocks
+before the drain — left all three tests green. No test samples RSS, so "those megabytes stop being
+resident immediately" is argued from dropping a `BytesMut`, not measured. And the re-price site
+failed M1 only in 3 of 4 repeats: the delivery claim rests on the static-site test.
+
+### Still open, with the reason sharpened
+
+- **PROB-0028 stays open, and is now a naming/doc decision rather than a pricing bug.** Reading
+  where `consumed` is applied: `parse_request_incremental` returns it only with a *completed* request
+  (`framework/aether/src/app.rs:1685-1690`), and the only `split_to(consumed)` calls are at `:1966`
+  and `:2009`. So while a body is incomplete, every wire byte really is resident in `conn_buf`
+  (and the chunked decoder's copy alongside it, which `:2185` already charges). The static bound
+  therefore prices memory **correctly**; what is wrong is that `max_body_bytes` is advertised as a
+  body limit while the enforced ceiling for a chunked client is a wire budget — 18 % of the
+  advertised 2 MiB at one-byte chunks. Fix options: cap the framing overhead (chunk count / max
+  chunk size), or say in the docs and the config field that the read path bounds wire bytes.
+- The parse-error 400/413/431 path (`framework/aether/src/app.rs:2100-2126`) deliberately was **not**
+  given the drain. Its backlog is one oversized header line, `error_responses_survive_unread_pipelined_bytes`
+  pins it green today, and there is no measured failure there to fix.
+
+### Gates on the final tree (all re-measured after the last edit, Windows 10.0.26200 MSVC)
+
+- `cargo test --workspace` exit **0** — **506 passed / 0 failed / 1 ignored** over 50 `test result:`
+  lines = 290 unit + 211 integration + 5 doc (`C:/tmp/t70_suite_final.log`). From track 69's 503:
+  `http_e2e` 49 → **51**, `scheduling` 16 → **17**; every in-crate lib target is unchanged
+  (`aether` 50, `aether-http` 92, `aether-middleware` 59, `aether-router` 22, `aether-websocket` 25,
+  `aether-core` 8, `aether-security` 7, `aether-scheduler` 11, `aether-dependency` 4, `aether-tests` 12).
+- `cargo fmt --all --check` exit **1** at the standing **570 hunks over 65 files**
+  (`C:/tmp/t70_fmt3.log`) — the track added no fmt debt; two hunks appeared mid-track (a wrapped
+  `timeout` call, a one-line `assert!`) and were hand-formatted back to the baseline.
+- `cargo clippy -p aether --all-targets --no-deps -- -D warnings` exit **101**: **13 lib + 16
+  lib-test**, 18 `error:` lines, and the name × count histogram is identical to track 69's
+  `C:/tmp/t69_clippy_aether_final.log` (9 × collapse-if, 4 × default-field-assign, 2 × large-variant-
+  size, 1 × empty-line-after-doc, 2 × could-not-compile). `cargo clippy -p aether-router …` exit
+  **101**: the same 3 lib-test findings (`diff` against `C:/tmp/t69_clippy_router_final.log` empty).
+- `.project-governance/tools/project_governance_bootstrap.py validate` exit **1** — the same four
+  lines (`C:/tmp/t70_validate.log`): three pre-existing `[RECYCLED ID]` rows plus
+  `[OPEN VS HISTORY] REQ-0001`. `status` after closing PROB-0029: Requirements 1 | Problems **10** |
+  Proposals 1 | Criticisms 0.
+  `fmt`, `clippy` and `validate` are **still red** for these recorded reasons; the project is not
+  green overall.
+
+### The count sweep this track owed the live docs
+
+Every current-tense count claim re-derived from the same 50 `test result:` lines, not copied from an
+older doc: `README.md` (503 → **506**, raw-socket 49 → **51**, scheduling wire 16 → **17**),
+`framework/README.md` (503 → **506**, 208 → **211** integration, `http_e2e` 49 → **51**, `scheduling`
+16 → **17**), `framework/docs/BASELINE_MEASUREMENTS.md` (provenance chain extended with track 70, the
+per-target integration row and the total row), and `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`
+(total, the 474-since-delta line 29 → **32**, `http_e2e`, `scheduling`, the shedding row's "16 wire
+tests" → **17** and its "recounted 2026-10-23 by grep" method replaced with the `test result:` line it
+should have used, and the `aether` lib split — that line still said "the 47-test `aether` lib total"
+while the same paragraph counted `tls.rs` 10 + `app.rs` 17 + `extensions.rs` 8 + `http2.rs` 12 = 47 and
+omitted `transport.rs` 3; recounted from the attributes it is 10 + 17 + 8 + 3 + 12 = **50**).
+`framework/docs/PRODUCTION_READINESS_REPORT.md` had no current total at all: its re-measurement chain
+ended at "the sixth describes the tree in the repository" (**474**, 2026-10-23) and §10 claimed 49
+raw-socket tests. A seventh reading was added from this track's log (unit **290** = 92 + 59 + 50 + 25 +
+22 + 12 + 11 + 8 + 7 + 4, integration **211** over the same 15 targets, doc **5**, 50 result lines,
+**506 / 0 / 1**) and the stale "sixth describes the repository" sentence was marked as superseded
+in-place rather than deleted; §10's `http_e2e` line went 49 → **51**. Dated historical counts (the PRR
+banner, track 69's own gates paragraph, the register's earlier track entries) were left exactly as
+written — they describe the trees they measured.
+
+What was deliberately **not** touched: `framework/docs/SCHEDULING_COMPARISON.md:13-14` still calls
+`cargo test -p aether --test scheduling` "8 wire-level integration tests" inside its 2026-10-18
+reproduce block, and `cargo test -p aether-scheduler` "17 engine tests + 8 simulator invariant tests"
+against the current 11 + 46 split. Both are inside a run dated 2026-10-18, but the commands are written
+in present tense and a reader who runs them today gets different numbers; re-deriving that whole block
+means re-reading every count claim in that comparison doc, which is its own sweep (register item, not
+this track's slice).

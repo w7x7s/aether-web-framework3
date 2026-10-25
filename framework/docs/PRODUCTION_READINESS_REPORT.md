@@ -377,6 +377,17 @@ deleted, leaving that change a single line — reproduced them again, and the si
 at a time each report `1 passed`. The readings above are kept as dated history of the trees they
 measured; the sixth describes the tree in the repository.
 
+Re-measured a seventh time 2026-10-26, same method, on the tree that currently sits in the working
+directory: unit **290** (the sixth reading had 271 — `aether` lib 36 → 50, `aether-router` 20 → 22),
+integration **211** (`http_e2e` 46 → 51, `http2_e2e` 30 → 37, `scheduling` 16 → 17, `engine` 21,
+`extractors` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8,
+`handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `policy_extension` 2, `stress` 2),
+doc **5**, 50 `test result:` lines, total **506 passed / 0 failed / 1 ignored**
+(`C:/tmp/t70_suite_final.log`). These arrows are the drift over every track since the sixth reading,
+not one track's; the per-track splits are in `.project-governance/WORKING_CONTEXT.md`. The line above
+that says the sixth describes the tree in the repository was true until those tracks landed; this one
+describes it now.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
@@ -625,7 +636,8 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 49 raw-socket HTTP/1.1 end-to-end tests; 13 of them register a
+- `framework/tests/tests/http_e2e.rs` — 51 raw-socket HTTP/1.1 end-to-end tests (recounted
+  2026-10-26 from the target's `test result:` line); 13 of them register a
   WebSocket route *and* install middleware (recounted from the file: the §13
   upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with

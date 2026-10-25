@@ -20,14 +20,15 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 69: **503 tests, 0 failures, 1 ignored**
-— 290 unit + 208 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 70: **506 tests, 0 failures, 1 ignored**
+— 290 unit + 211 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
 the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
-`price_response_body` and one refused-upload registration case — took it to 497, and track 69's six —
+`price_response_body` and one refused-upload registration case — took it to 497, track 69's six —
 three `transport.rs` classifier tests, two `trie.rs` catch-all tests, one `http_e2e` HTTP/1.0-upgrade
-wire test — took it to 503.
+wire test — took it to 503, and track 70's three `http_e2e`/`scheduling` wire tests for delivering a
+buffer-limit 413 took it to 506.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -721,6 +722,71 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 70 — **PROB-0029 closed: an over-budget request is now answered, not reset. The
+diagnosis track 69 registered was wrong in one respect — the FIN *was* being sent — and the missing
+piece was discarding the peer's queued bytes before the socket closes**):
+Continuing the owner's standing instruction from track 69 («اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق
+الكود»), this track took the largest registered logic defect whose close is a code fix rather than a
+scope decision. No performance claim is made anywhere on it.
+- **The reproduction came first, on the unmodified tree**: a chunked upload of 400 000 payload bytes
+  (2,400,000 wire bytes against the 2,105,344-byte default connection budget) failed in 0.15 s with
+  `os error 10053` and `upload write: Ok(())` — the client had queued its whole upload and read
+  nothing. Same test after the fix: green in 0.14 s (`C:/tmp/t70_probe_before.log`,
+  `C:/tmp/t70_probe_after.log`).
+- **Why a graceful FIN was not enough, and what is.** `break` already fell through to
+  `framework/aether/src/app.rs:2206`, which shuts the stream down — so the response *was* preceded
+  by a FIN. Windows still aborts a socket closed with received data left unread, and the abort
+  discards the response. The fix is the discard: `refuse_over_budget` (`app.rs:2466`, called from the
+  static bound at `:2158` and the re-price refusal at `:2188`, replacing two inline copies) writes the
+  413 + `Connection: close`, releases the refused request's blocks, shuts the write half, then reads
+  the peer's queued bytes into the existing 8 KiB buffer and throws them away until EOF/error, bounded
+  by `read_timeout`.
+- **The DoS objection that made track 69 register this instead of fixing it does not apply to this
+  shape**: the bound protects *memory*, and a discard that allocates nothing while returning the 2 MiB
+  request block before it starts waiting strictly reduces resident bytes. The remaining exposure is
+  task/permit occupancy for at most `read_timeout` — already the exposure the same loop accepts for a
+  trickling request in `Ok(None)`. Option (b) (close and document that the request may be reset) was
+  rejected because the code would keep claiming an HTTP answer it cannot deliver; option (c) describes
+  the current behaviour, since the refusal already happens on the first read past the budget.
+- **Three tests, three claims, with their mutant readings** (`C:/tmp/t70_mutants.log`,
+  `C:/tmp/t70_mutants2.log`): `an_over_budget_chunked_upload_is_still_answered_with_413`
+  (`http_e2e.rs:1450`) fails 4/4 without the drain; `a_buffer_limit_refusal_finishes_the_exchange_
+  without_waiting_for_the_client` (`http_e2e.rs:1523`) fails 4/4 if the FIN is moved after the drain
+  (it reads answer + close in ms, and 2.02 s without it) and 4/4 without the drain;
+  `a_memory_budget_refusal_reaches_a_client_that_is_still_sending` (`scheduling.rs:741`) pins the
+  re-price site's 413, `Connection: close`, no-handler and `memory_shed/completed/cancelled` tallying,
+  and caught the missing drain in 3 of 4 repeats — recorded as the weaker detector, not as the proof.
+  **Left unverified on purpose and said so in the code doc comment:** releasing the refused blocks
+  before the drain (mutant M3) is not observable by any test — no test samples RSS — so that claim is
+  argued from dropping a `BytesMut`.
+- **PROB-0028 stays open, and reading the code moved it out of the pricing column.** `consumed` is
+  returned only with a completed request (`app.rs:1685-1690`) and applied only at `:1966`/`:2009`, so
+  while a body is incomplete every wire byte is resident next to the decoder's copy (already charged
+  at `:2185`). The wire bound is therefore correct memory pricing; what is wrong is advertising the
+  enforced ceiling as `max_body_bytes`, which reads as decoded bytes. Its close is a naming/doc or
+  framing-cap decision, not a pricing change.
+- **The count sweep this delivery owed the live docs.** `README.md`, `framework/README.md`,
+  `framework/docs/BASELINE_MEASUREMENTS.md` and `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` were
+  re-derived from the same 50 `test result:` lines (506 / 211 / `http_e2e` 51 / `scheduling` 17), and
+  the matrix's `aether`-lib split line was still self-inconsistent: it said "the 47-test `aether` lib
+  total" while listing 10 + 17 + 8 + 12 = 47 and omitting `transport.rs` 3 — recounted from the
+  attributes, 50. `PRODUCTION_READINESS_REPORT.md` had no current total at all: its chain ended at
+  "the sixth describes the tree in the repository" (474, 2026-10-23), so a seventh reading was added
+  from `C:/tmp/t70_suite_final.log` and that sentence marked superseded in place; §10's raw-socket
+  count went 49 → 51. Dated historical counts were left as written. Recorded and *not* fixed:
+  `SCHEDULING_COMPARISON.md:13-14` still describes its 2026-10-18 reproduce block in present tense with
+  "8 wire-level integration tests" (now 17) and "17 engine tests + 8 simulator" (now 11 + 46) — that
+  whole block needs its own re-derivation.
+
+- **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **506 passed / 0 failed
+  / 1 ignored**, 50 result lines = 290 unit + 211 integration + 5 doc (`http_e2e` 49 → 51,
+  `scheduling` 16 → 17; every in-crate lib target unchanged). `cargo fmt --all --check` exit 1 at the
+  standing 570 hunks / 65 files. `cargo clippy -p aether --all-targets --no-deps -- -D warnings` exit
+  101 with the identical 13 lib + 16 lib-test histogram, `-p aether-router` exit 101 with the same 3.
+  `validate` exit 1 with the same four lines. Ledger after the close: Requirements 1 | Problems **10**
+  | Proposals 1 | Criticisms 0. `fmt`, `clippy` and `validate` are still red for these recorded
+  reasons; the project is not green overall.
+
 2026-10-26 (track 69 — **the code-logic read found four defects that were each silently doing the wrong
 thing on a real connection: a split HTTP/2 preface was classified as HTTP/1, an HTTP/1.0 request could
 switch protocols, the WebSocket budget refusal neither closed its socket nor settled its guard, and a
