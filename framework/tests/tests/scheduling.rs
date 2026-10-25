@@ -725,6 +725,96 @@ async fn buffered_body_is_priced_by_the_block_the_allocator_handed_out() {
     let _ = server.stop().await;
 }
 
+/// The read path refuses an over-budget request in two places: the static connection bound, and
+/// this re-price of the block the allocator handed out. Only the first one had ever been driven
+/// over a live socket, and PROB-0029 measured that a refusal written there while the client is
+/// still mid-upload can be reset away unread. A 256 KiB budget covers the 32 KiB connection base
+/// and about one doubling of the read block, so the re-price lands while most of this 2.4 MB-wire
+/// upload is still on the way — the same shape, at the site nobody had tested.
+///
+/// What this test therefore pins is the refusal at that site: a status line the client reads,
+/// `Connection: close`, no handler run, and a connection tallied completed rather than cancelled.
+/// Measured on the 2026-10-26 tree, removing the graceful drain made it fail in 3 of 4 repeats, so
+/// it is a weaker detector than `an_over_budget_chunked_upload_is_still_answered_with_413`, which
+/// failed every repeat at the static site; the drain is claimed on that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_memory_budget_refusal_reaches_a_client_that_is_still_sending() {
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    HITS.store(0, Ordering::Relaxed);
+
+    let rcfg = SchedulingResourceConfig {
+        memory_budget_bytes: 256 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    app.post_async("/ingest", |_req: RequestContext| async move {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        "never reached"
+    });
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+
+    let (mut reader, mut writer) = TcpStream::connect(server.addr)
+        .await
+        .expect("connect")
+        .into_split();
+    // 400_000 payload bytes in one-byte chunks is 2,400,000 wire bytes, while a 256 KiB budget
+    // refuses the read block after roughly 130 KiB of them: the client has ~2.27 MB still in
+    // flight at the moment the server decides it will not read another byte.
+    let body = tokio::spawn(async move {
+        let mut wire: Vec<u8> =
+            b"POST /ingest HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        wire.reserve(2_400_016);
+        for _ in 0..400_000 {
+            wire.extend_from_slice(b"1\r\nx\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        let sent = writer.write_all(&wire).await;
+        let _ = writer.shutdown().await;
+        sent
+    });
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut buf)).await;
+    let sent = body.await.expect("upload task did not panic");
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 413"),
+                "expected a 413 status line, got {head:?}"
+            );
+            assert!(
+                text.to_ascii_lowercase().contains("connection: close"),
+                "a refused upload must not be offered the socket again: {head:?}"
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the re-price refusal reset the connection instead of delivering its 413: {err} \
+             (upload write: {sent:?})"
+        ),
+        Err(_) => panic!("no response and no close within 5s"),
+    }
+    assert_eq!(
+        HITS.load(Ordering::Relaxed),
+        0,
+        "a refused upload must never reach the handler"
+    );
+
+    let metrics = wait_connections(&server, 0).await;
+    assert!(
+        metrics.memory_shed >= 1,
+        "a re-price refusal must be counted: {metrics:?}"
+    );
+    assert!(
+        metrics.completed >= 1,
+        "a refusal the server wrote and closed on is a completed connection: {metrics:?}"
+    );
+    assert_eq!(metrics.cancelled, 0, "one refusal, completed: {metrics:?}");
+    let _ = server.stop().await;
+}
+
 /// The read side got its capacity price in
 /// `buffered_body_is_priced_by_the_block_the_allocator_handed_out`; the answer side was free.
 /// A large response is serialized into the connection's `write_buf` before `write_all` hands it

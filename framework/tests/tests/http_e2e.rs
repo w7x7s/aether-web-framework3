@@ -1437,6 +1437,134 @@ async fn error_responses_survive_unread_pipelined_bytes() {
     }
 }
 
+/// The connection-buffer guard refuses a request once the **wire** bytes it has to hold pass
+/// `max_header_bytes + max_body_bytes`, and a chunked body pays 6 wire bytes per payload byte in
+/// one-byte chunks. A client that is still mid-upload when that happens has megabytes queued, so
+/// writing the 413 and closing is not enough: the refusal leaves those bytes unread in the
+/// receive queue, and Windows resets the connection over them — the client then reads no status
+/// line at all for a request the server had already decided about. So the refusal drains what the
+/// client has already queued (discarding it — the bound is about memory, and discarding into a
+/// fixed 8 KiB buffer grows nothing) under the same read timeout the receive loop already uses,
+/// and only then closes with FIN.
+#[tokio::test]
+async fn an_over_budget_chunked_upload_is_still_answered_with_413() {
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    HITS.store(0, Ordering::Relaxed);
+
+    let mut app = AetherApp::new();
+    app.post("/ingest", |_| {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        "stored"
+    });
+
+    let server = TestServer::start(app).await;
+    let stream = TcpStream::connect(server.addr).await.expect("connect");
+    let (mut reader, mut writer) = stream.into_split();
+
+    // 400_000 payload bytes in one-byte chunks is 2,400,000 framing-and-payload wire bytes,
+    // past the 2,105,344-byte default connection budget — the size track 69 measured as
+    // undeliverable (Windows os error 10053 after ~135-150 ms).
+    let body = tokio::spawn(async move {
+        let mut wire: Vec<u8> = b"POST /ingest HTTP/1.1\r\nHost: x\r\n\
+                                  Transfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        wire.reserve(2_400_064);
+        for _ in 0..400_000 {
+            wire.extend_from_slice(b"1\r\nx\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        let sent = writer.write_all(&wire).await;
+        let _ = writer.shutdown().await;
+        sent
+    });
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut buf)).await;
+    let sent = body.await.expect("upload task did not panic");
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 413"),
+                "expected a 413 status line, got {head:?}"
+            );
+            assert!(
+                text.contains("connection: close") || text.contains("Connection: close"),
+                "an over-budget refusal must not invite keep-alive: {head:?}"
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the refusal reset the connection instead of delivering its 413: {err} \
+             (upload write: {sent:?})"
+        ),
+        Err(_) => panic!("no response and no close within 5s"),
+    }
+    assert_eq!(
+        HITS.load(Ordering::Relaxed),
+        0,
+        "a refused upload must never reach the handler"
+    );
+
+    server.stop().await;
+}
+
+/// The FIN goes out *before* the socket drains, not after it. A client that has been refused and
+/// then keeps its own half open — every real client that is still pushing bytes, or one that simply
+/// waits before closing — must not have to wait for the server's drain to time out to learn that
+/// the exchange ended. So the refusal is answered, the write half is closed, and only the client's
+/// already-queued bytes are discarded afterwards.
+///
+/// The deadline is the instrument: 2 s is well inside the 5 s `read_timeout` that bounds the
+/// discard, so a refusal that FINs after draining cannot pass this, and the fixed path lands in
+/// milliseconds.
+#[tokio::test]
+async fn a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_client() {
+    let mut app = AetherApp::new();
+    app.post("/ingest", |req| req.body.len().to_string());
+
+    let server = TestServer::start(app).await;
+    let (mut reader, mut writer) = TcpStream::connect(server.addr)
+        .await
+        .expect("connect")
+        .into_split();
+
+    let body = tokio::spawn(async move {
+        let mut wire: Vec<u8> = b"POST /ingest HTTP/1.1\r\nHost: x\r\n\
+                                  Transfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        wire.reserve(2_400_064);
+        for _ in 0..400_000 {
+            wire.extend_from_slice(b"1\r\nx\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        let sent = writer.write_all(&wire).await;
+        // Deliberately no `shutdown()` here and no drop: this client keeps its half open after
+        // being refused, which is the case the ordering exists for.
+        (sent, writer)
+    });
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), reader.read_to_end(&mut buf)).await;
+    let (sent, held) = body.await.expect("upload task did not panic");
+
+    assert!(
+        read.is_ok(),
+        "the client read its bytes but was never told the exchange was over \
+         (upload write: {sent:?})"
+    );
+    let text = String::from_utf8_lossy(&buf);
+    let head = &text[..text.len().min(64)];
+    assert!(
+        text.starts_with("HTTP/1.1 413"),
+        "expected a 413 status line, got {head:?}"
+    );
+
+    drop(held);
+    server.stop().await;
+}
+
 /// `enable_host_validation` refuses before routing: the handler must not run, and the
 /// rejection body must not echo the hostile value back to the client.
 #[tokio::test]

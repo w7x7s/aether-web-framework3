@@ -2156,13 +2156,13 @@ impl AetherServer {
                         Ok(Ok(n)) => {
                             // Enforce total accumulated buffer limit to prevent memory exhaustion DoS
                             if conn_buf.len() + n > limits_clone.max_header_bytes + limits_clone.max_body_bytes {
-                                let mut err_res = Response::status(413, "Payload Too Large");
-                                err_res.headers.push(("Connection", "close".to_string()));
-                                write_buf.clear();
-                                err_res.write_http1_to(&mut write_buf);
-                                let _ = tokio::time::timeout(
-                                    limits_clone.write_timeout,
-                                    stream.write_all(&write_buf),
+                                refuse_over_budget(
+                                    &mut stream,
+                                    &mut conn_buf,
+                                    &mut chunked_body,
+                                    &mut write_buf,
+                                    &mut temp_buf,
+                                    &limits_clone,
                                 )
                                 .await;
                                 break;
@@ -2176,8 +2176,8 @@ impl AetherServer {
                             // copy are both live until the request is served. Both are priced by
                             // capacity: `len` hides the byte a doubling allocator already paid
                             // for. If the budget cannot cover it, this connection sheds the bytes
-                            // the same way the static buffer limit does: a 413 and a close, never
-                            // a stall.
+                            // the same way the static buffer limit does — `refuse_over_budget`:
+                            // a 413 the client actually reads, then a close, never a hang.
                             match reprice_conn_memory(
                                 &conn_guard,
                                 conn_charged,
@@ -2186,13 +2186,13 @@ impl AetherServer {
                             ) {
                                 Reprice::Updated(value) => conn_charged = value,
                                 Reprice::OverBudget => {
-                                    let mut err_res = Response::status(413, "Payload Too Large");
-                                    err_res.headers.push(("Connection", "close".to_string()));
-                                    write_buf.clear();
-                                    err_res.write_http1_to(&mut write_buf);
-                                    let _ = tokio::time::timeout(
-                                        limits_clone.write_timeout,
-                                        stream.write_all(&write_buf),
+                                    refuse_over_budget(
+                                        &mut stream,
+                                        &mut conn_buf,
+                                        &mut chunked_body,
+                                        &mut write_buf,
+                                        &mut temp_buf,
+                                        &limits_clone,
                                     )
                                     .await;
                                     break;
@@ -2428,6 +2428,68 @@ fn release_oversized_write_buf(buf: &mut BytesMut) {
         buf.clear();
         *buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
     }
+}
+
+/// Refuse the request this connection can no longer hold, and make sure the client reads the
+/// refusal.
+///
+/// A client that trips a byte budget is usually still *sending*. Measured 2026-10-26 with the
+/// default limits: a chunked upload of 400 000 payload bytes in one-byte chunks is 2,400,000 wire
+/// bytes against a connection budget of `max_header_bytes + max_body_bytes` = 2,105,344, so
+/// hundreds of kilobytes are still queued in this socket's receive queue when the `413` is
+/// written. Closing over unread received bytes makes Windows reset the connection, and the client
+/// then reads **nothing** for a request this server had already decided about (`os error 10053`
+/// after ~140 ms, where a smaller overshoot that finished sending before the refusal did read its
+/// `413`). So the answer goes out first, then the FIN — a client holding its answer knows the
+/// exchange is over and stops queueing more — and only then does the socket discard whatever the
+/// peer already sent.
+///
+/// Draining is bounded three ways so it cannot become the attack the budget exists to prevent: the
+/// refused blocks are handed back *before* the wait, so those megabytes stop being resident
+/// immediately (the guard's registration is released a moment later, at the loop tail, when the
+/// task returns); the discard allocates nothing, because every pass reads into the caller's fixed
+/// 8 KiB read buffer and throws it away; and the wait is bounded by the same `read_timeout` the
+/// receive loop already applies to a request that has not finished arriving, so a client that
+/// keeps sending junk pins a task for no longer than one that trickles a legitimate request.
+///
+/// Three tests, one per claim. `an_over_budget_chunked_upload_is_still_answered_with_413` reads
+/// the status line of a 2.4 MB-wire upload refused by the static bound, and fails with `os error
+/// 10053` (or reads an empty response) without the drain.
+/// `a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_client` holds its half of
+/// the socket open after the refusal and must still see the FIN inside 2 s, which is what pins the
+/// FIN-before-drain order. `a_memory_budget_refusal_reaches_a_client_that_is_still_sending` pins
+/// the same refusal at the re-price site — its status line, `Connection: close`, that the handler
+/// never ran, and the completed-not-cancelled tallying; measured on this tree it also caught the
+/// missing drain in 3 of 4 repeats, so it is the weaker of the two delivery tests and is not the
+/// one the drain is claimed on. That no bytes are resident during the drain is argued from dropping
+/// a `BytesMut`, not measured: no test samples RSS.
+async fn refuse_over_budget(
+    stream: &mut crate::transport::Stream,
+    conn_buf: &mut BytesMut,
+    chunked_body: &mut aether_http::parser::ChunkedBodyDecoder,
+    write_buf: &mut BytesMut,
+    temp_buf: &mut [u8],
+    limits: &ServerLimits,
+) {
+    let mut err_res = Response::status(413, "Payload Too Large");
+    err_res.headers.push(("Connection", "close".to_string()));
+    write_buf.clear();
+    err_res.write_http1_to(write_buf);
+    // The refusal makes these bytes worthless, so drop them before waiting rather than holding a
+    // full request buffer through the drain.
+    *conn_buf = BytesMut::new();
+    *chunked_body = aether_http::parser::ChunkedBodyDecoder::new();
+    let _ = tokio::time::timeout(limits.write_timeout, stream.write_all(&write_buf[..])).await;
+    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(limits.read_timeout, async {
+        loop {
+            match stream.read(temp_buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
 }
 
 /// Keep a live connection's memory registration equal to `CONN_BASE_MEMORY` plus the bytes
