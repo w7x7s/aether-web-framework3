@@ -52,7 +52,7 @@ audit against Axum and Actix Web, including everything that is missing.
 
 The regression suite includes 48 checked-in raw-socket end-to-end tests
 (`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 6 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 36 HTTP/2 wire tests
+tests (`tests/tests/extensions_e2e.rs`) and 37 HTTP/2 wire tests
 (`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c tokio::test`), which cover
 TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
 the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
@@ -334,10 +334,10 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-25) is **492 tests, 0 failures, 1 ignored** — 281 unit +
-206 integration + 5 doc tests — with
+The suite (re-measured 2026-10-25) is **493 tests, 0 failures, 1 ignored** — 281 unit +
+207 integration + 5 doc tests — with
 the integration half spread over 15 checked-in targets: 48 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 36 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
+`tests/tests/http_e2e.rs`, 37 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 6 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
 18 extractor tests; 34 integration tests put at least one middleware in the chain (13 in
 `http_e2e.rs`, 8 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 6 in `extensions_e2e.rs` — counted as

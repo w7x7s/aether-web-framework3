@@ -20,10 +20,11 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 65: **492 tests, 0 failures, 1 ignored**
-— 281 unit + 206 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
-tests, track 62's three `app.rs` worker-count tests took it to 491, and track 65's one `app.rs`
-bind-advice test took it to 492.
+Release build clean. (Current tree, 2026-10-25, after track 67: **493 tests, 0 failures, 1 ignored**
+— 281 unit + 207 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
+bind-advice test took it to 492, and track 67's one `http2_e2e` wire test (the paced-reader pair to
+the trickle test) took it to 493.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -717,6 +718,97 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 67 — **an HTTP/2 stream can no longer be kept alive by paying one byte per
+deadline: the write timer is now earned, and the tripwire that proved the hole was inverted**):
+The owner's message on this track was «قرر من نفسك» — decide for yourself. **PROB-0022** was the
+largest thing left that this host can actually settle: its pre-declared branch, measured on track 52,
+said *Refute = the stream is bounded independently of elapsed time, by a byte or rate bound or by an
+absolute cap that does not truncate ordinary downloads*. That is what shipped.
+- **Root cause, one line.** `write_body` restarted `deadline = Instant::now() + write_timeout` after
+  *any* successful `send_data` (then `http2.rs:658`). A peer that grants one byte of flow-control
+  credit before each expiry therefore moves one byte, renews the deadline, and keeps its stream, its
+  registration and up to `h2`'s 400 KiB send-buffer leftover alive for as long as it likes, at a cost
+  of one credit per interval. Track 51 priced the memory; pricing never ended the stream.
+- **Fix shape, and the alternative refused.** `MIN_PROGRESS_FOR_RENEWAL = 1024` (`:493`) must be moved
+  before the clock restarts (`:679-683`, accumulator `:646`), and bytes accumulate across waits until
+  the minimum is paid, so credit earned in one interval is not wasted and a normal consumer never
+  notices. What this adds is a floor on consumption — `1024 / write_timeout`, i.e. ≈102 B/s at the
+  default `max_response_time` of 10 s — while the bound stays an *interval* bound: a stream that earns
+  every interval may run for any total time. The owner's D1 ruling refused an absolute per-response cap
+  because it truncates legitimate long downloads, and this is not one; `send`'s doc (`:506-508`) and
+  `write_body`'s (`:639-642`) say so at the functions that implement it. **The ≈102 B/s figure is
+  arithmetic from the constant and the default, not a measured throughput, and is not published as one.**
+- **The tripwire was inverted, as track 52's record required.**
+  `a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline` is deleted;
+  `a_trickling_reader_is_cut_at_the_deadline_it_cannot_earn` (`framework/tests/tests/http2_e2e.rs:949`)
+  asserts the opposite in the same shape (both timers 1500 ms, one byte of credit every 100 ms for
+  5000 ms) and now requires: `RST_STREAM(CANCEL)` as the end, bytes moved after the window drained,
+  movement under one renewal minimum (so the run measured a trickle and not a slow download), fewer
+  than all 256 KiB received, the cut inside the window, and a HEAD on the same connection still
+  answering 200. Its premises are compile-time arithmetic: `GRANT_MS * 10 <= TIMEOUT_MS`,
+  `TIMEOUT_MS / GRANT_MS < MIN_PROGRESS` (at most 15 bytes can move in an interval against 1024),
+  `OBSERVE_MS > 3 * TIMEOUT_MS`.
+- **And its pair, because one test cannot separate a floor from a cap.**
+  `a_slow_reader_that_earns_every_deadline_finishes_the_whole_body` (`:1109`) reads a 100 KiB body at
+  2 KiB per 40 ms against a 200 ms timer: whole body arrives, ≥4 paced intervals, elapsed time beyond
+  three deadlines, connection still serving. Two mutants, each reverted after its run: renewal on any
+  progress (the pre-fix line) → the trickle test fails with "a peer granting one byte per 100 ms still
+  held the stream open for the whole 5000 ms window after 65571 of 262144 bytes"; a total-cap cut →
+  the pair fails with "a reader that earns every deadline was cut after 75775 of 102400 bytes in 8
+  paced intervals: Error { kind: Reset(StreamId(1), CANCEL, Remote) }". `grep -c MUTATION` on the tree
+  after the runs → 0, and the whole `git diff` was re-read to confirm only the intended change remains.
+- **The +12-line insertion moved every coordinate below it in `http2.rs`, and the current-tense
+  citations that pointed there were re-derived by symbol, not by arithmetic**: the one non-dated doc
+  claim naming `price_response_body` (`FEATURE_COMPLETENESS_MATRIX.md`'s `Bounded response memory` row)
+  moved `:604` → `:618`, verified with `grep -n "fn price_response_body"`, and the two new citations
+  this track wrote (`MIN_PROGRESS_FOR_RENEWAL` at `:493`) were taken from the same grep. Dated records
+  were deliberately left holding the coordinates of the trees they measured — the track-49/50/51/52
+  entries here and the PROB-0020/0021/0022 paragraphs in the register still read `:604`, `:658`,
+  `:512`, `:556`, `:1264`, `:1347`, and that is what a dated record is for. **What is *not* swept:**
+  no line numbers are quoted for those records here, because this track's own insertion shifted them —
+  a citation of a governance file's line inside a governance file is the hazard B20 names, and the
+  track number is the stable key.
+- **Counts re-measured, not carried.** `cargo test --workspace` on the final tree → exit 0, **493
+  passed / 0 failed / 1 ignored** over 50 `test result:` lines = **281 unit + 207 integration + 5 doc**
+  (20 unit targets, 15 integration targets, 15 doc-test lines, one of them non-zero). The mover is
+  exactly this track: `http2_e2e` 36 → **37** (`grep -c 'tokio::test' tests/tests/http2_e2e.rs` → 37,
+  and `grep -c '^#\[tokio::test'` → 37), with its construction split re-derived by classifying each
+  test body: 19
+  `H2Client::connect` over TLS, **15** `connect_plain` over h2c (was 14 — the new pair test), 3
+  hand-framed. Updated in `README.md`, `framework/README.md` (the count paragraph and the suite
+  inventory), `framework/docs/BASELINE_MEASUREMENTS.md`
+  (narrative + the `http2_e2e` row + the total row, whose 15 target numbers sum to 207),
+  `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` (evidence block, both Status rows, and the
+  `Bounded response memory` row), `framework/docs/PRODUCTION_READINESS_REPORT.md` (§5's HTTP/2 row and
+  §10's target list) and the two Arabic docs (`GETTING_STARTED_AR.md`,
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md` twice). The middleware-in-the-chain count (34, `http2_e2e` 7) is
+  unchanged: neither new test builds an app with middleware.
+- **Gates, as measured.** `cargo test --workspace` exit 0 at 493; `cargo fmt --all --check` exit **1**
+  at **570 hunks over 65 files** — the same shape track 66 recorded, because the one hunk rustfmt
+  demanded from the new test (`assert_eq!` on the pair test's tail) was fixed by hand rather than by
+  running `cargo fmt` over 65 files; no reported hunk line falls inside any range this track edited
+  (`http2.rs` hunks at 28/36/443/456/576/586/762/794/811/850/879 vs changes at 483-510 and 638-684;
+  `http2_e2e.rs` at 12/102/110/202/236/354/382/601/627/1348… vs changes at 948-1201). `cargo clippy
+  --workspace --all-targets -- -D warnings` exit **101** with **no** finding naming `http2.rs` or
+  `http2_e2e.rs` (grep over the log), and `validate` exit **1** with the same four lines as before this
+  track: three `[RECYCLED ID]` reuses plus `[OPEN VS HISTORY] REQ-0001`. **These three reds are the
+  repository's standing state and this track does not change them; the project's overall status is not
+  green and is not described as green here.**
+- **Ledger.** `done PROB-0022` run from the repository root → `[COMPLETED & REMOVED]`, event log line
+  `done_and_deleted PROB-0022`, open problems **8 → 7** (`status`: `Requirements: 1 | Problems: 7 |
+  Proposals: 1 | Criticisms: 0`); `validate` printed no `[LEDGER]` notice, so the resolution walked
+  nothing — the track-66 fix holding on its own command.
+- **Cleanliness:** no listener was started on any port, so **the owner's :3000 process was untouched**;
+  nothing pushed, no amend, no history rewrite; scratch logs live in `C:/tmp` only.
+- **Open after this track:** **PROB-0023** (the unpriced `&'static`/shared/sliced response blocks,
+  `buffer_set`'s one-block-per-stream semantics, and the framework's own error answers keeping the last
+  inbound block registered for one error response), **PROB-0012** / task #5 (a Linux run of this suite
+  has never happened), the unattributed p50 gap, deferred Stage B, B19's unswept `text`/`console` fences
+  in the other docs, B20's un-swept sibling Status tables, and the two things this track deliberately
+  did not bound: a peer that consumes *above* the floor may still hold a stream forever, and the ≤400 KiB
+  post-`send_data` leftover is still only bounded by the connection idle timer. The next candidate for
+  the biggest proven gain remains the **pinned, same-session worker-count sweep** (task #69).
+
 2026-10-25 (track 66 — **one ledger per repository: the governance tool stopped trusting the directory
 it was standing in, and stopped overwriting the files that hold the owner's rules**):
 The owner's message on this track was «كمل» — continue, decide for yourself. Track 65's own record

@@ -385,14 +385,17 @@ memory budget pricing both the block a request body reserves and the block an an
 reserves, on both emitters (since 2026-10-24 the h2 write path registers the allocation behind the
 body it hands to the `h2` crate before queueing the response head and releases it with the stream;
 what it declines to price — a `&'static` body, a block another handle shares, a stream holding two
-blocks — is registered as PROB-0023, and a peer that trickles flow-control credit is PROB-0022).
+blocks — is registered as PROB-0023). A peer that trickles flow-control credit is bounded since
+2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
+`max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
+`framework/aether/src/http2.rs:493`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
 
 **Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
 a real TLS proxy, WebSocket compression/subprotocols (not implemented), and any HTTP/3 behavior
-(not implemented). HTTP/2 is **no longer** in this list — it has 36 wire tests on the current tree
+(not implemented). HTTP/2 is **no longer** in this list — it has 37 wire tests on the current tree
 (recounted 2026-10-25 with `grep -c 'tokio::test' tests/tests/http2_e2e.rs`) and its own addendum
 (§11). The external clients those §11 rows were measured with are now checked in beside the server
 (`framework/tests/examples/node_h2_interop.cjs`, `h2_handframed_cap.py`), so the rows can be re-run
@@ -621,7 +624,7 @@ cleanup of scratch files:
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
   `500`, and that refusal's scope).
 - `framework/tests/tests/tls_e2e.rs` — 9 TLS handshake/wire tests.
-- `framework/tests/tests/http2_e2e.rs` — 36 HTTP/2 wire tests (recounted from the test attributes on
+- `framework/tests/tests/http2_e2e.rs` — 37 HTTP/2 wire tests (recounted from the test attributes on
   2026-10-25: `grep -c 'tokio::test' tests/tests/http2_e2e.rs`), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
   client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at

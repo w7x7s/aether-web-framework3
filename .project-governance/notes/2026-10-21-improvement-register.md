@@ -990,7 +990,8 @@ what they name — checking all of them is what made the difference provable rat
   freshness banner must stop asserting currency.** Tracks 24 through 64 all inserted into `app.rs`.
 - Scope of this pass: `ACTIX_FAIR_COMPARISON.md` §6 only. The same class was *not* swept across the
   other Status-column tables in `FEATURE_COMPLETENESS_MATRIX.md`/`PRODUCTION_READINESS_REPORT.md`, and
-  `PROB-0012` (Linux/macOS never run here) plus `PROB-0022/0023` remain open.
+  `PROB-0012` (Linux/macOS never run here) plus `PROB-0023` remain open; `PROB-0022` closed on
+  2026-10-25 (track 67, below).
 
 ---
 
@@ -1443,6 +1444,50 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     **PROB-0022 stays open as a policy decision**; the test remains so that an implementation has
     to invert it rather than let the hazard return unnoticed, and a total cap longer than the
     3500 ms window would need a longer window rather than a passing test.
+    *PROB-0022 is closed (track 67, 2026-10-25), and the paragraph above is the decision it was
+    closed against.* The root cause was one line: `write_body` restarted `deadline` on **any** send
+    progress (then `http2.rs:658`), so a peer granting one byte of credit before each expiry bought
+    an indefinitely live stream for one credit per interval — priced response memory (track 51) and
+    up to `h2`'s 400 KiB send-buffer leftover included. The fix makes the renewal cost bytes instead
+    of waits: `MIN_PROGRESS_FOR_RENEWAL = 1024` (`http2.rs:493`) has to be moved before the clock
+    restarts (`:679-683`, accumulator `:646`), and credit earned across several waits counts toward
+    it, so a consumer that moves real bytes pays nothing extra. What that adds is a floor on
+    consumption — `1024 / write_timeout`, ≈102 B/s at the default `max_response_time` of 10 s, which
+    is arithmetic here and not a throughput measurement — while staying an *interval* bound: a
+    stream that earns every interval may run for any total time. That distinction is exactly D1's
+    objection to a cap, so the cap shape was not implemented; the pair of tests below is what
+    separates a floor from a cap, and neither passes without the other.
+    *The tripwire was inverted, as this entry required.*
+    `a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline` is gone;
+    `a_trickling_reader_is_cut_at_the_deadline_it_cannot_earn`
+    (`framework/tests/tests/http2_e2e.rs:949`) asserts the opposite in the same shape — `write_timeout`
+    and `keep_alive_timeout` both 1500 ms, exactly one byte of credit every 100 ms for 5000 ms — and
+    now requires `RST_STREAM(CANCEL)` as the end, that the post-window movement stayed under one
+    renewal minimum (`received - before_window < 1024`, so the run really measured a trickle rather
+    than a slow download), and that a HEAD on the same connection still answers 200 (so the cut is
+    per-stream, not per-connection). Its premises are arithmetic, not comments: ten grant periods
+    inside one deadline, at most `TIMEOUT_MS / GRANT_MS` = 15 bytes movable in an interval against the
+    1024 minimum, and an observation window over three deadlines.
+    `a_slow_reader_that_earns_every_deadline_finishes_the_whole_body` (`:1109`) is the pair: 100 KiB
+    body, `write_timeout` 200 ms, 2 KiB of credit per 40 ms, asserting the whole body arrives, that at
+    least four paced intervals were needed, that elapsed time exceeded three deadlines, and that the
+    connection still serves afterwards — a transfer that outlives the timer and must not be cut.
+    *Measured on this box, this session.* `cargo test -p aether-tests --test http2_e2e` → 37 passed /
+    0 failed; `cargo test -p aether --lib` → 43 passed / 0 failed. Two mutants, each reverted after
+    its run: renew on any progress (the pre-fix line) fails the trickle test with "a peer granting one
+    byte per 100 ms still held the stream open for the whole 5000 ms window after 65571 of 262144
+    bytes", and cut every stream once it passes some total (the cap shape D1 refused) fails the pair
+    with "a reader that earns every deadline was cut after 75775 of 102400 bytes in 8 paced
+    intervals: Error { kind: Reset(StreamId(1), CANCEL, Remote) }". So the first mutant proves the
+    tripwire is sensitive to the defect it names, and the second proves the shipped bound is not a
+    total cap wearing interval wording.
+    *What this closure does not claim.* A peer that consumes *above* the floor still keeps a stream
+    open for as long as it likes and now pays ≥102 B/s of real consumption plus priced memory for
+    that — the bound is on what an interval must buy, not on total lifetime, and a per-stream byte
+    cap remains refused by D1. The edge after the final `send_data` is unchanged: up to 400 KiB of
+    leftover in `h2`'s own send buffer is still bounded only by the connection idle timer
+    (`send`'s doc, `http2.rs:508-511`). Nothing was measured over a real slow network or behind TLS
+    (PROB-0012), and the residual pricing gaps are PROB-0023, untouched by this slice.
     *`E4003` consumers:* no exhaustive `match` on `ErrorCode` exists in the workspace — `error.rs`
     matches on `AetherError`, and the two other hits (`app.rs:1284`, `tests/src/lib.rs:19`) construct
     single variants. The enum derives only `Debug/Clone/Copy/PartialEq/Eq`: no `Serialize`, no
@@ -1848,7 +1893,10 @@ G15 below. Remaining work, priced:
   per-connection and scales with connection count, so it belongs with **PROB-0022**'s live-stream
   pressure work rather than the CPU hunt. (Written when this pointed at **PROB-0020**; that problem was
   closed on 2026-10-24 by the response-body pricing in track 51, and the residuals it left are
-  **PROB-0023** — an idle connection's allocations are still unpriced by either.)
+  **PROB-0023** — an idle connection's allocations are still unpriced by either. The pointer to
+  **PROB-0022** is historical as well: it closed on 2026-10-25 (track 67) by raising the cost of
+  keeping a stream alive, which bounds cost per interval and does nothing about an idle
+  connection's allocations.)
 - **G17 — the harness was the first defect, and it had already produced one wrong claim.** A counted arm
   compared against an uncounted one is forbidden by `src/counting.rs:8-10` and was exactly what track 44
   measured; `actix_server.rs` now carries the same instrument, `arm()` announces `counting=armed|off`
