@@ -100,32 +100,50 @@ app.get_async("/checkout", || async {
 ## 2. تصميم مخرجات الطرفية (Terminal Diagnostic UX)
 
 ### أ) لافتة إقلاع السيرفر (Server Startup Banner):
-عند تشغيل التطبيق، يظهر ملخص واضح لمعلمات الخادم:
+عند تشغيل التطبيق، يظهر ملخص واضح لمعلمات الخادم. النص أدناه مأخوذ من تشغيل فعلي
+لـ `framework\target\release\basic_api.exe` على هذا الجهاز بتاريخ 2026-10-25 مع
+`AETHER_PORT=3211` و`AETHER_WORKERS=1` — وليس مثالًا مكتوبًا من الذاكرة:
 ```text
 ┌─────────────────────────────────────────────────────────────┐
-│ ⚡ AETHER WEB FRAMEWORK (Rust Native Zero-Copy Engine)       │
+│ ⚡ AETHER WEB FRAMEWORK (Rust Async HTTP/1.1 Engine)         │
 ├─────────────────────────────────────────────────────────────┤
 │ Environment : development                                   │
-│ Address     : http://127.0.0.1:3000                         │
-│ Routes      : 14                                            │
-│ Workers     : 8 (Thread-per-Core Async Epoll)               │
-│ Allocator   : RequestArena (O(1) Bump Reset - Zero Heap)    │
+│ Address     : http://0.0.0.0:3211                           │
+│ Routes      : 5                                             │
+│ Workers     : 1 (active; tokio work-stealing)               │
+│ Allocator   : System allocator (per-request heap)           │
 └─────────────────────────────────────────────────────────────┘
 ```
+كان هذا المثال حتى ذلك التاريخ يصف محركًا لا يطبعه البرنامج: `Rust Native Zero-Copy Engine`،
+و`Workers : 8 (Thread-per-Core Async Epoll)`، و`Allocator : RequestArena (O(1) Bump Reset -
+Zero Heap)`. الثلاثة كلها منقوضة في مكان آخر من التوثيق: المشغّل Tokio متعدد الخيوط مع
+work-stealing وليس thread-per-core (`ARCHITECTURE.md` §1، وصف `§1` القديم)، والمخصص هو مخصص
+النظام (`FEATURE_COMPLETENESS_MATRIX` سطر Thread-per-core، و`PRODUCTION_READINESS_REPORT` §2).
+كما أن صفوف اللافتة كانت غير متساوية مع إطارها: الإطار 63 حرفًا بينما الصفوف 61، وسطر
+`Allocator` وحده 63 — أي أن خطأين بصريين كانا يستران بعضهما. الآن العرض مبني من ثابت واحد
+(`ServerBanner::render`) وكل سطر يُقاس بنفس الاتساع، ويحرس ذلك اختبار `test_server_banner`
+الذي يتحقق من الطول ومن زوايا الإطار ومن وجود كل تسمية (التحقق بالعدّة: نسخة مختبرة بحذف
+تسمية `Allocator` أفشلت الاختبار، ونسخة بسطر `Routes` مباعد أفشلته أيضًا).
 
 ### ب) رسالة الخطأ التفاعلية عند حجز المنفذ (`E1001`):
+من تشغيل فعلي على Windows بتاريخ 2026-10-25 (ثانيةٌ على نفس المنفذ 3209، الخروج `1`):
 ```text
 ERROR [E1001] Server startup failed
-  Address: 0.0.0.0:3000
-  Reason : Address already in use (os error 98)
+  Address: 0.0.0.0:3209
+  Reason : TCP Bind failed: Only one usage of each socket address (protocol/network address/port) is normally permitted. (os error 10048)
 
   Hint:
-  Another process is actively listening on port 3000.
+  Port is already occupied by another running application or requires elevated privileges.
 
   Try:
-  • Stop conflicting process: lsof -ti:3000 | xargs kill -9
-  • Change port via AETHER_PORT environment variable (e.g. AETHER_PORT=3001)
+  • Change port via AETHER_PORT environment variable (e.g. AETHER_PORT=3210)
+  • Kill conflicting process: lsof -ti:3000 | xargs kill -9
+
+Error: Io(Os { code: 10048, kind: AddrInUse, message: "Only one usage of each socket address (protocol/network address/port) is normally permitted." })
 ```
+النص السابق هنا كان لينكسيًا (`os error 98`، و`Address: 0.0.0.0:3000`، وترتيب مختلف). ملاحظة
+صادقة تبقى مفتوحة: رسالة المنتج نفسها ما زالت تعرض `lsof … | xargs kill -9` على Windows، وهو
+أمر غير موجود هناك — عيب في نص التلميح وليس في هذا الدليل، ومسجَّل كمفتوح.
 
 ---
 

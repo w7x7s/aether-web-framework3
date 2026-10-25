@@ -58,8 +58,16 @@ openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 -
   connection also needs `rate / connections ≤ 500/s` (1 ms timer floor).
 - **Read exit codes.** `0` — the offered rate was delivered and every response matched (`--expect`
   checks the body); `1` — a request failed, answered non-2xx or returned the wrong body; `2` — the
-  run describes the client, not the server (rate not delivered, or the median request went out
-  later than its per-connection slot). Only a run that exits 0 is a throughput measurement.
+  offered rate was **not delivered** (answered <99% of it, or the median request went out later than
+  its per-connection slot). Only a run that exits 0 is a throughput measurement.
+- **Exit 2 names the failure, not the culprit.** It used to print `GENERATOR-BOUND … this run does
+  not measure the server`, which attributed the shortfall to the client on sight. Measured
+  2026-10-25: the same one-worker binary at the same 20,000/s answered **17,699/s at 128
+  connections and 14,707/s at 256** — the number moved the *wrong* way when the pool grew, so a
+  bigger pool was not the remedy and the old sentence was simply false. It now prints the pool
+  arithmetic (`connections ÷ latency p50`) and says which of the two tests fired; when the pool
+  could have held the rate, it says the remaining candidates are the server and this co-located
+  generator, and that a number which moves with the client's shape is not a server ceiling.
 - **`lag` and `latency` are different.** `lag` is send time minus scheduled time (did the
   generator keep its promise); `latency` is send to last body byte (what the server did). A rising
   `latency` with a flat `lag` is the server saturating; a rising `lag` is the pool or the client.
@@ -68,6 +76,17 @@ openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 -
   generator on another host.
 - Plaintext HTTP/1.1, `Content-Length` responses and one in-flight request per connection only —
   it answers "how many requests per second can the server answer", not how it multiplexes them.
+
+- **`--expect` travels as a file when the shell eats quotes.** `--expect-file PATH` compares the same
+  bytes read from a file. Measured: PowerShell 5.1 delivers
+  `{"status":"healthy","engine":"Aether Rust"}` (43 bytes) to a native exe as 35 bytes with the quotes
+  stripped, which made every rep of an otherwise healthy A/B report a body mismatch. A correct server
+  looked broken until the argument was taken out of argv.
+- **Prove the arm is the arm.** A run whose port was already held by a leftover server from the
+  previous run answered all six arms itself and printed plausible numbers for binaries that were never
+  started. `framework/tools/pgo_ab.ps1` therefore refuses to start an arm on a port that already
+  accepts, re-checks that its own process is the one answering, and checks the banner it captured
+  names the expected port and worker count.
 
 No throughput number is recorded in this document from this tool; the owner runs the measurement.
 
@@ -80,8 +99,9 @@ produces, and `-Cprofile-use` builds against this repo's release profile shape
 (`lto = "fat"`, `codegen-units = 1`, `panic = "unwind"`, `strip = true`).
 
 ```powershell
-framework\tools\pgo.ps1 -Action generate          # instrumented build -> framework\target\pgo-gen
-# run framework\target\pgo-gen\release\basic_api.exe under the load you want optimised, stop with Ctrl+C
+framework\tools\pgo.ps1 -Action train             # instrumented build + in-process training run
+framework\tools\pgo.ps1 -Action generate          # instrumented build only -> framework\target\pgo-gen
+# (then run that binary doing the real work, and stop it by returning from main — see below)
 framework\tools\pgo.ps1 -Action merge             # *.profraw -> pgo-profile\merged.profdata
 framework\tools\pgo.ps1 -Action use               # the PGO artifact -> framework\target\pgo-use
 framework\tools\pgo.ps1 -Action status            # what exists yet
@@ -89,35 +109,135 @@ framework\tools\pgo.ps1 -Action status            # what exists yet
 
 - **`llvm-profdata` is not in a default toolchain.** It ships with `rustup component add
   llvm-tools-preview`, which was installed here on 2026-10-25; the script refuses with that command
-  and exit 2 when the binary is absent, instead of failing at the last step.
-- **A killed process writes no profile.** Measured: `Stop-Process -Force` (the `taskkill /F`
-  equivalent) left 0 `*.profraw` files, a natural exit left 1. The counters flush at exit, so the
-  training run must return from `main` — for a server that means Ctrl+C, so the graceful-shutdown
-  path runs. `merge` reports exit 2 with this explanation when the directory is empty, which is
-  normally this mistake.
+  and exit 2 when the binary is absent, instead of failing at the last step. It does not change
+  rustc or its codegen, so it does not disturb the comparability of earlier measurements, and
+  `rustup component remove` undoes it.
+- **What flushes the counters, measured four ways on one scratch binary.** The profile is written
+  when the process **returns from `main`** — including while other threads are still running (1
+  `*.profraw`). It is **not** written by `std::process::exit(0)` reached mid-work,
+  `Stop-Process -Force`, or `taskkill` without `/F` (each: 0 files). That is LLVM's ordinary
+  `atexit` behaviour, not a defect in this repo, and an earlier note here drew the wrong lesson from
+  a run whose binary had never been built. The practical consequence for a server: a console-attached
+  Ctrl+C works only because Aether's shutdown path returns from `main`, and a server started
+  detached (`cmd /c start`, a service, `Start-Process`) has no console to receive it, so it can only
+  be killed — and a killed process trains nothing.
+- **`-Action train` exists so the route does not depend on a console.**
+  `framework/tests/examples/pgo_train.rs` builds its runtime with `AetherApp::build_runtime` (so
+  `AETHER_WORKERS` applies exactly as it does to `basic_api`), serves the same four routes on an
+  ephemeral port, drives its own keep-alive load through the in-process client, shuts the server
+  down with `serve_with_shutdown`, and returns. Measured: 5,000 requests over 8 connections finished
+  in 536 ms and left 9 `*.profraw` (7,561 KiB); 50,000 over 16 left 1 file (2,326 KiB). The rate it
+  prints is the in-process client's, so it is **not** a server throughput number and is labelled as
+  such in its own output.
+- **A profile file is not a profile; `merge` proves the difference.** It runs
+  `llvm-profdata show` on the merged result and refuses (exit 2) if it records no executions, so
+  `-Action use` can never silently build against an empty one. The 50,000-request pass, still on
+  disk at `framework\target\pgo-profile\merged.profdata`: `functions=648
+  max_function_count=7,404,024 total_count=131,387,411`. The 5,000-request pass printed
+  `functions=3341 max_function_count=742,270 total_count=16,567,460` at the time; that is a terminal
+  reading only — its `*.profraw` files were replaced by the later pass, so only the first line above
+  can be re-checked now.
+- **`Total functions` is not a quality signal.** The 5,000-request pass merged 9 files and reported
+  five times the functions of the 50,000-request pass that merged 1. The extra files are host
+  artifacts, which is the next bullet; more training did not record fewer functions, more files did.
+  Read `max_function_count` and `total_count` for depth, and treat the function list as whatever the
+  merge happened to fold.
+- **`RUSTFLAGS` reaches build scripts and dependencies too.** One generate pass plus one run left 16
+  `*.profraw` files, most from host artifacts, and `-Cprofile-use` emits exactly one
+  `unable to load expected use profile` warning while the target crates compile clean.
+  `merge -sparse` folds them; functions that are not in the final binary are ignored. The file count
+  is noise, not a broken profile.
 - **The default counter budget is too small for this code.** The instrumented simulator run printed
   `LLVM Profile Warning: Unable to track new values: Running out of static counters` twelve times —
   part of the profile was never recorded. With
   `-Cllvm-args=-vp-counters-per-site=64` the same run printed it zero times, so the script passes 64
   by default (`-CountersPerSite`). The budget costs instrumented size, not final-binary size.
-- **`RUSTFLAGS` reaches build scripts and dependencies too.** One generate pass plus one run of
-  `sched_compare` produced 16 `*.profraw` files, most of them from host artifacts. `merge -sparse`
-  folds them and functions that are not in the final binary are ignored — the count is noise, not a
-  sign of a broken profile.
 - **Only stable `-C` flags belong in `RUSTFLAGS`.** Measured with `-Cprofile-remapping`, which this
   rustc does not have: cargo dies in its target-information query with `unknown codegen option`
   before compiling anything, which looks like a cargo bug and is not.
-- **Behaviour survived the round trip, and that is the only claim here.** The PGO binary produced
-  byte-identical simulator output to the instrumented run at the same seed and workload. That is a
-  correctness check, not a speed result.
+- **The `-Cprofile-use` pass is expensive, and the artifact is bigger.** Timed here: **68 m 52 s**
+  for the PGO build against **2 m 55 s** for the same plain release build — roughly 23×, because
+  every function is re-optimised against the profile on top of `lto = "fat"`. Output: 3,647,488 bytes
+  (md5 `82059eb4…`) vs the baseline's 3,242,496 (`e9127f96…`), i.e. **+12.5% size**. Any decision to
+  keep PGO has to be worth 23× the build time and 12.5% the binary.
+- **Behaviour survived the round trip, and that is the only correctness claim.** The PGO binary
+  produced byte-identical simulator output to the instrumented run at the same seed and workload.
 - **The profile is under `framework\target`, so `cargo clean` deletes it.** Deliberate: a profile
   belongs to the source it was trained on, and a merged profile kept across edits is the stale input
   that produces confident-looking optimisation of code that no longer exists. `-Action status` says
-  which of the four artifacts still exists.
-- **The comparison is a separate act.** Build the baseline with no `RUSTFLAGS` at all into
-  `framework\target\pgo-base` (the `use` step prints the command), then compare `pgo-base` against
-  `pgo-use`: release vs release, same request shape, same session, repeated, pinned cores. Keep PGO
-  only at ≥3% rps or ≥3% µs CPU/request; the separate `--target-dir` trees exist so a plain release
-  build is never silently an instrumented one.
+  which artifacts still exist.
 
-No throughput number is recorded in this document from PGO; the owner runs the training and the A/B.
+### The A/B is a tool now: `framework/tools/pgo_ab.ps1`
+
+Comparing `pgo-base` against `pgo-use` by hand is where a comparison quietly stops being a
+comparison, so the harness holds the shape fixed and only swaps the binary. Per rep, per arm:
+start the server as its own process, optionally pinned to a core mask, wait until the port actually
+accepts, run §4's generator at the same rate / duration / connections / request shape, read the
+server process' own CPU seconds before and after plus its peak working set, stop it. Arms rotate
+order each rep — order effects have flipped conclusions on this machine before. Both `--target-dir`
+trees stay separate so a plain release build is never silently an instrumented one.
+
+- **µs CPU per request is the metric; rps is the control.** `achieved_rps` and the latency
+  percentiles come from a generator on the same box, so they describe the pair. The server process'
+  own CPU time divided by the requests it answered is the one figure a co-located client cannot
+  contaminate.
+- **`-Self` runs both arms against the same binary.** That is not a joke: it prints what this
+  harness calls *zero*, which is the only bar a real gain has to clear, and with `-WorkersB` /
+  `-AffinityB` it is also how a runtime-shape change is measured in one session without a second
+  build (machine drift otherwise looks like an effect).
+- **Keep at ≥3% better rps *or* ≥3% better µs CPU/request, and only if that beats the `-Self`
+  number from the same session.**
+
+### What has actually been measured here, and what it says
+
+All of the following is agent-run, in this session, on this box (8 cores, rustc 1.98.1), with the
+generator co-located on the same host. **None of it is a published project result**; the owner
+re-runs it. Conditions: `/health`, 5,000/s offered, 8 s, 64 keep-alive connections, `AETHER_WORKERS=1`,
+pinned to one core, 3 reps per arm, medians over exit-0 reps only.
+
+| arm | rps | p50 | p99 | µs CPU/req | peak RSS |
+|---|---|---|---|---|---|
+| baseline (`pgo-base`) | 4,999.1 | 520 µs | 5,431 µs | 107.8 | 7.3 MB |
+| PGO (`pgo-use`) | 4,999.1 | 463 µs | 6,747 µs | 98.4 | 7.4 MB |
+| **same binary vs itself** (noise floor) | 4,998.9 | 364 µs | 1,124 µs | 65.6 | 7.3 MB |
+
+**PGO is not distinguishable from noise here.** The build delta was +5.0% µs CPU/request at +0.0%
+rps, and the same binary measured against itself in the same shape came out at +4.5% — and its
+within-arm per-rep spread (baseline 89.8–123.0, PGO 91.8–114.5, self 65.2–85.9) is wider than either
+figure. Three reps per arm on this harness cannot resolve a 5% effect, so there is no speed claim
+about PGO in this repository, only a route that is known to run and a cost that is known (23× build
+time, +12.5% size). Resolving it needs more reps, not a more favourable reading of these three.
+
+**The worker count, by contrast, reproduced — and it is the bigger term by far.** Same binary, one
+session, arms rotated:
+
+| shape | delivered rps | µs CPU/req (median) | verdict |
+|---|---|---|---|
+| `AETHER_WORKERS=1`, 5,000/s offered | 4,999.5 | 84.4 | exit 0 |
+| `AETHER_WORKERS=8`, 5,000/s offered | 4,999.0 | 251.2 | exit 0 |
+| `AETHER_WORKERS=1`, 20,000/s offered | 17,699 | 56.0 | exit 2, not delivered |
+| `AETHER_WORKERS=8`, 20,000/s offered | 19,939 | 118.5 | exit 0 |
+
+At a rate both arms can hold, eight workers cost **3.0× the CPU per request for no extra
+throughput** — the process' CPU time is the sum over all worker threads, so wakeups and work-stealing
+are charged, not hidden. Near saturation, eight workers did deliver more (19,939/s at exit 0 while
+one worker answered 17,699/s and fell short). So the worker count is a real trade: headroom under
+load, paid for in CPU per request. That is the honest version of track 62's claim — the setting now
+reaches the runtime, and its effect is measured rather than assumed.
+
+**What is *not* established: any absolute rps ceiling on this box.** The 17,699/s and 19,939/s above
+are what a co-located client got at 128 connections, and the same server shape got **worse when the
+pool grew** — 14,707/s at 256 connections, and one 1-worker arm collapsed to 8,522/s at 512 with
+`latency p50` 39 ms and `lag p95` 6.2 s. That is §4's exit-2 attribution defect surfacing, and it is
+why a number that moves with the client's shape cannot be printed as a server ceiling. The direction
+(8 workers above 1 near saturation, 1 worker cheaper per request below saturation) held across the
+pool sizes; the magnitudes did not.
+
+**Why the two effects were not combined.** The owner's ladder offered a combined run "if it is worth
+it". It is not: the PGO effect is inside the same-session noise floor, the worker effect is a factor
+of three, and no build flag moves a structural 3× — so a combined run would spend 69-minute rebuilds
+to re-measure a number that cannot resolve the smaller of the two terms. The next useful measurement
+is more reps at one shape, or the same comparison with the generator on another host.
+
+No throughput number in this section is a project result. The commands that remake every row are in
+`framework/tools/pgo.ps1` and `framework/tools/pgo_ab.ps1`; the owner runs them on his own machine.

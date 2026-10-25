@@ -202,6 +202,12 @@ The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 | `AETHER_MAX_HEADERS_COUNT` | `100` | Header **field lines** per request; HTTP/1 answers an over-budget section with 431, the HTTP/2 frontend counts the same budget. `from_env` rejects `0` |
 | `AETHER_MAX_CONCURRENT_STREAMS` | `100` | Value advertised as `SETTINGS_MAX_CONCURRENT_STREAMS` and enforced against that advertisement (over-cap streams are reset with `REFUSED_STREAM`, no GOAWAY). `from_env` rejects `0` |
 
+Every row above needs two things to have any effect: the process must **read** the environment
+(`AetherConfig::from_env()`, not `AetherConfig::default()` — `AetherApp::new()` uses the default),
+and it must **act** on it. `basic_api` did the second without the first until the 2026-10-25 banner
+check, when it was switched to `from_env()`; now `AETHER_WORKERS` and `AETHER_PORT` both reach it, so
+a pinned one-core server is one environment variable away.
+
 `from_env` is the only guard against `0`: a directly constructed `AetherConfig { max_headers_count: 0, .. }`
 reaches both frontends as 0 and every request that carries a header line is refused. The stream cap
 is the protocol-level bound; the scheduler's per-stream memory budget is a second, independent one
