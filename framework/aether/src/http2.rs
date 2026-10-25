@@ -358,6 +358,7 @@ async fn serve_request(
 }
 
 /// Why a request body was not accepted.
+#[derive(Debug)]
 enum Refusal {
     /// More body than `max_body_bytes`, or more than the memory budget would cover.
     TooLarge,
@@ -381,7 +382,34 @@ impl Refusal {
 /// connection keeps serving afterwards is not assumed here — it is asserted, by
 /// `a_body_over_the_budget_is_413_and_the_connection_still_works` and
 /// `a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream`.
+///
+/// A refusal also takes the refused buffer off the stream's registration, since the allocation
+/// goes with it; a read that succeeds leaves its block charged for as long as the returned bytes
+/// live (`a_refused_upload_stops_registering_the_buffer_it_dropped` pins both halves).
 async fn read_body(
+    body: &mut RecvStream,
+    limits: &ServerLimits,
+    deadline: Instant,
+    mut charge: Option<&mut StreamCharge>,
+) -> Result<Bytes, Refusal> {
+    let read = read_body_buffer(body, limits, deadline, charge.as_deref_mut()).await;
+    if read.is_err() {
+        // Every refusal abandons the buffer that was being filled, and the allocation behind it
+        // dies with the local. Re-price the stream down to its base here, at the point the block
+        // goes away, rather than leaving the error answer to be written — and the next admission
+        // decision to be taken — against memory this stream no longer holds. The answers on this
+        // path carry no payload, so today the stale figure lives for one queued head; the rule it
+        // breaks is the one every other charge here follows, and an error body would make it real.
+        if let Some(charge) = charge {
+            let _ = charge.buffer_set(0);
+        }
+    }
+    read
+}
+
+/// The receive loop behind [`read_body`]: fill a buffer until the stream ends or a bound refuses
+/// it. Split from the re-pricing so the invariant has exactly one exit.
+async fn read_body_buffer(
     body: &mut RecvStream,
     limits: &ServerLimits,
     deadline: Instant,
@@ -518,11 +546,13 @@ const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;
 ///
 /// `charge` is `None` in two situations: this server has no scheduling layer at all, and the
 /// framework answers before a handler body exists (the budget-refused 503, the unnameable-method
-/// 400, the 413/408 body refusal, 431, the 500 upgrade answer). The first two never had a body
-/// charge to keep. The last three are reached after `read_body`, so the stream still carries
-/// whatever the inbound buffer last registered, and an error response is written while a request
-/// block that is already dropped stays charged — an over-registration bounded by that write, not a
-/// leak: the task's [`StreamCharge`] releases it when it returns.
+/// 400, the 413/408 body refusal, 431, the 500 upgrade answer). None of those answers carries a
+/// payload, so there is no response block to price here; what each leaves registered is whatever
+/// the stream already carried. The 503 and the 400 come before any body was read. The 413/408
+/// follows a *refused* read, whose buffer [`read_body`] has already released from the
+/// registration. The 431 and the 500 follow a read that *succeeded*, so the request block is
+/// still held and still charged — the set-semantics approximation [`price_response_body`]
+/// describes, not an over-registration.
 async fn send(
     response: &mut SendResponse<Bytes>,
     method: Method,
@@ -598,13 +628,23 @@ async fn send(
 /// Price the block a response body keeps alive while this stream writes it.
 ///
 /// `Bytes` exposes no capacity, and its length is not the block: a handler can hand over a 1 MiB
-/// payload inside a 2 MiB allocation. `try_into_mut` recovers the block only when this handle is
-/// the allocation's sole owner — and without copying when it is — so `capacity()` is then a
-/// number the budget can trust. A body that fails that check is left uncharged rather than
-/// copied into fresh memory just to have something to register: a `&'static` slice is not
-/// per-stream heap, and a block shared with another holder is not this stream's to price. A body
-/// sliced from a larger unique buffer is priced from its first byte to the end of that buffer;
-/// the dropped prefix is not reported by `Bytes` and stays unpriced.
+/// payload inside a 2 MiB allocation. `try_into_mut` recovers the block without copying only for a
+/// handle `bytes` is willing to give the allocation back to — a `Vec` it still holds, or a shared
+/// block whose only other handle has been dropped — so `capacity()` is then a number the budget can
+/// trust. A body that fails that check is left uncharged rather than copied into fresh memory just
+/// to have something to register: a `&'static` slice is not per-stream heap; a block another holder
+/// retains belongs to that holder's accounting, and charging it here would price one cached
+/// allocation once per stream that reads it; and `bytes` reports an owner-backed block
+/// (`Bytes::from_owner`) as never recoverable *even for its sole handle*, because handing an
+/// owner's buffer to a `BytesMut` would have to copy it — that one is a real gap, bounded by the
+/// handler's choice and not closeable from here without allocating. A body sliced from a larger
+/// buffer is priced from its first byte to the end of that buffer: an unused tail is reported and
+/// so priced, an unused prefix is not reported by `Bytes` and so stays unpriced.
+///
+/// `a_body_the_stream_solely_owns_is_priced_by_its_allocation_not_by_a_copy`,
+/// `a_body_sliced_from_a_larger_block_is_priced_only_up_to_its_end` and
+/// `the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones` pin each of those
+/// sentences against the function, including that no shape below is copied on the way through.
 ///
 /// Best effort, like the HTTP/1 write buffer: a budget that refuses is not a reason to withhold
 /// an answer the handler already produced — the charge is best-effort, the response is not.
@@ -1437,6 +1477,366 @@ mod tests {
 
         drop(hold);
         conn.close().await;
+        drop(conn_guard);
+        assert_eq!(layer.resources().registered_memory_bytes, 0);
+    }
+
+    /// A [`StreamCharge`] with its stream base registered — exactly what [`Charge::acquire`]
+    /// produces for an admitted connection, built directly so the pricing step can be driven on a
+    /// body of the test's choosing. Nothing else moves the registration while such a charge is
+    /// alive, so every reading below is exact rather than polled.
+    fn stream_charge(layer: &Arc<SchedulingLayer>, job: JobId) -> StreamCharge {
+        assert!(
+            layer.adjust_memory(job, STREAM_BASE_MEMORY as i64),
+            "the stream base must fit the test budget"
+        );
+        StreamCharge {
+            layer: Arc::clone(layer),
+            conn_job: job,
+            held: STREAM_BASE_MEMORY,
+        }
+    }
+
+    /// The two halves of the pricing rule, tested on the function that implements them instead of
+    /// on the wire: a body the stream solely owns is priced from its *allocation*, and pricing it
+    /// never copies it. `as_ptr` is what makes the second half observable — a `try_into_mut` that
+    /// fell back to a deep copy would keep every registration number right and still allocate the
+    /// payload the charge exists to bound.
+    #[tokio::test]
+    async fn a_body_the_stream_solely_owns_is_priced_by_its_allocation_not_by_a_copy() {
+        const BODY: usize = 128 * 1024;
+        const SPARE: usize = 512 * 1024;
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let base = CONN_BASE_MEMORY + STREAM_BASE_MEMORY;
+        assert_eq!(layer.resources().registered_memory_bytes, base);
+
+        let mut block = Vec::with_capacity(BODY + SPARE);
+        block.resize(BODY, b'x');
+        let capacity = block.capacity();
+        let first_byte = block.as_ptr();
+        assert!(capacity >= BODY + SPARE);
+
+        let priced = price_response_body(Bytes::from(block), Some(&mut charge));
+
+        assert_eq!(priced.len(), BODY, "the payload must survive the pricing");
+        assert_eq!(
+            priced.as_ptr(),
+            first_byte,
+            "pricing a solely-owned block must reuse it, never copy the payload"
+        );
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base + capacity as u64,
+            "the registration is the allocation, not the written length"
+        );
+
+        drop(priced);
+        drop(charge);
+        assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
+        drop(conn_guard);
+        assert_eq!(layer.resources().registered_memory_bytes, 0);
+    }
+
+    /// A body sliced out of a larger buffer is priced from its first byte to the end of that
+    /// buffer — and the direction of the slice decides how much that covers.
+    ///
+    /// `Bytes` reports capacity as the region its handle still reaches, so dropping the *tail* is
+    /// priced in full (it lies after the payload, inside what the handle reports) while dropping
+    /// the *prefix* is not: those bytes are still reserved by the allocation this stream keeps
+    /// alive, and no handle left here can name them. The gap is the prefix, it is bounded by the
+    /// allocation the handler chose, and pricing it would mean copying the payload to find out how
+    /// far the block started before it — which is what the charge exists to avoid.
+    #[tokio::test]
+    async fn a_body_sliced_from_a_larger_block_is_priced_only_up_to_its_end() {
+        const BLOCK: usize = 256 * 1024;
+        const SLICE: usize = 192 * 1024;
+        const EDGE: usize = BLOCK - SLICE;
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let base = CONN_BASE_MEMORY + STREAM_BASE_MEMORY;
+
+        // A tail-dropping slice: the payload starts EDGE bytes into the allocation.
+        let big = Bytes::from(vec![b'z'; BLOCK]);
+        let allocation = big.as_ptr();
+        let sliced = big.slice(EDGE..);
+        drop(big);
+        // The premise, pinned rather than assumed: this handle owns the block alone, which is what
+        // lets the pricing reclaim the allocation instead of leaving the body unpriced.
+        assert!(sliced.is_unique(), "the slice must own its block alone");
+        assert_eq!(sliced.len(), SLICE);
+
+        let priced = price_response_body(sliced, Some(&mut charge));
+        assert_eq!(
+            priced.len(),
+            SLICE,
+            "the pricing must not widen the payload"
+        );
+        assert_eq!(
+            priced.as_ptr(),
+            allocation.wrapping_add(EDGE),
+            "and must not move it out of the allocation it was sliced from"
+        );
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base + SLICE as u64,
+            "the {EDGE}-byte prefix this block still reserves is priced with it only if a handle \
+             can name it, and none can"
+        );
+
+        // Back to the starting registration, so the second reading below is exact too.
+        drop(priced);
+        assert!(
+            charge.buffer_set(0),
+            "shrinking the registration always fits"
+        );
+        assert_eq!(layer.resources().registered_memory_bytes, base);
+
+        // A head-keeping slice: the unused tail lies after the payload, inside what the handle
+        // reports, so the whole allocation is priced even though the body is only part of it.
+        let big = Bytes::from(vec![b'z'; BLOCK]);
+        let head = big.slice(..SLICE);
+        drop(big);
+        assert!(head.is_unique(), "the slice must own its block alone");
+        let priced = price_response_body(head, Some(&mut charge));
+        assert_eq!(priced.len(), SLICE, "the payload must survive the pricing");
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base + BLOCK as u64,
+            "a body whose block extends past its last byte is priced by the block"
+        );
+
+        drop(priced);
+        drop(charge);
+        drop(conn_guard);
+    }
+
+    /// The bodies [`price_response_body`] leaves unregistered, listed exhaustively: a `&'static`
+    /// slice, a block another handle still holds, and an owner-backed block. Each keeps its bytes
+    /// where they are — none of them is copied into fresh memory to have something to register —
+    /// and for two of the three that is the right answer, not a gap: static bytes are not per-stream
+    /// heap, and a block another handle retains belongs to that holder's accounting — charging it
+    /// here would price one cached allocation once per stream that reads it.
+    ///
+    /// The third is the honest residue. `Bytes::from_owner` answers `false` to `is_unique` for
+    /// every handle, including the sole one, because handing an owner's buffer to a `BytesMut`
+    /// would have to copy it. So a handler that wraps its own 64 KiB in `from_owner` keeps heap
+    /// this budget cannot see, and no zero-copy change to this function can price it.
+    #[tokio::test]
+    async fn the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones() {
+        const ASSET: usize = 4 * 1024;
+        const SHARED: usize = 64 * 1024;
+        const OWNED: usize = 64 * 1024;
+        static BLOCK: [u8; ASSET] = [7u8; ASSET];
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let base = CONN_BASE_MEMORY + STREAM_BASE_MEMORY;
+
+        let static_body = Bytes::from_static(&BLOCK);
+        let priced = price_response_body(static_body, Some(&mut charge));
+        assert_eq!(
+            priced.as_ptr(),
+            BLOCK.as_ptr(),
+            "a static body must not be copied"
+        );
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base,
+            "and must not be registered: this stream allocated nothing for it"
+        );
+        drop(priced);
+
+        let holder: Vec<u8> = vec![b'q'; SHARED];
+        let shared_ptr = holder.as_ptr();
+        let shared = Bytes::from(holder);
+        let retained = shared.clone();
+        let priced = price_response_body(shared, Some(&mut charge));
+        assert!(
+            !priced.is_unique(),
+            "the premise: another handle keeps this block alive"
+        );
+        assert_eq!(
+            priced.as_ptr(),
+            shared_ptr,
+            "a shared block must not be copied"
+        );
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base,
+            "a block another holder owns is not this stream's to price"
+        );
+        assert_eq!(retained.len(), SHARED);
+        drop(priced);
+        drop(retained);
+
+        let owned = "y".repeat(OWNED);
+        let owned_ptr = owned.as_ptr();
+        let body = Bytes::from_owner(owned);
+        assert!(
+            !body.is_unique(),
+            "bytes reports an owner-backed block as never unique, even for its sole handle"
+        );
+        let priced = price_response_body(body, Some(&mut charge));
+        assert_eq!(
+            priced.as_ptr(),
+            owned_ptr,
+            "pricing must not replace the owner's buffer with a copy of it"
+        );
+        assert_eq!(
+            priced.len(),
+            OWNED,
+            "the payload survives, unpriced: the budget cannot see this heap"
+        );
+        assert_eq!(layer.resources().registered_memory_bytes, base);
+
+        drop(priced);
+        drop(charge);
+        assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
+        drop(conn_guard);
+        assert_eq!(layer.resources().registered_memory_bytes, 0);
+    }
+
+    /// One `h2` stream whose request body the test feeds from the *server* side, over an in-memory
+    /// duplex, plus the two tasks that keep the connection state machines moving.
+    ///
+    /// `read_body` is what a stream task calls, and a refusal's registration is released before any
+    /// wire test could sample it — the answers on that path carry no payload, so nothing parks the
+    /// task. Driving the function itself, on a connection the test owns, is the only shape in which
+    /// "the buffer was dropped, and so is its charge" is a reading rather than a race.
+    async fn duplex_upload(
+        chunks: Vec<usize>,
+        end_stream: bool,
+    ) -> (
+        RecvStream,
+        tokio::task::JoinHandle<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
+        let (body_tx, body_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut conn = h2::server::handshake(server_io)
+                .await
+                .expect("server handshake");
+            let (request, _response) = conn
+                .accept()
+                .await
+                .expect("connection alive")
+                .expect("request head");
+            let _ = body_tx.send(request.into_body());
+            // Accepting is what drives this connection: a task that slept here instead would leave
+            // the test's `data()` wait hanging.
+            while conn.accept().await.is_some() {}
+        });
+        let client = tokio::spawn(async move {
+            let (mut send, conn) = h2::client::handshake(client_io)
+                .await
+                .expect("client handshake");
+            let request = http::Request::builder()
+                .method("POST")
+                .uri("/upload")
+                .body(())
+                .expect("request");
+            let (_response, mut body) = send.send_request(request, false).expect("send request");
+            for len in chunks {
+                body.send_data(Bytes::from(vec![b'x'; len]), false)
+                    .expect("inside the windows both sides advertise");
+            }
+            if end_stream {
+                body.send_data(Bytes::new(), true).expect("end the stream");
+            }
+            // The send stream and the response future stay alive to here, so nothing resets this
+            // stream from the sending side while the test reads it.
+            let _ = conn.await;
+        });
+        (
+            body_rx.await.expect("the server handed the stream over"),
+            server,
+            client,
+        )
+    }
+
+    /// A refused upload drops the buffer it was filling, and its registration goes with it.
+    ///
+    /// Both directions are pinned in one run, because one of them cannot catch the obvious mutant:
+    /// a refusal that resets to the stream base is only right if a read that *succeeded* still
+    /// carries its block. Without the second half, a `buffer_set(0)` on every exit — which would
+    /// leave every served upload unregistered — passes.
+    #[tokio::test]
+    async fn a_refused_upload_stops_registering_the_buffer_it_dropped() {
+        const UNDER: usize = 4 * 1024;
+        const OVER: usize = 8 * 1024;
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let limits = ServerLimits {
+            max_body_bytes: (3 * UNDER) / 2,
+            ..ServerLimits::default()
+        };
+        assert!(
+            OVER > limits.max_body_bytes - UNDER,
+            "the second chunk must cross the limit"
+        );
+        let deadline = || Instant::now() + Duration::from_secs(30);
+
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let base = CONN_BASE_MEMORY + STREAM_BASE_MEMORY;
+        let (mut body, server, client) = duplex_upload(vec![UNDER, OVER], false).await;
+        let read = read_body(&mut body, &limits, deadline(), Some(&mut charge)).await;
+        assert!(
+            matches!(read, Err(Refusal::TooLarge)),
+            "the second chunk goes over the body limit, so the read must refuse the stream"
+        );
+        drop(read);
+        assert_eq!(
+            layer.resources().registered_memory_bytes,
+            base,
+            "the refused buffer is gone, so the block it reserved must not stay registered"
+        );
+
+        drop(body);
+        server.abort();
+        client.abort();
+        drop(charge);
+        assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
+
+        // The other direction: the same function, on a body it accepts, keeps the block charged
+        // for as long as the returned bytes live.
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let (mut body, server, client) = duplex_upload(vec![UNDER], true).await;
+        let bytes = read_body(&mut body, &limits, deadline(), Some(&mut charge))
+            .await
+            .expect("a body inside the limit is read");
+        assert_eq!(bytes.len(), UNDER);
+        let during = layer.resources().registered_memory_bytes;
+        assert!(
+            during >= base + UNDER as u64,
+            "a buffer this stream still holds must stay registered: {during} for a {UNDER}-byte body"
+        );
+
+        drop(bytes);
+        drop(body);
+        server.abort();
+        client.abort();
+        drop(charge);
+        assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
         drop(conn_guard);
         assert_eq!(layer.resources().registered_memory_bytes, 0);
     }
