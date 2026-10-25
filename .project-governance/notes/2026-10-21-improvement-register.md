@@ -296,7 +296,7 @@ and every middleware answered 400.
 the file had 27. Rewritten to cite the recount command and to label the row as evidence rather than a
 re-runnable gate.
 
-### B8. §11's external-client table is not reproducible from the repository — PARTIALLY_VERIFIED
+### B8. §11's external-client table is not reproducible from the repository — **CLOSED 2026-10-25 (track 59)**
 The Node.js/python-h2/hand-framed rows were run from scratch scripts. `framework/tests/examples/`
 holds only `h2_interop_server.rs` (tracked-to-be, 151 lines); the client scripts live in `C:\tmp` and
 `%LOCALAPPDATA%\Temp`, which the owner deletes. The checked-in suite now covers the same behaviours
@@ -323,10 +323,33 @@ with our own `h2` client, but "independent implementation" evidence cannot be re
   24.18 opens a cleartext `http2.connect()` with the `PRI * HTTP/2.0` preface (prior knowledge), and an
   explicit `Upgrade: h2c` HTTP/1.1 request to that listener is answered `HTTP/1.1 200 OK` — no `101`,
   no switch. The `Upgrade: h2c` non-goal is now observed on the wire, not only read from `app.rs`.
-- Still open, still a **DECISION**: the two scripts (274 and 149 lines; Node builtins only, plus
-  `hyperframe` 5.2/`hpack` 3.0) are scratch files and will be deleted. Recording the commands tells a
-  reviewer what was run; only committing the files makes the rows re-runnable by someone else.
-  Windows/MSVC only — **PROB-0012 stays open**.
+- **Decision made 2026-10-25 (track 59) under the owner's decision-independence policy: the files are
+  committed, not just the commands.** The choice had been left open as "the owner's"; it is an
+  engineering choice with a clear better answer, so it was taken. `framework/tests/examples/`
+  `node_h2_interop.cjs` (282 lines) and `h2_handframed_cap.py` (151 lines) now sit beside
+  `h2_interop_server.rs`; cargo reads only `*.rs` there, so the build is untouched. §11's
+  reproduction block was rewritten to those paths.
+- **What the commit itself caught — and the reason it was the right half of the choice.** The scratch
+  copy ran as CommonJS because `C:\tmp\t30` has no `package.json`; the repository root has one that
+  declares `"type": "module"`, so the committed `.js` was parsed as ESM and died with
+  `ReferenceError: require is not defined` before its first assertion. Renamed to `.cjs` and the
+  reason recorded in the file and in §11. A record of commands alone would have shipped a command
+  that does not run.
+- **Re-run on the current tree, 2026-10-25, from the committed paths.** Built with
+  `cargo build --release -p aether-tests --example h2_interop_server` (`Finished release profile in
+  3m 16s`, 3,979,776-byte artifact); the tree carries track 58's core-level `101` refusal. Node
+  **24/24 twice, exit 0**. Hand-framed **PASS twice**: 212 frames decoded, 100 × `200`, 10 ×
+  `RST_STREAM(7)`, 0 GOAWAY, 0 unresolved, post-storm `200 pong`. Per-row values: 50 streams
+  325 ms; cap-aware 110 streams 759 ms; 1 MiB upload echoed 1,048,621 B; 5 MiB download 5,242,880 B;
+  413 with 0 bytes echoed, next request 200; both header cases 431; strict port 0 bytes on 3/3 ALPN
+  cases; `Upgrade: h2c` answered `HTTP/1.1 200`.
+- **Not closed by this, stated so the closure is not read wider than it is.** The `python-h2` 20/20
+  and the 8/8 hand-framed HEADERS probe cited in the h2c matrix row were different scratch scripts
+  (`C:\tmp\h2c_*.py`), are not part of §11's table, and were **not** re-run today; the matrix row now
+  says so instead of implying current evidence. Evidence that matters for the same behaviours —
+  prior-knowledge cleartext `/ping` 200, the WS route 400 over cleartext, flow control and the 413 —
+  is covered by today's committed-client rows over TLS and by the checked-in `http2_e2e` suite.
+- Windows/MSVC only — **PROB-0012 stays open**.
 
 ### B9. Per-round clippy line numbers in the governance log drift — keep only the stable form — **CLOSED 2026-10-22**
 `WORKING_CONTEXT.md` records `serve.rs` clippy locations as (87, 192, 429, 445) in one entry and

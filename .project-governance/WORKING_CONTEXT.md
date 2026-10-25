@@ -20,7 +20,8 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 58: **488 tests, 0 failures, 1 ignored**
+Release build clean. (Current tree, 2026-10-25, after track 58 and unchanged by track 59, which added
+only non-Rust example files: **488 tests, 0 failures, 1 ignored**
 — 277 unit + 206 integration + 5 doc, 50 result lines. The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -714,6 +715,33 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 59 — **register B8 closed: the external-client rows are re-run from the repository,
+not from a directory the owner deletes**):
+§11's HTTP/2 interop table had one qualifier left — the two clients were scratch files under
+`C:/tmp/t30`, so a reviewer could read the commands and not run them. B8 allowed either "commit the
+files" or "record the commands"; the commands were recorded on 2026-10-23, so this track committed
+the files: `framework/tests/examples/node_h2_interop.cjs` and
+`framework/tests/examples/h2_handframed_cap.py`, beside the `h2_interop_server.rs` they drive. Cargo
+reads only `*.rs` in that directory, so the build is untouched.
+- **The commit caught what the command record could not.** Those scripts ran as CommonJS only because
+  `C:/tmp/t30` has no `package.json`; the repository root has one that declares `"type": "module"`, so
+  the committed `.js` died with `ReferenceError: require is not defined` before its first assertion.
+  Renamed to `.cjs`, reason recorded in the file and in §11. Recording commands alone would have
+  published a command that does not run.
+- **Measured on the current tree.** `cargo build --release -p aether-tests --example
+  h2_interop_server`: exit 0, `Finished release profile in 3m 16s`, 3,979,776-byte artifact. Node
+  **24/24 twice**, exit 0 (50 streams 325 ms; 110 cap-aware streams 759 ms; 1 MiB echoed as
+  1,048,621 B; 5 MiB download 5,242,880 B; 413 with 0 echoed; both 431s; strict port 0 bytes 3/3;
+  ALPN `h2` / `http/1.1` / none; `Upgrade: h2c` → `HTTP/1.1 200`). Hand-framed cap **PASS twice**:
+  212 frames decoded, 100 × `200`, 10 × `RST_STREAM(7)`, 0 GOAWAY, 0 unresolved, post-storm `200 pong`.
+- **Docs.** §11 gained a 2026-10-25 column and a reproduction block naming only repository paths; the
+  matrix's "scratch script — not a gate a reviewer can re-run" clause is now "reproducible evidence,
+  not part of `cargo test`"; the matrix's h2c row states that its python-h2 and HEADERS probes were
+  **not** re-run, so the closure is not read wider than it is.
+- **Gates.** Markdown, two non-Rust example files and no source change: the track-58 readings stand
+  (488 tests / 0 failures / 1 ignored, clippy exit 0, `fmt` still 570 hunks across 66 files, and
+  `validate` still exit 1 for the three historical ID reuses). PROB-0012 (Windows-only) is untouched.
+  **Nothing pushed.**
 2026-10-25 (track 58 — **the first track decided under the decision-independence policy: a `101` the
 framework did not earn is refused everywhere, and HTTP/2 now answers instead of resetting the stream**):
 Register item A6 had been parked as `FIX-DECISION (open)` since 2026-10-22, waiting for an owner

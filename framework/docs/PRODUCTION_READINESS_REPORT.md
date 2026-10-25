@@ -701,39 +701,54 @@ one receive window does not test flow control at all.
 listeners on one build: `strict` = TLS + `require_tls(true)` + `enable_h2c`, plain TLS + ALPN, and
 cleartext `h2c`):
 
-| Check | Result 2026-10-21 | Re-run 2026-10-23 |
-|---|---|---|
-| Node.js `http2` over TLS, 16 assertions | 16/16 on both TLS ports | 24/24, twice (fresh client, same behaviours + ALPN/no-ALPN + wire-decoded SETTINGS) |
-| ALPN | `h2` negotiated; `http/1.1` negotiated when offered; served with no ALPN offered at all | all three re-run |
-| Cleartext on the strict port (raw sockets) | 3/3 closed without an answer: HTTP/1.1 request, h2 preface + SETTINGS, silent connection | 3/3, same three probes |
-| Oversized header list | 431 over the advertised `MAX_HEADER_LIST_SIZE`; 431 over the per-line budget at the default 100 lines | both 431 |
-| Oversized body | 413 at 2,146,304 bytes against the 2 MiB default, mid-stream, connection still serving | 413, echoed 0 bytes, next request 200 |
-| Flow control | 1 MiB upload → 200; 5 MiB download → intact | 200 with 1 MiB echoed whole; 5,242,880 B received |
-| Multiplexing | 50 concurrent streams (10 behind a 300 ms handler) on one TCP socket | 50/50 in 324 ms (serialised it would be ~3 s) |
-| Concurrency cap, hand-framed (python, raw frames) | 110 streams on one connection → 100 answered, 10 `RST_STREAM` code 7, no GOAWAY | 100 × `200`, 10 × `RST_STREAM(7)`, 0 GOAWAY, then `/ping` → 200 `pong` |
-| Cancellation | stream reset mid-handler, connection kept serving | `RST_STREAM` inside `/slow`, next request 200 |
-| WebSocket route over h2 | 400, both TLS and cleartext | 400 over TLS and 400 over cleartext |
+| Check | Result 2026-10-21 | Re-run 2026-10-23 | Re-run 2026-10-25, from the repository |
+|---|---|---|---|
+| Node.js `http2` over TLS | 16/16 on both TLS ports | 24/24, twice (fresh client, same behaviours + ALPN/no-ALPN + wire-decoded SETTINGS) | 24/24, twice, exit 0 — same client, now committed as `node_h2_interop.cjs` |
+| ALPN | `h2` negotiated; `http/1.1` negotiated when offered; served with no ALPN offered at all | all three re-run | all three |
+| Cleartext on the strict port (raw sockets) | 3/3 closed without an answer: HTTP/1.1 request, h2 preface + SETTINGS, silent connection | 3/3, same three probes | 3/3, 0 bytes read on each |
+| Oversized header list | 431 over the advertised `MAX_HEADER_LIST_SIZE`; 431 over the per-line budget at the default 100 lines | both 431 | both 431, connection still serving |
+| Oversized body | 413 at 2,146,304 bytes against the 2 MiB default, mid-stream, connection still serving | 413, echoed 0 bytes, next request 200 | 413, echoed 0 bytes, next request 200 |
+| Flow control | 1 MiB upload → 200; 5 MiB download → intact | 200 with 1 MiB echoed whole; 5,242,880 B received | 200 with the 1,048,621-byte echo; 5,242,880 B received |
+| Multiplexing | 50 concurrent streams (10 behind a 300 ms handler) on one TCP socket | 50/50 in 324 ms (serialised it would be ~3 s) | 50/50 in 325 ms |
+| Concurrency cap, hand-framed (python, raw frames) | 110 streams on one connection → 100 answered, 10 `RST_STREAM` code 7, no GOAWAY | 100 × `200`, 10 × `RST_STREAM(7)`, 0 GOAWAY, then `/ping` → 200 `pong` | same, PASS twice, 212 frames decoded |
+| Cancellation | stream reset mid-handler, connection kept serving | `RST_STREAM` inside `/slow`, next request 200 | 200 |
+| WebSocket route over h2 | 400, both TLS and cleartext | 400 over TLS and 400 over cleartext | 400 over TLS and 400 over cleartext |
 
 Every row was re-run **2026-10-23 on the current tree** — the one that carries the
 WebSocket-middleware change, the `101` refusal, the capacity-based connection pricing and the two
 WebSocket idle-deadline tests — against `cargo build --release -p aether-tests --example
-h2_interop_server` (exit 0, 3,958,784-byte artifact, `Finished release in 1m 51s`). That closes the
-"not re-run since the WS stage" half of the old qualifier. The other qualifier stands and is now
-stated as commands rather than as a regret:
+h2_interop_server` (exit 0, 3,958,784-byte artifact, `Finished release in 1m 51s`).
 
-**How to reproduce it.** The server side is in the repository (`framework/tests/examples/h2_interop_server.rs`,
-which prints its issuing CA between `CA-PEM-BEGIN`/`CA-PEM-END` and a `READY <scheme>://<addr> mode=<mode>`
-line once it is listening; the certificate is minted per process, so a CA from an earlier run belongs to
-a dead server). The two clients are **not** in the repository — they are scratch files under `C:/tmp/t30/`,
-and that directory gets deleted:
+**Re-run 2026-10-25, from the repository: the reproducibility qualifier is closed.** It had two
+halves. The first fell on 2026-10-23. The second was that the clients were scratch files, so a
+reviewer could read the commands but not run them. Register item B8 allowed either answer — commit
+the files or keep only the commands — and the files are now committed beside the server they drive:
+`framework/tests/examples/node_h2_interop.cjs` and `framework/tests/examples/h2_handframed_cap.py`.
+Every row above was re-run from those paths against a fresh release build (`Finished release profile
+in 3m 16s`, 3,979,776-byte artifact) on the tree that also carries §15's core-level `101` refusal,
+**twice each**: Node **24/24 both times**, exit 0; the hand-framed probe **PASS both times** with
+100 × `200`, 10 × `RST_STREAM(7)`, 0 GOAWAY and a post-storm `200 pong`.
+
+**How to reproduce it.** Server and both clients are in `framework/tests/examples/`. The server
+prints its issuing CA between `CA-PEM-BEGIN`/`CA-PEM-END` and a `READY <scheme>://<addr> mode=<mode>`
+line once it is listening; the certificate is minted per process, so a CA from an earlier run belongs
+to a dead server.
 
 ```
 cargo build --release -p aether-tests --example h2_interop_server
-node  C:/tmp/t30/node_h2_interop.js     framework/target/release/examples/h2_interop_server.exe
-python C:/tmp/t30/h2_handframed_cap.py framework/target/release/examples/h2_interop_server.exe 18976
+node   framework/tests/examples/node_h2_interop.cjs   framework/target/release/examples/h2_interop_server.exe
+python framework/tests/examples/h2_handframed_cap.py  framework/target/release/examples/h2_interop_server.exe 18976
 ```
 
-`node_h2_interop.js` (274 lines, Node builtins only — `http2`, `tls`, `net`, `child_process`) spawns
+Both exit non-zero on a failed assertion (the Node client exits 2 on a runner error). The Node side
+needs nothing but Node's builtins — 24.18.0 was the runtime for every run in this table; the Python
+side needs `hyperframe` 5.2 and `hpack` 3.0. The
+extension is `.cjs`, not `.js`, on purpose: the repository root's `package.json` declares
+`"type": "module"`, so a `.js` file inside this tree is parsed as ESM and its `require` is undefined
+— which is how the first attempt to run the committed copy failed. Recording the commands would not
+have caught that; it is the argument for committing the files.
+
+`node_h2_interop.cjs` (282 lines, Node builtins only — `http2`, `tls`, `net`, `child_process`) spawns
 the three listeners itself on ports 18943/18944/18945 and asserts: ALPN `h2`; `SETTINGS` **read off
 the wire by decoding the frame** (`MAX_CONCURRENT_STREAMS`=100 at id `0x3`,
 `MAX_HEADER_LIST_SIZE`=8192 at id `0x6`); `/ping` 200; the WS route 400 over TLS *and* over cleartext;
@@ -741,7 +756,7 @@ the wire by decoding the frame** (`MAX_CONCURRENT_STREAMS`=100 at id `0x3`,
 431 and 120 header lines → 431 with the connection still serving; 2,146,304 B → 413 with the
 connection still serving; `RST_STREAM` mid-handler; 110 streams through Node's cap-aware client;
 the three cleartext-on-`strict` refusals; TLS with no ALPN and with `http/1.1` only; and an
-`Upgrade: h2c` request. `h2_handframed_cap.py` (149 lines, `hyperframe` 5.2 + `hpack` 3.0) is the one
+`Upgrade: h2c` request. `h2_handframed_cap.py` (151 lines, `hyperframe` 5.2 + `hpack` 3.0) is the one
 check a library client cannot make: it ignores the advertised cap and puts 110 `HEADERS` frames on
 the wire at once, then decodes the server's frames. The cap check is the one that needs `0x7`
 `REFUSED_STREAM` read from a `RST_STREAM` frame rather than inferred from a client callback.
@@ -754,7 +769,8 @@ Two things that re-run taught, both in the "the probe measured itself" class:
   The docs' rule stands: read the frame, not the library's summary.
 - **A cap-aware client cannot reproduce the cap row.** 110 streams through Node came back 110/110
   answered with zero refusals, because Node queues the overflow against the advertised 100 — the only
-  evidence such a run gives is the two-wave wall clock (651 ms for 110 × 300 ms handlers). The refusal
+  evidence such a run gives is the two-wave wall clock (651 ms for 110 × 300 ms handlers on
+  2026-10-23, 759 ms on 2026-10-25). The refusal
   itself needs a client that ignores `SETTINGS`, which is why the hand-framed script exists.
 
 Measured here for the first time, and consistent with the code comment at
