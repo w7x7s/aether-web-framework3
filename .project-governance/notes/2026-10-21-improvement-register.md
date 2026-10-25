@@ -2271,3 +2271,31 @@ on 2026-10-18; the same target reports 17 on the 2026-10-26 tree", and the sched
 The same treatment for §"Limitations"'s "(8 wire tests, all passing)". What was *not* re-derived is that
 doc's percentile tables — they are 2026-10-18 measurements and the doc says so; re-running the simulator
 is a benchmark task, not a count sweep, and no number in it was changed here.
+
+### Re-verified on the committed tree
+
+`git status` clean after the three commits, and no Rust file was edited between the measured 506-run
+and the code commit, so the committed tree is the measured one: `cargo test --workspace` re-run on it →
+exit **0**, 50 `test result:` lines, **506 passed / 0 failed / 1 ignored**
+(`C:/tmp/t70_head_suite.log`). `validate` re-run after the markdown edits: exit **1**, the same four
+lines, `status` still Requirements 1 | Problems **10** | Proposals 1 | Criticisms 0
+(`C:/tmp/t70_validate3.log`). The fmt (**570** hunks / **65** files) and clippy (**13** lib + **16**
+lib-test for `aether`, **3** for `aether-router`) readings above were taken on this same Rust source
+and are quoted from `C:/tmp/t70_fmt3.log` / `C:/tmp/t70_clippy_aether.log` rather than re-run, because
+the only later edits were markdown.
+
+### Two things left as found, stated rather than implied
+
+- **The drain went only where a failure was measured.** The WebSocket memory-reprice 503
+  (`framework/aether/src/app.rs:1914`) and the parse-error 400/413/431 path still write, shut the write
+  half and close without discarding. Both have the same *shape* as the site this track fixed, and both
+  have a backlog bounded by a parsed request head rather than a body the client is still pushing, so
+  `error_responses_survive_unread_pipelined_bytes` covers them at 20 KB. Nothing was measured failing at
+  either, so nothing was added — the same rule B21 registers, applied in the other direction: a site is
+  not fixed because its neighbour needed fixing.
+- **The status line still deviates, unchanged.** `refuse_over_budget` kept the inline code's
+  `Response::write_http1_to`, so an HTTP/1.0 client that trips a byte budget reads `HTTP/1.1 413`.
+  `PRODUCTION_READINESS_REPORT.md:166-167` already records that deviation for the interim/error
+  responses; this track inherited it rather than introducing it. Making the refusal version-aware is a
+  separate change with its own wire test, and folding it into a delivery fix would have put two claims
+  in one commit.

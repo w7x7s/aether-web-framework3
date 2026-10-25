@@ -787,6 +787,14 @@ scope decision. No performance claim is made anywhere on it.
   `validate` exit 1 with the same four lines. Ledger after the close: Requirements 1 | Problems **10**
   | Proposals 1 | Criticisms 0. `fmt`, `clippy` and `validate` are still red for these recorded
   reasons; the project is not green overall.
+- **Re-verified on the committed tree** (three commits, `git status` clean, no Rust edit between the
+  measured run and the code commit): `cargo test --workspace` exit 0 at **506 / 0 / 1**, 50 result lines
+  (`C:/tmp/t70_head_suite.log`); `validate` re-run after the markdown edits → exit 1, same four lines,
+  Problems still **10** (`C:/tmp/t70_validate3.log`). The drain was deliberately **not** extended to the
+  WebSocket reprice 503 (`app.rs:1914`) or the parse-error path: same shape, but their backlog is a
+  parsed head rather than a body in flight, and no failure was measured there. `refuse_over_budget` also
+  kept the inline code's `write_http1_to`, so a 1.0 client still reads `HTTP/1.1 413` — the deviation
+  `PRODUCTION_READINESS_REPORT.md:166-167` already records, inherited here rather than introduced.
 
 2026-10-26 (track 69 — **the code-logic read found four defects that were each silently doing the wrong
 thing on a real connection: a split HTTP/2 preface was classified as HTTP/1, an HTTP/1.0 request could
