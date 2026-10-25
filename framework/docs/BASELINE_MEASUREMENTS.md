@@ -86,18 +86,17 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-10-23 from the `cargo test --workspace` log of the tree
-that carries PROB-0008's capacity-based connection pricing, the response-side write-block charge
-and the h2 block price added 2026-10-23, counted by parsing the
-`test result:` lines rather than by
-hand — the previous version of this table claimed `aether` (lib) 6 and 136 integration tests, which
-no longer matched any run, and the 2026-10-21 version pre-dates the WebSocket behaviour tests):
+Current, per test target (re-measured 2026-10-25 by parsing the `test result:` lines of
+`cargo test --workspace` — 50 result lines, 488 passed / 0 failed / 1 ignored; the 2026-10-23 version
+of this table read 474 and the `2026-10-21` one pre-dated the WebSocket behaviour tests. The
+performance numbers above it remain the superseded 2026-10-18 snapshot; only this table is kept
+current):
 
 | Crate / target | Tests |
 |---|---|
-| `aether-http` (lib) | 89 (+1 ignored) |
+| `aether-http` (lib) | 92 (+1 ignored) |
 | `aether-middleware` (lib) | 59 |
-| `aether` (lib) | 36 — recounted from the files: `tls.rs` 10, `app.rs` 13, `extensions.rs` 8, `http2.rs` 5 |
+| `aether` (lib) | 39 — recounted from the files: `tls.rs` 10, `app.rs` 13, `extensions.rs` 8, `http2.rs` 8 |
 | `aether-websocket` (lib) | 25 — includes `silent_peer_is_failed_by_the_idle_deadline` and `a_ping_resets_the_idle_deadline`, added 2026-10-23 |
 | `aether-router` (lib) | 20 |
 | `aether-tests` (lib) | 12 |
@@ -106,9 +105,9 @@ no longer matched any run, and the 2026-10-21 version pre-dates the WebSocket be
 | `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
 | `aether-dependency` (lib) | 4 |
 | doc tests (`aether`) | 5 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 46, `http2_e2e` 30, `engine` 21, `extractors` 18, `scheduling` 16, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 198 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 48, `http2_e2e` 36, `engine` 21, `extractors` 18, `scheduling` 16, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 206 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
-| **total** | **474 passed / 0 failed / 1 ignored** (271 unit + 198 integration + 5 doc) |
+| **total** | **488 passed / 0 failed / 1 ignored** (277 unit + 206 integration + 5 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

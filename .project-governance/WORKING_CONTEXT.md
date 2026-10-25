@@ -20,8 +20,8 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 58 and unchanged by track 59, which added
-only non-Rust example files: **488 tests, 0 failures, 1 ignored**
+Release build clean. (Current tree, 2026-10-25, after track 58; unchanged by track 59, which added
+only non-Rust example files; re-measured by track 60: **488 tests, 0 failures, 1 ignored**
 — 277 unit + 206 integration + 5 doc, 50 result lines. The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -715,6 +715,43 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 60 — **the counts the docs called current were re-derived, not carried forward; the
+suite is 488, and the per-target split moved again**):
+Every doc claim about the suite was a number copied from an earlier recount. The suite kept growing
+after those copies, so the "current" splits were stale in seven files — root `README.md` still said 468 /
+45 / 29 / 15, `framework/README.md` said 468 / 45 / 29 / 15 with 32 middleware tests, and the matrix's
+evidence bullet and unit-test row said 474 / 271 / 198.
+- **Measured, not asserted.** `cargo test --workspace` on this tree: **488 passed, 0 failed, 1
+  ignored**, 50 `test result:` lines — 20 unit targets (277), 15 integration targets (206) and 15
+  doc-test targets (5 non-zero). Integration: `http_e2e` 48, `http2_e2e` 36, `scheduler/tests/engine`
+  21, `extractors` 18, `scheduling` 16, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8,
+  `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `stress`
+  2, `policy_extension` 2 = 206. The `aether` lib is 39 (10 `tls.rs` + 13 `app.rs` + 8
+  `extensions.rs` + 8 `http2.rs`), and the one ignored test is
+  `response::tests::bench_date_write_paths` in the `aether-http` lib (a perf microbench).
+- **The HTTP/2 split has a rule, so it stays.** 36 = 19 `H2Client::connect` over TLS + 14
+  `connect_plain` over h2c + 3 hand-framed, classified per test by brace-matching each function body.
+  The first script split the file on the literal `#[tokio::test]` and found zero tests: every
+  attribute here carries `(flavor = "multi_thread", worker_threads = 4)`, so the marker never
+  matched. The numbers now in the docs come from the fixed classifier, not from the earlier recount.
+- **The middleware split moved too.** The mechanical rule the README already stated — test functions
+  whose app ends up with a middleware, inline or via `ext_app` / `marked_app` / `extractor_app` —
+  now yields **34, not 32**: `http_e2e` 13, `user_middleware` 8, `http2_e2e` **7** (was 5), and
+  `extensions_e2e` 6. `scheduling.rs` now holds **16** tests, not 15; the scheduler crate is still
+  57 (11 unit + 46 integration).
+- **Docs swept.** Root and framework READMEs, `PRODUCTION_READINESS_REPORT.md` §7 and §10,
+  `FEATURE_COMPLETENESS_MATRIX.md` (evidence bullet + unit-test row + HTTP/2 and h2c rows),
+  `BASELINE_MEASUREMENTS.md` (its per-target table — the one table kept current in a doc whose
+  performance half is superseded), `GETTING_STARTED_AR.md` and
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md`. Each corrected claim names the
+  count and the grep or `test result:` line it came from, so the next reader can re-derive it.
+- **Left dated on purpose.** PRR §1/§3/§7's 455–474 ladder, its §4 table and `Suite as of
+  2026-10-23` block, `SCHEDULING_COMPARISON.md`'s "today (2026-10-23)" line, and
+  `ACTIX_FAIR_COMPARISON.md`'s "474 on the 2026-10-23 tree" are records of a slice, and each carries
+  its date; the register's B11 note says to re-derive rather than re-copy.
+- **Gates.** Markdown only — no source changed. The suite run above is the measurement, exit 0.
+  Clippy and `fmt` readings are unchanged from track 59 (`fmt` still 570 hunks across 66 files,
+  `validate` still exit 1 for the three historical ID reuses). **Nothing pushed.**
 2026-10-25 (track 59 — **register B8 closed: the external-client rows are re-run from the repository,
 not from a directory the owner deletes**):
 §11's HTTP/2 interop table had one qualifier left — the two clients were scratch files under

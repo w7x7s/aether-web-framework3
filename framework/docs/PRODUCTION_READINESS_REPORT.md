@@ -392,12 +392,12 @@ compression negotiation, and traversal probes.
 
 **Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
 a real TLS proxy, WebSocket compression/subprotocols (not implemented), and any HTTP/3 behavior
-(not implemented). HTTP/2 is **no longer** in this list — it has 29 wire tests on the current tree
-(recounted 2026-10-22; §10 carries its composition) and
-its own addendum (§11) — but two HTTP/2 statements there remain self-verified only: the external
-Node.js / python-h2 rows cannot be re-run from the repository (the client scripts live in scratch
-directories that get deleted; only `framework/tests/examples/h2_interop_server.rs` is checked in),
-and they were run against the protocol-stage tree, before the WebSocket-middleware change. **Platform:** every result in this report, including the TLS
+(not implemented). HTTP/2 is **no longer** in this list — it has 36 wire tests on the current tree
+(recounted 2026-10-25 with `grep -c 'tokio::test' tests/tests/http2_e2e.rs`) and its own addendum
+(§11). The external clients those §11 rows were measured with are now checked in beside the server
+(`framework/tests/examples/node_h2_interop.cjs`, `h2_handframed_cap.py`), so the rows can be re-run
+from the repository; their last run was 2026-10-25, against the tree that carries §15's `101`
+refusal. **Platform:** every result in this report, including the TLS
 stage, was produced on Windows 10.0.26200 x64 (MSVC). Linux and macOS were not built or tested
 here — this host has no WSL and no container runtime — so cross-platform parity for `aether::tls`
 is an argument (rustls + `ring` + `tokio-rustls`, no `#[cfg(windows)]` anywhere in the new layer),
@@ -612,27 +612,28 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 45 raw-socket HTTP/1.1 end-to-end tests; 13 of them register a
+- `framework/tests/tests/http_e2e.rs` — 48 raw-socket HTTP/1.1 end-to-end tests; 13 of them register a
   WebSocket route *and* install middleware (recounted from the file: the §13
   upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
   `500`, and that refusal's scope).
 - `framework/tests/tests/tls_e2e.rs` — 9 TLS handshake/wire tests.
-- `framework/tests/tests/http2_e2e.rs` — 29 HTTP/2 wire tests (recounted from the test attributes on
-  2026-10-22: `grep -c 'tokio::test' tests/tests/http2_e2e.rs`): 17 over TLS with ALPN `h2`, 9 over
-  cleartext h2c through the `h2` client, 2 cleartext connections written as raw frames only and 1
-  that only ever sends the client preface. 3 of them hand-frame HEADERS/DATA/SETTINGS at the byte
-  level (2 reach the server only through the `handframed` helper, 1 mixes a hand-framed body with a
-  second `h2` client), and 4 also send a plaintext HTTP/1.1 request to show the same port is still
-  served. The earlier version of this bullet said 27 tests and 6 HTTP/1.1 peers; neither number was
-  re-derived from the file after PROB-0014's tests were added.
+- `framework/tests/tests/http2_e2e.rs` — 36 HTTP/2 wire tests (recounted from the test attributes on
+  2026-10-25: `grep -c 'tokio::test' tests/tests/http2_e2e.rs`), over TLS with ALPN `h2`, over
+  cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
+  client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at
+  the byte level, several also send a plaintext HTTP/1.1 request to show the same port is still
+  served, and one holds four streams on one connection with three inside the middleware's hold at
+  once. Earlier versions of this bullet said 27 and then 29 with a per-transport split; the split was
+  not re-derived as the file grew, so this bullet states the count and what it was counted from.
 - `framework/tests/tests/extensions_e2e.rs` — 6 wire tests for request-scoped extensions over
   HTTP/1.1, including the keep-alive case where a second request on one connection must not see the
   first request's values.
 - `framework/aether/src/extensions.rs` — 8 unit tests for the type-map itself.
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
-- `framework/aether/src/http2.rs` — 5 unit tests for the request-head translation.
+- `framework/aether/src/http2.rs` — 8 unit tests: 5 for the request-head translation, 2 for
+  response-body pricing, 1 for the drain deadline.
 - Suite as of 2026-10-23: `cargo test --workspace` — **474 passed, 0 failed, 1 ignored** (271 unit +
   198 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
   figure of 182 described the tree before the TLS and HTTP/2 stages, 455 was the same tree

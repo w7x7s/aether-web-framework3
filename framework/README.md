@@ -50,16 +50,16 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 45 checked-in raw-socket end-to-end tests
+The regression suite includes 48 checked-in raw-socket end-to-end tests
 (`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 6 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 29 HTTP/2 wire
-tests (`tests/tests/http2_e2e.rs`: 17 over TLS with ALPN `h2`, 9 over cleartext h2c through the `h2`
-client, 2 cleartext connections written as raw frames only and 1 that only ever sends the preface;
-hand-written HEADERS, DATA and SETTINGS appear in 3 of them — the two raw-frame connections plus one
-that pairs a hand-framed body with an `h2` client — which is the only way to reach a state a well-behaved client refuses to send, 4 also send a
-plaintext HTTP/1.1 request on the same port to prove that framing did not steal it, and one holds
-four concurrent streams in the middleware chain at once to prove per-request state is per stream), so these behaviors are
-exercised by `cargo test --workspace`
+tests (`tests/tests/extensions_e2e.rs`) and 36 HTTP/2 wire tests
+(`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c tokio::test`), which cover
+TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
+the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
+stops at the preface. Some of them hand-frame HEADERS/DATA/SETTINGS at the byte level, some also send
+a plaintext HTTP/1.1 request on the same port to prove that framing did not steal it, and one holds
+four streams on one connection with three of them inside the middleware's hold at once, to prove
+per-request state is per stream — so these behaviors are exercised by `cargo test --workspace`
 rather than only by an external harness.
 
 ## Not implemented (selected)
@@ -328,19 +328,21 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-23) is **468 tests, 0 failures, 1 ignored** — 268 unit +
-195 integration + 5 doc tests — with
-the integration half spread over 15 checked-in targets: 45 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 29 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
+The suite (re-measured 2026-10-25) is **488 tests, 0 failures, 1 ignored** — 277 unit +
+206 integration + 5 doc tests — with
+the integration half spread over 15 checked-in targets: 48 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 36 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 6 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
-18 extractor tests; 32 integration tests put at least one middleware in the chain (13 in
-`http_e2e.rs`, 8 in `user_middleware.rs`, 5 in `http2_e2e.rs`, 6 in `extensions_e2e.rs` — counted as
+18 extractor tests; 34 integration tests put at least one middleware in the chain (13 in
+`http_e2e.rs`, 8 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 6 in `extensions_e2e.rs` — counted as
 test functions whose app ends up with a middleware, whether the `use_middleware` call is written in
-the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; two earlier lines
-here said "20 (8 + 12)" and then "27", neither of which could be reproduced by any rule — re-run the
-count per file rather than re-copy it); 57 tests for the protocol-independent
-`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 15 scheduling wire tests in
+the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; earlier lines
+here said "20 (8 + 12)", then "27", then 32 with 5 in `http2_e2e.rs`, none of which survived a
+re-run — re-run the count per file rather than re-copy it); 57 tests for the protocol-independent
+`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 16 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
+Earlier versions of this paragraph carried 468 / 45 / 29 from the 2026-10-23 recount; the counts
+above are re-derived from the current tree's per-target `test result:` lines.
 
 ## Documentation
 

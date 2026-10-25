@@ -414,6 +414,19 @@ number the tree no longer supported:
   `PRODUCTION_READINESS_REPORT.md` — where §5's 2026-10-22 per-target split (262/192/5, `http2_e2e`
   27) is a *different run on an earlier tree* from §2's 462, which is why that section now carries
   both readings instead of one number copied twice.
+- Re-derived again 2026-10-25 (track 60), this time from `cargo test --workspace` on the current tree
+  rather than from a scratch log (50 `test result:` lines): **488 = 277 unit + 206 integration + 5
+  doc**, `http2_e2e` 29 → **36** (19 `H2Client::connect` / 14 `connect_plain` / 3 hand-framed,
+  classified per brace-matched test body), `http_e2e` 45 → **48**, `scheduling.rs` 15 → **16**,
+  `aether` lib 33 → **39** with `http2.rs` 5 → **8**, and the middleware count 32 → **34**
+  (13 + 8 + **7** + 6 — the rule is unchanged; `http2_e2e` grew by two). Seven files updated: root
+  `README.md`, `framework/README.md`, `FEATURE_COMPLETENESS_MATRIX.md` (evidence bullet, unit row,
+  HTTP/2 and h2c rows), `PRODUCTION_READINESS_REPORT.md` §7/§10, `BASELINE_MEASUREMENTS.md` (its
+  per-target table, the one table in that otherwise superseded doc that is kept current),
+  `GETTING_STARTED_AR.md`, `FULL_FRAMEWORK_DOCUMENTATION_AR.md`. The drift is structural, not careless: each slice added
+  tests and edited its own prose, and no slice owned the aggregate paragraphs. The mitigation this
+  item already states now has a companion rule — a slice that adds tests re-runs the count, and a
+  corrected count is never published without the command that re-derives it.
 
 ### B12. The user-facing docs taught an API that does not exist — **CLOSED 2026-10-22**
 B11 fixed *counts*; the same class existed one level down in the *code examples*. Four docs
