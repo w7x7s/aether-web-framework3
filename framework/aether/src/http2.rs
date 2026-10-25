@@ -480,6 +480,18 @@ fn header_maps(
 /// default) is what bounds one stream's unflushed data.
 const WRITE_CHUNK: usize = 64 * 1024;
 
+/// The least payload one write interval must move to renew that interval's deadline.
+///
+/// Renewal on *any* progress is what made a stream's lifetime unbounded: a peer that grants one
+/// byte of flow-control credit before each expiry moves one byte, renews the deadline, and keeps
+/// the stream, its memory registration and its `h2` send-buffer leftover alive for as long as it
+/// likes, at the cost of one credit per interval. Requiring a minimum turns the same timer into a
+/// rate floor — `MIN_PROGRESS_FOR_RENEWAL / write_timeout` of consumed payload — without becoming
+/// the absolute per-response cap that would truncate legitimate long downloads. At the default
+/// `max_response_time` of 10 s the floor is about 102 bytes per second, and every figure here is
+/// the interval bound, not a throughput claim.
+const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;
+
 /// Write the core's response onto the stream.
 ///
 /// Returns quietly on any `h2` error: a stream the peer reset, or a connection already closed, is
@@ -491,7 +503,9 @@ const WRITE_CHUNK: usize = 64 * 1024;
 /// carries one response. HTTP/2 multiplexes responses on one connection, so a total per-response
 /// cap would cut the wrong unit. Here `write_timeout` is the longest interval the peer may leave
 /// this stream with no send progress; the response may take any total time while every wait stays
-/// inside the budget. A wait that expires resets only this stream. One edge is outside the budget:
+/// inside the budget. "Progress" is not any progress: an interval renews the deadline only once it
+/// has moved [`MIN_PROGRESS_FOR_RENEWAL`] bytes, so the same timer is also a floor on how slowly a
+/// peer may consume. A wait that expires resets only this stream. One edge is outside the budget:
 /// after the final `send_data` the flush belongs to `h2`, so the buffer's worth of leftover bytes
 /// (at most `max_send_buffer_size`, 400 KiB by default) is bounded by the connection's idle timer,
 /// not by `write_timeout`.
@@ -621,9 +635,15 @@ fn price_response_body(body: Bytes, charge: Option<&mut StreamCharge>) -> Bytes 
 /// `Ready(0)`, when that is zero, so a wake with capacity means the connection either received a
 /// window update or reclaimed send-buffer space by writing frames out. A wake that produces
 /// nothing keeps the old deadline.
+///
+/// Moving bytes is necessary for a renewal but not sufficient: [`MIN_PROGRESS_FOR_RENEWAL`] has to
+/// be paid for first, and credit accumulated across intervals counts toward it. That is what bounds
+/// the lifetime of a stream a peer only trickles, and it leaves the total duration of a stream that
+/// consumes normally unbounded, as an interval bound must.
 async fn write_body(sender: &mut h2::SendStream<Bytes>, body: Bytes, write_timeout: Duration) {
     let mut remaining = body;
     let mut deadline = Instant::now() + write_timeout;
+    let mut earned = 0usize;
     while !remaining.is_empty() {
         let mut capacity = sender.capacity();
         if capacity == 0 {
@@ -654,8 +674,13 @@ async fn write_body(sender: &mut h2::SendStream<Bytes>, body: Bytes, write_timeo
             return;
         }
         remaining = remaining.slice(len..);
-        // Renewed here and nowhere else: this is the point where the stream actually moved.
-        deadline = Instant::now() + write_timeout;
+        // Renewed here and nowhere else, and only once the interval has earned it: bytes accumulate
+        // across waits until the minimum is paid, then the tally restarts and the clock with it.
+        earned += len;
+        if earned >= MIN_PROGRESS_FOR_RENEWAL {
+            earned = 0;
+            deadline = Instant::now() + write_timeout;
+        }
     }
 }
 

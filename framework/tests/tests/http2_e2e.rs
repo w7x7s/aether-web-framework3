@@ -946,20 +946,24 @@ async fn a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadline() {
-    // PROB-0022's pre-declared Confirm branch, kept as a tripwire: the write deadline elapses
-    // several times inside the observation window, and a grant lands inside every deadline. What
-    // is measured is survival *plus* movement after the client's window has been drained, so a
-    // stream that merely hangs open without progress does not satisfy it. A total bound shorter
-    // than the window has to invert this test; a longer one would need a longer window.
+async fn a_trickling_reader_is_cut_at_the_deadline_it_cannot_earn() {
+    // PROB-0022's pre-declared Refute branch, measured rather than argued: the peer grants credit
+    // inside every write interval, so a deadline that renews on *any* progress is never what ends
+    // the stream. Renewal now costs `MIN_PROGRESS_FOR_RENEWAL` bytes (1024, in http2.rs), and a
+    // grant of one byte per period cannot accumulate it before the interval expires. The old
+    // version of this test asserted the opposite — survival past every deadline — and its own
+    // comment said a bound had to invert it; this is that inversion.
     const BODY: usize = 256 * 1024;
-    const TIMEOUT_MS: u64 = 1000;
-    const GRANT_MS: u64 = 200;
-    const OBSERVE_MS: u64 = 3500;
-    // The premises, as arithmetic rather than as comments: four grant periods still fit inside
-    // one write deadline, so ordinary scheduling jitter cannot let that deadline fire, and the
+    const MIN_PROGRESS: usize = 1024;
+    const TIMEOUT_MS: u64 = 1500;
+    const GRANT_MS: u64 = 100;
+    const OBSERVE_MS: u64 = 5000;
+    // The premises, as arithmetic rather than as comments: ten grant periods fit inside one write
+    // deadline, so credit is never absent, and even granting at every period the interval cannot
+    // reach the renewal minimum — which is what makes this a trickle and not a slow download. The
     // observation window is more than three whole deadlines long.
-    const _: () = assert!(GRANT_MS * 4 <= TIMEOUT_MS);
+    const _: () = assert!(GRANT_MS * 10 <= TIMEOUT_MS);
+    const _: () = assert!((TIMEOUT_MS / GRANT_MS) < MIN_PROGRESS as u64);
     const _: () = assert!(OBSERVE_MS > 3 * TIMEOUT_MS);
 
     let config = AetherConfig {
@@ -998,11 +1002,11 @@ async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadl
         .expect("first chunk");
     let mut received = first.len();
 
-    // Drain the rest of the first burst, so that what the progress assertion below measures can
-    // only be credited to the grants: in-flight bytes arriving after the window is closed again
-    // would otherwise satisfy it with no grant having reopened anything.
+    // Drain the rest of the first burst quickly, so the deadline the server last earned is the
+    // one being tested and the pre-grant phase cannot itself expire. What the progress assertion
+    // below measures can then only be credited to the grants.
     loop {
-        match tokio::time::timeout(Duration::from_millis(500), body.data()).await {
+        match tokio::time::timeout(Duration::from_millis(100), body.data()).await {
             Ok(Some(Ok(chunk))) => received += chunk.len(),
             Ok(Some(Err(error))) => {
                 panic!("the stream ended with an error before the grants began: {error:?}")
@@ -1014,36 +1018,76 @@ async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadl
     let before_window = received;
 
     let started = Instant::now();
+    let mut cut = None;
     while started.elapsed() < Duration::from_millis(OBSERVE_MS) {
         tokio::time::sleep(Duration::from_millis(GRANT_MS)).await;
-        // Exactly one byte of credit: enough to renew the server's progress deadline, far too
-        // little to finish a 256 KiB body.
+        // Exactly one byte of credit: enough to renew a deadline that renews on any progress, far
+        // too little to earn one under the renewal minimum.
         body.flow_control()
             .release_capacity(1)
             .expect("one byte of credit must be accepted");
         loop {
             match tokio::time::timeout(Duration::from_millis(20), body.data()).await {
                 Ok(Some(Ok(chunk))) => received += chunk.len(),
-                // Any end inside the window refutes the confirmed hazard: it would mean the
-                // stream is bounded by something other than progress.
-                Ok(Some(Err(error))) => panic!(
-                    "the stream ended with an error after {received} of {BODY} bytes: {error:?}"
+                // Any end inside the window is what the bound now does. The reset must be this
+                // stream's own CANCEL, not an IO failure or a connection-wide error wearing the
+                // same result type.
+                Ok(Some(Err(error))) => {
+                    assert_eq!(
+                        error.reason(),
+                        Some(h2::Reason::CANCEL),
+                        "the trickling stream was not reset with CANCEL: {error:?}"
+                    );
+                    cut = Some(started.elapsed());
+                    break;
+                }
+                Ok(None) => panic!(
+                    "the trickling stream ended cleanly after {received} of {BODY} bytes, \
+                     which would frame a truncated body as complete"
                 ),
-                Ok(None) => panic!("the stream ended cleanly after {received} of {BODY} bytes"),
                 Err(_) => break,
             }
         }
+        if cut.is_some() {
+            break;
+        }
     }
+    let cut_at = cut.unwrap_or_else(|| {
+        panic!(
+            "a peer granting one byte per {GRANT_MS} ms still held the stream open for the whole \
+             {OBSERVE_MS} ms window after {received} of {BODY} bytes; the write deadline is \
+             renewed by progress that was never earned"
+        )
+    });
 
-    // Progress, not merely a stream that never ended: the body had to move bytes after the
-    // window was drained, and credit was the only way to reopen it.
+    // Progress, not merely a stream that never ended: bytes did flow after the window drained, so
+    // this cut is not the no-reader case the stall test above already covers.
     assert!(
         received > before_window,
-        "the stream stayed open but moved no byte after the window was drained, so progress is not what renewed the deadline"
+        "the stream was cut without moving a byte after the window was drained, so credit is what \
+         was missing here, not the bytes it earned"
+    );
+    // And the movement stayed a trickle: less than one renewal minimum was ever handed over after
+    // the window closed, which is why the deadline could not be earned.
+    assert!(
+        received - before_window < MIN_PROGRESS,
+        "the trickling peer moved {} bytes after the window drained, so it earned a renewal and \
+         this run did not measure the trickle shape",
+        received - before_window
     );
     assert!(
         received < BODY,
         "the body finished inside the window, so this measured throughput rather than the bound"
+    );
+    // The cut landed inside the interval budget, not at some absolute total cap: at least one grant
+    // period had to have been offered before it.
+    assert!(
+        cut_at >= Duration::from_millis(GRANT_MS),
+        "the stream was cut after {cut_at:?}, before any credit was granted at all"
+    );
+    assert!(
+        cut_at < Duration::from_millis(OBSERVE_MS),
+        "the stream survived {cut_at:?} of the {OBSERVE_MS} ms window"
     );
 
     // The connection is still usable, which is the half a per-connection deadline would break:
@@ -1052,6 +1096,102 @@ async fn a_trickling_reader_keeps_an_h2_stream_alive_past_every_configured_deadl
     assert_eq!(
         after.status, 200,
         "a trickling stream took the connection down with it"
+    );
+
+    drop(body);
+    drop(hold);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_reader_that_earns_every_deadline_finishes_the_whole_body() {
+    // The other half of PROB-0022's fix, and the test that fails if the bound is turned into the
+    // absolute per-response cap D1 refused. A peer that consumes 2 KiB every 40 ms is slow — this
+    // transfer outlives four write deadlines — but every interval earns its renewal, so the
+    // interval semantics must let it finish. Paired with the trickle test above, the two pin the
+    // shape: bytes per interval decide it, elapsed time does not.
+    const BODY: usize = 100 * 1024;
+    const MIN_PROGRESS: usize = 1024;
+    const GRANT: usize = 2048;
+    const TIMEOUT_MS: u64 = 200;
+    const GRANT_MS: u64 = 40;
+    // The premises: a grant is comfortably above the renewal minimum, and the credit the client
+    // withholds at first (its default 65,535-byte stream window) is smaller than the body, so part
+    // of this transfer can only happen through earned renewals.
+    const _: () = assert!(GRANT > MIN_PROGRESS);
+    const _: () = assert!(BODY > 65_535);
+
+    let config = AetherConfig {
+        keep_alive_timeout: Duration::from_secs(30),
+        max_response_time: Duration::from_millis(TIMEOUT_MS),
+        ..AetherConfig::default()
+    };
+    let mut app = build_app(Some(config));
+    app.get("/paced-body", |_| {
+        Response::bytes(Bytes::from(vec![b'x'; BODY]), "application/octet-stream")
+    });
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/paced-body"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, hold) = send.send_request(request, true).expect("stream accepted");
+    let response = response.await.expect("response head");
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body();
+
+    let started = Instant::now();
+    let mut received = 0usize;
+    let mut intervals = 0usize;
+    while received < BODY {
+        // Take what the open window offers, one frame at a time. The first frame is the client's
+        // whole default stream window, so everything after it can only arrive through pacing.
+        let chunk = match tokio::time::timeout(Duration::from_secs(4), body.data()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(Some(Err(error))) => panic!(
+                "a reader that earns every deadline was cut after {received} of {BODY} bytes in \
+                 {intervals} paced intervals: {error:?}"
+            ),
+            Ok(None) => break,
+            Err(_) => panic!(
+                "the paced reader stalled after {received} of {BODY} bytes in {intervals} intervals"
+            ),
+        };
+        received += chunk.len();
+        if received >= BODY {
+            break;
+        }
+        // Pace: hand back one interval's worth of credit - more than the renewal minimum, far less
+        // than what was already buffered - then let the application lag behind it.
+        body.flow_control()
+            .release_capacity(GRANT)
+            .expect("credit for one paced interval");
+        tokio::time::sleep(Duration::from_millis(GRANT_MS)).await;
+        intervals += 1;
+    }
+    assert_eq!(received, BODY, "the whole body must arrive");
+    assert!(
+        intervals >= 4,
+        "the transfer needed only {intervals} paced intervals, so the window never had to be \
+         reopened by earned credit and this proved nothing"
+    );
+    assert!(
+        started.elapsed() > Duration::from_millis(3 * TIMEOUT_MS),
+        "the body arrived in {:?}, inside three write deadlines, so the interval semantics were \
+         not exercised",
+        started.elapsed()
+    );
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        after.status, 200,
+        "the connection must still serve afterwards"
     );
 
     drop(body);
