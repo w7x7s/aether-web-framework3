@@ -2300,12 +2300,12 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
     server.stop().await;
 }
 
-/// The refusal is keyed to the one status that announces a protocol transition, and it lives in the
-/// WebSocket handoff arm. Pinned so the fix cannot silently widen: a hand-built `101` on a route
-/// that is not a WebSocket route, a `1xx` that is not `101`, and any other status on a WebSocket
-/// route all still travel the ordinary response path untouched.
+/// `101` is what the framework emits when it hands a socket over, so a `101` it did not produce is
+/// refused wherever it appears — a guard's claim or a handler's, on a route that is not a WebSocket
+/// route. Pinned so the refusal cannot widen into the informational class: a `1xx` that is not
+/// `101` on a WebSocket route, and every other status, still travel the ordinary path untouched.
 #[tokio::test]
-async fn the_101_refusal_is_scoped_to_websocket_upgrade_handoffs() {
+async fn a_101_without_a_handoff_is_never_served() {
     let mut app = AetherApp::new();
     app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("x-fake-upgrade").is_some() {
@@ -2320,30 +2320,38 @@ async fn the_101_refusal_is_scoped_to_websocket_upgrade_handoffs() {
         next(req).await
     });
     app.get("/plain", |_req: RequestContext| "plain".to_string());
+    // The same claim from the handler rather than the chain: the rule is about the status, not
+    // about who wrote it.
+    app.get("/handler-101", |_req: RequestContext| {
+        Response::status(101, "Switching Protocols")
+    });
     app.ws("/real", |_req, mut socket| async move {
         let _ = socket.send_text("handler-ran").await;
     });
 
     let server = TestServer::start(app).await;
 
-    // A `101` with no WebSocket route involved: served, because no handoff was ever on the table.
+    // A guard's `101` on a route with no handoff: no protocol transition happened, so serving it
+    // would switch the client's framing on a socket this server still parses as HTTP/1.
     let mut fake = Client::connect(server.addr).await;
     fake
         .send(b"GET /plain HTTP/1.1\r\nHost: test\r\nx-fake-upgrade: 1\r\n\r\n")
         .await
         .unwrap();
-    let informational = fake.response(true).await;
+    let refused = fake.response(true).await;
     assert_eq!(
-        informational.status, 101,
-        "a non-WebSocket 101 is outside the refusal: {:?}",
-        informational.headers
+        refused.status, 500,
+        "a 101 the framework did not produce must not be served: {:?}",
+        refused.headers
     );
-    assert!(informational.body.is_empty(), "1xx carries no body");
     assert_eq!(
-        informational.header("content-length"),
+        refused.header("upgrade"),
         None,
-        "a body-less response must not be framed with one"
+        "the refusal is a fresh response, so the guard's claim headers go with it"
     );
+    assert_eq!(refused.header("content-length"), Some("0"));
+
+    // The same socket keeps serving HTTP/1, which is what the claim would have contradicted.
     fake
         .send(b"GET /plain HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
@@ -2352,6 +2360,18 @@ async fn the_101_refusal_is_scoped_to_websocket_upgrade_handoffs() {
         fake.response(true).await.status,
         200,
         "the connection is still HTTP/1 after it"
+    );
+
+    // A handler that returns the same status meets the same rule.
+    let mut handler = Client::connect(server.addr).await;
+    handler
+        .send(b"GET /handler-101 HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.response(true).await.status,
+        500,
+        "a handler-authored 101 is refused exactly like a guard's"
     );
 
     // A `1xx` that is not `101` on a WebSocket route: the refusal is one status, not the class.

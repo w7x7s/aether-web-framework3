@@ -994,11 +994,12 @@ impl AetherApp {
     /// records, so such a guard performed no protocol transition, and serving its `101` would put
     /// the client into WebSocket framing on a socket this server still parses as HTTP/1.1. The
     /// refusal is one fresh response line, so the headers and body the guard attached to the claim
-    /// are dropped with it; it is scoped to this status on this path — a `1xx` that is not `101`,
-    /// any other status, and a hand-built `101` on a route that is not a WebSocket route all still
-    /// travel the ordinary response path
+    /// are dropped with it; it is scoped to this status, not to this path — the core's ordinary
+    /// response exit applies the same refusal to any `101` it did not synthesize for a handoff, so a
+    /// handler's claim takes the same answer, while a `1xx` that is not `101` and every other status
+    /// still travel the ordinary path untouched
     /// (`a_hand_built_101_from_a_middleware_is_refused_with_500`,
-    /// `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`). `101` is what the framework
+    /// `a_101_without_a_handoff_is_never_served`). `101` is what the framework
     /// synthesizes when it hands a socket over, not a value a middleware can claim. Once the socket
     /// is handed over, the session is not wrapped by anything.
     ///

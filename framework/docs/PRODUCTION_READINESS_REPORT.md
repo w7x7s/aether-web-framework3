@@ -1078,14 +1078,16 @@ The four conditions the owner attached to acceptance, each measured:
 4. **The test fails if the old behaviour returns.** Deleting the arm reproduces
    `left: 101, right: 500`; with the arm in place the test passes. Both directions were run.
 
-**Scope is tested, not asserted.** `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs` pins the
-three edges the fix must not cross: a hand-built `101` on a route that is **not** a WebSocket route
-is still served as `101` (body-less, no `Content-Length`, connection stays HTTP/1), a `103` returned
-on a WebSocket route is still `103`, and a `418` is still `418`. That test is deliberately *not* a
-detector of the original fault — it stays green without the fix, which is what makes it a guard
-against widening rather than a second copy of the first. Its own sensitivity was checked the same
-way as everything else here: widening the arm to `chain_response.status < 200` makes it fail
-`left: 500, right: 103`.
+**Scope is tested, not asserted — and since 2026-10-25 the refusal is no longer scoped to the handoff
+arm.** The rule moved to the core's single response exit in `aether/src/serve.rs`, so **any** `101`
+the frontend did not synthesize for a handoff is answered `500`, on every route and on both protocols:
+a handler's claim on an ordinary route takes the same answer as a guard's, and over HTTP/2 the client
+receives that `500` instead of the stream reset `h2` produced for such a head. What
+`a_101_without_a_handoff_is_never_served` still pins is the boundary of the *class*: a `103`
+returned on a WebSocket route is still `103`, and a `418` is still `418`. That renamed test is now
+both a detector and a guard — it fails without the core check (`left: 101, right: 500`) and fails if
+the condition widens to `status < 200` (`left: 500, right: 103`) — and the HTTP/2 half is its own
+wire test, `a_101_from_a_middleware_is_refused_over_h2`.
 
 **One deliberate deviation from the drafted option.** The register's candidate (a) read "downgrade …
 **and log it**". There is no extra log line, and not for lack of a place to put one: the response

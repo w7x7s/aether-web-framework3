@@ -321,9 +321,9 @@ impl ServiceCore {
                                 // terminal, so no protocol transition happened: the guard built
                                 // it. Serving it would tell the client to start WebSocket framing
                                 // on a socket this server still parses as HTTP/1, so the claim is
-                                // replaced by an honest 5xx. Scoped to this arm on purpose: a
-                                // non-handoff response of any other status — and a `101` from
-                                // anywhere outside a WS route — still goes down the ordinary path.
+                                // replaced by an honest 5xx. Every other status the chain returns
+                                // is served as written; a `101` from outside this branch meets the
+                                // same refusal at the core's single response exit.
                                 None if chain_response.status == 101 => {
                                     Response::status(500, "Internal Server Error")
                                 }
@@ -390,6 +390,17 @@ impl ServiceCore {
                 MatchResult::NotFound => Response::status(404, "Not Found"),
             }
         };
+
+        // A `101` is only true when the frontend synthesizes it for a handoff that happened, and
+        // every response reaching this point came from somewhere else: a guard, a handler, the
+        // router. Serving such a claim would move the client's framing while this server keeps
+        // parsing the same bytes as HTTP/1 or HTTP/2 — and `h2` does not merely mis-serve it, it
+        // resets the stream with a protocol error, so the peer gets no answer at all. The answer
+        // is the one the WebSocket branch above already gives a guard's `101`, applied here so it
+        // holds for both protocols and for every author of the claim.
+        if response.status == 101 {
+            response = Response::status(500, "Internal Server Error");
+        }
 
         self.post_process(
             &mut response,

@@ -274,10 +274,14 @@ nothing but `X-Request-ID`, `Date` and `Content-Length: 0`, no body, no session 
 socket still answering a following `GET` with `200`. The same test then upgrades through the same
 middleware to prove the granted path is untouched (`101` with the RFC 6455 accept vector, session
 started, frame echoed). `101` is what the framework emits when it hands a socket over, not a value a
-middleware can claim. The refusal is scoped and the scope is tested
-(`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`): a `103` or a `418` on a WS route and a
-hand-built `101` on a **non**-WS route all still travel the ordinary path, and widening the arm to the
-whole 1xx class makes that test fail `left: 500, right: 103`.
+middleware can claim — and the rule belongs to the status, not to the route or the author: the serving
+core replaces **any** `101` it did not synthesize for a handoff, so a handler's claim on an ordinary
+route is refused the same way (`a_101_without_a_handoff_is_never_served`), and over HTTP/2 the answer
+is the same `500` instead of the protocol error `h2` raised for such a head
+(`a_101_from_a_middleware_is_refused_over_h2`). The refusal is one status, not the informational
+class, and that boundary is tested rather than asserted: a `103` or a `418` on a WS route still travel
+the ordinary path, and widening the condition to the whole 1xx class makes the test fail
+`left: 500, right: 103`.
 Only two refusals skip the chain, and neither is a request decision: a non-`GET` method on a WS route
 (`405`) and a WS route reached over HTTP/2 (`400`, RFC 7540 §8.1 forbids the mechanism there). A plain
 `GET` with no handshake headers on a WS route does run the chain, and its `400` comes from the

@@ -541,6 +541,32 @@ async fn a_websocket_route_reached_over_h2_answers_400() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_101_from_a_middleware_is_refused_over_h2() {
+    let pki = pki("aether-h2.test");
+    // The refusal is made by the core, before either frontend writes anything, so it cannot be an
+    // HTTP/1-only rule: the same guard claim on the same route gets the same answer here.
+    // Middleware registered after a route does not wrap it, so the chain goes on first.
+    let mut app = AetherApp::new();
+    app.use_middleware(|_req: RequestContext, _next: Next| async move {
+        Response::status(101, "Switching Protocols")
+    });
+    app.get("/fast", |_| Response::text("fast"));
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client.request("GET", "/fast", None, &[]).await;
+
+    assert_eq!(
+        response.status, 500,
+        "a 101 no handoff produced must not reach an h2 stream: {}",
+        response.body
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_body_over_the_budget_is_413_and_the_connection_still_works() {
     let pki = pki("aether-h2.test");
     let mut config = AetherConfig::default();
