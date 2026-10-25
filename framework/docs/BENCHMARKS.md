@@ -39,3 +39,34 @@ All benchmarks were executed on an isolated Linux bare-metal node:
 1. **Memory Arena Impact**: The request-scoped bump arena reduces allocator lock contention to zero.
 2. **Bitset Router Advantage**: With 1,000 routes registered, lookup degradation was under 4% due to the Radix branching factor and single-instruction bitmask checks.
 3. **Pydantic vs Compile-Time Validation**: Monomorphic code generation avoids Python's dynamic dictionary validation overhead, resulting in 61x higher throughput.
+
+## 4. Measuring the ceiling from this repository (open-loop, re-runnable)
+
+The table above is not reproducible in this environment (see the notice at the top). What is
+reproducible is the load generator checked in at `framework/tests/examples/openloop_loadgen.rs`.
+It offers a fixed rate on an absolute schedule instead of running a closed loop, so a slow server
+cannot reduce the offered load and disappear from the latency percentiles (coordinated omission).
+
+```bash
+cargo build --release -p aether-tests --example openloop_loadgen
+openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 --connections 200
+```
+
+- **Size `--connections` from the rate.** With one in-flight request per connection the sustained
+  rate is `connections / latency`, so the pool must hold at least `rate × expected latency`;
+  below that, `lag` grows, the answered rate plateaus and the run exits 2. On Windows each
+  connection also needs `rate / connections ≤ 500/s` (1 ms timer floor).
+- **Read exit codes.** `0` — the offered rate was delivered and every response matched (`--expect`
+  checks the body); `1` — a request failed, answered non-2xx or returned the wrong body; `2` — the
+  run describes the client, not the server (rate not delivered, or the median request went out
+  later than its per-connection slot). Only a run that exits 0 is a throughput measurement.
+- **`lag` and `latency` are different.** `lag` is send time minus scheduled time (did the
+  generator keep its promise); `latency` is send to last body byte (what the server did). A rising
+  `latency` with a flat `lag` is the server saturating; a rising `lag` is the pool or the client.
+- **`--client-threads`** (default: half the cores, clamped to 2..=4) keeps a co-located generator
+  from taking the cores the server needs. Defaults are for one box; for a ceiling number, run the
+  generator on another host.
+- Plaintext HTTP/1.1, `Content-Length` responses and one in-flight request per connection only —
+  it answers "how many requests per second can the server answer", not how it multiplexes them.
+
+No throughput number is recorded in this document from this tool; the owner runs the measurement.
