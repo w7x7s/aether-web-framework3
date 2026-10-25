@@ -1306,11 +1306,13 @@ impl AetherApp {
         let listener = match TcpListener::bind(&addr).await {
             Ok(l) => l,
             Err(e) => {
-                let diag = Diagnostic::new(ErrorCode::E1001ServerStartupFailed, format!("TCP Bind failed: {}", e))
+                let mut diag = Diagnostic::new(ErrorCode::E1001ServerStartupFailed, format!("TCP Bind failed: {}", e))
                     .with_context("Address", &addr)
                     .with_hint("Port is already occupied by another running application or requires elevated privileges.")
-                    .with_suggestion(format!("Change port via AETHER_PORT environment variable (e.g. AETHER_PORT={})", self.config.port.saturating_add(1)))
-                    .with_suggestion("Kill conflicting process: lsof -ti:3000 | xargs kill -9");
+                    .with_suggestion(port_change_advice(self.config.port));
+                for advice in port_holder_advice(self.config.port) {
+                    diag = diag.with_suggestion(advice);
+                }
                 eprintln!("{}", diag.format_terminal(true));
                 return Err(Box::new(AetherError::Io(e)));
             }
@@ -2476,6 +2478,42 @@ pub(crate) fn connection_has_token(
     })
 }
 
+/// The first `Try:` line of an E1001 bind failure: move to a free port instead.
+///
+/// The alternative port is derived from the one that failed, so the advice is about the
+/// configuration the process actually used.
+fn port_change_advice(port: u16) -> String {
+    format!(
+        "Change port via AETHER_PORT environment variable (e.g. AETHER_PORT={})",
+        port.saturating_add(1)
+    )
+}
+
+/// The `Try:` lines that find and stop whatever holds this port.
+///
+/// Both halves of the old line were wrong in different ways. It named `lsof` and `xargs kill`,
+/// commands that do not exist on Windows, which is the only platform this tree builds and runs on,
+/// and it named port 3000 even when a different port failed — so the one instruction a reader could
+/// not ignore was one that reader's shell cannot execute, about a port they never configured.
+///
+/// The Windows pair filters `netstat` to `LISTENING` rows because that is what makes it a holder:
+/// the first version of this advice printed `netstat -ano | findstr :<port>`, and against a server
+/// that had just been probed it returned two rows — the listener plus a `TIME_WAIT` client
+/// connection to that port whose PID column is 0. A reader following that output would have been
+/// told to kill PID 0, which is the System process.
+fn port_holder_advice(port: u16) -> Vec<String> {
+    if cfg!(windows) {
+        vec![
+            format!("Find what holds it: netstat -ano | findstr LISTENING | findstr :{port}"),
+            "Stop it: taskkill /PID <pid> /F, the PID being the last column above".into(),
+        ]
+    } else {
+        vec![format!(
+            "Kill conflicting process: lsof -ti:{port} | xargs kill -9"
+        )]
+    }
+}
+
 /// Parse a `listen` address into the configuration's host and port.
 ///
 /// Splitting on the first `:` broke every IPv6 literal (`[::1]:3000` became host `[` and
@@ -2712,6 +2750,49 @@ mod tests {
         let mut c = AetherConfig::default();
         assert!(apply_listen_addr(&mut c, "127.0.0.1:http").is_err());
         assert!(apply_listen_addr(&mut c, "127.0.0.1:70000").is_err());
+    }
+
+    /// The E1001 hint once ordered every reader to run `lsof … | xargs kill -9` — commands that do
+    /// not exist on the only platform this tree builds — about port 3000 whatever had actually
+    /// failed. Asserted by content, not by shape: the commands named, and the port carried.
+    #[test]
+    fn bind_advice_names_the_failed_port_and_a_command_this_platform_has() {
+        let advice = port_holder_advice(8123).join("\n");
+        assert!(
+            advice.contains("8123"),
+            "advice lost the failing port: {advice}"
+        );
+        assert!(
+            !advice.contains("3000"),
+            "advice hard-codes a port: {advice}"
+        );
+        if cfg!(windows) {
+            assert!(
+                advice.contains("netstat") && advice.contains("taskkill"),
+                "Windows advice names no command Windows has: {advice}"
+            );
+            assert!(
+                !advice.contains("lsof"),
+                "Windows advice says lsof: {advice}"
+            );
+            // Unfiltered, `findstr :PORT` also matches TIME_WAIT clients connecting TO that port,
+            // and their PID column is 0 — the advice would send the reader to kill the System
+            // process. Measured against a live server on 3215, which is where this came from.
+            assert!(
+                advice.contains("LISTENING"),
+                "Windows advice can name a connection, not a holder: {advice}"
+            );
+        } else {
+            assert!(
+                advice.contains("lsof"),
+                "non-Windows advice lost lsof: {advice}"
+            );
+        }
+        let change = port_change_advice(8123);
+        assert!(
+            change.contains("AETHER_PORT=8124"),
+            "alternative port: {change}"
+        );
     }
 
     fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, HeaderLines> {
