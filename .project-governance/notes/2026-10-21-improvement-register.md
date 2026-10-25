@@ -427,6 +427,15 @@ number the tree no longer supported:
   tests and edited its own prose, and no slice owned the aggregate paragraphs. The mitigation this
   item already states now has a companion rule — a slice that adds tests re-runs the count, and a
   corrected count is never published without the command that re-derives it.
+- Re-derived again 2026-10-25 (track 62), same method (parse the 50 `test result:` lines of
+  `cargo test --workspace` on the current tree): **491 = 280 unit + 206 integration + 5 doc**,
+  0 failed, 1 ignored. The only movers are track 62's three new `app.rs` unit tests: `app.rs`
+  13 → **16** and the `aether` lib 39 → **42**; every integration target held its count. Five
+  current-tense claims swept: root `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md`
+  (table header, `aether` row, total row), `FEATURE_COMPLETENESS_MATRIX.md` (evidence bullet,
+  unit-test row, per-file split) and `WORKING_CONTEXT.md`'s Active-Track parenthetical. The dated
+  per-track records — PRR's 455–474 ladder, `WORKING_CONTEXT.md`'s track-58/60/61 entries and the
+  two 488 bullets in this note above — were left as written: each says what its own tree measured.
 
 ### B12. The user-facing docs taught an API that does not exist — **CLOSED 2026-10-22**
 B11 fixed *counts*; the same class existed one level down in the *code examples*. Four docs

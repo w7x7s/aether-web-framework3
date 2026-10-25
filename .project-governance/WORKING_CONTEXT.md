@@ -20,9 +20,10 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 58; unchanged by track 59, which added
-only non-Rust example files; re-measured by track 60: **488 tests, 0 failures, 1 ignored**
-— 277 unit + 206 integration + 5 doc, 50 result lines. The per-track history that follows is a
+Release build clean. (Current tree, 2026-10-25, after track 62: **491 tests, 0 failures, 1 ignored**
+— 280 unit + 206 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+tests, so the difference is track 62's three `app.rs` worker-count tests.
+The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
 it to 462 and track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took
@@ -715,6 +716,68 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 62 — **`AETHER_WORKERS` now builds the runtime it used to only print; the banner
+reports the workers that exist, not the ones that were asked for**):
+Track 61 ended on a measurement the repository could not make: pinning the server to one logical
+core, which is the only way to read a ceiling on this box without the harness competing with the
+server. That pin was impossible because `AETHER_WORKERS` was inert — `from_env` parsed it into
+`AetherConfig::workers`, the banner printed it, and nothing handed it to a runtime builder: every
+entry point in the tree was `#[tokio::main]`, which sizes workers from the logical CPU count. The
+number in the banner was a wish.
+- **The change.** `AetherApp::build_runtime()` (`framework/aether/src/app.rs:1266`) builds a
+  multi-thread runtime with `worker_threads(config.workers.max(1))`, and `AetherApp::run(addr)`
+  (`:1278`) owns it and blocks in `listen`. `workers` is clamped, not trusted: `AETHER_WORKERS=0`
+  parses successfully today and a builder would reject zero, so zero is served by one worker. `run`
+  refuses to nest — if a runtime already owns the thread it returns an error that names `listen`,
+  because a runtime cannot be built inside another one and a silent fallback would recreate exactly
+  the illusion this track removes. `listen`/`bind`/`serve` are unchanged: an embedder that owns the
+  runtime owns the thread count, and that is the right division.
+- **The banner tells the truth now.** `serve_with_shutdown` reads
+  `Handle::try_current().metrics().num_workers()` (`:1424`) — what the running runtime has — and the
+  `Workers` field's label in `framework/core/src/diagnostic.rs:175` went from "(configured; tokio
+  work-stealing)" to "(active; tokio work-stealing)". When the active count differs from the
+  configured one, a note is printed after the banner (`:1444`) saying the count is applied by
+  `AetherApp::run`, not on a caller-built runtime.
+- **The example shows the supported path.** `framework/examples/basic_api.rs` went from
+  `#[tokio::main] async fn main` to `fn main` + `app.run("0.0.0.0:3000")` (`:3`, `:53`), so
+  `AETHER_WORKERS=1 … basic_api` is the pinned-single-core server the ceiling recipe needs.
+- **Three tests, and their sensitivity was proved.** `build_runtime_starts_the_configured_number_of_workers`
+  (`:2609`, asks for 3 and reads 3 back from the live handle),
+  `zero_workers_is_served_by_one_instead_of_a_builder_error` (`:2616`), and
+  `run_refuses_to_nest_inside_an_existing_runtime` (`:2625`, asserts the error names `listen`). The
+  helper at `:2601` measures `Handle::current().metrics().num_workers()` inside the built runtime —
+  the assertion is on the runtime, not on the config field. Deleting the
+  `.worker_threads(self.config.workers.max(1))` call makes the first two fail; with it restored, all
+  three pass. The count is measured, never carried forward.
+- **Suite: 491, re-derived.** `cargo test --workspace` on this tree → **491 passed / 0 failed /
+  1 ignored**, 50 `test result:` lines = 280 unit + 206 integration + 5 doc. The movers are exactly
+  this track: `app.rs` 13 → 16, `aether` lib 39 → 42 (10 `tls.rs` + 16 `app.rs` + 8 `extensions.rs`
+  + 8 `http2.rs`, counted by attributes per file). Every integration target held its count. Current-tense
+  claims swept in root `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md`,
+  `FEATURE_COMPLETENESS_MATRIX.md` and this file's Active-Track parenthetical; a dated bullet for the
+  same recount was appended to register B11 rather than rewriting its 488 records.
+- **Docs that claimed it was not applied.** `framework/README.md:198` (the `AETHER_WORKERS` row said
+  the value was read and ignored), `FEATURE_COMPLETENESS_MATRIX.md:352` and `:366`,
+  `PRODUCTION_READINESS_REPORT.md:564-565` and `docs/09_api_reference.md` — the last now documents
+  `app.run`, its single-nesting refusal, and that `workers` applies only under it, with a snippet
+  that was compile-checked against the crate (scratch target deleted after the run, as it is
+  auto-discovered). The matrix's status columns were deliberately not moved: they feed the status
+  table, and one applied config key is not a stage promotion.
+- **Not verified by me — and that is a fact about this record.** The owner stopped the release build
+  partway through this track («وققف فورا»), so the live server was never launched and the banner and
+  note paths are verified only by the unit tests above and `cargo check`. The owner's commands:
+  `cargo build --release --bin basic_api`, then `AETHER_WORKERS=1 framework\target\release\basic_api.exe`
+  and confirm `Workers : 1 (active; tokio work-stealing)` with **no** note, and that any
+  caller-runtime path (e.g. `full_async_api`, which keeps `#[tokio::main]`) prints the note. The
+  pinned ceiling recipe then is `cmd /c start /affinity 1 …` for the server with the complement mask
+  for `framework\target\release\openloop_loadgen.exe`. **No throughput number is recorded here.**
+- **Gates.** `cargo test --workspace` exit 0 as above. `rustfmt --check --edition 2024` clean inside
+  every range this track touched; repo-wide `fmt` stays at its known 570 hunks / 66 files and was
+  not re-run into a reformat. `cargo clippy --workspace --all-targets -- -D warnings` is red for the
+  same pre-existing toolchain lints as track 61 (`aether-http` 9, `aether-scheduler` 2,
+  `aether-validation` 1); the two hits near this track's lines (`limits_for`, `from_env`) predate it,
+  and no new lint comes from these files. `validate` still exits 1 for the three historical ID
+  reuses. **Nothing pushed.**
 2026-10-25 (track 61 — **the rps ceiling can be offered from the repository now, open-loop, and the
 generator refuses to publish its own limits as the server's**):
 The owner's recorded goal for 2026-10-25 is the server's open-loop rps ceiling, and the only
