@@ -1313,6 +1313,48 @@ D5. Two gaps found while closing PROB-0008 and registered instead of fixed, beca
     26/26 pass with `python -B -m unittest test_id_allocation`. The only residual left is the final
     `promoted` record: a failure there exits 2 with the promotion complete and the number protected
     by its `new_requirement` record, and cannot be made atomic without a journal.
+    **The parallel-ledger hazard closed from both ends (2026-10-25, track 66).** PROB-0025 and
+    PROB-0026 are one root cause: `main()` resolved the project root from the shell's current
+    directory, so whatever tree the command stood in *was* the project as far as the tool knew.
+    *Walk-up resolution.* `LEDGER_MARKERS` (`:41`), `locate_ledger()` (`:45`) and `resolve_root()`
+    (`:59`) replace that: the nearest directory at or above the target whose `.project-governance/`
+    holds one of the ledger's data files wins — the files, not the directory name, so a half-created
+    tree left by an interrupted run cannot shadow the real ledger above it — and a walk that reaches
+    the filesystem root without finding one is a refusal, not a new project. `main()` (`:538`,
+    resolution at `:563`) applies it to every command except `init` and prints
+    `[LEDGER] using <root> (resolved by walking up from <start>)` to stderr only when the walk
+    changed the target.
+    *Measured before and after, on this repository.* Before (PROB-0025): `new problem` from
+    `framework/aether/src` created `framework/.project-governance/`, allocated **PROB-0001** from its
+    own empty list — a number the real ledger had used and closed — and nothing failed, because the
+    root `validate` never reads that tree. After: `status` from `framework/aether/src` prints
+    `Location: …\aether-web-framework\.project-governance/` and `Problems: 9`; `validate` from the
+    same directory exits 1 with the *same four finding lines* the root run prints (PROB-0007 ×2,
+    PROB-0017 ×2, REQ-0001 ×3, `[OPEN VS HISTORY] REQ-0001`) plus the `[LEDGER]` notice, and the root
+    run prints no such notice; `framework/.project-governance/` does not exist.
+    *PROB-0026 — `init` is for a repository that has no ledger yet.* On an exported scratch copy
+    `init` exited 0 and printed `[SUCCESS]` while replacing `AGENTS.md`, `SYSTEM_PROMPT.md` and
+    `PROJECT_MAP.md` with the blank template; `OWNER_VISION.md` and `WORKING_CONTEXT.md` survived only
+    because those two writes were already `if not exists`. `init_project()` (`:299`, guard at `:300`)
+    now refuses when `locate_ledger` finds a ledger at or above the target, and the `SYSTEM_PROMPT.md`
+    and `AGENTS.md` writes print `[KEPT]` instead of overwriting. Live: `init` from
+    `framework/aether/src` and `--root framework/aether init` both exit 2 with `[ERROR]` and create
+    nothing, while `--root C:/tmp/t66fresh/nested init` exits 0 — so the refusal tracks the ledger,
+    not the subcommand or the depth.
+    *Declared limit.* The walk is unconditional, so `init` for a genuinely nested repository inside
+    this tree is refused as well; the module docstring (`:11-12`) says such a project must be initialised
+    outside this tree, which is also what the refusal message names as the found ledger.
+    *Tests.* `.project-governance/tools/tests/test_ledger_location.py`, **11 cases**, green together
+    with the 26 of `test_id_allocation.py` (37 total) under
+    `python -B -m unittest discover -s .project-governance/tools/tests`. The first version of the
+    read-the-real-ledger case asserted `PROB-0001` in `status` output and failed for the right reason:
+    `status` prints counts, not IDs, so the case now seeds a *duplicate ID in the root ledger* — a
+    parallel tree would print `Problems: 0` and `[VALID]`, and only reading the root can produce
+    `Problems: 2` with `[DUPLICATE ID] PROB-0001` and exit 1. Mutation-proved on a copy of the tool
+    and both test files in `C:/tmp/t66mut`: `resolve_root` returning the cwd-only path gives **6 red**;
+    `existing = None` in `init_project` gives **3 red** (including the CLI exit-2 case); forcing both
+    `[KEPT]` guards false gives **1 red**; the unmutated copy in the same tree gives OK, so the
+    failures belong to the mutations and not to the sandbox.
 D5c. **The verification asked for before committing (2026-10-23).** Two questions were put to this
     slice — can the read and write charges price the same memory twice, and does `E4003` break a
     consumer? Both answered by reading every path, not by the passing test.

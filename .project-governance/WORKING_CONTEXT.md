@@ -717,6 +717,70 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 66 — **one ledger per repository: the governance tool stopped trusting the directory
+it was standing in, and stopped overwriting the files that hold the owner's rules**):
+The owner's message on this track was «كمل» — continue, decide for yourself. Track 65's own record
+named **PROB-0025** as still open, and it is the hazard that every number in this ledger has to be
+read knowing about: the tool resolved its root from the shell's cwd, so a governance command run from
+`framework/` believed `framework/` was the project.
+- **The two defects are one root cause, and the second was found while reproducing the first.**
+  PROB-0025 measured: `new problem` from a subdirectory created `framework/.project-governance/`,
+  allocated **PROB-0001** from its own empty list — a number the real ledger had used and closed —
+  left the root ledger untouched, and `validate` at the root could not see the stray tree, so nothing
+  failed. PROB-0026 is the same resolution bug pointed the other way: `init` run *on top of an
+  existing ledger* on an exported scratch copy **exited 0 and printed `[SUCCESS]` while replacing
+  `AGENTS.md`, `SYSTEM_PROMPT.md` and `PROJECT_MAP.md` with the blank template** — the first two being
+  where the owner's rules live. `OWNER_VISION.md` and `WORKING_CONTEXT.md` survived only because those
+  two writes were already guarded, which is how the damage was so selective.
+- **Fix, in the tool.** `LEDGER_MARKERS` (`:41`), `locate_ledger()` (`:45`) and `resolve_root()`
+  (`:59`): the ledger is found by walking up from the target and is identified by its **data files**,
+  not by the directory name — so an empty `.project-governance/` left by an interrupted run cannot
+  shadow the real one above it — and a walk that reaches the filesystem root is a refusal rather than
+  a new project. `main()` (`:538`, resolution at `:563`) applies it to every command except `init` and
+  prints `[LEDGER] using <root> (resolved by walking up from <start>)` on stderr *only* when the walk
+  moved the target. `init_project()` (`:299`, guard at `:300`) refuses where a ledger exists, and the
+  `SYSTEM_PROMPT.md` / `AGENTS.md` writes became `[KEPT]` guards.
+- **Wire-confirmed on the real repository, not only in tests.** `status` from `framework/aether/src`
+  → `Location: …\aether-web-framework\.project-governance/`, `Problems: 9`, exit 0. `validate` from
+  that subdirectory → exit **1**, the same four finding lines as the root run (PROB-0007 ×2,
+  PROB-0017 ×2, REQ-0001 ×3, `[OPEN VS HISTORY]`) plus the `[LEDGER]` notice, and the root run prints
+  no notice; compared line-by-line by `C:\tmp\t66_cmp.py`. `init` from `framework/aether/src` → exit
+  **2** with `[ERROR]`, `framework/.project-governance/` never created. `--root framework/aether init`
+  → also exit 2, while `--root C:/tmp/t66fresh/nested init` → exit 0 with a real tree, so the refusal
+  is about the ledger and not about the subcommand or the depth. Registered **PROB-0026** through the
+  fixed tool *from the repo root*, then `done PROB-0025` and `done PROB-0026`; open problems 9 → 8.
+- **Tests: 11 cases, and the first version of one of them was wrong.** `test_ledger_location.py` plus
+  `test_id_allocation.py` = **37 green** under `python -B -m unittest discover -s
+  .project-governance/tools/tests`. My read-the-real-ledger case asserted `PROB-0001` in `status`
+  output and **failed**: `status` prints counts and the location, never problem IDs — the assertion was
+  testing a sentence the tool does not write. It now seeds a *duplicate ID in the root ledger*, which
+  only reading the root can reveal (`Problems: 2`, `[DUPLICATE ID] PROB-0001`, exit 1), while a
+  parallel tree would print `Problems: 0` and `[VALID]`. Sensitivity proven by mutation on a copy of
+  the tool and both test files in `C:/tmp/t66mut`: cwd-only `resolve_root` → **6 red**;
+  `existing = None` in `init_project` → **3 red** (including the CLI exit-2 case); both `[KEPT]`
+  guards forced false → **1 red**; the unmutated copy in the same sandbox → OK, so the reds belong to
+  the mutations, not to the copy.
+- **Rule text kept in step with the behaviour**, in both places an agent reads it: item 6 of
+  `.project-governance/SYSTEM_PROMPT.md` (verified `python3 … status` runs on this box, exit 0) and the
+  `init` template inside the tool, so a fresh repository inherits the rule rather than rediscovering
+  the hazard. The walk is unconditional, so `init` for a genuinely nested repository inside this tree
+  is refused too; that is stated as a limit in the module docstring (`:11-12`) instead of left to be found.
+- **Gates, as measured.** `.rs` / `.toml` / `.lock` are **byte-identical to HEAD** (`git diff --stat
+  HEAD -- '*.rs' '*.toml' '*.lock'` printed nothing), so track 65's Rust numbers describe this tree
+  exactly: `cargo test --workspace` exit 0 at **492** (281 unit + 206 integration + 5 doc), `cargo fmt
+  --all --check` exit 1 (570 headers / 65 files), `cargo clippy --workspace --all-targets -- -D
+  warnings` exit **101**, `validate` exit **1**. Nothing on this track changed those three reds, and
+  **the project's overall status is not green and is not described as green here.**
+- **Cleanliness:** the two scratch trees (`C:/tmp/t66mut`, `C:/tmp/t66fresh`) are deleted after the
+  measurements were recorded; no listener was started on any port, so **the owner's :3000 process was
+  untouched**; nothing pushed, no amend, no history rewrite. **No performance number appears in this
+  track** — it changes no runtime code path of the framework.
+- **Open after this track:** **PROB-0022/0023/0012**, task #5 (a Linux run of this suite has never
+  happened), the unattributed p50 gap, deferred Stage B, B19's unswept pasted-output fences in the
+  other docs, and B20's un-swept sibling Status tables. The next candidate for the biggest proven gain
+  is still the **pinned, same-session worker-count sweep** (task #69) that track 65 refused to skip;
+  nothing in this tree justifies changing the `num_cpus` default yet.
+
 2026-10-25 (track 65 — **the E1001 advice stopped recommending commands this OS does not have, and the
 doc table that promised "current coordinates" was measured to be lying**):
 The owner's message on this track was «اتخذ قرار انت» — decide for yourself. Two things followed from

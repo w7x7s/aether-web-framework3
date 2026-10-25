@@ -24,3 +24,9 @@ exception to the rules above or to the owner rulings recorded in `OWNER_VISION.m
 3. Implement active requirements one by one.
 4. When a requirement is completed and verified, mark it done: `python3 .project-governance/tools/project_governance_bootstrap.py done REQ-XXXX`
 5. Automatically add user feature requests or bugs to governance using `new requirement` or `new problem`.
+6. There is one ledger per repository. The tool finds it by walking up from the current directory and
+   prints `[LEDGER] using <root>` to stderr when that walk changes the target, so commands run from any
+   subdirectory read and write the repository's ledger instead of minting a parallel ID space
+   (PROB-0025). `init` is only for a repository that has no ledger yet: it refuses with `[ERROR]` and
+   exit 2 where a ledger exists, and it never replaces an existing `AGENTS.md` or `SYSTEM_PROMPT.md`
+   with its template (PROB-0026).

@@ -61,3 +61,6 @@
 {"time": "2026-10-25T14:40:33Z", "action": "new_problem", "id": "PROB-0024", "title": "E1001 hint recommends lsof/xargs kill on a Windows-only build"}
 {"time": "2026-10-25T14:40:49Z", "action": "new_problem", "id": "PROB-0025", "title": "Governance tool creates a parallel ledger tree when run from a subdirectory, and recycles live IDs in it"}
 {"time": "2026-10-25T16:19:46Z", "action": "done_and_deleted", "id": "PROB-0024", "from": "problems"}
+{"time": "2026-10-25T17:55:06Z", "action": "new_problem", "id": "PROB-0026", "title": "Governance init on an existing ledger replaces owner-written AGENTS.md and SYSTEM_PROMPT.md with the template"}
+{"time": "2026-10-25T17:55:11Z", "action": "done_and_deleted", "id": "PROB-0025", "from": "problems"}
+{"time": "2026-10-25T17:55:11Z", "action": "done_and_deleted", "id": "PROB-0026", "from": "problems"}
