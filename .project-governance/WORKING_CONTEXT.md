@@ -20,9 +20,10 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 62: **491 tests, 0 failures, 1 ignored**
-— 280 unit + 206 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
-tests, so the difference is track 62's three `app.rs` worker-count tests.
+Release build clean. (Current tree, 2026-10-25, after track 65: **492 tests, 0 failures, 1 ignored**
+— 281 unit + 206 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+tests, track 62's three `app.rs` worker-count tests took it to 491, and track 65's one `app.rs`
+bind-advice test took it to 492.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -716,6 +717,100 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 65 — **the E1001 advice stopped recommending commands this OS does not have, and the
+doc table that promised "current coordinates" was measured to be lying**):
+The owner's message on this track was «اتخذ قرار انت» — decide for yourself. Two things followed from
+that, and the order matters.
+- **What was NOT done, and why.** The biggest *proven* gain still on the table is the worker default:
+  `AetherConfig::default()` sets `workers = num_cpus::get().max(1)` (`framework/aether/src/config.rs:53`)
+  and track 64 measured 8 workers costing **3.0×** the CPU per request of 1 worker on this box. That is
+  an argument for changing a default every example inherits, but the evidence behind it is an unpinned,
+  same-box sweep — the `Shape` column of `framework/target/pgo-ab*` reads `w1/anone`, `w8/anone`, i.e.
+  no affinity mask — and a default is the kind of change that must not rest on a shape that could be
+  the cause. Decision: **do not touch the default on this track**; the prerequisite for any default
+  change is one pinned, same-session worker-count sweep (server pinned, generator on the complement
+  mask), and that sweep is this track's carry-forward candidate for the next one.
+- **PROB-0024, closed.** The `Try:` block of an E1001 bind failure told Windows users to run
+  `lsof -ti:3000 | xargs kill -9`: two commands that do not exist on the only platform this tree
+  builds, naming a port that was not the one that failed. Fixed in the product
+  (`framework/aether/src/app.rs`), not in the doc: `port_change_advice` (`:2485`) derives the
+  alternative from the port that actually failed, and `port_holder_advice` (`:2504`) returns
+  platform-shaped lines — on Windows `netstat -ano | findstr LISTENING | findstr :<port>` then
+  `taskkill /PID <pid> /F`, elsewhere the original `lsof` line — wired into the bind-failure arm at
+  `:1309-1316`. Closed through the governance tool **from the repo root** (`done PROB-0024`), the
+  **PROB-0025** hazard.
+- **The advice was wrong once more, and only running it found that.** The first Windows line I wrote
+  was `netstat -ano | findstr :<port>`. Executed against a live listener on 3215 it returned **two**
+  PID cells for one port: the real holder and a `TIME_WAIT` *client* row whose PID column is `0`. A
+  user following that line is told to kill a phantom, and my own proof script caught it by refusing to
+  continue when the PID was not unique. Hence `| findstr LISTENING` in the shipped text, the advice
+  split into two lines, and a third assertion in the test. This is B19's lesson one level up: a pasted
+  *instruction* is a runtime claim and is falsified by executing it, not by reading it.
+- **Test, and the three proofs that it can fail.** `bind_advice_names_the_failed_port_and_a_command_this_platform_has`
+  (`framework/aether/src/app.rs:2759`) checks the port appears, `3000` does not, the Windows branch
+  names `netstat`+`taskkill` and never `lsof`, the non-Windows branch keeps `lsof`, and the alternative
+  port is the failed one +1. Sensitivity proven by mutation, three ways: hard-coding the port back to
+  3000 fails it, dropping the `LISTENING` filter fails it, and returning the `lsof` line on Windows
+  fails it. `cargo test -p aether --lib app::tests::bind_advice… -- --exact` green (the first attempt
+  at this used a partial filter with `--exact` and reported `0 passed; 42 filtered out` under a
+  `test result: ok.` — a green that meant nothing).
+- **The artifact, not the source, is what the docs quote.** Rebuilt `framework\target\release\basic_api.exe`
+  (3,246,080 B, md5 `f52b0aa8…`, mtime 19:10) and captured E1001 from it on port 3213 against a real
+  second listener → `os error 10048`, exit 1. The first capture printed the *old* `lsof` line: the
+  build that was supposed to produce the new binary had failed, invisibly, because the command was run
+  through a pipe and `$?` was read after the pipe. Wire-confirm the artifact (mtime, size) before
+  quoting it. `ERROR_HANDLING_GUIDE_AR.md` §2b now carries that capture and is verified
+  **byte-identical to the file the binary wrote**, after stripping the ANSI escapes `format_terminal(true)`
+  emits, by `C:\tmp\t65_check_fence.py` (exit 0). `FULL_FRAMEWORK_DOCUMENTATION_AR.md` §14b's hand-written
+  `Diagnostic` illustration no longer teaches the `lsof` line either, and its fragment re-compiles
+  (`cargo check --bin probe` in `C:\tmp\t25\depcheck`, exit 0). The documented
+  `cargo build --release --bin basic_api` was re-run and is correct (exit 0, 1.07 s, already fresh) —
+  my earlier failure was my own `--example basic_api`, and `basic_api` is a `[[bin]]` of the
+  `aether-examples` package, not an example target.
+- **B20, found while checking whether this track broke a coordinate.** It did not, but the sweep
+  measured eight `app.rs` citations in the Status columns of `ACTIX_FAIR_COMPARISON.md` §6 against HEAD
+  *before* the edit and six were already dead — the table's own banner promises those columns carry
+  "current coordinates". Rows F5/F6/F7 are now anchored on the construct (`match version` in
+  `serve.rs`, the `if close_after_response` block, `connection_has_token`, `read_limit`,
+  `WebSocket::from_parts`, `with_websocket_limits`) with 2026-10-25 line numbers beside them, both ends
+  verified, and the banner says the numbers are a dated measurement. Registered with its rule as
+  **B20**; the same sweep across the other Status-column matrices was *not* run and B20 says so.
+- **Suite and counts, re-measured on the final tree.** `cargo test --workspace` exit 0:
+  **492 passed / 0 failed / 1 ignored** = 281 unit + 206 integration + 5 doc over the same 50
+  `test result:` lines; the only mover is this track's one test (`app.rs` 16 → **17**, `aether` lib
+  42 → **43**, and 43 was re-derived per brace-matched body as `tls.rs` 10 + `app.rs` 17 +
+  `extensions.rs` 8 + `http2.rs` 8, not taken from the doc). Six current-tense claims swept: root
+  `README.md`, `framework/README.md`, `BASELINE_MEASUREMENTS.md` (prose, `aether` row + split, total),
+  `FEATURE_COMPLETENESS_MATRIX.md` (five places) and this file's header line. Dated per-track records
+  left as written (**B11**).
+- **Gates, measured after the last edit, not inherited.** Repo-wide `cargo fmt --all --check` → exit 1,
+  **570 `Diff in` headers across 65 files** — identical to the pre-track figure, and `app.rs` is at its
+  own baseline of **40**: my lines were reshaped into rustfmt's own output (macro args past the 60-char
+  `fn_call_width` heuristic expand, string literals never do) so this track added zero hunks; the
+  gate stays red as registered and was not "fixed" by reformatting 65 files. `cargo clippy --workspace
+  --all-targets -- -D warnings` → exit **101**: 23 `error:` lines of which 5 are `could not compile`,
+  i.e. **18 lints**, and every one of their 25 `-->` lines is under `framework/http/src` (21),
+  `framework/scheduler/src` (2) or `framework/validation/src` (2) — so **no location in this run
+  points at `framework/aether/src/app.rs`** and this track added no lint. The recorded per-crate split (`aether-http` 9, `aether-scheduler` 2,
+  `aether-validation` 1) re-appeared from `cargo clippy -p <crate> --lib -- -D warnings` as **10/3/2
+  error lines** including each crate's `could not compile` line, but that form is a cached replay, not
+  a fresh count (**B18** measured this exact instability), and it does not equal the 21/2/2 of the
+  `--all-targets` run — the workspace number is the one to quote, and why the two differ was not
+  chased. `validate` → exit **1** on the same three historical ID reuses (PROB-0007,
+  PROB-0017, REQ-0001); closing PROB-0024 raised nothing. So the project's overall status is **not
+  green** and is not described as green anywhere in this record.
+- **Cleanliness:** every listener this track started is stopped (the one stray holder, PID 5040, was
+  killed by a name-verifying script after it was discovered through its own defect), no
+  `basic_api.exe` is left running, only ports 3213/3215 were used, and **the owner's :3000 process was
+  never touched**. Nothing pushed, no amend, no history rewrite. **No performance number on this track
+  is claimed as a project result.**
+- **Open after this track:** PROB-0024 is the only ledger item closed. Still open — **PROB-0025** (the
+  tool still resolves its ledger from cwd, so `new` from `framework/` would mint a parallel ID space),
+  **PROB-0022/0023/0012**, task #5 (a Linux run of this suite has never happened), the unattributed
+  p50 gap, deferred Stage B, B19's unswept pasted-output fences in the other docs, and B20's un-swept
+  sibling Status tables. The next candidate for the biggest proven gain is the pinned worker-count
+  sweep described at the top of this entry; nothing in this tree justifies a default change yet.
+
 2026-10-25 (track 64 — **the owner's verification ladder ran in order, and its last step deleted the
 PGO speed claim before it could be published**):
 Tracks 62 and 63 shipped a real worker setting and a runnable PGO route. The owner separated the two

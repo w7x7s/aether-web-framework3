@@ -436,6 +436,16 @@ number the tree no longer supported:
   unit-test row, per-file split) and `WORKING_CONTEXT.md`'s Active-Track parenthetical. The dated
   per-track records — PRR's 455–474 ladder, `WORKING_CONTEXT.md`'s track-58/60/61 entries and the
   two 488 bullets in this note above — were left as written: each says what its own tree measured.
+- Re-derived again 2026-10-25 (track 65), same method (parse every `test result:` line of
+  `cargo test --workspace` on the final tree): **492 = 281 unit + 206 integration + 5 doc**,
+  0 failed, 1 ignored, across the same 50 result lines. The only mover is track 65's one new `app.rs`
+  unit test: `app.rs` **16 → 17** and the `aether` lib **42 → 43** (43 = `tls.rs` 10 + `app.rs` 17 +
+  `extensions.rs` 8 + `http2.rs` 8, re-counted per brace-matched body rather than taken from the doc);
+  every integration target held its count. Six current-tense claims swept — root `README.md`,
+  `framework/README.md`, `BASELINE_MEASUREMENTS.md` (prose, `aether` row with its per-file split,
+  total row), `FEATURE_COMPLETENESS_MATRIX.md` (evidence bullet, ladder line, unit split, per-file
+  split, unit row) and `WORKING_CONTEXT.md`'s Active-Track parenthetical — plus B19's own
+  "still open" line below. Dated per-track records left as written, same rule as above.
 
 ### B12. The user-facing docs taught an API that does not exist — **CLOSED 2026-10-22**
 B11 fixed *counts*; the same class existed one level down in the *code examples*. Four docs
@@ -935,14 +945,52 @@ from a doc that documents a Windows-only product.
   the banner; the same binary given a second listener on 3212 for E1001 → `os error 10048`, exit 1), and
   the three refuted
   claims are named in Arabic next to the replacement so the correction is legible in the doc's own
-  language rather than only in this register.
+  language rather than only in this register. (Those two captures are track-64's; §2b has since been
+  re-captured again on 2026-10-25 after the PROB-0024 fix changed the message itself — see the last
+  bullet.)
 - **Rule for the rest of this class:** every pasted-output fence is a claim about runtime behaviour and
   is falsified by running, not by type-checking the code around it. `ERROR_HANDLING_GUIDE_AR.md` §2a/§2b
   are now the only two converted; the other docs' samples were not swept, and a sweep should start with
   `grep -rn "```text\|```console" framework/docs`.
-- **Same class, still open:** **PROB-0024** — the E1001 hint tells the user to run `lsof -t:i:$AETHER_PORT | xargs kill -9`,
-  commands that do not exist on the only platform this tree builds. Advice written for a platform the
-  product does not run on, in the same doc that shipped the phantom banner.
+- **Same class, now closed: PROB-0024** — the E1001 hint told the user to run `lsof -t:i:$AETHER_PORT |
+  xargs kill -9`, commands that do not exist on the only platform this tree builds, with the port
+  hard-coded to 3000 even when a different one failed. Fixed 2026-10-25 (track 65) in the product, not
+  in the doc: the `Try:` lines are now built per platform and per failed port by `port_change_advice`
+  and `port_holder_advice` in `framework/aether/src/app.rs`, and the Windows pair is
+  `netstat -ano | findstr LISTENING | findstr :<port>` then `taskkill /PID <pid> /F`. The `LISTENING`
+  filter is not decoration — measured on this box, the looser `netstat -ano | findstr :3215` returned
+  two PID cells for one port (the real listener plus a `TIME_WAIT` client row whose PID column is `0`),
+  so the advice as first written could send a user to kill a phantom. Caught only because the advice
+  was executed for real. This is the same lesson as the banner two bullets above: a pasted-output claim
+  is falsified by running it, and so is a pasted *instruction*.
+
+### B20. A banner that promises "current coordinates" is itself a coordinate claim, and it went stale silently — FIXED 2026-10-25 (track 65)
+`framework/docs/ACTIX_FAIR_COMPARISON.md` §6 opens by declaring its Finding/Evidence columns
+verbatim-2026-10-18 and therefore allowed to be dead, while promising that the Status column of every
+closed row "says so with the **current** coordinates". On 2026-10-25 that promise was false for 6 of
+the 8 `app.rs`/`serve.rs` coordinates in those Status cells. Measured, both ends, on HEAD *before*
+this track's edit (so none of it is caused by track 65 — it is the track-24→62 insertions moving the
+lines under a table nobody re-read): `serve.rs:134-145` now sits inside the logger's `start_time`,
+`app.rs:1754-1757` in a `RequestParts` literal, `app.rs:2411-2423` in `reprice_conn_memory`,
+`app.rs:2645` in a `max_body_bytes` assertion, `app.rs:1896-1900` in the 503-shedding write and
+`app.rs:1147-1150` one line above the `with_websocket_limits` doc comment. Only `app.rs:1083-1088`
+and the six non-`app.rs` anchors (`connection.rs:30-42/146-149/604/617`, `static_dir.rs:30-38`,
+`http_e2e.rs:674/703/756`, `scheduling.rs:232-234/359-366`, `tests/scheduling.rs:228`) still landed on
+what they name — checking all of them is what made the difference provable rather than assumed.
+- **Fix shape, per B9/B16:** the dead ones are now anchored on the *construct* — `match version` in
+  `serve.rs`, the `if close_after_response` block, `connection_has_token`, `read_limit`,
+  `WebSocket::from_parts`, `with_websocket_limits` — with the 2026-10-25 numbers beside them and the
+  §6 banner rewritten to say the numbers are a dated measurement, not a standing promise. So a reader
+  who greps the symbol gets the construct even after the next insertion, and knows exactly how old the
+  line number is.
+- **The generalisation this track should not quietly drop:** a doc that separates "historical, allowed
+  dead" from "current" columns has created a claim about its own freshness, and that claim needs a
+  re-check the same way a count does. B11's rule (a slice that changes a number re-runs the count)
+  extends to: **a track that inserts into a file cited by a table re-derives that table, or the table's
+  freshness banner must stop asserting currency.** Tracks 24 through 64 all inserted into `app.rs`.
+- Scope of this pass: `ACTIX_FAIR_COMPARISON.md` §6 only. The same class was *not* swept across the
+  other Status-column tables in `FEATURE_COMPLETENESS_MATRIX.md`/`PRODUCTION_READINESS_REPORT.md`, and
+  `PROB-0012` (Linux/macOS never run here) plus `PROB-0022/0023` remain open.
 
 ---
 

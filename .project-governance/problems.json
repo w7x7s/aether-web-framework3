@@ -64,14 +64,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0024",
-    "title": "E1001 hint recommends lsof/xargs kill on a Windows-only build",
-    "description": "framework/core/src/diagnostic.rs prints, for the port-in-use error, the Try line 'Kill conflicting process: lsof -ti:3000 | xargs kill -9'. Neither command exists on Windows, where this project is built and run, and the port in the sample is hard-coded to 3000 rather than the one that failed. Captured 2026-10-25 from target/debug/basic_api.exe with AETHER_PORT=3209 against a live listener (exit 1): the rest of the message is platform-accurate (Winsock text, os error 10048), so the fix is this one hint line. The Windows equivalent is 'netstat -ano | findstr :<port>' then 'taskkill /PID <pid> /F', with the port taken from the config. The doc half is already corrected: framework/docs/ERROR_HANDLING_GUIDE_AR.md section 2b now carries the real capture instead of a Linux sample (os error 98).",
-    "created_at": "2026-10-25T14:40:33Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0025",
     "title": "Governance tool creates a parallel ledger tree when run from a subdirectory, and recycles live IDs in it",
     "description": "Reproduced 2026-10-25: running project_governance_bootstrap.py new problem with cwd=framework/ found no .project-governance there, created one (framework/.project-governance/{problems.json,event_log.jsonl}) and allocated PROB-0001 for the new item - an ID that already exists in the real ledger's history and was closed long ago. The root ledger was left untouched and untracked, so nothing failed: the write simply went to a second tree with its own ID space. next_id() is correct (max+1 over the items it is given); the defect is that root is resolved from the current directory rather than from a located project marker, so any cwd below the root silently starts a fresh ledger instead of refusing. Required: walk up for an existing .project-governance (or refuse when the target file does not already exist), and never allocate an ID that the event log has ever handed out. The stray tree from this reproduction was deleted; the item intended for it is now PROB-0024 in the real ledger.",
