@@ -172,7 +172,10 @@ impl ServerBanner {
         out.push_str(&format!("│ Environment : {:<44}│\n", self.env));
         out.push_str(&format!("│ Address     : {:<44}│\n", self.address));
         out.push_str(&format!("│ Routes      : {:<44}│\n", self.routes_count));
-        out.push_str(&format!("│ Workers     : {:<44}│\n", format!("{} (configured; tokio work-stealing)", self.workers)));
+        out.push_str(&format!(
+            "│ Workers     : {:<44}│\n",
+            format!("{} (active; tokio work-stealing)", self.workers)
+        ));
         out.push_str("│ Allocator   : System allocator (per-request heap)           │\n");
         out.push_str("└─────────────────────────────────────────────────────────────┘\n");
         out

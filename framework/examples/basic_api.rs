@@ -1,7 +1,6 @@
 use aether::prelude::*;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. الصفحة الرئيسية HTML
@@ -50,6 +49,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Response::json(bytes::Bytes::from(body))
     });
 
-    // تشغيل الخادم
-    app.listen("0.0.0.0:3000").await
+    // تشغيل الخادم: `run` يبني وقت التشغيل من الإعدادات، فيصبح `AETHER_WORKERS` فعّالاً
+    app.run("0.0.0.0:3000")
 }

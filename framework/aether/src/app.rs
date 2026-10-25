@@ -1256,6 +1256,35 @@ impl AetherApp {
         server.serve().await
     }
 
+    /// Build the Tokio runtime this app is configured for (`AetherConfig::workers`, set from
+    /// `AETHER_WORKERS` by `AetherConfig::from_env`).
+    ///
+    /// `listen`, `listen_with_config`, `bind` and `serve` all run on the caller's runtime and
+    /// cannot change its worker count; this is the runtime those entry points belong on when the
+    /// process owns it. `AETHER_WORKERS=0` parses, so the count is clamped to one rather than
+    /// handed to a builder that would reject it.
+    pub fn build_runtime(&self) -> std::io::Result<tokio::runtime::Runtime> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(self.config.workers.max(1))
+            .enable_all()
+            .build()
+    }
+
+    /// Serve on a runtime built from this app's configuration, blocking the current thread.
+    ///
+    /// This is the only entry point that applies the configured worker count. Calling it from
+    /// inside an existing runtime returns an error instead of panicking: a runtime cannot be
+    /// nested, and that caller should use [`listen`](Self::listen) instead.
+    pub fn run(self, addr: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(
+                "AetherApp::run builds its own runtime; async code should call listen()".into(),
+            );
+        }
+        let runtime = self.build_runtime()?;
+        runtime.block_on(self.listen(addr))
+    }
+
     /// Bind the listening socket without accepting connections yet.
     ///
     /// This is the entry point for tests and for applications that need the real bound port
@@ -1389,6 +1418,11 @@ impl AetherServer {
     {
         let AetherServer { app, listener, local_addr } = self;
         let routes_count = app.handlers.len() + app.ws_handlers.len();
+        // What the runtime actually has, not what was asked for: the worker count can only be
+        // applied by an entry point that builds the runtime itself (`AetherApp::run`). An app
+        // served on the caller's runtime has whatever count that runtime was built with.
+        let workers_active = tokio::runtime::Handle::try_current()
+            .map_or(0, |handle| handle.metrics().num_workers());
         let banner = ServerBanner {
             env: if app.config.is_production() { "production" } else { "development" },
             // The scheme the port actually answers, not the one the operator wishes it had: with
@@ -1404,9 +1438,16 @@ impl AetherServer {
                 None => format!("http://{local_addr}"),
             },
             routes_count,
-            workers: app.config.workers,
+            workers: workers_active,
         };
         println!("{}", banner.render());
+        if workers_active != app.config.workers {
+            println!(
+                "note: {workers_active} Tokio workers active, but workers={} is configured — \
+                 the worker count is applied by AetherApp::run, not on a runtime built by the caller",
+                app.config.workers
+            );
+        }
 
         let limits = Arc::new(app.limits);
         let ws_limits = app.websocket_limits;
@@ -2555,6 +2596,40 @@ mod tests {
         assert_eq!(listen("::"), ("::".to_string(), dp));
         // `::1:3000` is itself a valid address, so an unbracketed port is not recoverable.
         assert_eq!(listen("::1:3000"), ("::1:3000".to_string(), dp));
+    }
+
+    fn active_workers(app: &AetherApp) -> usize {
+        let runtime = app.build_runtime().expect("runtime");
+        runtime.block_on(async { tokio::runtime::Handle::current().metrics().num_workers() })
+    }
+
+    /// `workers` reached the banner and nothing else: `AETHER_WORKERS` was parsed, displayed and
+    /// ignored. The count given to `build_runtime` is now the count Tokio starts.
+    #[test]
+    fn build_runtime_starts_the_configured_number_of_workers() {
+        let mut config = AetherConfig::default();
+        config.workers = 3;
+        assert_eq!(active_workers(&AetherApp::with_config(config)), 3);
+    }
+
+    #[test]
+    fn zero_workers_is_served_by_one_instead_of_a_builder_error() {
+        let mut config = AetherConfig::default();
+        config.workers = 0;
+        assert_eq!(active_workers(&AetherApp::with_config(config)), 1);
+    }
+
+    /// `run` builds a runtime, so it must refuse to be called from inside one — the alternative
+    /// is Tokio's "Cannot start a runtime from within a runtime" panic in the caller's face.
+    #[test]
+    fn run_refuses_to_nest_inside_an_existing_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let error = runtime
+            .block_on(async { AetherApp::new().run("127.0.0.1:0") })
+            .expect_err("run must refuse a nested runtime");
+        assert!(error.to_string().contains("listen"), "{error}");
     }
 
     /// `AetherConfig` is what an operator sets, `ServerLimits` is what the frontends enforce. The
