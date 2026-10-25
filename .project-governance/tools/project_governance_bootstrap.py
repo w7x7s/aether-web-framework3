@@ -3,8 +3,13 @@
 """
 Project Governance Bootstrap v4.1 - Fully English Clean Edition
 - All console output, file contents, comments, and instructions in English.
-- Creates SYSTEM_PROMPT.md, AGENTS.md, OWNER_VISION.md, and PROJECT_MAP.md upon init.
-- Supports external paths via --root.
+- `init` creates the first ledger of a repository: SYSTEM_PROMPT.md, AGENTS.md, OWNER_VISION.md and
+  PROJECT_MAP.md. It refuses when a ledger already exists at or above the target, and it never
+  replaces a governance file that already has content.
+- Other commands locate that ledger by walking up from the target directory, and refuse when no
+  repository around them has one.
+- Supports external paths via --root. The search walks up, so `init` for a nested directory inside an
+  existing repository is refused along with the rest; initialise that project outside this tree.
 """
 import json, re, sys, shutil, os
 from pathlib import Path
@@ -32,6 +37,42 @@ def norm(s): return re.sub(r'\s+', ' ', s.strip().lower())
 
 class GovernanceError(Exception):
     """A governance file cannot be trusted: refuse the command instead of guessing."""
+
+LEDGER_MARKERS = ("problems.json", "requirements.json", "proposals.json", "criticisms.json",
+                  "event_log.jsonl")
+
+
+def locate_ledger(start):
+    """The nearest directory at or above `start` that already holds a governance ledger.
+
+    The ledger is identified by its data files, not by the directory name alone, so an empty
+    `.project-governance/` left behind by an interrupted run does not shadow the real one above it.
+    """
+    current = Path(start).resolve()
+    for candidate in (current, *current.parents):
+        gov = candidate / GOV_DIR
+        if gov.is_dir() and any((gov / name).exists() for name in LEDGER_MARKERS):
+            return candidate
+    return None
+
+
+def resolve_root(start):
+    """The root a governance command must act on: found by walking up, never invented.
+
+    Resolving the root from the current directory alone let `new` run from a subdirectory create a
+    second `.project-governance/` with its own empty ledger, and the first ID it allocated
+    (`PROB-0001`) was one the real ledger had used and closed years earlier. The root `validate`
+    reads would never have seen that item, so nothing failed. Measurement: 2026-10-25, PROB-0025.
+    """
+    found = locate_ledger(start)
+    if found is None:
+        raise GovernanceError(
+            f"no governance ledger in {Path(start).resolve()} or any parent directory. These "
+            f"commands act on the ledger that holds the ID history, so they will not start a new "
+            f"one here: run them inside a project that has `{GOV_DIR}/`, pass --root, or use "
+            f"`init` to create the first ledger of a repository."
+        )
+    return found
 
 def load_json_list(root, key):
     p = root / GOV_DIR / FILES[key]
@@ -256,6 +297,19 @@ def install_self_copy(root):
     return f"installed to {target}"
 
 def init_project(root):
+    existing = locate_ledger(root)
+    if existing is not None:
+        # Measured 2026-10-25 on a scratch copy of this repository: running `init` where a ledger
+        # already lives exits 0 and prints `[SUCCESS]`, while replacing `AGENTS.md`,
+        # `SYSTEM_PROMPT.md` and `PROJECT_MAP.md` with the blank template. The first two hold the
+        # owner's rules in a real project, and `PROJECT_MAP.md` is what `map` regenerates, so `init`
+        # is only ever correct for a repository that does not have a ledger yet.
+        raise GovernanceError(
+            f"a governance ledger already exists at {existing / GOV_DIR}; `init` creates the first "
+            f"ledger of a repository and would replace its owner-written files with the template. "
+            f"Use `status`, `new`, `done`, `promote` or `validate` on it, and `map` to refresh the "
+            f"generated index."
+        )
     g=root / GOV_DIR
     g.mkdir(exist_ok=True)
     copy_msg=install_self_copy(root)
@@ -295,9 +349,12 @@ This file is controlled by the project owner. The AI may read it but MUST NOT ed
     if not wc.exists():
         wc.write_text(f"# Working Context\n\n## Current Goal\nInitialize project development.\n\n## Last Update\n{now()}\n", encoding='utf-8')
 
-    # 4. SYSTEM_PROMPT.md (Instructions for AI)
+    # 4. SYSTEM_PROMPT.md (Instructions for AI) - a template only for a tree that has no rules yet.
     sp=g / FILES["system_prompt"]
-    sp.write_text("""# Generic Project Governance Agent
+    if sp.exists():
+        print(f"[KEPT] {sp} already exists; `init` does not overwrite governance instructions.")
+    else:
+        sp.write_text("""# Generic Project Governance Agent
 
 You are an engineering assistant working in the repository that contains `.project-governance/`.
 This system tracks tasks without relying on external assumptions. Never assume past project context, stacks, or features without explicit repository evidence.
@@ -316,11 +373,19 @@ This system tracks tasks without relying on external assumptions. Never assume p
 3. Implement active requirements one by one.
 4. When a requirement is completed and verified, mark it done: `python3 .project-governance/tools/project_governance_bootstrap.py done REQ-XXXX`
 5. Automatically add user feature requests or bugs to governance using `new requirement` or `new problem`.
+6. There is one ledger per repository: the tool walks up from the current directory to find it and
+   prints `[LEDGER] using <root>` when that walk changes the target, so commands from a subdirectory
+   write the real ledger instead of minting a parallel ID space. `init` is only for a repository with
+   no ledger yet - it refuses where one exists and never replaces an existing `AGENTS.md` or
+   `SYSTEM_PROMPT.md` with this template.
 """, encoding='utf-8')
 
-    # 5. AGENTS.md
+    # 5. AGENTS.md - owner-authored once written; never replaced by a re-init.
     agents=root / "AGENTS.md"
-    agents.write_text("""# Project Governance Rules
+    if agents.exists():
+        print(f"[KEPT] {agents} already exists; `init` does not overwrite the owner's rules.")
+    else:
+        agents.write_text("""# Project Governance Rules
 Before starting work, read `.project-governance/SYSTEM_PROMPT.md`, `OWNER_VISION.md`, and `PROJECT_MAP.md`.
 Use the helper script `.project-governance/tools/project_governance_bootstrap.py` to keep tasks and project maps updated.
 """, encoding='utf-8')
@@ -493,6 +558,12 @@ def main():
     root=Path(args.root).resolve()
     try:
         if args.cmd=="init": return init_project(root)
+        # Every other command acts on the ledger that holds the ID history, wherever in this
+        # repository it lives - see `resolve_root`.
+        ledger_root=resolve_root(root)
+        if ledger_root!=root:
+            print(f"[LEDGER] using {ledger_root} (resolved by walking up from {root})", file=sys.stderr)
+        root=ledger_root
         if args.cmd=="new": return add_item(root, args.kind, args.title, args.desc)
         if args.cmd=="done": return done_item(root, args.id)
         if args.cmd=="promote": return promote_item(root, args.old_id, args.new_title)
