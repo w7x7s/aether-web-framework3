@@ -1,7 +1,11 @@
 use aether::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut app = AetherApp::new();
+    // الإعداد من البيئة لا من الافتراضات: بدون `from_env` تبقى `AETHER_WORKERS` و`AETHER_PORT`
+    // المتغيرات المقروءة في `AetherConfig` غير ممرَّرة إلى هذا المثال أصلاً.
+    let config = AetherConfig::from_env()?;
+    let addr = format!("{}:{}", config.host, config.port);
+    let mut app = AetherApp::with_config(config);
 
     // 1. الصفحة الرئيسية HTML
     app.get("/", |_req| {
@@ -50,5 +54,5 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // تشغيل الخادم: `run` يبني وقت التشغيل من الإعدادات، فيصبح `AETHER_WORKERS` فعّالاً
-    app.run("0.0.0.0:3000")
+    app.run(&addr)
 }

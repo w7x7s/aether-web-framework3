@@ -38,6 +38,49 @@ mod tests {
         let text = banner.render();
         assert!(text.contains("AETHER WEB FRAMEWORK"));
         assert!(text.contains("http://127.0.0.1:3000"));
+        // Every line the same length, or the frame is not a frame. This is the check the banner
+        // shipped without while its Allocator row sat two columns outside the box and every content
+        // row sat two columns inside it — the two errors hid each other in the printed output.
+        let lines: Vec<&str> = text.lines().collect();
+        let width = lines[0].chars().count();
+        assert!(width >= 60, "banner row unexpectedly narrow: {width}");
+        for line in &lines {
+            let this = line.chars().count();
+            assert_eq!(
+                this, width,
+                "banner row is {this} chars, not {width}: {line}"
+            );
+        }
+        // And the frame characters are where they must be, so a row cannot pass on length alone.
+        for (i, line) in lines.iter().enumerate() {
+            let first = line.chars().next().unwrap();
+            let last = line.chars().last().unwrap();
+            let corners = match i {
+                0 => ('┌', '┐'),
+                2 => ('├', '┤'),
+                _ if i == lines.len() - 1 => ('└', '┘'),
+                _ => ('│', '│'),
+            };
+            assert_eq!(
+                (first, last),
+                corners,
+                "banner row {i} has wrong ends: {line}"
+            );
+        }
+        // Length and corners are not enough. The first build of the width-parameterised banner
+        // printed `│ {:<12}: System allocator…` — a 63-character row, correctly boxed, with the
+        // label replaced by its own format spec — and passed every check above. So the labels are
+        // named here, and the unrendered brace is refused outright.
+        for label in ["Environment", "Address", "Routes", "Workers", "Allocator"] {
+            assert!(
+                text.contains(&format!(" {label} ")),
+                "banner lost its {label} label"
+            );
+        }
+        assert!(
+            !text.contains("{:"),
+            "banner printed a raw format spec: {text}"
+        );
     }
 
     #[test]

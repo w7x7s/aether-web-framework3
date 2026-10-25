@@ -165,19 +165,41 @@ pub struct ServerBanner {
 
 impl ServerBanner {
     pub fn render(&self) -> String {
+        // One number sizes the whole box: every line is "│" + an INNER-wide field + "│". The rows
+        // used to be hand-padded and drifted out of agreement — the border carried 61 dashes, the
+        // `{:<44}` content rows came to 61 characters in total (two short of the frame), the title
+        // landed at 62, and only the literal Allocator line, with its own two extra spaces,
+        // happened to reach 63. Measuring here is in characters, not display cells: the ⚡ is one
+        // character that terminals commonly render two cells wide, so the title row measures 63
+        // characters and 64 cells and its right border can still sit one column outside the frame.
+        const INNER: usize = 61;
+        let rule = |left: &str, right: &str| -> String {
+            format!("{}{}{}\n", left, "─".repeat(INNER), right)
+        };
+        let row = |text: &str| -> String { format!("│{:<w$}│\n", text, w = INNER) };
+
         let mut out = String::new();
-        out.push_str("┌─────────────────────────────────────────────────────────────┐\n");
-        out.push_str("│ ⚡ AETHER WEB FRAMEWORK (Rust Async HTTP/1.1 Engine)        │\n");
-        out.push_str("├─────────────────────────────────────────────────────────────┤\n");
-        out.push_str(&format!("│ Environment : {:<44}│\n", self.env));
-        out.push_str(&format!("│ Address     : {:<44}│\n", self.address));
-        out.push_str(&format!("│ Routes      : {:<44}│\n", self.routes_count));
-        out.push_str(&format!(
-            "│ Workers     : {:<44}│\n",
-            format!("{} (active; tokio work-stealing)", self.workers)
+        out.push_str(&rule("┌", "┐"));
+        out.push_str(&row(
+            " ⚡ AETHER WEB FRAMEWORK (Rust Async HTTP/1.1 Engine)",
         ));
-        out.push_str("│ Allocator   : System allocator (per-request heap)           │\n");
-        out.push_str("└─────────────────────────────────────────────────────────────┘\n");
+        out.push_str(&rule("├", "┤"));
+        out.push_str(&row(&format!(" {:<12}: {:<44}", "Environment", self.env)));
+        out.push_str(&row(&format!(" {:<12}: {:<44}", "Address", self.address)));
+        out.push_str(&row(&format!(
+            " {:<12}: {:<44}",
+            "Routes", self.routes_count
+        )));
+        out.push_str(&row(&format!(
+            " {:<12}: {:<44}",
+            "Workers",
+            format!("{} (active; tokio work-stealing)", self.workers)
+        )));
+        out.push_str(&row(&format!(
+            " {:<12}: {:<44}",
+            "Allocator", "System allocator (per-request heap)"
+        )));
+        out.push_str(&rule("└", "┘"));
         out
     }
 }

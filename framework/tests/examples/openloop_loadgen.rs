@@ -26,6 +26,12 @@
 //! run exits 2. On Windows each connection also needs `rate / connections ≤ 500/s`, because a
 //! wakeup cannot be scheduled finer than the 1 ms timer.
 //!
+//! `--expect` compares the response body byte for byte. When the shell cannot be trusted to
+//! deliver it intact, `--expect-file PATH` reads the same bytes from a file: PowerShell 5.1 hands a
+//! native exe `{"status":"healthy","engine":"Aether Rust"}` (43 bytes) as 35 bytes with every quote
+//! stripped, which turns a correct server into a reported body mismatch on every rep. The two flags
+//! fill one slot, so the last on the command line wins.
+//!
 //! `--client-threads` (default: half the available cores, clamped to 2..=4) sizes the
 //! generator's runtime. When the generator and the server share one machine, a runtime that
 //! claims every core takes CPU the server needs and the run measures the contention; a few
@@ -36,7 +42,11 @@
 //! rate was delivered; **1** at least one request failed, answered non-2xx, or returned the wrong
 //! body; **2** the run cannot be used as a throughput measurement — it answered less than 99% of
 //! the requested rate, its median request went out later than one per-connection slot, or it
-//! could not open its connections. A number from a run that exits 2 describes the client.
+//! could not open its connections. Exit 2 says the rate was not delivered; it does not say which
+//! side failed, and the pool arithmetic printed beside it says whether a bigger connection pool
+//! could even have delivered it. Treating 2 as "the client's fault" is not safe: measured here, a
+//! one-worker server answered 17,699/s at 128 connections and 14,707/s at 256, so the shortfall
+//! moved the wrong way when the pool grew.
 //!
 //! Deliberate limits, so a result is never read wider than the tool: plaintext HTTP/1.1 only
 //! (no TLS, no HTTP/2), one in-flight request per connection (answers "how many rps can the
@@ -54,7 +64,8 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HEAD_BYTES: usize = 64 * 1024;
-/// Below this fraction of the requested rate the run is reported as generator-bound, not measured.
+/// Below this fraction of the requested rate the run is refused: the offered load was not
+/// delivered, and which side failed is decided by the pool arithmetic printed at exit, not here.
 const MIN_RATE_FRACTION: f64 = 0.99;
 /// A worker sends one request at a time, so its slot spacing is `connections / rate`. Windows
 /// sleeps in ~15.6 ms quanta unless the process asks for 1 ms (`timeBeginPeriod`), and even then
@@ -172,7 +183,7 @@ fn main() -> ExitCode {
             eprintln!("openloop-loadgen: {msg}");
             eprintln!(
                 "usage: openloop_loadgen --url http://host:port/path [--rate N] [--duration S] \
-                 [--connections N] [--client-threads N] [--expect BODY]"
+                 [--connections N] [--client-threads N] [--expect BODY | --expect-file PATH]"
             );
             return ExitCode::from(2);
         }
@@ -236,6 +247,18 @@ fn parse_args() -> Result<Config, String> {
                     .map_err(|_| "--client-threads must be a positive integer".to_string())?;
             }
             "--expect" => expect = Some(value()?.into_bytes()),
+            // The same bytes as `--expect`, read from a file instead of from argv. This exists
+            // because a JSON body is not safe to put on a PowerShell 5.1 command line: the
+            // generator received `{"status":"healthy","engine":"Aether Rust"}` (43 bytes) as
+            // 35 bytes with every quote stripped, so a driver from PowerShell writes the body to a
+            // file and passes this flag. Both flags fill the same slot, so the last one on the
+            // command line wins.
+            "--expect-file" => {
+                let path = value()?;
+                expect = Some(
+                    std::fs::read(&path).map_err(|err| format!("--expect-file {path}: {err}"))?,
+                );
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -452,20 +475,59 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     // One late wakeup is Windows timer jitter; a median request later than its whole slot means
-    // the schedule was never caught up, so the offered load was never delivered. Either way the
-    // number would describe the client rather than the server. A run that delivered ≥99% of the
-    // rate is kept, with the lag percentiles printed as its own error bars.
+    // the schedule was never caught up, so the offered load was never delivered. A run that
+    // delivered ≥99% of the rate is kept, with the lag percentiles printed as its own error bars.
     let lag_p50_us = percentile(&total.lag_us, 50.0);
-    if achieved < cfg.rate * MIN_RATE_FRACTION || u64::from(lag_p50_us) > worker_slot_us {
+    let rate_short = achieved < cfg.rate * MIN_RATE_FRACTION;
+    let lag_over_slot = u64::from(lag_p50_us) > worker_slot_us;
+    if rate_short || lag_over_slot {
+        // What this exit code proves is only "the offered rate was not delivered". Who failed to
+        // deliver it is a separate question, and printing a fixed answer for it is how a server's
+        // own saturation gets filed under "client problem". Measured on 2026-10-25: the same
+        // one-worker binary at the same 20,000/s answered 17,699/s at 128 connections and
+        // 14,707/s at 256 — the number moved the WRONG way when the pool grew, so the old advice
+        // ("raise --connections") was not a remedy for that run.
+        //
+        // `connections / latency` is the pool's ceiling at the latency this run observed. That
+        // figure is asymmetric, and only one direction is safe:
+        //   * capacity >= rate  -> decisive. The pool could have carried the rate at the latency
+        //     it saw, so pool size is not the explanation, and the remaining candidates are the
+        //     server and this co-located generator.
+        //   * capacity <  rate  -> NOT decisive. Under saturation the observed latency is mostly
+        //     queue delay, which inflates it and deflates this capacity number, so a pool that
+        //     looks too small may simply have been waiting on the server.
+        let latency_p50_us = percentile(&total.latency_us, 50.0);
+        let pool_capacity = cfg.connections as f64 * 1e6_f64 / f64::from(latency_p50_us).max(1.0);
         println!(
-            "result: GENERATOR-BOUND — answered {} of {}/s over a {}s schedule, lag p50 \
-             {lag_p50_us}us vs a {worker_slot_us}us per-connection slot; the connection pool or \
-             the generator could not deliver the offered load (raise --connections if \
-             connections × latency < rate), so this run does not measure the server",
+            "result: NOT-DELIVERED — answered {} of {}/s over a {}s schedule; fired: {} \
+             lag p50 {lag_p50_us}us vs a {worker_slot_us}us per-connection slot",
             fmt_rate(achieved),
             fmt_rate(cfg.rate),
-            cfg.duration
+            cfg.duration,
+            if rate_short {
+                "answered < 99% of rate,"
+            } else {
+                ""
+            },
         );
+        if pool_capacity >= cfg.rate {
+            println!(
+                "  one in-flight request per connection at latency p50 {latency_p50_us}us caps this \
+                 pool at {cap} req/s — ABOVE the offered rate, so the pool size is ruled out and \
+                 this shortfall belongs to the server's own rate or to this generator running on \
+                 the same box. Read it as evidence about the server, not as a client artifact.",
+                cap = fmt_rate(pool_capacity)
+            );
+        } else {
+            println!(
+                "  one in-flight request per connection at latency p50 {latency_p50_us}us caps this \
+                 pool at {cap} req/s — below the offered rate, but that is inconclusive: under \
+                 saturation this latency is queue delay, which inflates it. Re-run at a larger \
+                 --connections AND a lower --rate; a number that moves with the client's shape is \
+                 not a server ceiling, so publish neither.",
+                cap = fmt_rate(pool_capacity)
+            );
+        }
         return Ok(ExitCode::from(2));
     }
     println!("result: PASS");
