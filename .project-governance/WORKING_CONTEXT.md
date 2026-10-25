@@ -20,12 +20,14 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 68: **497 tests, 0 failures, 1 ignored**
-— 285 unit + 207 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 69: **503 tests, 0 failures, 1 ignored**
+— 290 unit + 208 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
-the trickle test) took it to 493, and track 68's four `http2.rs` unit tests — three body shapes for
-`price_response_body` and one refused-upload registration case — took it to 497.
+the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
+`price_response_body` and one refused-upload registration case — took it to 497, and track 69's six —
+three `transport.rs` classifier tests, two `trie.rs` catch-all tests, one `http_e2e` HTTP/1.0-upgrade
+wire test — took it to 503.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -719,6 +721,72 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 69 — **the code-logic read found four defects that were each silently doing the wrong
+thing on a real connection: a split HTTP/2 preface was classified as HTTP/1, an HTTP/1.0 request could
+switch protocols, the WebSocket budget refusal neither closed its socket nor settled its guard, and a
+mid-path catch-all swallowed its own prefix. All four are fixed with mutation-proven tests; four more
+findings were measured and registered instead of patched**):
+The owner's message on this track was «اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق الكود» — decide for
+yourself and fix the problems if there are any, look at the code logic. No performance claim is made
+anywhere on this track.
+- **1) The classifier's second `peek` re-reported bytes it had already stored.** `classify`
+  (`framework/aether/src/transport.rs:237`) peeked into `&mut probe[filled..]` and did `filled += got`,
+  but `MSG_PEEK` always answers from the socket's *first unread byte* — so an h2c preface arriving in two
+  segments became `P` + `PRI * HTTP/2.0…`, which is not the preface, and a real HTTP/2 client was handed
+  to the HTTP/1 parser, which answers `PRI` with a 400 on a socket the peer believes is HTTP/2. It now
+  peeks into a separate `scratch` and copies only the grown tail, and waits for a stalled discriminator
+  up to `CLASSIFY_RETRY_LIMIT` (4) × `CLASSIFY_RETRY_SLACK` (25 ms) ≈ 100 ms — bounded because a
+  non-consuming peek is always ready, so an unbounded wait is a hot loop on one worker. Three tests
+  (`transport.rs:352/:395/:426`); the first draft of the split-preface test **passed against the buggy
+  classifier** (it awaited `classify` after both writes) and only became a proof once it asserts no
+  answer existed before the second segment — the vacuous-test class again.
+- **2) `allows_upgrade` was not a version test.** A `GET /ws HTTP/1.0` with the upgrade headers reached
+  the WebSocket arm and got the framework's hardcoded `HTTP/1.1 101 Switching Protocols` — a 1.1 status
+  line to a 1.0 client, for an upgrade mechanism HTTP/1.0 does not have (RFC 9110 §6.7). Now
+  `allows_upgrade: version == Version::Http11` (`app.rs:1784`); the new `http_e2e` test asserts `HTTP/1.0`
+  **400** + zero sessions + closed socket for the 1.0 head and still `101` + one session for the same
+  head over 1.1.
+- **3) The 503 that refuses a WebSocket for want of memory did not close the socket or settle the
+  guard.** No `Connection: close` (a reused connection parses its next request as WS frames), no
+  `shutdown()` (on Windows a bare drop RSTs away the answer the peer has not read — the hazard
+  `error_responses_survive_unread_pipelined_bytes` exists for), and the guard fell through to
+  *cancellation* while the identical 400/413/431 rejections counted as *completed* (`app.rs:2090-2096`).
+  `websocket_buffers_are_charged_to_the_memory_budget` now asserts `connection: close`,
+  `completed >= 1` and `cancelled == 0`.
+- **4) A catch-all declared before the last segment registered silently and matched everything.**
+  `/files/*rest/trailer` attached its handler to the `*rest` node, so every `/files/…` request ran it and
+  the declared tail was never compared — captured against the pre-fix code, where `/files/a` matched it.
+  `add_route` now panics at startup the way a duplicate method+path does (`trie.rs:157`, precedent at
+  `:154-161`), with a terminal-catch-all test alongside so the loud failure cannot be bought by breaking
+  the working case.
+- **Registered, not patched, each because the close is a decision and not a fix**: **PROB-0028** (a
+  chunked body is refused by a *wire*-byte budget while the advertised limit counts *decoded* bytes —
+  380,000 payload bytes = 2,280,063 wire got a 413, i.e. ~18 % of the advertised 2 MB; decode stayed
+  linear at 23/45/120/171 ms for 50k/100k/200k/300k, so it is a pricing mismatch, not the quadratic item;
+  left alone because connection memory is priced by capacity, PROB-0008), **PROB-0029** (that 413 is
+  *delivered* at 2,280,063 wire bytes and never at ≥2,400,063 — the client reads nothing and gets Windows
+  `os error 10053` after ~135-150 ms; the three candidate closes are a DoS-posture choice),
+  **PROB-0030** (`write_frame` at `websocket/src/connection.rs:376-378` has no deadline, so a peer that
+  pings and stops reading parks a session holding the ~33.6 MB registration — read from the code, **not
+  reproduced**), **PROB-0031** (one node binds one param name per method, so `/users/{id}/edit` and
+  `/users/{user}` report each other's key; `reject_duplicate` does not catch it because the paths differ
+  — read from the code, **no wire test yet**). The minor findings (`error_status` unclamped at
+  `app.rs:190`, unconditional `X-Request-ID` push at `serve.rs:481`, `Payload Too Large` vs
+  `canonical_reason(413)` = `Content Too Large`, `runtime/src/worker.rs:24-34` discarding `_consumed`)
+  are recorded in the improvement register's track-69 section.
+- **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **503 passed / 0 failed /
+  1 ignored**, 50 result lines = 290 unit + 208 integration + 5 doc (from track 68's 497: `aether` lib
+  47 → 50, `aether-router` lib 20 → 22, `http_e2e` 48 → 49; `scheduling` stayed 16 — rewritten, not
+  added). `cargo fmt --all --check` exit 1 at the standing **570 hunks / 65 files**, unchanged — the
+  track added no fmt debt. `cargo clippy -p aether --all-targets --no-deps -- -D warnings` exit 101 at
+  **13 lib + 16 lib-test** with the same finding *identities* as the baseline, none in a track-69 range;
+  `-p aether-router` exit 101 at the same 3 lib-test findings. `validate` exit 1 with its three
+  pre-existing `[RECYCLED ID]` rows and `[OPEN VS HISTORY] REQ-0001` — no new violation from
+  PROB-0028…0031. `fmt`, `clippy` and `validate` **stay red** for those recorded reasons.
+- **Still open after this track**: PROB-0027 (owner-backed heap the budget cannot name), PROB-0012 (first
+  Linux run), the pinned same-session worker-count sweep (task #69), the unattributed p50 gap, and the
+  four PROB-0028…0031 decisions above.
+
 2026-10-26 (track 68 — **PROB-0023's pricing residuals were measured against `bytes` itself instead of
 described: three are the right answer, one is a real gap that left the closure with its own ID, and the
 stale registration on the refusal path is fixed. Also: the clippy reading three earlier tracks relied on

@@ -561,7 +561,10 @@ let execution_order: Vec<usize> = graph.compile_execution_plan().unwrap();
 
 الخادم يدعم WebSocket كاملاً: يتحقق من الـ handshake، ويكتب `101 Switching Protocols`، ثم
 يشغّل المعالج مع connection driver يجمّع الرسائل المجزأة ويرد على `Ping` ويغلق الاتصال
-بشكل صحيح. الرسائل الافتراضية محدودة بـ 16 MiB للإطار والرسالة:
+بشكل صحيح. الترقية نفسها يطلبها **HTTP/1.1 فقط**: `Upgrade` آلية لا وجود لها في HTTP/1.0
+(RFC 9110 §6.7) وسطرُ `101` الذي تكتبه الواجهة يسمّي تلك النسخة، فطلبُ ترقية بـ `HTTP/1.0`
+يُرفض بـ `400` مؤطَّرًا بـ `HTTP/1.0` ولا تبدأ أي جلسة
+(`an_http10_upgrade_request_is_refused_instead_of_switching_protocols`). الرسائل الافتراضية محدودة بـ 16 MiB للإطار والرسالة:
 
 ```rust
 use aether::prelude::*;

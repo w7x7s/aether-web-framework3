@@ -67,3 +67,7 @@
 {"time": "2026-10-25T18:31:41Z", "action": "done_and_deleted", "id": "PROB-0022", "from": "problems"}
 {"time": "2026-10-25T21:17:34Z", "action": "new_problem", "id": "PROB-0027", "title": "HTTP/2 pricing cannot see heap a handler wraps in Bytes::from_owner"}
 {"time": "2026-10-25T21:17:45Z", "action": "done_and_deleted", "id": "PROB-0023", "from": "problems"}
+{"time": "2026-10-25T22:29:47Z", "action": "new_problem", "id": "PROB-0028", "title": "Chunked bodies are refused by a wire-byte budget while the advertised limit counts decoded bytes"}
+{"time": "2026-10-25T22:30:05Z", "action": "new_problem", "id": "PROB-0029", "title": "A buffer-limit 413 is never delivered: the refusal closes over the client's in-flight body"}
+{"time": "2026-10-25T22:30:05Z", "action": "new_problem", "id": "PROB-0030", "title": "WebSocket frames are written with no timeout, so a peer that stops reading parks a session and its buffer charge"}
+{"time": "2026-10-25T22:30:14Z", "action": "new_problem", "id": "PROB-0031", "title": "One node binds one param name per method, so sibling routes expose the wrong capture key"}

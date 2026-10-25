@@ -625,7 +625,7 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 48 raw-socket HTTP/1.1 end-to-end tests; 13 of them register a
+- `framework/tests/tests/http_e2e.rs` — 49 raw-socket HTTP/1.1 end-to-end tests; 13 of them register a
   WebSocket route *and* install middleware (recounted from the file: the §13
   upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with

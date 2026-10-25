@@ -1948,3 +1948,187 @@ G15 below. Remaining work, priced:
   once per process, and `loadtest.py` exits non-zero when responses fail their own body check (it
   returned 0 while 200/200 responses mismatched). Do not read any pre-track-45 cross-framework CPU or
   allocation number as a comparison of the same kind of run.
+
+## Track 69 — read the logic, fixed what the logic actually gets wrong (2026-10-26)
+
+Owner's instruction for this track: «اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق الكود» — decide
+yourself and fix problems if there are any, look at the code logic. Scope: correctness of the
+serving path (transport classification, upgrade, refusal accounting, route registration), **no
+performance claim of any kind** and nothing here is a speed result. All seven mutants below were
+re-run against the final tree (`C:/tmp/t69_mutants_final.log`, `t69_mutants_final2.log`,
+`t69_mutants_final3.log`), so each fix has a first-hand reading of its own test failing on the fault
+it exists to catch, on the tree being committed.
+
+### Fixed
+
+**T69-1 — the classifier's second `peek` re-reported the bytes it had already stored.**
+`transport::classify` (`framework/aether/src/transport.rs:237`) peeks 24 bytes to choose HTTP/1,
+HTTP/2 or TLS on one port. `MSG_PEEK` reports from the socket's *first unread byte* and never
+advances it, so a second peek returns the same head again. The old loop peeked into
+`&mut probe[filled..]` and then did `filled += got`, i.e. it *extended* the probe with a copy of the
+prefix it already had. Measured consequence: an h2c preface arriving in two segments produced a
+24-byte probe of `P` + `PRI * HTTP/2.0…`, which is not the preface, so `decide_final` answered
+`Http1` for a genuine HTTP/2 client and the HTTP/1 parser replied 400 to `PRI` on a socket the peer
+believes speaks HTTP/2. The loop now peeks into a separate `scratch` and copies only the tail that
+grew (`probe[filled..got]`), and it *waits* for a stalled discriminator — bounded by
+`CLASSIFY_RETRY_LIMIT` (4) × `CLASSIFY_RETRY_SLACK` (25 ms), ≈100 ms worst case, well inside every
+`first_byte_timeout` the framework ships — because an unbounded wait on a non-consuming peek is a
+hot loop on one worker. Three tests: `a_preface_arriving_in_two_segments_is_still_recognised_as_http2`
+(`:352`), `a_client_that_pauses_mid_discriminator_is_answered_from_what_it_sent` (`:395`),
+`classifying_leaves_the_bytes_for_the_protocol_that_uses_them` (`:426`).
+Mutants re-run on the final tree:
+- duplicated fill (`probe[filled..filled + got] = scratch[..got]`, `filled += got`) → the two-segment
+  test FAILED (`test result: FAILED. 2 passed; 1 failed`), and the mutant's own copy ran off the end
+  of the probe (`panicked at aether\src\transport.rs:256:18`) — the old code did not just mis-answer,
+  it could panic whenever a later peek reported more bytes than the probe had room left at the
+  growing offset.
+- bound removed (`waits > usize::MAX`) → the stalled test FAILED at its `expect("a stalled
+  discriminator must fall back, not spin")` after 2.02 s (the 2 s timeout, not the ~100 ms budget).
+- consuming read (`stream.try_read(&mut scratch)` in place of `peek`) → **all three** transport tests
+  FAILED (`0 passed; 3 failed`, 5.02 s: the third test's `read_exact` hit its 5 s timeout because the
+  classifier had eaten the preface).
+- Process note, because it is the vacuous-test class again: the first draft of the two-segment test
+  **passed against the buggy classifier**, because `classify` was awaited only after both writes had
+  landed. It now spawns the classifier and asserts no answer existed before the second write
+  (`rx.try_recv().is_err()`), which is what makes the mutant above fail for the right reason.
+
+**T69-2 — an HTTP/1.0 request could switch protocols, and the answer claimed 1.1.**
+The parsed head set `allows_upgrade` unconditionally, so a `GET /ws HTTP/1.0` carrying the upgrade
+headers reached the WebSocket arm and the framework wrote its hardcoded `HTTP/1.1 101 Switching
+Protocols` line to a client that never spoke 1.1. HTTP/1.0 has no `Upgrade` mechanism at all
+(RFC 9110 §6.7). It is now `allows_upgrade: version == crate::serve::Version::Http11`
+(`framework/aether/src/app.rs:1784`), and the gate that reads it (`serve.rs:280`) answers 400.
+Test `an_http10_upgrade_request_is_refused_instead_of_switching_protocols`
+(`framework/tests/tests/http_e2e.rs:1342`) frames the request by hand and asserts the answer is
+`HTTP/1.0` **400**, that zero sessions started, and that the socket closes; the same head over 1.1 in
+the same test must still produce `101` and one session. Mutant `allows_upgrade: true` → FAILED at
+`http_e2e.rs:1363`: `assertion left == right failed: the rejection must be framed for the version
+the client used, left: "HTTP/1.1", right: "HTTP/1.0"`.
+
+**T69-3 — the WebSocket budget refusal neither closed its socket nor settled its guard.**
+Refusing an upgrade whose session buffers do not fit the memory budget is track 51's; this is what
+followed the refusal. Two defects in that branch: it sent `503 + Retry-After` with no
+`Connection: close`, so a client that reused the connection would parse its next request as
+WebSocket frames; and it neither called `shutdown()` nor completed the connection guard, so (a) on
+Windows the bare drop RSTs away the response the peer has not read — the same hazard
+`error_responses_survive_unread_pipelined_bytes` exists for — and (b) the scheduler tallied this
+refusal as a *cancellation* while the identical-shaped 400/413/431 rejections were tallied as
+*completed* (the rule is stated at `app.rs:2090-2096`). It now writes, `shutdown()`s, and
+`conn_guard.take()` → `complete()` before returning. Test
+`websocket_buffers_are_charged_to_the_memory_budget` (`framework/tests/tests/scheduling.rs`) asserts
+the 503 carries `connection: close`, that `completed >= 1` and that `cancelled == 0`. Mutants:
+deleting the header push → FAILED at `scheduling.rs:489`; deleting the guard close-out → FAILED at
+`scheduling.rs:505` with `completed: 0, cancelled: 1` and the message `one refusal, completed`.
+
+**T69-4 — a catch-all declared mid-path registered silently as a route that swallows the prefix.**
+`RadixRouter::add_route` walked `*rest` as an ordinary segment, but a catch-all consumes *the rest of
+the path*, so `/files/*rest/trailer` attached its handler to the `*rest` node: every `/files/…`
+request ran it and the declared tail was never compared. The pre-fix behaviour was captured against
+the old code before the change (that build matched `/files/a` to the `/files/*rest/trailer`
+handler). Registration is a programming error, not a runtime input, so it now fails at startup
+exactly like a duplicate method + path does (`reject_duplicate`,
+`framework/router/src/trie.rs:154-161`), with `panics` on the message
+`declares catch-all '*rest' before its last segment` (`trie.rs:157`).
+Tests `a_non_terminal_catchall_panics_at_registration` (`:462`) and
+`a_terminal_catchall_registers_and_matches_its_remainder` (`:470`, asserts the captured remainder
+and that a terminal catch-all still registers and matches). Mutant `if false` in place of the
+position check → the panic test `- should panic ... FAILED` (`0 passed; 1 failed`).
+Why panic and not "accept the declaration and ignore the tail": that keeps a route meaning something
+different from what it says, which is the defect class this whole register keeps re-measuring.
+This does **not** reach **PROB-0031** below — making one mis-registration loud is not the same as
+making param names per-registration.
+
+### Registered instead of patched, because each close changes something the ledger settled
+
+- **PROB-0028 — chunked bodies are refused by a *wire*-byte budget while the advertised limit counts
+  *decoded* bytes.** Measured on a live server with the default limits (`max_header_bytes` 8192,
+  `max_body_bytes` 2,097,152): the connection bound at `app.rs:2148` compares
+  `conn_buf.len() + n` against header+body in wire bytes, while `framework/http/src/parser.rs:623`
+  and `:635-643` enforce the *same* `max_body_bytes` against the decoded body. A 1-byte-chunk body
+  pays 6 wire bytes per payload byte, so a 380,000-byte payload (2,280,063 wire) is answered 413
+  although the parser would have accepted it — the effective ceiling for such a client is about
+  **18 %** of the 2 MB the configuration advertises. Decode cost stayed linear (50,000 → 23 ms,
+  100,000 → 45 ms, 200,000 → 120 ms, 300,000 → 171 ms), so this is a pricing mismatch and **not**
+  the quadratic-decode item already on this register. Not patched because connection memory is
+  priced by header+body *capacity* (PROB-0008, track 32); letting wire exceed that budget makes the
+  registered number false.
+- **PROB-0029 — the buffer-limit 413 is sometimes never delivered.** Same live measurement: at
+  2,280,063 wire bytes the client reads `HTTP/1.1 413 Payload Too Large`; at 2,400,063 and every
+  larger size tried (410,000 / 420,000 / 430,000 / 500,000 payload bytes) the client reads **nothing**
+  — the read fails with Windows `os error 10053` (WSAECONNABORTED) after ~135-150 ms. The buffer-limit
+  path (`app.rs:2148-2160`) writes and `break`s while the parse-error path (`:2080-2097`) writes,
+  `shutdown()`s and only then leaves. Not patched because the three candidate closes (drain-and-discard
+  under a bounded timeout / close immediately and document the reset / refuse at the first read past
+  budget) are a **denial-of-service posture** choice, not a local fix, and draining lets a client keep
+  a connection task busy sending bytes the server will throw away.
+- **PROB-0030 — WebSocket frames are written with no deadline.** `WebSocketLimits`
+  (`framework/websocket/src/connection.rs:22-32`) carries only `read_timeout` (:32, default 120 s),
+  the read is bounded (:146) and `write_frame` (:376-378) awaits `write_all`/`flush` with no deadline
+  from paths the peer controls (ping reply :172, close echo :180, `fail()` :392). A peer that pings
+  and then stops reading can park a session in TCP zero-window indefinitely, holding the ~33,570,816 B
+  registration the upgrade was priced at (the number
+  `live_websocket_session_holds_its_buffer_registration` asserts). The HTTP/1 frontend bounds its own
+  writes with `limits.write_timeout`, so the asymmetry is inside one framework. **Evidence status:
+  read from the code, not reproduced** — no test in this tree has a session blocked in a write.
+- **PROB-0031 — one node binds one param name per method.** `RouteNode::param_names` is
+  `Vec<(Method, String)>` keyed by method alone and `set_param_name` keeps the first entry
+  (`framework/router/src/node.rs:57-72`), while `trie.rs:265/:286` build the captured key from
+  `param_name_for(method)` and `serve.rs:262-267` hands those pairs to the handler. So
+  `/users/{id}/edit` and `/users/{user}` — different paths, same final node for GET, and *not*
+  caught by `reject_duplicate`, which checks method + handler — make whichever route matched report
+  the other route's key. This is the subject the ledger recorded as
+  “Router merges cross-named path params silently”; the comment claiming a re-registration is
+  impossible is false for that reason. **Evidence status: read from the code and reasoned about the
+  collision; no wire test yet shows a handler reading the wrong key.** Not patched because the
+  correct shape threads the name through the match (a router-internal API change) and the quick
+  patch — last-registration-wins — is the same bug in the other direction.
+
+### Minor findings from the same read (DOCUMENT-class; none is authorized work)
+
+- A handler-authored informational response other than `101` is written as a bare status line, body
+  forbidden by `status_forbids_body` (`framework/http/src/response.rs:312-314` covers
+  `100..200`), so the client waits for a response that is legal to end there. Track 58 (**A6**)
+  refused `101` deliberately and *stated* that nothing else in the informational class was decided —
+  this line is that remaining edge, not a contradiction of A6.
+- `err.error_status()` reaches the status line unclamped (`framework/aether/src/app.rs:190`): the
+  value comes from a user-implemented `IntoResponseError`, and no range check sits between it and the
+  wire, so `fn error_status(&self) -> u16 { 42 }` or `999` is served verbatim.
+- `post_process` pushes `X-Request-ID` unconditionally (`framework/aether/src/serve.rs:481`), so a
+  response that already carries the field ends up with two entries of the same name.
+- Two reason phrases for one status inside one framework: the hand-written refusals say
+  `Payload Too Large` (`app.rs:2093`, `:2149`, `:2179`, `http2.rs:372`) while
+  `canonical_reason(413)` says `Content Too Large` (`response.rs:357`, asserted at `:829`) —
+  RFC 9110's current name. `grep` over `framework/tests/tests/` and `framework/docs/*.md` finds
+  **no** test or doc asserting `Payload Too Large`, so aligning them costs no test churn; it does
+  change bytes on the wire, which is why it is registered and not done.
+- `framework/runtime/src/worker.rs:24-34` parses each `&read_buf[..n]` standalone and discards the
+  `_consumed` length that `RequestView::parse` returns, so that loop cannot serve a request split
+  across two reads nor two pipelined requests in one read. It is **not** on the `AetherApp` path —
+  nothing in the workspace calls `handle_connection` (only its own re-export at
+  `runtime/src/lib.rs:13`, and the crate has 0 tests) — yet `framework/aether/Cargo.toml:12` still
+  depends on `aether-runtime`. Either finish it or drop the dependency; today an embedder can wire it
+  without seeing that it cannot answer a split request.
+
+### Gates on the final tree (all re-measured after the last edit, Windows 10.0.26200 MSVC)
+
+- `cargo test --workspace` exit **0** — **503 passed / 0 failed / 1 ignored** over 50 `test result:`
+  lines = 290 unit + 208 integration + 5 doc. From track 68's 497: `aether` lib 47 → **50**
+  (three in `transport.rs`; per file `tls.rs` 10, `app.rs` 17, `extensions.rs` 8, `http2.rs` 12,
+  `transport.rs` 3), `aether-router` lib 20 → **22** (both in `trie.rs`, which now holds all 22 of the
+  crate's tests), `http_e2e` 48 → **49**; `scheduling` stayed at 16 — that test was rewritten, not
+  added.
+- `cargo fmt --all --check` exit **1** at the standing **570 hunks over 65 files** (re-counted from
+  `^Diff in ` lines, `C:/tmp/t69_fmt_final2.log`) — the track added no fmt debt, because every line
+  it added was formatted before it was written.
+- `cargo clippy -p aether --all-targets --no-deps -- -D warnings` exit **101**: **13 lib + 16
+  lib-test**, and the *identities* are the HEAD baseline's (lint name × count compared line-by-line
+  against `C:/tmp/t69_clippy_aether.log`; the `transport.rs:23` `large size difference between
+  variants` finding is on the `Stream` enum, which this track did not touch, and no finding site lies
+  in a track-69 range). `cargo clippy -p aether-router --all-targets --no-deps -- -D warnings` exit
+  **101**: 3 lib-test findings, same three names as the baseline (`stripping a prefix manually`,
+  `this if statement can be collapsed`, `this function has too many arguments (8/7)`).
+- `.project-governance/tools/project_governance_bootstrap.py validate` exit **1** — unchanged
+  reading: the three pre-existing `[RECYCLED ID]` rows (PROB-0007, PROB-0017, REQ-0001) plus
+  `[OPEN VS HISTORY] REQ-0001`. PROB-0028…0031 added no new violation.
+  `fmt`, `clippy` and `validate` are **still red** for these recorded reasons; the project is not
+  green overall.

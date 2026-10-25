@@ -100,11 +100,17 @@ response post-processing. `ServiceCore` is built once at `serve` and cloned per 
 
 ### 5.1 Transport: one port, framing decided per connection
 `framework/aether/src/transport.rs` is the layer under the frontends. A listener hands each
-accepted socket to `classify`, which `peek`s (non-consuming, bounded by `read_timeout`) and
-decides from the first bytes: `0x16 0x03` → TLS record, the 24-byte `PRI * HTTP/2.0…` preface →
-h2c, anything else → HTTP/1.1. Nothing is decided by port number, so `http://` and `https://`
-share a listener, and `establish` returns the type-erased `Stream` that both the HTTP/1.1 loop
-and `WebSocket<S>` are written against.
+accepted socket to `classify`, which `peek`s — non-consuming, so the framing that gets chosen still
+sees every byte — and decides from the first bytes: `0x16 0x03` → TLS record, the 24-byte
+`PRI * HTTP/2.0…` preface → h2c, anything else → HTTP/1.1. A `peek` always reports from the
+socket's *first unread byte* and never advances it, so what a later segment shows **replaces** the
+prefix already in hand instead of extending it, and a discriminator that stalls mid-way is answered
+from the bytes that did arrive after `CLASSIFY_RETRY_LIMIT` (4) waits of `CLASSIFY_RETRY_SLACK`
+(25 ms) — ≈100 ms, bounded because a non-consuming peek is always ready. Nothing is decided by port
+number, so `http://` and `https://` share a listener, and `establish` returns the type-erased
+`Stream` that both the HTTP/1.1 loop and `WebSocket<S>` are written against
+(`a_preface_arriving_in_two_segments_is_still_recognised_as_http2` pins the split case,
+`classifying_leaves_the_bytes_for_the_protocol_that_uses_them` the non-consuming half).
 
 Three consequences worth knowing before editing this file:
 - **A refusal is a close, not an HTTP status.** Before any framing exists there is nothing to

@@ -20,8 +20,8 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **497 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-26; the same per-target recount was 474 on 2026-10-23, twice, identical, and the 23 tests
+- `cargo test --workspace` — **503 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-26; the same per-target recount was 474 on 2026-10-23, twice, identical, and the 29 tests
   added since are the slices recorded per track in `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -33,13 +33,16 @@ row was exercised by tests or a live server check.
   three `app.rs` unit tests, one `scheduling`, one `http2_e2e` and one `http_e2e` wire test — took
   it to 474. The recount track 60 published was 488, track 62's three `app.rs` worker-count tests took it to
   491 and track 65's one `app.rs` bind-advice test took it to 492; track 67's one `http2_e2e`
-  paced-reader test took it to 493, and track 68's four `http2.rs` unit tests — the response-block
-  pricing shapes and the refused-upload registration — took it to 497. Every
+  paced-reader test took it to 493, track 68's four `http2.rs` unit tests — the response-block
+  pricing shapes and the refused-upload registration — took it to 497, and track 69's six — three
+  `transport.rs` classifier tests, two `trie.rs` catch-all-position tests and one `http_e2e`
+  HTTP/1.0-upgrade wire test — took it to 503. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **285 unit tests** in the crates, **207 integration tests
-  across 15 checked-in targets** (`http_e2e` 48 raw-socket wire tests — the
+  **290 unit tests** in the crates, **208 integration tests
+  across 15 checked-in targets** (`http_e2e` 49 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
-  hand-built `101` refused with `500`, that refusal's scope, and shutdown aborting a live session;
+  hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
+  before any session starts, and shutdown aborting a live session;
   `http2_e2e` 37, whose connections are built three ways — 19 `H2Client::connect` over TLS with ALPN
   `h2`, 15 `H2Client::connect_plain` over cleartext h2c, and 3 that hand-frame the socket: the
   preface-only close and the two concurrency-cap tests that share one overflow helper —
@@ -184,7 +187,7 @@ HTTP/1.1 loop. Server push is not implemented. Windows-only verification — see
 | `Expect: 100-continue` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `HTTP/1.1 100 Continue` written on a complete head with the body still pending; refused for HTTP/1.0; one interim response per request |
 | Keep-alive | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Connection loop, idle timeout; live multi-request connection |
 | Pipelining (exact consumed-byte accounting) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Two-request pipeline test; live pipelined GETs |
-| HTTP/1.0 request handling | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse; close-by-default, explicit keep-alive opt-in (advertised on the response), chunked-on-1.0 rejection and a status line that echoes `HTTP/1.0` are all implemented and wire-tested (including HEAD over 1.0: version echoed, `Content-Length` kept, no payload). Remaining deviation: a WebSocket 101 still claims `HTTP/1.1`, which is unreachable for a 1.0 client in practice |
+| HTTP/1.0 request handling | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 1.0 requests parse; close-by-default, explicit keep-alive opt-in (advertised on the response), chunked-on-1.0 rejection and a status line that echoes `HTTP/1.0` are all implemented and wire-tested (including HEAD over 1.0: version echoed, `Content-Length` kept, no payload). The deviation this row used to carry — a WebSocket `101` claiming `HTTP/1.1` to a 1.0 client, "unreachable in practice" — is closed: `allows_upgrade` is a `Version::Http11` test, so a 1.0 upgrade request is refused with `400` framed as `HTTP/1.0` and no session starts (`an_http10_upgrade_request_is_refused_instead_of_switching_protocols`) |
 | Response body streaming / chunked responses | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Every response is buffered and sent with `Content-Length` |
 | Connection framing decided per connection, not per listener | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `aether/src/transport.rs::classify` peeks the first bytes (`0x16 0x03` → TLS, 24-byte h2c preface → HTTP/2 when `enable_h2c` is set and closed otherwise, anything else → HTTP/1.1) under `read_timeout`, and `establish` returns the `Frontend` the serving loop dispatches on, so one listener answers `http://`, `https://`, ALPN-`h2` and opted-in cleartext h2. Nothing is decided by port number (`one_port_answers_plaintext_and_tls`, `an_h2c_preface_is_closed_not_answered_in_http1`, `h2c_multiplexes_without_stealing_the_port_from_http1`). Axum/Actix bind one protocol per listener |
 | HTTP/2 over TLS | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/http2.rs` bridges `h2` 0.4.20 onto the same `ServiceCore` HTTP/1.1 uses (`serve.rs`), reached only when ALPN negotiates `h2`. Ours: the head→`RequestParts` translation (`:authority` folded into `host`, lowercase dedup, per-line budget), one task per stream because `h2::server::Connection` is neither `Clone` nor a `Future` and the accept loop must never await a handler, per-stream memory re-pricing through the scheduler, **releasing receive flow-control credit for every body byte it consumes** (see the defect above: `h2` does not credit a peer when a stream is dropped), response writing with connection-specific fields stripped, `keep_alive_timeout`/`read_timeout`/`request_timeout` enforcement, a handshake bounded by `read_timeout`, and GOAWAY-drain shutdown. Left to `h2`: framing, HPACK, the stream state machine, flow-control *accounting*, PING/SETTINGS, and refusing connection-specific fields on the way in. Verified by 36 wire tests (`tests/http2_e2e.rs`, recounted 2026-10-25 with `grep -c tokio::test` — the row said 16, then 27, then 29 as the file grew; the count is re-derived from the file rather than carried forward) and by the independent clients above, which now live in the repository
@@ -200,7 +203,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 |---|---|---|---|---|
 | Static routes | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Radix trie tests |
 | Path parameters (`{id}`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Param nodes, percent-decoded, tested |
-| Catch-all (`/*filepath`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Full-path capture via pointer offset; tests |
+| Catch-all (`/*filepath`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Full-path capture via pointer offset; tests. A catch-all declared before the last segment is refused **at registration** with a panic (`a_non_terminal_catchall_panics_at_registration`): it consumes the rest of the path, so anything declared after it can never match, and the handler would silently run for the whole prefix instead |
 | Precedence: static > param > catch-all | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Backtracking tests |
 | 404 handling | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Unit + live checks |
 | 405 with complete `Allow` header | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Accumulated method bitmask across all path-matching branches; regression test + live check |
@@ -323,8 +326,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 285 in-crate tests, re-measured 2026-10-26 (`cargo test --workspace`: 497 passed / 0 failed / 1 ignored, incl. 207 integration + 5 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 207 tests across 15 checked-in targets (counted from the test attributes, 2026-10-25), largest being `tests/http_e2e.rs` (48 raw-socket wire tests), `tests/http2_e2e.rs` (37), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 290 in-crate tests, re-measured 2026-10-26 (`cargo test --workspace`: 503 passed / 0 failed / 1 ignored, incl. 208 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 208 tests across 15 checked-in targets (counted from the per-target `test result:` lines, 2026-10-26), largest being `tests/http_e2e.rs` (49 raw-socket wire tests), `tests/http2_e2e.rs` (37), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
