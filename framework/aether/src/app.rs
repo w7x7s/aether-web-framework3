@@ -1003,6 +1003,16 @@ impl AetherApp {
     /// synthesizes when it hands a socket over, not a value a middleware can claim. Once the socket
     /// is handed over, the session is not wrapped by anything.
     ///
+    /// Two things have to be true before any of that is reached. The request must be **HTTP/1.1**:
+    /// `Upgrade` is a 1.1 mechanism (RFC 9110 §6.7) and the `101` line the frontend writes names that
+    /// version, so an `HTTP/1.0` upgrade request is refused with a `400` framed as `HTTP/1.0` and no
+    /// session starts (`an_http10_upgrade_request_is_refused_instead_of_switching_protocols`). And
+    /// under adaptive scheduling the session's reassembly buffers must fit the memory budget: they
+    /// live for the whole negotiated connection, so the upgrade re-prices the socket before the
+    /// handshake is written and, if the budget cannot cover them, answers `503` with `Retry-After`
+    /// and `Connection: close` and closes the socket — refusing after the `101` is not possible
+    /// (`websocket_buffers_are_charged_to_the_memory_budget`).
+    ///
     /// Chain shapes are settled by the same rule, and the rule is only ever one thing: the client
     /// gets **the response the chain returns**. `next` cannot run twice — it takes the
     /// [`RequestContext`] by value, and that type is neither `Clone` nor constructible outside this
@@ -1775,7 +1785,13 @@ impl AetherServer {
                                         parts,
                                         version,
                                         peer,
-                                        allows_upgrade: true,
+                                        // `Upgrade` is an HTTP/1.1 mechanism (RFC 9110 §6.7): a
+                                        // 1.0 request carries no version this server is willing
+                                        // to switch to, and the handshake the upgrade path writes
+                                        // is a hardcoded `HTTP/1.1 101` status line. Accepting
+                                        // here would hand a 1.0 client a response naming a version
+                                        // it never sent, on a connection it expects to close.
+                                        allows_upgrade: version == crate::serve::Version::Http11,
                                     })
                                     .await;
                                 match outcome {
@@ -1897,6 +1913,11 @@ impl AetherServer {
                                         ) {
                                             let mut r = Response::status(503, "Service Unavailable");
                                             r.headers.push(("Retry-After", "1".to_string()));
+                                            // The refusal is the last word on this socket: no
+                                            // upgrade happened, so there is no framing to keep,
+                                            // and a client that reused the connection would parse
+                                            // its next request as WebSocket frames.
+                                            r.headers.push(("Connection", "close".to_string()));
                                             let mut rej_buf = BytesMut::new();
                                             r.write_http1_to_for_request_version(
                                                 &mut rej_buf,
@@ -1909,6 +1930,13 @@ impl AetherServer {
                                             )
                                             .await;
                                             let _ = stream.shutdown().await;
+                                            // A 503 we wrote and closed on is a completed
+                                            // connection, exactly like the 400/413/431 rejections
+                                            // below: leaving the guard here tallied the same
+                                            // refusal under two different counters.
+                                            if let Some(g) = conn_guard.take() {
+                                                g.complete();
+                                            }
                                             return;
                                         }
                                         let handshake = format!(

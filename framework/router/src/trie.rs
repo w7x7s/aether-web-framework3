@@ -70,8 +70,11 @@ impl RadixRouter {
     /// تسجيل مسار جديد داخل شجرة التوجيه (مثل `/api/v1/users/{id}` أو `/static/*filepath`).
     /// 
     /// يتم تحليل المقاطع وإنشاء العقد الفرعية المناسبة مع فرزها لضمان أسبقية المطابقة الحتمية.
+    ///
+    /// المقطع الشامل (`*filepath`) يجب أن يكون آخر مقطع في المسار: لأنه يستهلك بقية المسار، فلا
+    /// يمكن لأي مقطع بعده أن يطابق، وتسجيله في وسط المسار يُثير `panic` عند التسجيل تمامًا كما يحدث
+    /// عند تكرار نفس (`method`, `path`).
     pub fn add_route(&mut self, method: Method, path: &str, handler: HandlerId) {
-        let segments = path.trim_matches('/').split('/').filter(|s| !s.is_empty());
         let mut curr = &mut self.root;
 
         if path == "/" || path.is_empty() {
@@ -80,7 +83,15 @@ impl RadixRouter {
             return;
         }
 
-        for seg in segments {
+        // Collected because a catch-all has to know whether anything is declared after it.
+        let segments: Vec<&str> = path
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let segments_len = segments.len();
+
+        for (idx, seg) in segments.into_iter().enumerate() {
             let (node_type, is_catchall) = if seg.starts_with('{') && seg.ends_with('}') {
                 let name = &seg[1..seg.len() - 1];
                 (NodeType::Param(name.to_string()), false)
@@ -140,6 +151,18 @@ impl RadixRouter {
             }
 
             if is_catchall {
+                // A catch-all matches the *rest* of the path, so the segments declared after it
+                // are not merely unreachable at match time — the handler would be attached to the
+                // catch-all node and every `/files/…` request would run it, whatever came after
+                // `*rest` in the declaration. Silent, like the duplicate registration that
+                // `reject_duplicate` panics on, so panic here too.
+                if idx + 1 != segments_len {
+                    panic!(
+                        "Aether: route '{path}' declares catch-all '{seg}' before its last segment; \
+                         a catch-all matches the rest of the path, so nothing after it can ever \
+                         be reached",
+                    );
+                }
                 break;
             }
         }
@@ -430,6 +453,42 @@ mod tests {
         match router.find(Method::Get, "/static/") {
             MatchResult::NotFound => {}
             other => panic!("expected 404 for bare catch-all prefix, got {other:?}"),
+        }
+    }
+
+    /// A catch-all that is not the last declared segment can never match, and the code used to
+    /// register it as if it had: `/files/*rest/trailer` attached its handler to the `*rest` node,
+    /// so *every* `/files/…` request ran that handler and the declared tail was never looked at.
+    /// Registration is a programming error, so it fails at startup exactly like a duplicate
+    /// `method + path` does.
+    #[test]
+    #[should_panic(expected = "declares catch-all '*rest' before its last segment")]
+    fn a_non_terminal_catchall_panics_at_registration() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/files/*rest/trailer", 1);
+    }
+
+    /// The rule is about position, not about the wildcard: the same declaration with the
+    /// catch-all last registers and matches the whole remainder, trailer segment included.
+    #[test]
+    fn a_terminal_catchall_registers_and_matches_its_remainder() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/files/*rest", 1);
+        router.add_route(Method::Get, "/download/*path", 2);
+
+        match router.find(Method::Get, "/files/a/b/trailer") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 1);
+                assert_eq!(get(&params, "rest"), Some("a/b/trailer"));
+            }
+            other => panic!("expected catch-all match, got {other:?}"),
+        }
+        match router.find(Method::Get, "/download/x/y") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 2);
+                assert_eq!(get(&params, "path"), Some("x/y"));
+            }
+            other => panic!("expected catch-all match, got {other:?}"),
         }
     }
 

@@ -226,29 +226,60 @@ pub const H2_PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 /// `peek` is deliberate: the bytes are still in the kernel receive buffer afterwards, so the
 /// HTTP/1 parser sees the request exactly as it would have without sniffing, and a TLS
 /// handshake starts from the ClientHello rather than a stream with its head eaten.
+///
+/// Because a peek reports from the socket's *first unread byte* and never advances it, a second
+/// peek of the same connection returns the same leading bytes again — so what a peek yields
+/// replaces the probe prefix, it does not extend it, and a connection whose discriminator arrives
+/// in several segments is only recognised once the later segments have shown up. Both of those
+/// are why the loop counts waits rather than bytes: re-peeking a socket that has stopped sending
+/// would otherwise be a hot loop on one worker, and a bound is what turns it into the fallback
+/// the classifier already documents.
 pub async fn classify(stream: &TcpStream) -> io::Result<Greeting> {
     // 3 bytes is the minimum that separates a TLS record (0x16 0x03 xx) from a method token,
     // and 24 is what the HTTP/2 preface needs. One buffer covers both.
     let mut probe = [0u8; 24];
     let mut filled = 0usize;
+    let mut waits = 0usize;
+    let mut scratch = [0u8; 24];
     loop {
         // `peek`, not `read`: a TLS ClientHello must still be in the socket for rustls, and an
         // HTTP/1 request head must still be there for the parser.
-        let got = stream.peek(&mut probe[filled..]).await?;
+        let got = stream.peek(&mut scratch).await?;
         if got == 0 {
             // EOF, or a client that opened the socket and said nothing. Whatever arrived
             // (if anything) is still classified from the bytes we do have.
             return Ok(decide(&probe[..filled]));
         }
-        filled += got;
-        if let Some(g) = decide_final(&probe[..filled]) {
-            return Ok(g);
+        if got > filled {
+            // The bytes this peek reported start at the same socket offset as the ones already
+            // in the probe, so only the new tail has to be copied.
+            probe[filled..got].copy_from_slice(&scratch[filled..got]);
+            filled = got;
+            waits = 0;
+            if let Some(g) = decide_final(&probe[..filled]) {
+                return Ok(g);
+            }
+            continue;
         }
-        if filled == probe.len() {
+        // Nothing new arrived. A client that sent a partial discriminator and then paused is
+        // still worth waiting for — a 24-byte preface can be split by anything between the two
+        // stacks — but only [`CLASSIFY_RETRY_LIMIT`] times, and then the prefix in hand decides.
+        waits += 1;
+        if waits > CLASSIFY_RETRY_LIMIT {
             return Ok(decide(&probe[..filled]));
         }
+        tokio::time::sleep(CLASSIFY_RETRY_SLACK).await;
     }
 }
+
+/// How many times [`classify`] waits for a stalled discriminator before answering from the
+/// bytes it has. Four waits of [`CLASSIFY_RETRY_SLACK`] cost a connection at most 100 ms, which
+/// is well inside every `first_byte_timeout` the framework ships with; the bound exists because
+/// a non-consuming peek is always ready, so waiting *without* a bound would burn a worker.
+const CLASSIFY_RETRY_LIMIT: usize = 4;
+
+/// The pause between two peeks of a connection that has not yet sent enough to decide.
+const CLASSIFY_RETRY_SLACK: Duration = Duration::from_millis(25);
 
 /// The earliest answer that cannot be revised by more bytes.
 fn decide_final(buf: &[u8]) -> Option<Greeting> {
@@ -287,4 +318,128 @@ fn decide(buf: &[u8]) -> Greeting {
         };
     }
     Greeting::Http1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    /// One connected pair on an ephemeral loopback port. A real socket is the only instrument
+    /// that has `peek`: the classifier's whole subject is what a non-consuming read reports.
+    async fn pair() -> (TcpStream, TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let (server, _) = listener.accept().await.expect("accept");
+        (client, server)
+    }
+
+    /// A preface that arrives in two segments is still a preface.
+    ///
+    /// This is the shape the classifier used to get wrong: a second `peek` re-reports the bytes
+    /// the first one already put in the probe, because MSG_PEEK does not advance the socket. The
+    /// probe was then filled with a duplicated head, 24 bytes looked nothing like the preface,
+    /// and a legitimate h2c client was handed to the HTTP/1 parser — which answers `PRI` with a
+    /// 400 on a socket the client believes is HTTP/2.
+    ///
+    /// The classifier has to run *while* the preface is still arriving, so it is spawned and the
+    /// rest of the preface is written only after checking that no answer exists yet. Writing both
+    /// halves and then classifying proves nothing: the first peek would see all 24 bytes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_preface_arriving_in_two_segments_is_still_recognised_as_http2() {
+        let (mut client, server) = pair().await;
+        client
+            .write_all(&H2_PREFACE[..1])
+            .await
+            .expect("write the first preface byte");
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _ = tx.send(classify(&server).await);
+        });
+        // Past the first peek, inside the wait budget: 25 ms x 4 retries.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "the classifier settled before the rest of the preface arrived: either it answered \
+             from a probe it filled without waiting, or the split this test exists to make did \
+             not happen, and either way the assertion below would be measuring one segment"
+        );
+
+        client
+            .write_all(&H2_PREFACE[1..])
+            .await
+            .expect("write the rest");
+        let greeting = tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .expect("classification never settled")
+            .expect("classifier task died")
+            .expect("peek");
+        assert_eq!(
+            greeting,
+            Greeting::H2Preface,
+            "a preface split across segments must still be HTTP/2"
+        );
+    }
+
+    /// The classifier waits for a stalled discriminator, then answers — it does not loop.
+    ///
+    /// A peek on a socket that still holds a byte is always ready, so a wait without a bound is
+    /// a hot loop on one worker. The bound is what this asserts, by finishing: `timeout` runs on
+    /// another worker, so a spinning classifier would be pre-empted by the deadline instead of
+    /// by the runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_pauses_mid_discriminator_is_answered_from_what_it_sent() {
+        let (client, server) = pair().await;
+        let mut client = client;
+        client.write_all(b"P").await.expect("write one byte");
+
+        let started = std::time::Instant::now();
+        let greeting = tokio::time::timeout(Duration::from_secs(2), classify(&server))
+            .await
+            .expect("a stalled discriminator must fall back, not spin")
+            .expect("peek");
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            greeting,
+            Greeting::Http1,
+            "one `P` cannot be told from a method token"
+        );
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "the fallback is bounded by the retry budget, not by the test: {elapsed:?}"
+        );
+        // The socket is dropped with the client still connected; nothing was consumed.
+    }
+
+    /// Classifying consumes nothing, so the protocol that was picked still sees every byte.
+    ///
+    /// Without this, the loop above could be rewritten as a `read` and every assertion here
+    /// would still pass while the HTTP/1 parser lost its request line and rustls lost its
+    /// ClientHello. The read is timed because a classifier that ate the bytes would otherwise
+    /// leave this test waiting on a socket that can never deliver them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn classifying_leaves_the_bytes_for_the_protocol_that_uses_them() {
+        let (mut client, mut server) = pair().await;
+        client
+            .write_all(H2_PREFACE.as_slice())
+            .await
+            .expect("write the preface");
+
+        assert_eq!(classify(&server).await.expect("peek"), Greeting::H2Preface);
+        let mut carried = [0u8; 24];
+        tokio::time::timeout(Duration::from_secs(5), server.read_exact(&mut carried))
+            .await
+            .expect("the bytes classifying left behind never arrived")
+            .expect("read after classifying");
+        assert_eq!(
+            &carried,
+            H2_PREFACE.as_slice(),
+            "the preface must still be in the socket"
+        );
+    }
 }

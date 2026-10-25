@@ -487,6 +487,10 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
     assert!(head.starts_with("HTTP/1.1 503"), "an unfittable WS buffer must be refused, got: {head}");
     assert!(head.contains("Retry-After"), "503 must advertise Retry-After: {head}");
     assert!(
+        head.to_ascii_lowercase().contains("connection: close"),
+        "the socket was not upgraded, so it must not be offered to the client as reusable: {head}"
+    );
+    assert!(
         server.layer.metrics().memory_shed >= 1,
         "a refused re-price must be counted: {:?}",
         server.layer.metrics()
@@ -495,7 +499,10 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
     // Refusing after the handshake is impossible, so nothing may be left registered.
     let metrics = wait_connections(&server, 0).await;
     assert_eq!(server.layer.resources().registered_memory_bytes, 0, "refused upgrade leaked capacity");
-    assert!(metrics.cancelled >= 1, "the held connection guard released as a cancellation: {metrics:?}");
+    // A refusal the server wrote and closed on is a completed connection, exactly like the
+    // 400/413/431 rejections; the guard has to be handed over, not dropped.
+    assert!(metrics.completed >= 1, "a refused upgrade tallied as a cancellation: {metrics:?}");
+    assert_eq!(metrics.cancelled, 0, "one refusal, completed: {metrics:?}");
     let _ = server.stop().await;
 }
 

@@ -1332,6 +1332,76 @@ async fn websocket_handshake_failures_and_unmasked_frames_are_rejected() {
     server.stop().await;
 }
 
+/// An upgrade needs a request version that defines upgrades.
+///
+/// `Upgrade` is an HTTP/1.1 mechanism (RFC 9110 §6.7), and the handshake the upgrade path writes
+/// is a hardcoded `HTTP/1.1 101 Switching Protocols`. Accepting a 1.0 request would answer a
+/// client with a status line naming a version it never sent, on a connection it already treats as
+/// one response long. The frontend used to assert `allows_upgrade: true` for every head it parsed.
+#[tokio::test]
+async fn an_http10_upgrade_request_is_refused_instead_of_switching_protocols() {
+    static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+    SESSIONS.store(0, Ordering::Relaxed);
+
+    let mut app = AetherApp::new();
+    app.ws("/ws", |_req, mut socket| async move {
+        SESSIONS.fetch_add(1, Ordering::SeqCst);
+        let _ = socket.recv().await;
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws HTTP/1.0\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(
+        response.version, "HTTP/1.0",
+        "the rejection must be framed for the version the client used"
+    );
+    assert_eq!(
+        response.status, 400,
+        "a 1.0 request cannot ask to switch protocol"
+    );
+    assert_eq!(
+        SESSIONS.load(Ordering::SeqCst),
+        0,
+        "the handler would own a socket whose client still speaks HTTP/1.0"
+    );
+    client.expect_closed().await;
+
+    // The same head over 1.1 does upgrade, so the refusal above is the version and nothing else.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    for _ in 0..100 {
+        if SESSIONS.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        SESSIONS.load(Ordering::SeqCst),
+        1,
+        "the 1.1 upgrade must reach the handler, or the 400 above proves nothing about versions"
+    );
+    drop(client);
+
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn error_responses_survive_unread_pipelined_bytes() {
     // Regression: closing an error-path socket without a graceful FIN makes
