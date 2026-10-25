@@ -993,6 +993,32 @@ what they name — checking all of them is what made the difference provable rat
   `PROB-0012` (Linux/macOS never run here) plus `PROB-0023` remain open; `PROB-0022` closed on
   2026-10-25 (track 67, below).
 
+### B21. A gate reading taken from a command that aborted early is not a reading — `cargo clippy --workspace --all-targets` never reaches `aether` — NEW, found 2026-10-26 (track 68)
+Track 67's record — and the three before it — state "clippy at exit 101 with **no finding naming
+`http2.rs`**" as a gate for a slice that only edited `http2.rs`. Re-running the same command on this
+tree shows why that sentence carries no information: `cargo clippy --workspace --all-targets` with
+`-- -D warnings` appended exits 101 (re-run on the final track-68 tree: 275 lines of output, 24
+`^error` lines, the last one `could not compile aether-http (lib test) due to 15 previous errors`),
+failing inside `aether-validation`, `aether-scheduler` and `aether-http` while
+cargo never prints `Checking aether v` (0 occurrences). A crate that was not linted cannot have produced a finding, so "no finding names
+`http2.rs`" was vacuously true and would have stayed true no matter what was written there. It is the
+same probe-stack class as D4's zero-diff fmt reading and B18's cache-dependent count: **the exit status
+proves the command ran, not that it reached the file under review.**
+- The reading that does reach it: `cargo clippy -p aether --all-targets --no-deps -- -D warnings` →
+  exit 101, 13 findings on the lib target and 16 on the lib-test target, **4 of them inside
+  `http2.rs`** — `collapsible_if` at `:448` (the per-frame reprice in `read_body_buffer`), `:493` (the
+  authority→`host` fill), `:603` (the default `date` header) and `field_reassign_with_default` at
+  `:899` (an existing limits test). All four constructs exist verbatim at HEAD (`git show
+  HEAD:framework/aether/src/http2.rs` matches each one), so none came from track 68, and the four were
+  left alone: fixing them is a lint sweep, not a pricing change. What track 68 *added* is zero — its
+  one new `if let` is a single-level binding and its limits test uses struct-update syntax, neither of
+  which those lints fire on.
+- **Not verified, stated:** the pre-existing count of 4 was established by comparing the constructs at
+  HEAD, not by running clippy over an exported HEAD tree. The rule this item registers is the one worth
+  keeping: **a per-file "no finding names X" claim must come from a command whose own output shows X's
+  crate being checked**, and a workspace command that stops early should be reported as "did not reach
+  the crate", never as "clean there".
+
 ---
 
 ## C. Gate-5 claims that held up (with the measurement, so they can be re-checked)
@@ -1093,6 +1119,20 @@ D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks
     `http2_e2e.rs`). The working-tree count is five below the last recorded 574; the difference was
     not investigated and is left as measured — the load-bearing result is the intersection, which
     is empty, and the repo-wide fmt gate is red on both trees.
+    Seventh re-run, 2026-10-26 after the track-68 `http2.rs` slice (+412/−12 lines): **570 hunks across
+    65 files** (`grep -c '^Diff in'` and distinct paths over `cargo fmt --all --check`), i.e. exactly
+    the recorded baseline — but only after a correction. The first run of this track's own tests
+    reported **575**, and all five new hunks were in the added lines (`http2.rs:1577, 1592, 1642, 1659,
+    1775`, each a long single-line `assert!`). Each was hand-expanded into the multi-line form the tree
+    uses rather than running `cargo fmt` over the 65 deviating files, which would have rewritten code
+    this track has no business touching. Then B15/D4's per-file method, applied like-for-like:
+    `rustfmt --edition 2021 --check` over the HEAD blob gives **11 hunks** at lines 34, 443, 456, 576,
+    586, 762, 772, 794, 811, 850, 879 and over the working file gives **11 hunks** at 34, 471, 484, 606,
+    616, 802, 812, 834, 851, 890, 919 — the same eleven, the first unmoved and the rest shifted by the
+    +28, +30 and +40 their own lines show. Zero new fmt hunks, and the repo-wide gate stays red at
+    570/65 as recorded.
+    Note the edition: `framework/aether/Cargo.toml` sets `edition.workspace = true`, so a standalone
+    `rustfmt` run has to name the edition or it measures a different language level than `cargo fmt`.
 D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
     when work is shed and neither had a test that reads the value. **Both closed 2026-10-23.**
     **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
@@ -1896,7 +1936,12 @@ G15 below. Remaining work, priced:
   **PROB-0023** — an idle connection's allocations are still unpriced by either. The pointer to
   **PROB-0022** is historical as well: it closed on 2026-10-25 (track 67) by raising the cost of
   keeping a stream alive, which bounds cost per interval and does nothing about an idle
-  connection's allocations.)
+  connection's allocations. **And PROB-0023's own closure (2026-10-26, track 68) does not reach this
+  line either:** that problem was about which *response/request blocks* the h2 write and read paths
+  register, and closing it meant measuring those shapes and fixing the refusal path. An idle
+  keep-alive connection's 21.6 allocations/second remain unpriced and unauthorized — this G-item is
+  their only record. What track 68 did leave open is one hop away and unrelated: heap a handler wraps
+  in `Bytes::from_owner`, which the budget cannot name at all (**PROB-0027**).)
 - **G17 — the harness was the first defect, and it had already produced one wrong claim.** A counted arm
   compared against an uncounted one is forbidden by `src/counting.rs:8-10` and was exactly what track 44
   measured; `actix_server.rs` now carries the same instrument, `arm()` announces `counting=armed|off`

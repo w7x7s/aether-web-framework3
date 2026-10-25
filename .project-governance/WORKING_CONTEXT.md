@@ -20,11 +20,12 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-25, after track 67: **493 tests, 0 failures, 1 ignored**
-— 281 unit + 207 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 68: **497 tests, 0 failures, 1 ignored**
+— 285 unit + 207 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
-bind-advice test took it to 492, and track 67's one `http2_e2e` wire test (the paced-reader pair to
-the trickle test) took it to 493.
+bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
+the trickle test) took it to 493, and track 68's four `http2.rs` unit tests — three body shapes for
+`price_response_body` and one refused-upload registration case — took it to 497.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -718,6 +719,132 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 68 — **PROB-0023's pricing residuals were measured against `bytes` itself instead of
+described: three are the right answer, one is a real gap that left the closure with its own ID, and the
+stale registration on the refusal path is fixed. Also: the clippy reading three earlier tracks relied on
+turns out to have never linted this file**):
+The owner's message on this track was «اخذ قرارا» — take a decision. The decision was PROB-0023: it is
+the only memory-budget problem left that this host can settle without a measurement the owner has to
+take, and its description had been asserting four body shapes since 2026-10-24 with none of them ever
+run. Reading the code answered three of them and falsified one expectation of mine.
+- **The rule came from the dependency, not from a guess.** `price_response_body`
+  (`framework/aether/src/http2.rs:658`) prices a block only through `Bytes::try_into_mut()`, which
+  succeeds iff `is_unique()`. In the vendored bytes 1.12.1 (`src/bytes.rs`): `static_is_unique` is
+  `false`, `owned_is_unique` (`:1140`) is `false` **unconditionally**, a VEC/promotable kind is always
+  unique, an ARC kind only at refcount 1; `Bytes::slice` promotes VEC→ARC (so the sibling must be
+  dropped before the pricing can reclaim it); `advance_unchecked` does `self.cap -= count` and
+  `BytesMut::capacity()` returns `self.cap` — which is why the *direction* a body was sliced in
+  decides what gets priced.
+- **Four unit tests now pin that on the function, not on the wire** (`http2.rs`, `mod tests`):
+  `a_body_the_stream_solely_owns_is_priced_by_its_allocation_not_by_a_copy` (`:1506`) — 128 KiB body in
+  a ≥640 KiB allocation, registration = base + `capacity()`, and `as_ptr` equality proves the payload
+  was reused, not copied; `a_body_sliced_from_a_larger_block_is_priced_only_up_to_its_end` (`:1556`) —
+  both directions, a tail-dropping slice priced at `SLICE` (192 KiB, the 64 KiB prefix unpriceable) and
+  a head-keeping slice priced at the whole `BLOCK` (256 KiB); `the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones`
+  (`:1636`) — static, retained-clone and `Bytes::from_owner` each stay at base, each with pointer
+  identity, and the owner-backed one asserts `!body.is_unique()` for its *sole* handle; and
+  `a_refused_upload_stops_registering_the_buffer_it_dropped` (`:1780`) for the fix below. Helper:
+  `stream_charge` (`:1488`) builds the same `StreamCharge` `Charge::acquire` produces, so every reading
+  is exact rather than polled.
+- **Verdict: no client-triggerable under-pricing on this path today.** Every body the framework
+  produces is a uniquely-owned VEC block — compression returns `Bytes::from(encoder.finish())`
+  (`framework/middleware/src/compression.rs:120,134`), `static_dir` returns `Bytes::from(content)`
+  (`framework/aether/src/static_dir.rs:48`), embedded assets are `Bytes::from_static` — so the priced
+  branch is the one handlers actually take. Static and shared non-charges are correct by construction,
+  not gaps: `.rodata` is not per-stream heap, and a block another handle retains belongs to that
+  holder's accounting — charging it here would price one cached allocation once per reader. The one
+  real hole is `Bytes::from_owner`, and it is not closeable without either an API break or the copy
+  the charge exists to avoid → registered as **PROB-0027** with its own pre-declared, unrun check.
+- **My own prediction was wrong, and the run said so.** I asserted a suffix slice would be priced by
+  the whole allocation; the test failed with `left: 245760, right: 311296` (245760 − 49152 base =
+  192 KiB = the slice), because `advance_unchecked` shrinks `cap`. The older doc prose ("priced from
+  its first byte to the end of that buffer") was the accurate one; the test became two-directional and
+  the prose now names which half is unpriced. `price_response_body`'s doc was rewritten to match
+  bytes' real rules rather than the summary in it.
+- **The one production change.** `read_body` was split so the invariant has one exit: the loop moved
+  to `read_body_buffer` (`:412`) and `read_body` (`:389`) calls `charge.buffer_set(0)` on every `Err`,
+  at the point the refused buffer dies, before the error answer is written and before the next
+  admission decision is taken. `enum Refusal` gained `#[derive(Debug)]` for the `.expect()` the new
+  test needs. **Severity, stated honestly:** every framework error answer is payload-less
+  (`AetherResponse::status` sets `body: Bytes::new()`, `framework/http/src/response.rs:126`), so
+  nothing parked the stream task and the stale figure lived for one queued HEADERS — invisible on the
+  wire, which is why this was a rule violation and not a measured leak. `send`'s doc
+  (`:546-556`) now says which of its `charge = None` answers follows a refused read (413/408: released)
+  and which follow a successful one (431/500: the request block is still held and still charged — the
+  set-semantics approximation, not an over-registration).
+- **The refusal test drives a real `h2` stream over `tokio::io::duplex`** (`duplex_upload`, `:1721`),
+  because the wire cannot show this: the release happens before any sample a wire test could take.
+  Both directions run in one test — a refusal drops the buffer's registration, a successful read keeps
+  its block charged while the bytes live — since `buffer_set(0)` on *every* exit would pass the first
+  half alone. Three harness facts learned by hitting them: `h2::server::Connection` is not a Future in
+  0.4.20, so the server task drives `while conn.accept().await.is_some() {}`; `server.await`/
+  `client.await` hang because the server keeps polling accept, so both are `abort()`ed; and a
+  `&[usize]` of chunk sizes cannot escape into the spawned task (E0521), so the helper takes a `Vec`.
+- **Mutation evidence** (five mutants, each reverted; `grep -c MUTATION framework/aether/src/http2.rs`
+  → 0 after the runs): `capacity()` → `len()` killed three tests, including the pre-existing wire test
+  `a_response_body_is_registered_by_its_block_while_the_stream_holds_it` (`left 1097728, right
+  1359872`); charging by length on the `Err` path killed the static case (`left 53248, right 49152`);
+  `block.freeze()` → `Bytes::copy_from_slice(&block)` killed **only** the new pointer asserts — every
+  registration number stayed correct and the existing wire test passed, which is the evidence that
+  pointer identity adds coverage the wire tests do not have; no reset on refusal killed phase 1; an
+  unconditional reset killed phase 2 (`a buffer this stream still holds must stay registered: 49152
+  for a 4096-byte body`).
+- **PROB-0023's pre-declared check ran, in an adapted instrument, and is recorded that way.** It asked
+  for "a wire test in which a handler returns a `Bytes` whose block is also retained elsewhere … and
+  `registered_memory_bytes` stays at CONN_BASE + STREAM_BASE while a counting allocator shows the body
+  live". What was run is a direct call under a real `StreamCharge`, with **pointer identity** standing
+  in for the counting allocator and the stream-side shapes covered by a duplex `h2` connection instead
+  of a listening socket. The substance of Confirm is met for the shared and owner-backed shapes and
+  nothing came out Refute-shaped, so the residuals that are correct-by-design were closed rather than
+  re-argued, and the one that is not left under a fresh ID. No ID was recycled.
+- **A gate reading three earlier tracks published is void** (register **B21**). "clippy exit 101 with
+  no finding naming `http2.rs`" came from `cargo clippy --workspace --all-targets`, which on this tree
+  stops inside `aether-validation`/`aether-scheduler`/`aether-http` and never prints `Checking aether v`
+  (0 occurrences in the 275-line capture) — it cannot have linted the file. The reading that does:
+  `cargo clippy -p aether --all-targets --no-deps -- -D warnings` → exit 101, **13 findings on the lib,
+  16 on the lib test, 4 inside `http2.rs`**: `collapsible_if` at `:448` (the per-frame reprice), `:493`
+  (authority→`host`), `:603` (default `date`) and `field_reassign_with_default` at `:899` (an existing
+  limits test). All four constructs are verbatim in `git show HEAD:framework/aether/src/http2.rs`, so
+  none came from this track, and none were fixed — that is a lint sweep, not a pricing change. The
+  pre-existing count was established by comparing constructs, not by clippy over an exported HEAD tree.
+- **Coordinates and counts re-derived by symbol.** This slice inserts +27 at `read_body`, +2 in `send`'s
+  doc and +10 in `price_response_body`'s doc, so below those points everything moved: `MIN_PROGRESS_FOR_RENEWAL`
+  `:493` → `:521`, `send` `:526` → `:556`, `price_response_body` `:618` → `:658`. Live cites updated in
+  `FEATURE_COMPLETENESS_MATRIX.md` (bounded-response-memory row) and `PRODUCTION_READINESS_REPORT.md`
+  (§ memory-pricing paragraph); dated records left as the history of their own trees. Suite re-measured:
+  **497 passed / 0 failed / 1 ignored** over 50 `test result:` lines = 285 unit + 207 integration +
+  5 doc, `aether` lib 43 → 47 recounted from the attributes (`tls.rs` 10 + `app.rs` 17 +
+  `extensions.rs` 8 + `http2.rs` 12). Swept: root `README.md`, `framework/README.md`,
+  `BASELINE_MEASUREMENTS.md` (prose, `aether` row, total), `FEATURE_COMPLETENESS_MATRIX.md` (evidence
+  bullet, ladder, unit split, per-file split, unit row), `PRODUCTION_READINESS_REPORT.md` (file
+  inventory, pricing paragraph), `FULL_FRAMEWORK_DOCUMENTATION_AR.md`, and this file's Active-Track
+  parenthetical. Two stale claims found en route and fixed while there: the matrix said "the 17 tests
+  added since [474]" where the arithmetic is 23, and the Arabic guide said 9 `tls.rs` unit tests where
+  the file has 10.
+- **Gates.** `cargo test --workspace` exit 0 at 497/0/1, 50 result lines; `cargo test -p aether --lib --
+  http2::tests` → 12 passed / 0 failed. `cargo fmt --all --check` exit 1 at the standing **570 hunks /
+  65 files** — and that only after a correction: the first run reported 575, all five inside the new
+  tests (`:1577, :1592, :1642, :1659, :1775`, long single-line asserts), each hand-expanded into the
+  multi-line form rather than running `cargo fmt` across 65 files. Like-for-like per B15/D4:
+  `rustfmt --edition 2021 --check` gives **11 hunks over the HEAD blob and 11 over the working file**,
+  the same eleven shifted by +28/+30/+40, so zero new fmt hunks. clippy as above. `validate` exit 1 with
+  the standing three `[RECYCLED ID]` reuses plus `[OPEN VS HISTORY] REQ-0001`. **These reds are the
+  repository's standing state; the project's overall status is not green and is not described as green
+  here.** No throughput number appears in this entry or in any doc it touched.
+- **Ledger.** `new problem` → `[ADDED] PROB-0027`, then `done PROB-0023` → `[COMPLETED & REMOVED]`;
+  event log holds `new_problem PROB-0027` and `done_and_deleted PROB-0023` and open problems stayed at
+  7 (`status`: `Requirements: 1 | Problems: 7 | Proposals: 1 | Criticisms: 0`).
+- **Cleanliness:** no listener was started on any port, so **the owner's :3000 process was untouched**;
+  nothing pushed, no amend, no history rewrite; scratch logs in `C:/tmp` only.
+- **Open after this track:** **PROB-0027** (owner-backed response heap the budget cannot name),
+  **PROB-0012** / task #5 (a Linux run of this suite has never happened), the unattributed p50 gap,
+  deferred Stage B, B19's unswept `text`/`console` fences, B20's un-swept sibling Status tables, B21's
+  own sweep (other per-crate "no finding names X" claims read from the same aborting command), the four
+  pre-existing `http2.rs` clippy findings, and the fact that only the `max_body_bytes` refusal was
+  driven over a stream — the deadline and budget-refusal exits share the same `buffer_set(0)` path but
+  were not each exercised on a live stream. The next candidate for the biggest proven gain remains the
+  **pinned, same-session worker-count sweep** (task #69).
+
 2026-10-25 (track 67 — **an HTTP/2 stream can no longer be kept alive by paying one byte per
 deadline: the write timer is now earned, and the tripwire that proved the hole was inverted**):
 The owner's message on this track was «قرر من نفسك» — decide for yourself. **PROB-0022** was the

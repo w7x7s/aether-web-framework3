@@ -384,11 +384,18 @@ handshake/echo/fragmentation/ping/close, handshake/unmasked-frame rejection, and
 memory budget pricing both the block a request body reserves and the block an answer
 reserves, on both emitters (since 2026-10-24 the h2 write path registers the allocation behind the
 body it hands to the `h2` crate before queueing the response head and releases it with the stream;
-what it declines to price — a `&'static` body, a block another handle shares, a stream holding two
-blocks — is registered as PROB-0023). A peer that trickles flow-control credit is bounded since
+what it declines to price was measured 2026-10-26 against `price_response_body` — a `&'static` body
+and a block another handle retains correctly stay at the stream's base, a stream holding both a
+request and a response block is priced by the response alone under `buffer_set`'s set semantics, and
+a sliced body is priced only to the end of the buffer it was sliced from). The one real gap is
+`Bytes::from_owner`, which `bytes` reports as never recoverable even for its sole handle — that heap
+is invisible to this budget and no zero-copy change here can price it (PROB-0027). PROB-0023 is
+closed; its last residual — an error answer that kept a dropped request buffer registered — is
+fixed: `read_body` now re-prices the stream to its base on every refusal path. A peer that trickles
+flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:493`; PROB-0022, closed).
+`framework/aether/src/http2.rs:521`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -638,8 +645,10 @@ cleanup of scratch files:
 - `framework/aether/src/extensions.rs` — 8 unit tests for the type-map itself.
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
-- `framework/aether/src/http2.rs` — 8 unit tests: 5 for the request-head translation, 2 for
-  response-body pricing, 1 for the drain deadline.
+- `framework/aether/src/http2.rs` — 12 unit tests: 5 for the request-head translation, 2 for
+  response-body pricing over a scheduled connection, 1 for the drain deadline, and 4 added 2026-10-26
+  that drive the pricing step and the refusal path directly (three `price_response_body` body shapes
+  and one `read_body` registration case).
 - Suite as of 2026-10-23: `cargo test --workspace` — **474 passed, 0 failed, 1 ignored** (271 unit +
   198 integration across 15 checked-in targets + 5 doc tests; the 2026-10-18
   figure of 182 described the tree before the TLS and HTTP/2 stages, 455 was the same tree

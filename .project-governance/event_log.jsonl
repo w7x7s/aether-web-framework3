@@ -65,3 +65,5 @@
 {"time": "2026-10-25T17:55:11Z", "action": "done_and_deleted", "id": "PROB-0025", "from": "problems"}
 {"time": "2026-10-25T17:55:11Z", "action": "done_and_deleted", "id": "PROB-0026", "from": "problems"}
 {"time": "2026-10-25T18:31:41Z", "action": "done_and_deleted", "id": "PROB-0022", "from": "problems"}
+{"time": "2026-10-25T21:17:34Z", "action": "new_problem", "id": "PROB-0027", "title": "HTTP/2 pricing cannot see heap a handler wraps in Bytes::from_owner"}
+{"time": "2026-10-25T21:17:45Z", "action": "done_and_deleted", "id": "PROB-0023", "from": "problems"}
