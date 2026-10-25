@@ -20,8 +20,8 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-24, after track 52: **487 tests, 0 failures, 1 ignored**
-— 277 unit + 205 integration + 5 doc, 50 result lines. The per-track history that follows is a
+Release build clean. (Current tree, 2026-10-25, after track 58: **488 tests, 0 failures, 1 ignored**
+— 277 unit + 206 integration + 5 doc, 50 result lines. The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
 it to 462 and track 27's capacity-pricing tests — three `app.rs` unit, one `scheduling` wire — took
@@ -36,7 +36,7 @@ parser slot-estimate tests took it to 479; track 50's four `http2_e2e` response-
 to 483, and its fifth, an `http2.rs` unit test that drives `serve` with no listener in the path,
 took it to 484 on that day's full working tree (the slice-only export measured 482). The counts were
 then re-read per tree: 483 with the allocation slice, 486 with the parser slice, 487 with track 52's
-trickle test.
+trickle test, and 488 with track 58's HTTP/2 test.
 See the track-20 entry under Last Update;
 the per-stage numbers live in `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`.)
 
@@ -714,6 +714,56 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 58 — **the first track decided under the decision-independence policy: a `101` the
+framework did not earn is refused everywhere, and HTTP/2 now answers instead of resetting the stream**):
+Register item A6 had been parked as `FIX-DECISION (open)` since 2026-10-22, waiting for an owner
+decision about how far a refusal should reach. Under `AGENTS.md` → *Decision independence* it is an
+engineering choice with a defensible answer, so this track decides it instead of queueing it.
+- **The decision: option (a), and two additions the evidence forced.** Option (a) was "reject a
+  middleware `101` on any route". The rule is keyed to the status rather than the author or the route,
+  because (i) a handler can return `101` too and the same claim is equally false, and (ii) over HTTP/2
+  the old behaviour was not "served" but **no answer at all** — see the measurement below.
+- **Where the rule lives.** The core's single response exit
+  (`aether/src/serve.rs:401`, immediately before `post_process`), never in a frontend: one place, both
+  protocols, and every author. A real handoff is untouched because the WebSocket branch returns
+  `ServeOutcome::WebSocketUpgrade` before reaching it, so the `101` the frontend synthesizes never
+  passes the check. The answer is `500 Internal Server Error`, the same one the handoff arm already
+  gives a guard's `101` (A4), so the two refusals cannot drift.
+- **Failing-first, measured on the pre-change tree.** `a_101_without_a_handoff_is_never_served`
+  failed `left: 101, right: 500`: the guard's `HTTP/1.1 101` reached the wire, body-less, on a
+  connection the server kept parsing as HTTP/1. `a_101_from_a_middleware_is_refused_over_h2` failed at
+  the client's response head with `Reset(StreamId(1), PROTOCOL_ERROR, Library)` — `h2` rejects such a
+  head outright, so the peer received nothing.
+- **Sensitivity, both directions.** Removing the check restores `left: 101, right: 500` (the
+  pre-change run above). Widening the condition to `response.status < 200` fails the same test
+  `left: 500, right: 103` — the informational-class guard is still live, which is why the condition is
+  `== 101` and not a range. Both were run, not argued.
+- **Test bookkeeping.** The HTTP/1 test was **renamed**, not doubled:
+  `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs` → `a_101_without_a_handoff_is_never_served`
+  (`tests/tests/http_e2e.rs:2308`), now expecting `500` for a guard's claim and for a handler's on an
+  ordinary route, while still pinning `103`/`418` on a WS route. The protocol half is a new test,
+  `a_101_from_a_middleware_is_refused_over_h2` (`tests/tests/http2_e2e.rs:544`). Middleware registered
+  after a route does not wrap it, so that test registers the chain first — the first draft measured a
+  `200` from the handler and had to be corrected before it proved anything.
+- **Docs, all re-derived rather than searched-and-replaced.** `README.md`, `PRODUCTION_READINESS_REPORT.md`
+  §15, `FEATURE_COMPLETENESS_MATRIX.md` (row + item-18 paragraphs), `GETTING_STARTED_AR.md`,
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md`, the `AetherApp::use_middleware` doc comment (`app.rs:997`) and
+  the handoff-arm comment (`serve.rs:320-328`) all stated the old boundary as current. The register's
+  A4 record keeps its 2026-10-22 text and is annotated as superseded; A6 is marked FIXED with the
+  decision, the location and the measurements.
+- **A stale number found while correcting that one.** The Arabic full documentation claimed
+  `http2_e2e` had 29 tests "in the current tree"; the target actually holds 35 before this track's
+  test and 36 after. Corrected there, with the 29 called what it was — already stale before this
+  change — rather than silently overwritten.
+- **Gates on the tree this produces.** `cargo test --workspace` → **488 passed / 0 failed / 1
+  ignored** (50 result lines; 277 unit + 206 integration + 5 doc; the +1 is the new `http2_e2e` test).
+  `cargo clippy --workspace --all-targets` exit 0. `fmt` was not re-run and stays red as recorded (570
+  hunks / 66 files) — this track does not start the repo-wide reformat. `validate` still exits 1 for
+  the three historical ID reuses. **Nothing pushed.**
+- **What this track does not decide.** The rest of the informational class: a middleware's `103` still
+  travels untouched (pinned by the same test), and whether an application may author informational
+  responses at all remains the wider contract A6 named. A6 is not a `problems.json` item, so no ID was
+  closed; the open problem list is unchanged at 8.
 2026-10-25 (track 57 — **the owner's decision-independence policy is now a permanent project
 instruction, not a one-session understanding**):
 The owner delivered the policy in Arabic and asked for it to be kept in permanent memory *and* in a

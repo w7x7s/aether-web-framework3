@@ -91,11 +91,13 @@ HTTP/1 framing on the same socket. The client believed the protocol had switched
      still takes the `Some(ctx)` arm and upgrades — proven by the positive control in
      `a_hand_built_101_from_a_middleware_is_refused_with_500` (`101` + the RFC 6455 accept token
      `s3pPLMBiTxaQ9kYGzzhZRbK+xOo=` + session started + echo frame received).
-     `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs` pins the two boundaries: a hand-built
-     `101` on a route that is **not** a WS route is still served as `101` (body-less, no
-     `Content-Length`, connection stays HTTP/1), and a `103` or a `418` returned on a WS route is
-     still served as itself. Falsified so that this test is not vacuous: widening the arm to
-     `chain_response.status < 200` makes it fail `left: 500, right: 103`.
+     `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs` pinned the two boundaries as they stood
+     on 2026-10-22: a hand-built `101` on a route that is **not** a WS route was still served as `101`
+     (body-less, no `Content-Length`, connection stays HTTP/1), and a `103` or a `418` returned on a WS
+     route was still served as itself; widening the arm to `chain_response.status < 200` made it fail
+     `left: 500, right: 103`. **Superseded for the first boundary by track 58 (A6, 2026-10-25):** the
+     test is now named `a_101_without_a_handoff_is_never_served`, a `101` outside a handoff is refused
+     on every route and both protocols, and the `1xx`/non-`101` half is unchanged and still pinned.
   2. *HTTP/2 and h2c unaffected.* Over h2 a WS route is refused `400` before the chain
      (`allows_upgrade` is false), so this arm is unreachable there; measured by the whole
      `http2_e2e` target staying at **27 passed** across the change, including
@@ -143,20 +145,44 @@ draft attributed the pre-chain `405` to it, which was wrong.
   can reach the upgrade path. Unifying them was explicitly rejected unless a flow analysis showed the
   guard adds no independent protection; measurement (3) above shows it does.
 
-### A6. A hand-built `101` on a **non-WebSocket** route is still served as `101` — NEW, found while scoping A4
-The A4 refusal lives in the WS-handoff arm, so a middleware on an ordinary route can still return
+### A6. A hand-built `101` on a **non-WebSocket** route is still served as `101` — NEW, found while scoping A4 — **FIXED 2026-10-25 (track 58)**
+The A4 refusal lives in the WS-handoff arm, so a middleware on an ordinary route could still return
 `Response::status(101, ..)` and get `HTTP/1.1 101` on the wire (body-less, no `Content-Length`, the
-connection stays HTTP/1). Measured by `the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`, which
-asserts this as the boundary of the approved fix rather than as desired behaviour.
+connection stays HTTP/1). As measured on 2026-10-22 by
+`the_101_refusal_is_scoped_to_websocket_upgrade_handoffs`, which asserted this as the boundary of the
+approved fix rather than as desired behaviour; that test is now
+`a_101_without_a_handoff_is_never_served` and asserts the opposite (see the action below).
 - Why it was not folded into A4: refusing every middleware-authored `1xx` would decide the contract
   for informational responses in general (`103 Early Hints` is the legitimate case), which is wider
   than the WebSocket-handoff decision the owner approved. Scope was not to be extended without a
   decision.
-- Action: **FIX-DECISION** (open): either (a) keep `101`-only refusals and additionally reject a
-  middleware `101` on any route — `101` is the one informational status that always means a protocol
-  switch — while leaving `10x` alone, or (b) leave as is and document that a middleware must not
-  return `101` anywhere. Option (a) is a one-line scope change at the ordinary response path and
-  needs its own test.
+- Action: **FIX-DECISION** — **DECIDED AND IMPLEMENTED 2026-10-25 (track 58), option (a).** The agent
+  took the decision under the owner's *Decision independence* policy (`AGENTS.md`) rather than leaving
+  it queued for an approval turn; nothing about the informational class beyond `101` was decided.
+  - *Decision.* Any `101` the frontend did not synthesize for a handoff is refused, wherever it was
+    authored (guard or handler) and on whichever protocol. Option (a) said "reject a middleware `101`
+    on any route"; two things were added because the evidence showed the status, not the author or the
+    route, is what makes the claim false: a handler can return `101` too, and over HTTP/2 the old
+    behaviour was worse than mis-serving — `h2` reset the stream with `PROTOCOL_ERROR` and the client
+    got **no answer at all**.
+  - *Where.* The core's single response exit (`aether/src/serve.rs`, immediately before
+    `post_process`), not the frontends: one rule, and the WebSocket handoff arm returns
+    `ServeOutcome::WebSocketUpgrade` before reaching it, so a real handoff is untouched and the
+    synthesized `101` is never routed through it. Answer is `500 Internal Server Error`, the same one
+    the handoff arm already gives a guard's `101` (A4).
+  - *Failing-first evidence, measured.* With the rule absent: `a_101_without_a_handoff_is_never_served`
+    failed `left: 101, right: 500` (the `HTTP/1.1 101` reached the wire, body-less), and
+    `a_101_from_a_middleware_is_refused_over_h2` failed with
+    `Reset(StreamId(1), PROTOCOL_ERROR, Library)` at the client's "response head". With the rule in
+    place both pass. Widening it to `response.status < 200` fails the same test
+    `left: 500, right: 103` — the `1xx` guard is still live, which is why the condition is `== 101`.
+  - *Suite.* `cargo test --workspace` → 488 passed / 0 failed / 1 ignored (50 result lines; 277 unit +
+    206 integration + 5 doc), up one from 487 because `http2_e2e` gained the protocol-half test;
+    `http_e2e` keeps its count (the scope test was renamed, not doubled). `cargo clippy --workspace
+    --all-targets` exit 0.
+  - *Still undecided, and deliberately so:* the rest of the class. A middleware's `103` still travels
+    untouched (it is pinned by the same test), and whether an application may author informational
+    responses at all is a wider contract than this finding — no code in this track answers it.
 
 ---
 
