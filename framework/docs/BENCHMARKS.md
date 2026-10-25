@@ -70,3 +70,54 @@ openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 -
   it answers "how many requests per second can the server answer", not how it multiplexes them.
 
 No throughput number is recorded in this document from this tool; the owner runs the measurement.
+
+## 5. Profile-guided optimisation: the route that works on this toolchain
+
+`framework/tools/pgo.ps1` drives a PGO build. Everything below was measured on this box on
+2026-10-25 with rustc 1.98.1 / `x86_64-pc-windows-msvc`, so the route is known to work rather than
+assumed to: `-Cprofile-generate` links and runs, `llvm-profdata merge -sparse` accepts what it
+produces, and `-Cprofile-use` builds against this repo's release profile shape
+(`lto = "fat"`, `codegen-units = 1`, `panic = "unwind"`, `strip = true`).
+
+```powershell
+framework\tools\pgo.ps1 -Action generate          # instrumented build -> framework\target\pgo-gen
+# run framework\target\pgo-gen\release\basic_api.exe under the load you want optimised, stop with Ctrl+C
+framework\tools\pgo.ps1 -Action merge             # *.profraw -> pgo-profile\merged.profdata
+framework\tools\pgo.ps1 -Action use               # the PGO artifact -> framework\target\pgo-use
+framework\tools\pgo.ps1 -Action status            # what exists yet
+```
+
+- **`llvm-profdata` is not in a default toolchain.** It ships with `rustup component add
+  llvm-tools-preview`, which was installed here on 2026-10-25; the script refuses with that command
+  and exit 2 when the binary is absent, instead of failing at the last step.
+- **A killed process writes no profile.** Measured: `Stop-Process -Force` (the `taskkill /F`
+  equivalent) left 0 `*.profraw` files, a natural exit left 1. The counters flush at exit, so the
+  training run must return from `main` — for a server that means Ctrl+C, so the graceful-shutdown
+  path runs. `merge` reports exit 2 with this explanation when the directory is empty, which is
+  normally this mistake.
+- **The default counter budget is too small for this code.** The instrumented simulator run printed
+  `LLVM Profile Warning: Unable to track new values: Running out of static counters` twelve times —
+  part of the profile was never recorded. With
+  `-Cllvm-args=-vp-counters-per-site=64` the same run printed it zero times, so the script passes 64
+  by default (`-CountersPerSite`). The budget costs instrumented size, not final-binary size.
+- **`RUSTFLAGS` reaches build scripts and dependencies too.** One generate pass plus one run of
+  `sched_compare` produced 16 `*.profraw` files, most of them from host artifacts. `merge -sparse`
+  folds them and functions that are not in the final binary are ignored — the count is noise, not a
+  sign of a broken profile.
+- **Only stable `-C` flags belong in `RUSTFLAGS`.** Measured with `-Cprofile-remapping`, which this
+  rustc does not have: cargo dies in its target-information query with `unknown codegen option`
+  before compiling anything, which looks like a cargo bug and is not.
+- **Behaviour survived the round trip, and that is the only claim here.** The PGO binary produced
+  byte-identical simulator output to the instrumented run at the same seed and workload. That is a
+  correctness check, not a speed result.
+- **The profile is under `framework\target`, so `cargo clean` deletes it.** Deliberate: a profile
+  belongs to the source it was trained on, and a merged profile kept across edits is the stale input
+  that produces confident-looking optimisation of code that no longer exists. `-Action status` says
+  which of the four artifacts still exists.
+- **The comparison is a separate act.** Build the baseline with no `RUSTFLAGS` at all into
+  `framework\target\pgo-base` (the `use` step prints the command), then compare `pgo-base` against
+  `pgo-use`: release vs release, same request shape, same session, repeated, pinned cores. Keep PGO
+  only at ≥3% rps or ≥3% µs CPU/request; the separate `--target-dir` trees exist so a plain release
+  build is never silently an instrumented one.
+
+No throughput number is recorded in this document from PGO; the owner runs the training and the A/B.
