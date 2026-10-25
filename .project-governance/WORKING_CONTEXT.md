@@ -716,6 +716,53 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-25 (track 63 — **PGO went from "blocked, the tool is missing" to "runnable, with its four
+traps written down"**):
+Track 61 left the owner's rps-ceiling path with two blockers: the pinned-one-core server (closed by
+track 62) and PGO, which could not even start because `llvm-profdata` was not in the toolchain. This
+track proved the whole route on this box and shipped the driver for it.
+- **Toolchain change, stated as one.** `rustup component add llvm-tools-preview` was run here on
+  2026-10-25; it adds `llvm-profdata.exe` (and `llvm-cov`, `llc`, …) under
+  `$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-msvc\bin`, and it does not change rustc or
+  its codegen, so it does not disturb the comparability of any earlier measurement. It is reversible
+  with `rustup component remove`.
+- **The deliverable is `framework/tools/pgo.ps1`**, four actions — `generate`, `merge`, `use`,
+  `status` — with parameters `-Bin` (default `basic_api`, the pinned ceiling server), `-Package`,
+  `-CountersPerSite` and `-TargetBase`. Exit `0` on success, `2` on a guard (no `llvm-profdata`, no
+  `*.profraw`, no merged profile), `3` when cargo fails. The three passes use separate
+  `--target-dir` trees (`target/pgo-gen`, `pgo-use`, `pgo-base`) so a plain release build can never
+  be silently an instrumented one. `framework/docs/BENCHMARKS.md` §5 documents the route.
+- **Four properties measured before writing the recipe, each of which would otherwise have cost the
+  owner a blind debugging session.** (1) The profile flushes at exit: `Stop-Process -Force` produced
+  **0** `*.profraw`, a natural exit produced **1** — so the training run must be stopped with Ctrl+C,
+  and `merge` exits 2 with that sentence when the directory is empty. (2) The default value-profile
+  counter budget is too small for this code: the instrumented run printed
+  `Unable to track new values: Running out of static counters` **12 times**, and with
+  `-Cllvm-args=-vp-counters-per-site=64` the same run printed it **0** times, which is why the script
+  passes 64. (3) `RUSTFLAGS` instruments build scripts and dependencies as well, so one generate pass
+  plus one run left **16** `*.profraw` files; `merge -sparse` folds them and unmatched functions are
+  ignored. (4) An unknown flag in `RUSTFLAGS` makes cargo die in its target-information query
+  (`unknown codegen option`, measured with `-Cprofile-remapping`, which this rustc lacks) — it looks
+  like a cargo failure, not a flag mistake, so only stable `-C` flags are used.
+- **End-to-end proof, and how it avoided a server.** The chain was first proved on a scratch crate in
+  `C:/tmp/pgo_check` and `C:/tmp/pgo_cargo` (fast, and it showed `strip = true` does not block
+  profiling), then at repository scale through the script: `generate -Bin sched_compare
+  -Package aether-benchmarks` (2 m 41 s, instrumented), run it (a deterministic simulator that exits
+  by itself — chosen precisely because proving PGO needs no listener and no load), `merge` (16 files
+  → `merged.profdata`), `use` (PGO binary). The `-p` handling exists because of that run: the
+  workspace's `default-members` is `examples`, so `--bin sched_compare` alone is "no bin target
+  found". **Behaviour check, the only result here: the PGO binary's output was byte-identical to the
+  instrumented run's at the same seed and workload.** No speed claim, no rps number.
+- **What the owner still has to do, and why it is his.** For a throughput-relevant profile the
+  training run has to be the measured server itself (`basic_api`, `AETHER_WORKERS=1`, pinned per
+  track 62) driven by the §4 generator off-box, and the A/B is `target/pgo-base` vs
+  `target/pgo-use`: release vs release, one session, repeats, keep PGO only at ≥3% rps or ≥3%
+  µs CPU/request. The script prints both commands and reports no number itself.
+- **Gates.** No Rust source changed on this track, so the suite is the 491 track 62 measured (50
+  result lines, 0 failed, 1 ignored) — nothing here adds or removes a target; the `.ps1` is not a
+  build input and the scratch crates stayed outside the tree. Repo-wide `fmt` stays at its known
+  570 hunks / 66 files, clippy stays red on the same pre-existing lints, `validate` still exits 1 for
+  the three historical ID reuses. **Nothing pushed.**
 2026-10-25 (track 62 — **`AETHER_WORKERS` now builds the runtime it used to only print; the banner
 reports the workers that exist, not the ones that were asked for**):
 Track 61 ended on a measurement the repository could not make: pinning the server to one logical
