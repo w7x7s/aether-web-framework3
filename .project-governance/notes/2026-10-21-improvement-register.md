@@ -2260,10 +2260,14 @@ in-place rather than deleted; §10's `http_e2e` line went 49 → **51**. Dated h
 banner, track 69's own gates paragraph, the register's earlier track entries) were left exactly as
 written — they describe the trees they measured.
 
-What was deliberately **not** touched: `framework/docs/SCHEDULING_COMPARISON.md:13-14` still calls
-`cargo test -p aether --test scheduling` "8 wire-level integration tests" inside its 2026-10-18
-reproduce block, and `cargo test -p aether-scheduler` "17 engine tests + 8 simulator invariant tests"
-against the current 11 + 46 split. Both are inside a run dated 2026-10-18, but the commands are written
-in present tense and a reader who runs them today gets different numbers; re-deriving that whole block
-means re-reading every count claim in that comparison doc, which is its own sweep (register item, not
-this track's slice).
+`framework/docs/SCHEDULING_COMPARISON.md:13-14` called `cargo test -p aether --test scheduling`
+"8 wire-level integration tests" and `cargo test -p aether-scheduler` "17 engine tests + 8 simulator
+invariant tests". Both sit in a block whose measurements are dated 2026-10-18 and must stay dated — but
+the commands are written as what a reader runs *now*, and a reader running them now gets 17 and 57. Each
+was given its own date instead of being silently corrected: "8 wire-level integration tests (real HTTP)
+on 2026-10-18; the same target reports 17 on the 2026-10-26 tree", and the scheduler split is now the
+`test result:` list it actually prints (11 unit + `engine` 21 + `sim` 9 + `pump_head_of_line` 8 +
+`memory_reprice` 4 + `policy_extension` 2 + `stress` 2 = 57, matching the framework README's 11 + 46).
+The same treatment for §"Limitations"'s "(8 wire tests, all passing)". What was *not* re-derived is that
+doc's percentile tables — they are 2026-10-18 measurements and the doc says so; re-running the simulator
+is a benchmark task, not a count sweep, and no number in it was changed here.

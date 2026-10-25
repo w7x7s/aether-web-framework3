@@ -773,10 +773,11 @@ scope decision. No performance claim is made anywhere on it.
   attributes, 50. `PRODUCTION_READINESS_REPORT.md` had no current total at all: its chain ended at
   "the sixth describes the tree in the repository" (474, 2026-10-23), so a seventh reading was added
   from `C:/tmp/t70_suite_final.log` and that sentence marked superseded in place; §10's raw-socket
-  count went 49 → 51. Dated historical counts were left as written. Recorded and *not* fixed:
-  `SCHEDULING_COMPARISON.md:13-14` still describes its 2026-10-18 reproduce block in present tense with
-  "8 wire-level integration tests" (now 17) and "17 engine tests + 8 simulator" (now 11 + 46) — that
-  whole block needs its own re-derivation.
+  count went 49 → 51. Dated historical counts were left as written.
+  `SCHEDULING_COMPARISON.md:13-14` described its 2026-10-18 reproduce block in present tense ("8
+  wire-level integration tests", "17 engine tests + 8 simulator") — those commands now report 17 and
+  57, so each claim got its own date rather than a silent correction; the tables in that doc are dated
+  2026-10-18 measurements and were not re-run or altered.
 
 - **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **506 passed / 0 failed
   / 1 ignored**, 50 result lines = 290 unit + 211 integration + 5 doc (`http_e2e` 49 → 51,

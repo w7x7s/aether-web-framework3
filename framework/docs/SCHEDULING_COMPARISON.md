@@ -10,8 +10,13 @@ estimated, projected, or hand-picked: the tables are the verbatim output of
 ```
 cd framework
 cargo run -p aether-benchmarks --bin sched_compare --release
-cargo test -p aether-scheduler          # 17 engine tests + 8 simulator invariant tests
-cargo test -p aether --test scheduling  # 8 wire-level integration tests (real HTTP)
+cargo test -p aether-scheduler          # 8 simulator invariant tests on 2026-10-18; re-counted
+                                        # 2026-10-26 from the per-target `test result:` lines this
+                                        # command prints 57 = 11 unit + `engine` 21 + `sim` 9 +
+                                        # `pump_head_of_line` 8 + `memory_reprice` 4 +
+                                        # `policy_extension` 2 + `stress` 2
+cargo test -p aether --test scheduling  # 8 wire-level integration tests (real HTTP) on 2026-10-18;
+                                        # the same target reports 17 on the 2026-10-26 tree
 ```
 
 - Host: Windows 10 (10.0.26200), x64, release profile (`lto=fat`, `codegen-units=1`).
@@ -154,7 +159,8 @@ fewer context switches (19.9 vs 27.4 slices/large) and a marginally better tail
 - **Virtual, divisible-only simulation.** These numbers characterize scheduling logic,
   not the HTTP serve path. Real wall-clock latency, TCP behavior, handler panic
   isolation, and timeouts are verified separately by `framework/tests/tests/scheduling.rs`
-  (8 wire tests, all passing) — those tests bound concurrency and prove 503 overflow,
+  (8 wire tests when this comparison was written, 17 on the 2026-10-26 tree, all passing) — those
+  tests bound concurrency and prove 503 overflow,
   cancellation, and drain, but they do not produce percentile tables.
 - **CPU and memory usage were not measured by the simulator.** The engine reports
   `peak_queue`, grants, and slice counts; OS-level CPU/RSS comparison would require
