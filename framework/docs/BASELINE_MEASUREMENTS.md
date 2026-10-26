@@ -86,8 +86,8 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-10-26 by parsing the `test result:` lines of
-`cargo test --workspace` — 50 result lines, 513 passed / 0 failed / 1 ignored; track 60's read of the
+Current, per test target (re-measured 2026-10-26 on the track-74 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 50 result lines, 526 passed / 0 failed / 1 ignored; track 60's read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
 493, track 68's four `http2.rs` pricing-and-refusal unit tests took it to 497, track 69's six —
@@ -97,7 +97,11 @@ one `scheduling` wire test, all three delivering a budget-refused 413 over a liv
 to 506, track 71's three — two `trie.rs` router unit tests and one `extractors` wire test, all
 three pinning under which name a shared radix `Param` level reports a capture — took it to 509, and
 track 72's four — three `aether-websocket` unit tests and one `scheduling` wire test, all four
-poking the write side of a WebSocket session whose peer stopped consuming — took it to 513. The
+poking the write side of a WebSocket session whose peer stopped consuming — took it to 513, track 73
+added none (its work was lint-shaped rewrites and markdown, and no markdown here is a build input), and
+track 74's thirteen — nine `extensions.rs` unit tests for the priced map, one `http2.rs` unit test that
+calls every body producer, two `extensions_e2e` wire tests that park a live request and read its
+registration back, one `http2_e2e` wire test for the same over h2c — took it to 526. The
 2026-10-23
 version of this table read 474 and the `2026-10-21` one pre-dated the WebSocket behaviour tests. The
 performance numbers above it remain the superseded 2026-10-18 snapshot; only this table is kept
@@ -107,7 +111,7 @@ current):
 |---|---|
 | `aether-http` (lib) | 92 (+1 ignored) |
 | `aether-middleware` (lib) | 59 |
-| `aether` (lib) | 50 — recounted from the files 2026-10-26: `tls.rs` 10, `app.rs` 17, `extensions.rs` 8, `http2.rs` 12, `transport.rs` 3 |
+| `aether` (lib) | 60 — recounted from the files on the track-74 tree: `tls.rs` 10, `app.rs` 17, `extensions.rs` 17, `http2.rs` 13, `transport.rs` 3 |
 | `aether-websocket` (lib) | 28 — the 25 that included `silent_peer_is_failed_by_the_idle_deadline` and `a_ping_resets_the_idle_deadline` (2026-10-23), plus track 72's three write-bound tests |
 | `aether-router` (lib) | 24 — all 24 live in `trie.rs`, including track 69's two catch-all-position tests and track 71's two shared-`Param`-level naming tests |
 | `aether-tests` (lib) | 12 |
@@ -116,9 +120,9 @@ current):
 | `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
 | `aether-dependency` (lib) | 4 |
 | doc tests (`aether`) | 5 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 51, `http2_e2e` 37, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 213 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 51, `http2_e2e` 38, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 8, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 216 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
-| **total** | **513 passed / 0 failed / 1 ignored** (295 unit + 213 integration + 5 doc) |
+| **total** | **526 passed / 0 failed / 1 ignored** (305 unit + 216 integration + 5 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

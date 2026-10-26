@@ -449,6 +449,15 @@ doc **5**, 50 `test result:` lines, total **513 passed / 0 failed / 1 ignored**.
 lived in `C:/tmp`, which the owner clears; the durable per-target split is the table in
 `framework/docs/BASELINE_MEASUREMENTS.md`. The eighth superseded the seventh in the same way.
 
+Re-measured a tenth time 2026-10-26, same method, on the tree that carries track 74's extension
+pricing: unit **305** (the ninth reading had 295 — ten new `aether` lib tests, nine in
+`extensions.rs` for the charging rules and one in `http2.rs` for the body producers), integration
+**216** (213 → 216: `extensions_e2e` 6 → 8 for the live-server readings, `http2_e2e` 37 → 38 for the
+same charge taken over HTTP/2), doc **5**, 50 `test result:` lines, total **526 passed / 0 failed /
+1 ignored**. The count is reproducible by a rule: 513 plus the thirteen `#[test]`/`#[tokio::test]`
+attributes this slice added. This describes the tree in the repository now; the ninth superseded the
+eighth in the same way.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
@@ -461,7 +470,15 @@ and a block another handle retains correctly stay at the stream's base, a stream
 request and a response block is priced by the response alone under `buffer_set`'s set semantics, and
 a sliced body is priced only to the end of the buffer it was sliced from). The one real gap is
 `Bytes::from_owner`, which `bytes` reports as never recoverable even for its sole handle — that heap
-is invisible to this budget and no zero-copy change here can price it (PROB-0027). PROB-0023 is
+is invisible to this budget and no zero-copy change here can price it (PROB-0027, closed 2026-10-26
+on the rule that replaces it: an HTTP/2 response body is built with `Bytes::from`, never
+`Bytes::from_owner`, stated on `IntoResponse` and pinned by
+`every_body_this_framework_produces_is_a_block_the_budget_can_name`, which calls the framework's own
+producers rather than restating them). The same budget now also sees what a middleware attaches to
+the request: an entry in `RequestContext::extensions` costs `EXTENSION_ENTRY_MEMORY` plus its inline
+size always, and its heap when the inserter declares it with `insert_extension_sized` (PROB-0016,
+closed 2026-10-26; the numbers behind the price are in
+`framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs`). PROB-0023 is
 closed; its last residual — an error answer that kept a dropped request buffer registered — is
 fixed: `read_body` now re-prices the stream to its base on every refusal path. A peer that trickles
 flow-control credit is bounded since
@@ -674,9 +691,13 @@ lockfile. No dependency was removed.
 5. ~~Typed extractors and request extensions.~~ **Delivered.** Extractors 2026-10-18
    (`Path`/`Query`/`Json`/`Form`/`State`); request-scoped extensions landed 2026-10-21
    (`aether/src/extensions.rs` + `RequestContext` accessors + the `Extension<T>` argument,
-   8 unit + 6 HTTP/1.1 wire + 3 HTTP/2 wire tests — the HTTP/2 half is what proves the state is
-   per stream and not per connection). What is *not* delivered there: an extension payload is not
-   priced by the scheduler's memory budget, and `Extension<T>` requires `Clone` because the map has
+   17 unit + 8 HTTP/1.1 wire + 4 HTTP/2 wire tests — the HTTP/2 half is what proves the state is
+   per stream and not per connection). Since 2026-10-26 the map is priced by the scheduler's memory
+   budget: every entry costs `EXTENSION_ENTRY_MEMORY` plus its inline size, and an inserter that
+   holds a heap allocation declares it with `insert_extension_sized` so the budget registers that
+   too (PROB-0016, closed 2026-10-26). What that pricing still cannot see is stated in §12 and in remaining-work item
+   17 — a value grown in place through `get_mut`, and a heap payload nobody declared.
+   `Extension<T>` still requires `Clone` because the map has
    one owner (Axum's `Extension<T>` has the same bound).
 6. ~~HTTP/2~~ **Delivered 2026-10-20/21** (over TLS by ALPN, over cleartext by opt-in
    `enable_h2c`, one serving core behind both frontends — see §11). **HTTP/3** is what remains: a
@@ -704,18 +725,20 @@ cleanup of scratch files:
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
   `500`, and that refusal's scope).
 - `framework/tests/tests/tls_e2e.rs` — 9 TLS handshake/wire tests.
-- `framework/tests/tests/http2_e2e.rs` — 37 HTTP/2 wire tests (recounted from the test attributes on
-  2026-10-25: `grep -c 'tokio::test' tests/tests/http2_e2e.rs`), over TLS with ALPN `h2`, over
+- `framework/tests/tests/http2_e2e.rs` — 38 HTTP/2 wire tests (recounted from the test attributes on
+  2026-10-26: `grep -c '#\[\(tokio::\)\?test' tests/tests/http2_e2e.rs`), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
   client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at
   the byte level, several also send a plaintext HTTP/1.1 request to show the same port is still
   served, and one holds four streams on one connection with three inside the middleware's hold at
   once. Earlier versions of this bullet said 27 and then 29 with a per-transport split; the split was
   not re-derived as the file grew, so this bullet states the count and what it was counted from.
-- `framework/tests/tests/extensions_e2e.rs` — 6 wire tests for request-scoped extensions over
+- `framework/tests/tests/extensions_e2e.rs` — 8 wire tests for request-scoped extensions over
   HTTP/1.1, including the keep-alive case where a second request on one connection must not see the
-  first request's values.
-- `framework/aether/src/extensions.rs` — 8 unit tests for the type-map itself.
+  first request's values, and, since the budget priced extensions, one that asserts a declared
+  payload's registration grows by exactly its container plus its declared heap and one that shows an
+  undeclared value is still charged its container while the answer keeps being served.
+- `framework/aether/src/extensions.rs` — 17 unit tests for the type-map itself.
 - `framework/tests/examples/h2_interop_server.rs` — the server the external clients below are run
   against. It mints its certificate **in memory** and writes nothing to disk.
 - `framework/aether/src/http2.rs` — 12 unit tests: 5 for the request-head translation, 2 for
@@ -937,8 +960,9 @@ in the tests: the non-`Clone` value kills a cloning context, the 280 ms bound ki
 
 **Limits recorded, not hidden.** `Extension<T>` requires `Clone` (Axum's does too) because the map has
 one owner; a non-`Clone` value is still reachable by borrow through `req.extension::<T>()`. Extension
-payloads are **not** priced by the scheduler memory budget — see remaining-work item 17 in
-`FEATURE_COMPLETENESS_MATRIX.md`. No performance claim is made: the map is not allocated for requests
+payloads **are** priced by the scheduler memory budget since 2026-10-26 — each entry its container and
+inline size, plus the heap an inserter declares — and the residue that pricing still cannot see is
+listed in §16 and in remaining-work item 17 of `FEATURE_COMPLETENESS_MATRIX.md`. No performance claim is made: the map is not allocated for requests
 that never insert, which is the only cost statement this addendum supports, and it comes from
 `a_fresh_map_holds_nothing_and_has_not_allocated`, not from a benchmark.
 
@@ -1242,3 +1266,89 @@ shutdown should send a WS close frame instead of aborting the session task.
 
 **Independent agents:** none were used for this change; the falsifications were run in this
 worktree, reverted here, and verified by grep plus a full workspace re-run.
+
+---
+
+## 16. Addendum — extension payloads priced, and the owner-backed residue (PROB-0016, PROB-0027), 2026-10-26
+
+The roadmap asked for track 74 to close these two *by measurement, not argument*. Both closed, and
+the measurement is what decided the shape of the first one.
+
+**What was measured.** `framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs` is the probe
+that produced every number below; it is a standalone crate (`cargo run --release`) whose map shapes are
+the ones `extensions.rs` builds, and it prices each case with a wrapper allocator that tags every block
+with the epoch that allocated it. Frees of blocks belonging to another epoch — this run excluded
+16 777 472 B of them, mostly the JSON fixtures the probe builds between cases and the runtime's own lazy
+work — are counted separately and never enter a row, which is what a raw before/after counter cannot
+do: it charges whichever case happens to trigger the foreign free. Integrity of the run: 0 full probe
+chains, and every case freed everything it allocated.
+
+| Question | Reading |
+| --- | --- |
+| Container cost per entry, **the shape that ships** (`Entry { value, price, charged }`) | 1 entry **264 B**, 2 entries 268 B, 4 entries 684 B, 8 entries 1 288 B, 16 entries **2 492 B** → (2 492 − 264)/15 ≈ **148 B marginal** |
+| Container cost per entry, the shape before this track (`Box<dyn Any>` as the value) | 1 entry 200 B, 2 entries 204 B, 4 entries 492 B, 8 entries 904 B, 16 entries 1 724 B → ≈ 101 B marginal — **the number the first draft of the constant was taken from** |
+| A 1 MiB payload held in the map | `String` in map **1 048 860 B**, `Vec<u8>` in map 1 048 860 B, `Vec<String>` 2 228 508 B |
+| Wire bytes → parsed JSON kept in the map | 989 → 7 915 B (**8.00×**), 15 921 → 112 821 B (7.09×), 259 937 → 1 793 869 B (6.90×), 4 237 633 → 28 727 357 B (**6.78×**) |
+| What the budget already priced | `CONN_BASE_MEMORY` 32 768 B, `STREAM_BASE_MEMORY` 16 384 B, body and write buffers by capacity |
+
+Both container rows come from one run of one artifact, and the second row is why the first one exists.
+The constant was drafted at 128 from the pre-pricing shape's ~101-byte marginal cost, and the same track
+that measured it gave `Entry` two more `u64` fields — 16 bytes more per slot, and the measured container
+moves with it: first entry 200 → 264 B, marginal ~101 → ~148 B. A container price measured against a
+shape the code no longer has is a guess wearing a measurement, so the constant was re-derived against the
+shape that ships before it was committed. (16 and 24 entries read the same peak, i.e. the table did not grow between them; the marginal
+figure is therefore the 2-to-16 slope, not a promise about each individual insertion.) The first entry costing 64 B more rather than the 16 B per slot it works out to is a shape
+this probe measures and does not explain — it does not have to: the price covers the measured peak, not a
+model of where the peak comes from.
+
+**The option that measurement refused.** The roadmap's cheaper alternative was to charge the map's
+*capacity* and document the values as unpriced. Capacity is 264 B for a map's first entry and ~148 B per
+further entry; the retained payload reachable through one middleware is 6.78–8.00× the body it parsed, so
+at the default 2 MiB `max_body_bytes` a single request can keep ~14 MB alive in the map. Charging capacity
+would have registered a number two orders of magnitude off while letting the docs claim the gap was closed
+— a fake closure, refused on the numbers rather than on taste.
+
+**What shipped instead.** `EXTENSION_ENTRY_MEMORY = 160` (`framework/aether/src/scheduling.rs`) prices
+the container and is charged for every entry unconditionally, together with `size_of::<T>()` — the inline
+handle, which is what a value that owns nothing actually costs. 160 rounds the ~148-byte marginal up, and
+the residual on a map's first entry is a one-time ~104 bytes (264 − 160), stated rather than smoothed away.
+Heap a value points at is charged only when the inserter declares it: `Extensions::insert_sized(value,
+owned_heap)` and `RequestContext::insert_extension_sized(value, owned_heap)`. The charge rides the request's
+own handler registration, attached in `dispatch` between admission and the handler call, so it is released
+with the request by construction and cannot orphan. A budget that refuses the increase registers nothing and
+**still serves the answer** — the same best-effort contract `price_response_body` follows — and the
+refusal counts in `metrics.memory_shed`. Three things stay invisible to it, stated rather than implied
+to be handled: a heap nobody declared, a value grown through `get_mut`, and the tail a `Vec` reserves
+beyond its length.
+
+**The HTTP/2 half, verified rather than assumed.** `dispatch` is the shared core's handler runner, so
+h2 needed no second implementation — and `a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`
+proves it on a live server: two routes over one h2c connection, each handler sampling the layer from
+inside the server, differing by 524 472 B (160 + 24 + 524 288), which the test computes from the
+constants rather than writing out. Deleting the `attach_extension_charge` line in `serve.rs` makes that
+assertion report `left: 0`, which is the reading that says the test measures the wiring and not the
+arithmetic.
+
+**PROB-0027 closed on a rule, not on a copy.** An owner-backed block (`Bytes::from_owner`) can never
+be recovered zero-copy by `bytes` 1.12.1 — `owned_is_unique` answers `false` even for the sole handle —
+so the three candidate closes were: ask the owner for its capacity (a public-API break for whoever
+implements the trait), copy the body to price it (allocating exactly what the charge exists to bound),
+or hold to the rule. The rule is documented on `IntoResponse` and in `price_response_body`: an HTTP/2
+response body is built with `Bytes::from`, never `Bytes::from_owner`. It is a statement about code this
+repository controls, because `every_body_this_framework_produces_is_a_block_the_budget_can_name` calls
+the actual producers — `IntoResponse for String`, `IntoResponse for (u16, String)`,
+`Response::text_dynamic`, `Response::html_dynamic`, `Response::file` (the fs-read asset shape, which is
+also what `static_dir`, the embedded-asset route and the compression middleware's `Bytes::from(Vec)`
+produce) — and asserts each one's registration rises by its block without the payload moving. Mutating
+`IntoResponse for String` to `Bytes::from_owner` makes that test fail by name, which is what distinguishes
+the rule from an expectation.
+
+**Gates on this tree.** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets --
+-D warnings` clean; `cargo test --workspace` **526 passed / 0 failed / 1 ignored** over 50
+`test result:` lines; `cargo build --workspace --examples` clean; `.project-governance` tool tests
+`Ran 42 tests ... OK`. `validate` remains **red** on the four pre-existing recycled-ID findings
+(PROB-0007, PROB-0017, REQ-0001 ×3 and the open-vs-history line it produces) — registered as
+PROB-0019, not caused by this slice, and recorded as failed rather than worked around.
+
+**No throughput claim.** These are allocation-accounting numbers measured by a counting allocator on
+one Windows/MSVC host. Nothing here is a request-per-second or latency result.

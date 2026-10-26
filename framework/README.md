@@ -50,10 +50,10 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 48 checked-in raw-socket end-to-end tests
-(`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 6 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 37 HTTP/2 wire tests
-(`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c tokio::test`), which cover
+The regression suite includes 51 checked-in raw-socket end-to-end tests
+(`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
+tests (`tests/tests/extensions_e2e.rs`) and 38 HTTP/2 wire tests
+(`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`), which cover
 TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
 the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
 stops at the preface. Some of them hand-frame HEADERS/DATA/SETTINGS at the byte level, some also send
@@ -334,21 +334,25 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-26) is **513 tests, 0 failures, 1 ignored** — 295 unit +
-213 integration + 5 doc tests — with
+The suite (re-measured 2026-10-26 on the track-74 tree) is **526 tests, 0 failures, 1 ignored** — 305 unit +
+216 integration + 5 doc tests — with
 the integration half spread over 15 checked-in targets: 51 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 37 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
-`tests/tests/tls_e2e.rs`, 6 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
-19 extractor tests; 34 integration tests put at least one middleware in the chain (13 in
-`http_e2e.rs`, 8 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 6 in `extensions_e2e.rs` — counted as
+`tests/tests/http_e2e.rs`, 38 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
+`tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
+19 extractor tests; 36 integration tests put at least one middleware in the chain (13 in
+`http_e2e.rs`, 8 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 8 in `extensions_e2e.rs` — counted as
 test functions whose app ends up with a middleware, whether the `use_middleware` call is written in
 the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; earlier lines
-here said "20 (8 + 12)", then "27", then 32 with 5 in `http2_e2e.rs`, none of which survived a
-re-run — re-run the count per file rather than re-copy it); 57 tests for the protocol-independent
+here said "20 (8 + 12)", then "27", then 32 with 5 in `http2_e2e.rs`, then 34 with 7, none of which
+survived a re-run — re-run the count per file rather than re-copy it. This re-run moved
+`http2_e2e.rs`'s 7 to the same 7 by a checkable route: 3 WebSocket/`101` transport tests plus the 4
+extension tests, and it is *not* `a_peer_that_vanishes_mid_body_leaves_no_registration_behind`, whose
+app comes from `build_app(None)`, which installs no middleware); 57 tests for the protocol-independent
 `aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 18 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
-Earlier versions of this paragraph carried 468 / 45 / 29 from the 2026-10-23 recount; the counts
-above are re-derived from the current tree's per-target `test result:` lines.
+Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
+track-72/73 recount; the counts above are re-derived from the current tree's per-target
+`test result:` lines.
 
 ## Documentation
 
