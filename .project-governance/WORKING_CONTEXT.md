@@ -22,8 +22,8 @@ current per-target table is `framework/docs/BASELINE_MEASUREMENTS.md`, re-measur
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 72: **513 tests, 0 failures, 1 ignored**
-— 295 unit + 213 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 74: **526 tests, 0 failures, 1 ignored**
+— 305 unit + 216 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
 the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
@@ -34,7 +34,13 @@ buffer-limit 413 took it to 506, track 71's three — two `trie.rs` unit tests a
 wire test pinning that a shared radix `Param` level reports each sibling route's own capture name —
 took it to 509, and track 72's four — three `aether-websocket` unit tests and one `scheduling` wire
 test holding a session whose peer stops consuming, which is what releases its slot and its 33,570,816 B
-buffer registration — took it to 513.
+buffer registration — took it to 513; track 73 added none (its work was lint-shaped rewrites and
+markdown, and no markdown in this tree is a build input, so 513 stood across its three slices), and track
+74's thirteen — nine `extensions.rs` unit tests for the priced map, one `http2.rs` unit test that calls
+every body producer this framework has, two `extensions_e2e` wire tests that park a live request and
+read its registration back (a declared payload charged in full and released with the request; an
+undeclared one charged container-only and still served), and one `http2_e2e` wire test for the same over
+h2c — took it to 526.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -687,8 +693,12 @@ a whole payload to
 `h2` in one `send_data`, so a slow peer buffers it and nothing charges it to the memory budget —
 chunked writes are also the prerequisite for streaming responses) and **PROB-0016** (extension
 payloads are not priced by the memory budget; an owner decision, since an arbitrary
-`Send + Sync` value has no measurable size). Recorded 2026-10-21 in the same pass that delivered
-request-scoped extensions, so that the feature is documented with its limit rather than without it.
+`Send + Sync` value has no measurable size) — **PROB-0016 closed 2026-10-26 in track 74, and the
+"owner decision" framing turned out to be unnecessary: measuring the container priced it at 160 B +
+`size_of::<T>()` for every entry, and the part that genuinely cannot be measured from here (a value's
+heap) is now declared by the inserter through `insert_extension_sized`.** Recorded 2026-10-21 in the same
+pass that delivered request-scoped extensions, so that the feature is documented with its limit rather
+than without it.
 **PROB-0017** (WebSocket upgrade routes bypassed the user middleware chain, and `RouteGroup::ws`
 dropped the group's own middleware) was found while documenting that slice, proven on the wire before
 anything was changed, and **closed in track 18 the same day** — five wire tests plus one corrected
@@ -712,7 +722,7 @@ answered as opt-in prior knowledge, with `Upgrade: h2c` declined on RFC grounds 
 After that, previously listed: streaming request/response bodies, signed forwarded-client
 identity (so rate limiting works behind a proxy), CSRF/auth middleware, per-route middleware API,
 and the first Linux run (PROB-0012). Request-scoped extensions — also on that list — are
-**delivered 2026-10-21** (track 17); their one open consequence is PROB-0016. WebSocket routes now
+**delivered 2026-10-21** (track 17); their one open consequence, PROB-0016, was **closed 2026-10-26 in track 74**. WebSocket routes now
 take part in that chain too (track 18, PROB-0017 closed), which removes "auth middleware" from the
 gap list for everything *except* the upgrade-response limit in matrix item 18.
 Repo hygiene: **resolved 2026-10-21** — `framework/target` is untracked and a root `.gitignore`
@@ -733,6 +743,99 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 74 — **PROB-0016 and PROB-0027 closed; the first was closed by a measurement that
+contradicted its own first answer**):
+Taken from `notes/2026-10-26-remediation-roadmap.md` under the standing mandate
+«كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع», with the roadmap's instruction that these
+two close *by measurement, not argument*.
+- **The probe.** `framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs` is a standalone crate
+  (`cargo run --release`, no dev-dependencies) whose stdout is pasted into its own header; every number
+  below is that stdout. A wrapper allocator tags each block with the epoch that allocated it, reports
+  that epoch's peak and what it left alive at drop (the leak check), and counts frees of
+  foreign-epoch blocks separately — this run excluded 16 777 472 B of them (the probe's own JSON fixtures
+  built between cases, plus the runtime's lazy work) so they cannot be charged to whichever case happens
+  to trigger them, which is what a before/after counter does. Integrity of the run: 0 full probe chains
+  and every case freed everything it allocated.
+- **The correction, because it is the interesting part.** `EXTENSION_ENTRY_MEMORY` was drafted at 128
+  from the pre-pricing map shape (`HashMap<TypeId, Box<dyn Any + Send + Sync>>`: 200 B for a map's first
+  entry, 1 724 B at 16, ~101 B marginal). The same track then gave that entry two `u64` price fields, and
+  a container price measured against a shape the code no longer has is a guess wearing a measurement.
+  Re-run against the shape that ships (`Entry` = 32 B, its `HashMap` block = 48 B, both `size_of` printed
+  by the probe): **264 B for the first entry, 268 / 684 / 1 288 at 2 / 4 / 8, 2 492 B at 16, ~148 B
+  marginal.** The constant is therefore **160** — 148 rounded up, because over-pricing a container is
+  safe and under-pricing it is what these constants exist to avoid — with a one-time ~104 B residual on
+  a map's first entry (264 − 160), stated instead of smoothed away. The probe now measures *both* shapes
+  in one run so the 128 → 160 correction is checkable from the artifact rather than from this prose.
+- **What the payload rows bought.** One entry holding a 1 MiB payload peaks at **1 048 860 B**; parsed
+  JSON kept in the map retains **6.78–8.00×** the wire bytes it was parsed from (989 → 7 915, 15 921 →
+  112 821, 259 937 → 1 793 869, 4 237 633 → 28 727 357), so at the default 2 MiB `max_body_bytes` one
+  request can keep **~14 MB** alive behind a middleware. That is why the roadmap's cheaper closure —
+  charge the map's *capacity* and document the values as unpriced — was refused: 264 + ~148 B/entry
+  against a 14 MB payload is a registration two orders of magnitude off, and it would have let the docs
+  say the gap was closed. Refused on the numbers, not on taste.
+- **PROB-0016 shipped as pricing, not as a warning.** Every entry charges `EXTENSION_ENTRY_MEMORY` +
+  `size_of::<T>()` unconditionally; heap a value points at is charged only when its owner declares it,
+  through the additive `Extensions::insert_sized(value, owned_heap)` /
+  `RequestContext::insert_extension_sized(value, owned_heap)`. The charge rides the request's *own*
+  handler registration — `dispatch` calls `ctx.attach_extension_charge()` between admission and the
+  handler — so it is released with the request by construction and cannot orphan; an overwrite releases
+  the old entry's charge before asking for the new one, and `remove` gives it back. A refused grow
+  registers nothing and **the answer is still served** (the same best-effort contract
+  `price_response_body` follows) and counts in `metrics.memory_shed`. Three things stay invisible and
+  are named, not implied handled: heap nobody declared, growth through `get_mut`, and a `Vec`'s reserved
+  tail beyond its length.
+- **PROB-0027 closed on a rule, not on a copy.** `bytes` 1.12.1 answers `owned_is_unique == false` for
+  every owner-backed block, even the sole handle, so `Bytes::try_into_mut()` can never hand
+  `Bytes::from_owner`'s buffer back: pricing it zero-copy is impossible, and the two alternatives each
+  cost something — asking the owner for its capacity is a public-API break for whoever implements the
+  trait, and copying the body to price it allocates exactly what the charge exists to bound. So the
+  rule is documented where a user meets it (`IntoResponse`) and where it is enforced
+  (`price_response_body`): an HTTP/2 response body is built with `Bytes::from`, never
+  `Bytes::from_owner`. It is backed by `every_body_this_framework_produces_is_a_block_the_budget_can_name`,
+  which calls the five real producers (`IntoResponse for String`, `IntoResponse for (u16, String)`,
+  `Response::text_dynamic`, `Response::html_dynamic`, `Response::file`), asserts each one's registration
+  rises by its block without the payload moving, then releases it to the base.
+- **Both closes were falsified, not just asserted.** Mutating a producer to `Bytes::from_owner` makes the
+  producers test fail *by name*; deleting the `attach_extension_charge` line in `serve.rs` makes the
+  HTTP/2 wire test report `left: 0` — the reading that says it measures the wiring and not the
+  arithmetic. The h2 test (`a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`)
+  samples the layer from inside the server on two routes over one h2c connection and asserts the diff is
+  `EXTENSION_ENTRY_MEMORY + size_of::<Vec<u8>>() + HEAP` = **524 472 B**, then that the registration is
+  still `open` *before* the client disconnects and 0 after `server.stop()` — sampling after the close was
+  the flake this slice found and fixed, and the diff is computed from the constants so the 128 → 160
+  correction moved the test's expectation with it instead of breaking it.
+- **Tests: 513 → 526, and the count is reproducible by a rule.** 13 added `#[test]`/`#[tokio::test…]`
+  attributes: 9 in `aether/src/extensions.rs` (17 unit there now), 1 in `aether/src/http2.rs` (13), 2 in
+  `tests/extensions_e2e.rs` (8 wire), 1 in `tests/http2_e2e.rs` (38 wire). No test was renamed away and
+  none deleted.
+- **Gates, all re-executed on this tree.** `cargo fmt --all -- --check` exit **0**, zero output.
+  `cargo clippy --workspace --all-targets -- -D warnings` exit **0**, 0 warning lines.
+  `cargo test --workspace` exit **0** at **526 passed / 0 failed / 1 ignored** over 50 `test result:`
+  lines (305 unit + 216 integration + 5 doc). `cargo build --workspace --examples` exit 0. Governance
+  Python suite exit 0 (`Ran 42 tests ... OK`). `validate` exit **1** with the same four standing lines
+  (three `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`) — pre-existing, registered as PROB-0019,
+  recorded as failed and not worked around. Coordinates re-derived after this slice moved code:
+  `ACTIX_FAIR_COMPARISON` F4's five `scheduling.rs` citations (the +18-line constant shifted everything
+  below it), and the probe's own `STREAM_BASE_MEMORY` pointer is now by symbol because `:56` had already
+  drifted to `:54`.
+- **No throughput claim.** These are allocation-accounting numbers from a counting allocator on one
+  Windows/MSVC host. Nothing here is a request-per-second or latency result, and no benchmark was run —
+  the owner measures. No independent agent was used: the two designs this slice imitates
+  (`http::Extensions` pricing nothing at all, Actix's `req.extensions()` likewise) are read directly, and
+  the falsifications that matter live in the tests named above.
+- **Ledger: PROB-0016 and PROB-0027 closed via `done`**, one after the other from the repository root,
+  then `status` re-read: open problems **8 → 6** (`Requirements: 1 | Problems: 6 | Proposals: 1 |
+  Criticisms: 0`), and the event log holds both `done_and_deleted` lines. What the 6 are: PROB-0004
+  (historical scheduler tables), 0005 (duplicated header lines), 0009 and 0011 (the breaking-shape
+  pair), 0012 (Linux), 0028 (chunked-body budget vs advertised limit). Docs updated:
+  `PRODUCTION_READINESS_REPORT` §16 (the measurement, the refused option, the rules, the gates),
+  `FEATURE_COMPLETENESS_MATRIX` item 17 → Closed and the extensions row, and the `IntoResponse` /
+  `price_response_body` doc comments carry the user-facing rule.
+- **Nothing pushed.**
+- **Next without the owner:** track 75 (PROB-0028's label), then 79 (evidence durability — this slice's
+  probe is committed *because* the last tracks' detectors were scratch files that got deleted with the
+  tree they measured). 76, 77 and 78 stay blocked on the owner or on a machine that is not this one, and
+  the pinned worker-count sweep still needs the owner's run.
 2026-10-26 (track 73, third slice — **the `fmt` gate is green, and the price was every line number in the
 docs**):
 Taken from the roadmap's last open step in track 73 (`notes/2026-10-26-remediation-roadmap.md` §2), under

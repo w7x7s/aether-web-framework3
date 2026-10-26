@@ -121,7 +121,14 @@ Order matters: ledger → lints → format.
   `git show 907dfcd^:` pins, and the rows that already say "no longer describes" — were left holding the
   coordinates of the trees they measured, which is the rule, not an oversight.
 
-## 3. Track 74 — the two memory-pricing holes that are still open (PROB-0016, PROB-0027)
+## 3. Track 74 (closed 2026-10-26) — the two memory-pricing holes that are still open (PROB-0016, PROB-0027)
+
+Closed as written above, on the measurement it asked for: the priced container is
+`EXTENSION_ENTRY_MEMORY = 160` (measured 264 B for a map's first entry and ~148 B marginal against the
+shape that ships — the 128 first drafted from the *pre-pricing* shape was re-derived, see
+`framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs`), the opt-in declaration shipped as
+`insert_sized`/`insert_extension_sized`, the capacity-only option was refused because a parsed payload
+retains 6.78–8.00x its wire bytes, and the PROB-0027 rule test covers five producers rather than three.
 
 - **PROB-0016** — extension payloads ride `RequestContext` and are never reported to the budget, which
   prices connections, streams, socket buffers and bodies. Shape exists already: an absolute re-price on
@@ -196,7 +203,7 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | --- | --- | --- | --- |
 | 72 | PROB-0030 | no | done — reproduced, fixed, three mutants caught |
 | 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half ratcheted (slice 1); clippy half closed — `--workspace --all-targets -- -D warnings` exits 0 (slice 2); only the `fmt` decision is left |
-| 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | price an extension payload on a live server |
+| 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | done — priced on a live server, both on HTTP/1.1 and h2c; 513 -> 526 |
 | 75 | PROB-0028 | small: label or new cap | re-measure the reachable decoded ceiling |
 | 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
 | 77 | PROB-0012 | **yes** (CI runner or a Linux host) | `cargo check --target x86_64-unknown-linux-gnu` |
