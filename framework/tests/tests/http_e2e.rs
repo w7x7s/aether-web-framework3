@@ -1635,6 +1635,71 @@ async fn an_over_budget_chunked_upload_is_still_answered_with_413() {
     server.stop().await;
 }
 
+/// Which byte the connection guard counts is decided here, one payload byte apart.
+///
+/// The guard compares *wire* bytes against `max_header_bytes + max_body_bytes` (8 192 + 2 097 152 =
+/// 2 105 344 by default) while the parser compares the *decoded* body against `max_body_bytes`, and
+/// a chunked body pays framing: this request's head is 62 bytes and a one-byte chunk costs 6 wire
+/// bytes (`1\r\nx\r\n`), so 350 879 payload bytes are 2 105 341 on the wire and are served, while
+/// 350 880 are 2 105 347 and are refused. The refused request's decoded body is 350 880 bytes —
+/// 16.7 % of the 2 MiB the `max_body_bytes` field is named after, and a fifth of what the parser
+/// would have accepted — which is what makes the refusal about framing and not about the body.
+///
+/// Both halves matter: the guard is correct memory pricing (a `BytesMut` holding 2.1 MiB of wire
+/// costs 2.1 MiB whether or not the bytes inside it are payload), and the label was what was wrong.
+/// This test is the falsification of the label, and it was run as one — disabling the guard's wire
+/// comparison answers the second request 200, because the parser's decoded 2 097 152 would have taken
+/// it; moving `FITS` to 350 880 fails the first half with a 413, and moving it back to 350 873 fails
+/// the second with a 200. Rename the field to say "wire" and this pair is exactly the sentence that
+/// rename has to describe.
+#[tokio::test]
+async fn a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes() {
+    const FITS: usize = 350_879;
+    fn upload(payload: usize) -> Vec<u8> {
+        let mut wire: Vec<u8> = b"POST /ingest HTTP/1.1\r\nHost: x\r\n\
+                                  Transfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        wire.reserve(6 * payload + 8);
+        for _ in 0..payload {
+            wire.extend_from_slice(b"1\r\nx\r\n");
+        }
+        wire.extend_from_slice(b"0\r\n\r\n");
+        wire
+    }
+
+    let mut app = AetherApp::new();
+    app.post("/ingest", |req| req.body.len().to_string());
+    let server = TestServer::start(app).await;
+
+    // Inside by three wire bytes: served, with the whole decoded body in the handler's hands.
+    let mut client = Client::connect(server.addr).await;
+    let sent = client.send(&upload(FITS)).await;
+    let _ = client.stream.shutdown().await;
+    let served = client.response(true).await;
+    assert_eq!(
+        served.status, 200,
+        "a 2 105 341-byte upload fits the 2 105 344-byte budget (write: {sent:?})"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&served.body),
+        FITS.to_string(),
+        "the handler must have the complete decoded body, not a truncated one"
+    );
+
+    // One payload byte further: the same decoder would have accepted it, the socket budget did not.
+    let mut client = Client::connect(server.addr).await;
+    let sent = client.send(&upload(FITS + 1)).await;
+    let _ = client.stream.shutdown().await;
+    let refused = client.response(false).await;
+    assert_eq!(
+        refused.status, 413,
+        "2 105 347 wire bytes pass the budget by 3, though the body is 350 880 of 2 097 152 \
+         (write: {sent:?})"
+    );
+
+    server.stop().await;
+}
+
 /// The FIN goes out *before* the socket drains, not after it. A client that has been refused and
 /// then keeps its own half open — every real client that is still pushing bytes, or one that simply
 /// waits before closing — must not have to wait for the server's drain to time out to learn that

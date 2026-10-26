@@ -2238,7 +2238,12 @@ impl AetherServer {
                     match read_result {
                         Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break, // Client closed or read timed out (Slowloris protection)
                         Ok(Ok(n)) => {
-                            // Enforce total accumulated buffer limit to prevent memory exhaustion DoS
+                            // Refuse the request once its *wire* bytes pass the connection's budget.
+                            // This is the memory bound — every byte here is resident beside the
+                            // decoder's copy until the request completes — and it counts framing, so
+                            // a chunked body meets it before the parser's decoded `max_body_bytes`
+                            // does. Both quantities are named on the doc comment of
+                            // aether_http::limits::ServerLimits::max_body_bytes.
                             if conn_buf.len() + n > limits_clone.max_header_bytes + limits_clone.max_body_bytes {
                                 refuse_over_budget(
                                     &mut stream,

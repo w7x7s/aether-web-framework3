@@ -4,7 +4,27 @@ use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct ServerLimits {
+    /// The budget a request head may occupy: an HTTP/1 section over it is answered 431, and HTTP/2
+    /// counts the same budget against its HEADERS blocks. It is also the first term of the
+    /// connection's wire budget — see [`ServerLimits::max_body_bytes`].
     pub max_header_bytes: usize,
+    /// The body ceiling, enforced twice and on two different quantities, both deliberately.
+    ///
+    /// The parser bounds the **decoded** body by this number, on both frontends. On HTTP/1.1 an
+    /// earlier bound applies first: one connection may not buffer more than
+    /// `max_header_bytes + max_body_bytes` bytes of **wire** for a request, because while the body
+    /// is incomplete every wire byte is resident next to the decoder's copy — which is what makes
+    /// that a memory price rather than a stricter body limit.
+    ///
+    /// A chunked body pays framing on the wire, so the wire bound is the one a chunked client
+    /// meets. Measured on the defaults (8 192 + 2 097 152 = a 2 105 344-byte budget), with a 62-byte
+    /// request head and one-byte chunks (`1\r\nx\r\n`, six wire bytes per payload byte): 350 879
+    /// payload bytes are served and 350 880 are refused with a 413 — 16.7 % of the 2 MiB this field
+    /// names, and a fifth of what the parser would have taken. A `Content-Length` body carries no
+    /// framing, so it reaches the full cap, and HTTP/2 bounds DATA payloads, so there this number is
+    /// the decoded cap exactly. `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`
+    /// pins both sides of that boundary. Raising this field raises the wire budget with it, since the
+    /// budget is the sum of the two.
     pub max_body_bytes: usize,
     pub max_headers_count: usize,
     /// How many streams one HTTP/2 connection may have open at once, sent as

@@ -12,7 +12,17 @@ pub struct AetherConfig {
     pub host: String,
     pub port: u16,
     pub environment: String,
+    /// The advertised body ceiling, in **decoded** bytes — the number the parser enforces against
+    /// the body it has reassembled. HTTP/1.1 applies one bound before it: a request may not exceed
+    /// `max_header_bytes + max_body_bytes` on the **wire**, since the framing and the decoded copy
+    /// are both resident until the request completes. That is what a chunked upload runs into
+    /// first: measured on the defaults, one-byte chunks are refused at 350 880 payload bytes
+    /// (2 105 347 wire) although the parser would take 2 097 152 decoded.
+    /// [`aether_http::limits::ServerLimits::max_body_bytes`] states the arithmetic and names the
+    /// test that pins it.
     pub max_body_bytes: usize,
+    /// The request-head budget, and the first term of the wire budget above. HTTP/1 answers an
+    /// over-budget section with 431.
     pub max_header_bytes: usize,
     /// Maximum number of header *field lines* one request may carry. HTTP/1 answers an
     /// over-budget section with 431; the HTTP/2 frontend counts the same budget itself, because
