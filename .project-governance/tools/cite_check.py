@@ -10,10 +10,12 @@ prose names `parse_request_incremental`. A reader with the file open cannot tell
 ones, and nothing in the gate ladder noticed.
 
 This file is the check that notices. It reads every citation in `docs/*.md`, resolves the file,
-requires the span to be inside the file, and then requires the span to contain an *anchor*: a
-regular expression, pinned to that exact span, holding something the surrounding prose names. A
-citation that resolves to an unpinned span fails too, so a coordinate may not be edited in the docs
-without a human deciding what the span is supposed to contain - the pin table is the review record.
+requires the span to be inside the file, and then requires the span's first line - and, when the span
+is a range, its last line too - to match a regular expression pinned to that exact span, holding
+something the surrounding prose names. A citation that resolves to an unpinned span fails too, so a
+coordinate may not be edited in the docs without a human deciding what the span is supposed to
+contain - the pin table is the review record. After the sweep: 66 citations over 45 spans, and 36 of
+the original coordinates replaced with the span their sentence describes (8 of the 14 documents).
 
 Two citation forms exist and both are read:
 
@@ -26,10 +28,10 @@ finding rather than a guess, because guessing is how a citation silently comes t
 wrong file.
 
 The pin table is keyed by the *resolved* path plus the span, so a doc may write the short form
-(`app.rs:1771`) or the full one and both are checked against the same anchor. A pin records the
-line the anchor must occupy as well as the span it lives in, so an insertion anywhere above a
-citation fails the check however short the span is; the anchor itself is matched with
-`re.MULTILINE` and must stay narrow enough to catch the code being replaced rather than moved.
+(`app.rs:1771`) or the full one and both are checked against the same pin. A multi-line pin states
+what the span's first line and its last line must say, so an insertion anywhere above the span fails
+(the first line moves) and an insertion *inside* it fails too (the last line moves): this
+repository's "re-derive both ends" rule, mechanised. A single-line pin states its one line.
 
 Run it from anywhere:
 
@@ -59,105 +61,147 @@ FILE_TOKEN = r"[A-Za-z0-9_./-]+\.(?:rs|toml|md|json|jsonl|py)"
 ATTACHED = re.compile(rf"`({FILE_TOKEN}):(\d+)(?:[-–](\d+))?`")
 BARE = re.compile(r"`(?::(\d+)(?:[-–](\d+))?)`")
 
-# (resolved path, first line, last line, anchor line) -> regex that must match at that line.
+# (resolved path, first line, last line) -> what those two lines must still say.
 #
-# Each anchor names something the prose around the citation claims, so a span that drifts keeps
-# failing until someone re-reads it. The anchor line is part of the key on purpose: a match
-# *somewhere inside* the span would let a one-line insertion slip through a three-line citation,
-# and the coordinate the reader opens would be wrong while the gate stayed green. Pinning the line
-# makes every shift fail, whatever its size.
+# A single-line citation pins one regex, matched at that line. A multi-line citation pins a
+# pair - the first line and the last line - and both must match. Pinning both ends is the
+# mechanical form of this repository's "re-derive both ends" rule: the first version pinned one
+# line inside the span, so an edit *inside* it moved the span's end while the check stayed green
+# and the reader's last line was someone else's code. A pin is either a str (single line) or a
+# 2-tuple (multi-line); `check` refuses the mismatch rather than letting a span go half-checked.
 #
-# Where the cited line is too generic on its own (a lone `> limits.max_body_bytes`, a bare
-# `pub fn parse(`), the anchor still fixes the text *at the pinned line*: the key supplies the
-# coordinate, the anchor supplies the content. Weaker anchors are called out in their comment.
-PINS: dict[tuple[str, int, int, int], str] = {
+# Where the pinned line is too generic on its own (a lone `}` or `loop {`), the coordinate in the
+# key supplies the specificity and the regex only has to detect that line moving. Weaker ends are
+# called out in their comment.
+PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/00 - the incremental parser's entry point.
-    ("framework/http/src/parser.rs", 338, 338, 338): r"pub fn parse_request_incremental",
+    ("framework/http/src/parser.rs", 338, 338): r"pub fn parse_request_incremental",
     # docs/00 - where the connection loop calls that parser.
-    ("framework/aether/src/app.rs", 1771, 1771, 1771): r"let parse_result = match aether_http::parser::parse_request_incremental\(",
+    ("framework/aether/src/app.rs", 1771, 1771): r"let parse_result = match aether_http::parser::parse_request_incremental\(",
     # docs/00, docs/07 - read timeout while a request is under way, keep-alive timeout when idle.
-    ("framework/aether/src/app.rs", 2224, 2234, 2224): r"let read_limit = if recv_started\.is_some\(\) \|\| !served_any \{",
+    ("framework/aether/src/app.rs", 2224, 2234): (
+        r"let read_limit = if recv_started\.is_some\(\) \|\| !served_any \{",
+        r"stream\.read\(&mut temp_buf\),$",
+    ),
     # docs/00, docs/03 - the method-to-bit table that makes the node bitmask possible.
-    ("framework/http/src/method.rs", 25, 43, 25): r"pub const fn bit\(self\) -> u8 \{",
+    ("framework/http/src/method.rs", 25, 43): (r"pub const fn bit\(self\) -> u8 \{", r"^ {4}\}$"),
     # docs/00, docs/03 - O(1) allowed-method test against that bitmask.
-    ("framework/router/src/node.rs", 41, 43, 42): r"pub fn supports_method\(&self, method: Method\) -> bool \{",
+    ("framework/router/src/node.rs", 42, 44): (
+        r"pub fn supports_method\(&self, method: Method\) -> bool \{",
+        r"^ {4}\}$",
+    ),
     # docs/00, docs/04 - the error enum the status mapping is exhaustive over.
-    ("framework/core/src/error.rs", 5, 16, 5): r"pub enum AetherError \{",
-    # docs/00 - the 431/413 arm of the parse-error response.
-    ("framework/aether/src/app.rs", 2185, 2189, 2186): r"AetherError::HeaderTooLarge => Response::status\(431,",
+    ("framework/core/src/error.rs", 5, 16): (r"pub enum AetherError \{", r"Custom\(String\),$"),
+    # docs/00 - the 431/413/400 arm of the parse-error response.
+    ("framework/aether/src/app.rs", 2185, 2189): (
+        r"let mut err_res = match err \{",
+        r"^ {32}\};$",
+    ),
     # docs/00 - the close decision that follows it.
-    ("framework/aether/src/app.rs", 2190, 2190, 2190): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
+    ("framework/aether/src/app.rs", 2190, 2190): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
     # docs/00 - the handler-timeout arm: abort the task, answer 504, close.
-    ("framework/aether/src/serve.rs", 487, 495, 492): r"Response::status\(504, \"Gateway Timeout\"\)",
-    # docs/00 - route-segment classification in the trie.
-    ("framework/router/src/trie.rs", 100, 100, 100): r"seg\.starts_with\('\{'\) && seg\.ends_with\('\}'\)",
-    # docs/02, docs/07 - the buffer that shrinks back after an oversized request.
-    ("framework/aether/src/app.rs", 2102, 2106, 2103): r"conn_buf\.capacity\(\) > 2 \* CONN_BUF_INITIAL_CAPACITY",
+    ("framework/aether/src/serve.rs", 487, 495): (
+        r"match tokio::time::timeout\(self\.limits\.request_timeout, task_handle\)\.await \{",
+        r"^ {12}\}$",
+    ),
+    # docs/00, docs/03 - route-segment classification in the trie.
+    ("framework/router/src/trie.rs", 100, 100): r"seg\.starts_with\('\{'\) && seg\.ends_with\('\}'\)",
+    # docs/02 - the buffer that shrinks back after an oversized request.
+    ("framework/aether/src/app.rs", 2102, 2106): (
+        r"^ {32}if conn_buf\.is_empty\(\)$",
+        r"^ {32}\}$",
+    ),
     # docs/02 - the charge a connection's buffer carries.
-    ("framework/aether/src/app.rs", 2499, 2501, 2499): r"fn conn_buffer_charge\(buf: &BytesMut\) -> u64 \{",
+    ("framework/aether/src/app.rs", 2499, 2501): (
+        r"fn conn_buffer_charge\(buf: &BytesMut\) -> u64 \{",
+        r"^\}$",
+    ),
     # docs/02 - the prototype worker loop's arena sizing.
-    ("framework/runtime/src/worker.rs", 23, 23, 23): r"RequestArena::with_capacity\(4096\)",
+    ("framework/runtime/src/worker.rs", 23, 23): r"RequestArena::with_capacity\(4096\)",
     # docs/02 - the banner marking the runtime crate's loop as not the serve path.
-    ("framework/runtime/src/lib.rs", 3, 9, 3): r"Legacy prototype connection loop",
-    # docs/02 - the accept-error arm and its bounded retry pause.
-    ("framework/aether/src/app.rs", 1624, 1636, 1628): r"Windows connection-aborted queue",
-    # docs/02 - the write deadline that ends the keep-alive loop on a dead socket.
-    ("framework/aether/src/app.rs", 1936, 1950, 1949): r"map_or\(true, \|result\| result\.is_err\(\)\)",
+    ("framework/runtime/src/lib.rs", 3, 9): (
+        r"//! Legacy prototype connection loop",
+        r"//! `aether` crate's `AetherApp`\. Do not treat it as supported API\.$",
+    ),
+    # docs/02 - the parse loop's head and its call into the incremental parser, which the §3
+    # excerpt reproduces with the request body and the error reasons deleted.
+    ("framework/aether/src/app.rs", 1766, 1776): (
+        r"^ {20}loop \{$",
+        r"Ok\(Some\(\(req, owned_body, consumed\)\)\) => \{$",
+    ),
+    # docs/02 - where that loop hands its buffer forward by exactly the consumed bytes.
+    ("framework/aether/src/app.rs", 2093, 2093): r"let _ = conn_buf\.split_to\(consumed\);",
+    # docs/02 - the `Ok(None)` arm the excerpt shows as the partial-request break.
+    ("framework/aether/src/app.rs", 2133, 2133): r"^ {28}Ok\(None\) => \{$",
+    # docs/02 - the `Err` arm the excerpt shows as 431 / 413 / 400 then close.
+    ("framework/aether/src/app.rs", 2184, 2184): r"^ {28}Err\(err\) => \{$",
     # docs/02 - the non-incremental `parse` signature; the anchor only separates it from the
     # incremental function above, the pinned line is what makes it unambiguous.
-    ("framework/http/src/parser.rs", 44, 44, 44): r"^\s*pub fn parse\($",
+    ("framework/http/src/parser.rs", 44, 44): r"^\s*pub fn parse\($",
     # docs/03 - the 405 variant that carries which methods the route does allow.
-    ("framework/router/src/trie.rs", 24, 26, 24): r"MethodNotAllowed \{\n\s*allowed_bitmask: u64,",
+    ("framework/router/src/trie.rs", 24, 26): (r"MethodNotAllowed \{", r"^ {4}\},$"),
     # docs/03 - turning that bitmask into an `Allow` header value.
-    ("framework/router/src/trie.rs", 38, 38, 38): r"pub fn bitmask_to_allow_header\(bitmask: u64\) -> String \{",
+    ("framework/router/src/trie.rs", 38, 38): r"pub fn bitmask_to_allow_header\(bitmask: u64\) -> String \{",
     # docs/04 - the smuggling checks over Content-Length and Transfer-Encoding.
-    ("framework/http/src/parser.rs", 207, 265, 255): r"if te_count > 0 && content_length\.is_some\(\) \{",
+    ("framework/http/src/parser.rs", 207, 265): (
+        r"let mut headers = HeaderMap::new\(\);",
+        r"^ {4}\}$",
+    ),
     # docs/04 - the limits a unit test of that parser builds; pinned line carries the meaning.
-    ("framework/http/src/parser.rs", 689, 689, 689): r"^\s*let limits = ServerLimits::default\(\);$",
+    ("framework/http/src/parser.rs", 689, 689): r"^\s*let limits = ServerLimits::default\(\);$",
     # docs/04, docs/10 - HMAC verification, constant time by construction of `ring`.
-    ("framework/security/src/jwt.rs", 84, 84, 84): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
+    ("framework/security/src/jwt.rs", 84, 84): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
     # docs/04, docs/10 - the project's own constant-time comparison helper.
-    ("framework/security/src/constant_time.rs", 6, 6, 6): r"pub fn constant_time_eq\(a: &\[u8\], b: &\[u8\]\) -> bool \{",
+    ("framework/security/src/constant_time.rs", 6, 6): r"pub fn constant_time_eq\(a: &\[u8\], b: &\[u8\]\) -> bool \{",
     # docs/05 - the request context the accessors are the API for.
-    ("framework/aether/src/app.rs", 296, 333, 296): r"pub struct RequestContext \{",
+    ("framework/aether/src/app.rs", 296, 333): (r"pub struct RequestContext \{", r"^\}$"),
     # docs/05 - the small-vector type behind repeated field lines.
-    ("framework/aether/src/app.rs", 250, 250, 250): r"pub\(crate\) type HeaderLines",
+    ("framework/aether/src/app.rs", 250, 250): r"pub\(crate\) type HeaderLines",
     # docs/05 - the private accessor that hands them out.
-    ("framework/aether/src/app.rs", 580, 580, 580): r"fn lines_for\(&self, name: &str\)",
+    ("framework/aether/src/app.rs", 580, 580): r"fn lines_for\(&self, name: &str\)",
     # docs/05 - the three public writers, all delegating to one framing function.
-    ("framework/http/src/response.rs", 225, 255, 234): r"pub fn write_http1_to_with_body",
+    ("framework/http/src/response.rs", 225, 255): (
+        r"pub fn write_http1_to\(&self, out: &mut BytesMut\) \{",
+        r"^ {4}\}$",
+    ),
     # docs/05 - the single authority for response framing.
-    ("framework/http/src/response.rs", 257, 257, 257): r"fn write_http1_response\(&self, out: &mut BytesMut, minor: u8, include_body: bool\) \{",
+    ("framework/http/src/response.rs", 257, 257): r"fn write_http1_response\(&self, out: &mut BytesMut, minor: u8, include_body: bool\) \{",
     # docs/05 - the version-echoing writer.
-    ("framework/http/src/response.rs", 246, 255, 246): r"pub fn write_http1_to_for_request_version\(",
+    ("framework/http/src/response.rs", 246, 255): (
+        r"pub fn write_http1_to_for_request_version\(",
+        r"^ {4}\}$",
+    ),
     # docs/05 - its two call sites in the connection loop.
-    ("framework/aether/src/app.rs", 1915, 1915, 1915): r"response\.write_http1_to_for_request_version\(",
-    ("framework/aether/src/app.rs", 2008, 2008, 2008): r"r\.write_http1_to_for_request_version\(",
+    ("framework/aether/src/app.rs", 1915, 1915): r"response\.write_http1_to_for_request_version\(",
+    ("framework/aether/src/app.rs", 2008, 2008): r"r\.write_http1_to_for_request_version\(",
     # docs/05 - the pre-acceptance rejection path's plain writer.
-    ("framework/aether/src/app.rs", 1680, 1680, 1680): r"r\.write_http1_to\(&mut rej_buf\);",
+    ("framework/aether/src/app.rs", 1680, 1680): r"r\.write_http1_to\(&mut rej_buf\);",
     # docs/05 - the other three plain-writer exits: 408 read timeout, the parse-error response,
-    # and the 413 cap refusal. The first two lines are textually identical, so the pinned line is
-    # the only thing separating them.
-    ("framework/aether/src/app.rs", 2142, 2142, 2142): r"err_res\.write_http1_to\(&mut write_buf\);",
-    ("framework/aether/src/app.rs", 2192, 2192, 2192): r"err_res\.write_http1_to\(&mut write_buf\);",
-    ("framework/aether/src/app.rs", 2576, 2576, 2576): r"err_res\.write_http1_to\(write_buf\);",
+    # and the 413 cap refusal. The first two lines are textually identical, so the pin's
+    # coordinate is the only thing separating them.
+    ("framework/aether/src/app.rs", 2142, 2142): r"err_res\.write_http1_to\(&mut write_buf\);",
+    ("framework/aether/src/app.rs", 2192, 2192): r"err_res\.write_http1_to\(&mut write_buf\);",
+    ("framework/aether/src/app.rs", 2576, 2576): r"err_res\.write_http1_to\(write_buf\);",
     # docs/05 - the sanitiser every header value passes through.
-    ("framework/http/src/response.rs", 310, 310, 310): r"fn write_sanitized_field_value",
+    ("framework/http/src/response.rs", 310, 310): r"fn write_sanitized_field_value",
     # docs/07, docs/00 - the buffer budget check before a read is charged.
-    ("framework/aether/src/app.rs", 2247, 2247, 2247): r"conn_buf\.len\(\) \+ n > limits_clone\.max_header_bytes \+ limits_clone\.max_body_bytes",
+    ("framework/aether/src/app.rs", 2247, 2247): r"conn_buf\.len\(\) \+ n > limits_clone\.max_header_bytes \+ limits_clone\.max_body_bytes",
     # docs/07 - connection admission racing shutdown.
-    ("framework/aether/src/app.rs", 1611, 1618, 1614): r"conn_semaphore\.clone\(\)\.acquire_owned\(\)",
+    ("framework/aether/src/app.rs", 1611, 1618): (
+        r"let permit = tokio::select! \{",
+        r"^ {12}\};$",
+    ),
     # docs/07 - the declared-length bound.
-    ("framework/http/src/parser.rs", 262, 262, 262): r"cl > limits\.max_body_bytes",
+    ("framework/http/src/parser.rs", 262, 262): r"cl > limits\.max_body_bytes",
     # docs/07 - the per-chunk DATA bound on chunked framing.
-    ("framework/http/src/parser.rs", 647, 647, 647): r"size > limits\.max_body_bytes as u64",
+    ("framework/http/src/parser.rs", 647, 647): r"size > limits\.max_body_bytes as u64",
     # docs/07 - the cumulative bound; this one line is generic, so the pin's line is the coordinate
     # and `checked_add` at 659-661 is what makes it cumulative. Keep the pair when editing.
-    ("framework/http/src/parser.rs", 664, 664, 664): r"^\s*> limits\.max_body_bytes$",
+    ("framework/http/src/parser.rs", 664, 664): r"^\s*> limits\.max_body_bytes$",
     # docs/07 - the h2 DATA bound that mirrors it.
-    ("framework/aether/src/http2.rs", 432, 432, 432): r"buf\.len\(\) \+ chunk\.len\(\) > limits\.max_body_bytes",
+    ("framework/aether/src/http2.rs", 432, 432): r"buf\.len\(\) \+ chunk\.len\(\) > limits\.max_body_bytes",
     # docs/09 - the error-to-response contract, including the two deliberate omissions.
-    ("framework/aether/src/app.rs", 99, 127, 110): r"pub trait IntoResponseError",
+    ("framework/aether/src/app.rs", 110, 127): (r"pub trait IntoResponseError: Send \{", r"^ {4}\}$"),
 }
 
 
@@ -236,10 +280,58 @@ def anchor_lines(anchor: str, text: str) -> list[int]:
     return [text.count("\n", 0, m.start()) + 1 for m in re.finditer(anchor, text, re.M)]
 
 
+def line_finding(
+    where: str, key: tuple[str, int, int], lineno: int, pattern: str, line: str, whole: str
+) -> Finding | None:
+    """None when `pattern` still matches `line`; otherwise the finding, naming where it went."""
+    if re.search(pattern, line):
+        return None
+    elsewhere = anchor_lines(pattern, whole)
+    listed = ", ".join(str(n) for n in elsewhere[:3])
+    if not elsewhere:
+        moved = "the pattern matches nowhere in this file"
+    elif len(elsewhere) == 1:
+        moved = f"the pattern now matches only at {key[0]}:{listed}"
+    else:
+        # A last line like `}` is never unique, so the report lists where the pattern lives
+        # instead of pretending it names one place.
+        moved = (
+            f"the pattern now matches at {key[0]}:{listed}"
+            + (" (first three)" if len(elsewhere) > 3 else "")
+            + ", and it is not unique, so re-derive the coordinate from the code"
+        )
+    first = lineno == key[1]
+    if elsewhere:
+        message = (
+            "the span's first line moved"
+            if first
+            else "the span's last line moved"
+        )
+        detail = (
+            f"pinned at {key[0]}:{lineno}; {moved}. "
+            + (
+                "the lines above this span moved, so re-derive the citation"
+                if first
+                else "an edit inside the span moved its end, so re-derive both ends"
+            )
+        )
+    else:
+        message = (
+            "the span's first line no longer holds what the pin records"
+            if first
+            else "the span's last line no longer holds what the pin records"
+        )
+        detail = (
+            f"pinned at {key[0]}:{lineno} must match /{pattern}/; {moved} "
+            "- the code this citation named was replaced"
+        )
+    return Finding(where, message, detail)
+
+
 def check(
     root: Path = REPO_ROOT,
     docs: list[Path] | None = None,
-    pins: dict[tuple[str, int, int, int], str] | None = None,
+    pins: dict[tuple[str, int, int], str | tuple[str, str]] | None = None,
 ) -> tuple[list[Citation], list[Finding]]:
     """Audit the docs against the tree; returns the census and the findings."""
     pins = PINS if pins is None else pins
@@ -248,7 +340,7 @@ def check(
     index = basename_index(root)
     all_citations: list[Citation] = []
     findings: list[Finding] = []
-    used_pins: set[tuple[str, int, int, int]] = set()
+    used_pins: set[tuple[str, int, int]] = set()
 
     for doc in docs:
         citations, broken = citations_in(doc)
@@ -273,10 +365,10 @@ def check(
                 )
                 continue
             key = (src.relative_to(root).as_posix(), c.start, c.end)
-            pin = next((p for p in pins if p[:3] == key), None)
+            pin = pins.get(key)
             if pin is None:
                 siblings = sorted(k for k in pins if k[0] == key[0])
-                near = ", ".join(f"{a}-{b}@{line}" for _, a, b, line in siblings) or "none"
+                near = ", ".join(f"{a}-{b}" for _, a, b in siblings) or "none"
                 findings.append(
                     Finding(
                         where,
@@ -285,43 +377,30 @@ def check(
                     )
                 )
                 continue
-            used_pins.add(pin)
-            anchor_line, anchor = pin[3], pins[pin]
-            span = "\n".join(lines[c.start - 1 : c.end])
-            match = re.search(anchor, span, re.M)
-            found_line = None if match is None else span.count("\n", 0, match.start()) + c.start
-            if found_line == anchor_line:
-                continue
-            if found_line is not None:
+            if isinstance(pin, tuple) != (c.start != c.end):
                 findings.append(
                     Finding(
                         where,
-                        "the anchor sits on a different line than the pin records",
-                        f"pinned at {key[0]}:{anchor_line}, found at {key[0]}:{found_line}; "
-                        "the lines above this span moved, so re-derive the citation",
+                        "this pin does not match the span's shape",
+                        "a single-line span pins one regex; a multi-line span pins "
+                        "(first line, last line) so neither end can drift unobserved",
                     )
                 )
                 continue
-            elsewhere = anchor_lines(anchor, src.read_text(encoding="utf-8", errors="replace"))
-            hint = (
-                f"the anchor now matches only at {src.relative_to(root).as_posix()}:"
-                + ", ".join(str(n) for n in elsewhere[:3])
-                if elsewhere
-                else "the anchor matches nowhere in this file"
-            )
-            findings.append(
-                Finding(
-                    where,
-                    "the span does not hold what the prose claims",
-                    f"anchor {anchor!r} missing from {key[0]}:{c.start}-{c.end}; {hint}",
-                )
-            )
+            used_pins.add(key)
+            first_re, last_re = pin if isinstance(pin, tuple) else (pin, pin)
+            whole = src.read_text(encoding="utf-8", errors="replace")
+            finding = line_finding(where, key, c.start, first_re, lines[c.start - 1], whole)
+            if finding is None and c.start != c.end:
+                finding = line_finding(where, key, c.end, last_re, lines[c.end - 1], whole)
+            if finding is not None:
+                findings.append(finding)
 
     for key in sorted(pins):
         if key not in used_pins:
             findings.append(
                 Finding(
-                    f"{key[0]}:{key[1]}-{key[2]}@{key[3]}",
+                    f"{key[0]}:{key[1]}-{key[2]}",
                     "stale pin: no citation in docs/ points here",
                     "remove it, or point a document at it",
                 )

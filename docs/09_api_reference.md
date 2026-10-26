@@ -78,7 +78,7 @@
 #### `app.get(path, handler)` و `app.get_async(path, handler)`
 * **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse`، وهي ستة أنواع
   مطبّقة في الشجرة: `Response`، `&'static str`، `String`، `(u16, &'static str)`، `(u16, String)`،
-  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:99-127`: سمة
+  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:110-127`: سمة
   يطلَب منها `error_status` وحدها، و`error_code` و`error_detail` بقيم افتراضية — وهي ليست
   `IntoResponse` حتى لا تصير `Err` إجابة 200). نوع `Json` العام هو مُستخرِج
   (extractor) يُقرأ به جسم الطلب، ولا يطبّق `IntoResponse`، فلا يمكن إرجاع `Json<T>` من معالج.
@@ -135,7 +135,7 @@ pub trait IntoResponse: Send {
 4. **`(u16, &'static str)`**: تعيين رمز الحالة والنص (مثال: `(201, "Created")` أو `(404, "Not Found")`).
 5. **`(u16, String)`**: تعيين رمز الحالة مع نص ديناميكي.
 6. **`Result<T, E>`**: إذا كانت النتيجة `Ok` يتم تحويل `T` إلى استجابة، وإذا كانت `Err` فالاستجابة
-   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:99-127`): الحالة من
+   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:110-127`): الحالة من
    `error_status` و`code` من صنفها، و`&'static str` و`String` تجيب 400 بصيغة JSON تحتوي رسالة
    الخطأ، و`AetherError` تجيب 400/404/405/413/431/500/504 بحسب الحالة مع إخفاء الرسالة على 5xx.
 

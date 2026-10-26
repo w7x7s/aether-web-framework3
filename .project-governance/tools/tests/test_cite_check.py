@@ -5,15 +5,16 @@ gate that stays green because it stopped looking is the defect it was written to
 builds a four-file tree, points a document at it, and asserts the exact finding.
 
 The cases come from the drift track 80 actually measured on this repository - a coordinate edited
-by one line, a symbol renamed out from under a span, a citation added without a pin, a pin left
-behind after the citation moved, a basename that matches two files - plus the two forms the corpus
-uses, `file.rs:12` and a bare `:12` inherited from the file named earlier on the same line.
+by one line, an edit that moves a span's end while its start stays put, a symbol renamed out from
+under a span, a citation added without a pin, a pin left behind after the citation moved, a
+basename that matches two files - plus the two forms the corpus uses, `file.rs:12` and a bare `:12`
+inherited from the file named earlier on the same line.
 
-Two properties in particular are not incidental. A one-line insertion above a cited span must fail
-even when the span is longer than the shift: anchoring "somewhere inside the span" let exactly that
-slip through, and the doc then points one line off while the gate reports success. And the whole
-repository must pass, which is asserted with a floor on the citation count so the test cannot pass
-because the glob found nothing.
+Three properties are not incidental. A multi-line span pins both ends, so an edit *inside* the span
+fails even though the first line never moved; the first version pinned one line inside the span and
+let exactly that through. A pin whose shape disagrees with the span (one regex for a range, or a
+pair for a single line) is refused rather than half-checked. And the whole repository must pass,
+asserted with a floor on the citation count so the test cannot pass because the glob found nothing.
 
     python -B -m unittest discover -s .project-governance/tools/tests
 """
@@ -49,6 +50,9 @@ fn third() {
 }
 """
 
+# The same file with one line inserted above `fn third`, which moves that function from 7 to 8.
+SHIFTED = "fn first() {}\n\n\nfn second() {\n    let charge = 1;\n}\n\nfn third() {\n    let charge = 2;\n}\n"
+
 
 class Tree:
     """A temporary root with a source file, a second file of the same name elsewhere, and a doc."""
@@ -78,16 +82,17 @@ class CiteCheckTest(unittest.TestCase):
     def messages(self, findings):
         return "\n".join(f"{f.where}: {f.message} :: {f.detail}" for f in findings)
 
-    def test_full_path_citation_holds_its_anchor(self):
+    def test_full_path_citation_holds_both_ends(self):
         citations, findings = self.audit(
-            "See `src/deep/app.rs:7-9`.", {("src/deep/app.rs", 7, 9, 8): r"let charge = 2;"}
+            "See `src/deep/app.rs:7-9`.",
+            {("src/deep/app.rs", 7, 9): (r"fn third\(\) \{", r"^\}$")},
         )
         self.assertEqual(findings, [])
         self.assertEqual(len(citations), 1)
 
     def test_short_basename_resolves_to_the_single_file(self):
         citations, findings = self.audit(
-            "See `app.rs:8`.", {("src/deep/app.rs", 8, 8, 8): r"let charge = 2;"}
+            "See `app.rs:8`.", {("src/deep/app.rs", 8, 8): r"let charge = 2;"}
         )
         self.assertEqual(findings, [])
         self.assertEqual(citations[0].file_token, "app.rs")
@@ -95,7 +100,10 @@ class CiteCheckTest(unittest.TestCase):
     def test_bare_coordinate_inherits_the_file_on_its_line(self):
         citations, findings = self.audit(
             "The bound (`src/deep/app.rs:7`، `:8`) covers both kinds.",
-            {("src/deep/app.rs", 7, 7, 7): r"fn third", ("src/deep/app.rs", 8, 8, 8): r"let charge = 2;"},
+            {
+                ("src/deep/app.rs", 7, 7): r"fn third",
+                ("src/deep/app.rs", 8, 8): r"let charge = 2;",
+            },
         )
         self.assertEqual(findings, [])
         self.assertEqual([c.file_token for c in citations], ["src/deep/app.rs", "src/deep/app.rs"])
@@ -108,40 +116,74 @@ class CiteCheckTest(unittest.TestCase):
 
     def test_en_dash_range_is_read_as_a_range(self):
         citations, findings = self.audit(
-            "See `src/deep/app.rs:7–9`.", {("src/deep/app.rs", 7, 9, 8): r"let charge = 2;"}
+            "See `src/deep/app.rs:7–9`.",
+            {("src/deep/app.rs", 7, 9): (r"fn third\(\) \{", r"^\}$")},
         )
         self.assertEqual(findings, [])
         self.assertEqual((citations[0].start, citations[0].end), (7, 9))
 
-    def test_anchor_on_another_line_fails_even_inside_the_span(self):
-        # A one-line insertion above the function moves `let charge = 2;` from line 8 to line 9,
-        # while the cited span 7-9 still overlaps it. "The anchor is somewhere in the span" would
-        # pass here and the reader would open a span that starts one line early; the pinned line is
-        # what makes this fail.
+    def test_first_line_moved_fails_with_the_shifted_coordinate(self):
+        # A one-line insertion above the function moves `fn third` from 7 to 8; the cited span
+        # still exists and still ends on a `}`, so only the pinned first line can catch this.
         _, findings = self.audit(
-            "See `src/deep/app.rs:7-9`.", {("src/deep/app.rs", 7, 9, 8): r"let charge = 2;"},
-            source="fn first() {}\n\n\nfn second() {\n    let charge = 1;\n}\n\nfn third() {\n    let charge = 2;\n}\n",
+            "See `src/deep/app.rs:7-9`.",
+            {("src/deep/app.rs", 7, 9): (r"fn third\(\) \{", r"^\}$")},
+            source=SHIFTED,
         )
         text = self.messages(findings)
-        self.assertIn("different line than the pin records", text)
-        self.assertIn("pinned at src/deep/app.rs:8, found at src/deep/app.rs:9", text)
+        self.assertIn("the span's first line moved", text)
+        self.assertIn("pinned at src/deep/app.rs:7; the pattern now matches only at src/deep/app.rs:8", text)
+        self.assertIn("re-derive the citation", text)
 
-    def test_missing_anchor_names_where_it_went(self):
-        _, findings = self.audit(
-            "See `src/deep/app.rs:4`.", {("src/deep/app.rs", 4, 4, 4): r"let total = 1;"}
+    def test_edit_inside_the_span_moves_its_end(self):
+        # `let total = 3;` inserted *inside* `fn third`: line 7 is untouched, so an anchor-only
+        # check is green while the citation's last line is now the initializer and the closing
+        # brace has moved to 10. This is the "re-derive both ends" rule.
+        source = SOURCE.replace(
+            "fn third() {\n    let charge = 2;", "fn third() {\n    let total = 3;\n    let charge = 2;"
         )
-        self.assertIn("does not hold what the prose claims", self.messages(findings))
-        self.assertIn("matches nowhere in this file", self.messages(findings))
+        _, findings = self.audit(
+            "See `src/deep/app.rs:7-9`.",
+            {("src/deep/app.rs", 7, 9): (r"fn third\(\) \{", r"^\}$")},
+            source=source,
+        )
+        text = self.messages(findings)
+        self.assertIn("the span's last line moved", text)
+        # The last line of a function is `}`, which also closes `fn second`; the report must list
+        # both survivors and say the pattern is not unique rather than claim one location.
+        self.assertIn("the pattern now matches at src/deep/app.rs:5, 10", text)
+        self.assertIn("not unique", text)
+        self.assertIn("re-derive both ends", text)
+
+    def test_missing_first_line_names_nowhere_it_went(self):
+        _, findings = self.audit(
+            "See `src/deep/app.rs:4`.", {("src/deep/app.rs", 4, 4): r"let total = 1;"}
+        )
+        text = self.messages(findings)
+        self.assertIn("the span's first line no longer holds what the pin records", text)
+        self.assertIn("matches nowhere in this file", text)
 
     def test_renamed_symbol_is_reported_with_the_surviving_line(self):
-        # The span still exists; the symbol inside it was replaced by a same-shaped one that also
-        # occurs later in the file, so the report can name the line it survives on.
+        # The span still exists; the symbol it pinned at its end was replaced by a same-shaped one
+        # that also occurs later in the file, so the report can name the line it survives on.
         _, findings = self.audit(
-            "See `src/deep/app.rs:4-5`.", {("src/deep/app.rs", 4, 5, 5): r"let charge = 2;"}
+            "See `src/deep/app.rs:4-5`.",
+            {("src/deep/app.rs", 4, 5): (r"let charge = 1;", r"let charge = 2;")},
         )
         text = self.messages(findings)
-        self.assertIn("does not hold what the prose claims", text)
+        self.assertIn("the span's last line moved", text)
         self.assertIn("matches only at src/deep/app.rs:8", text)
+
+    def test_pin_shape_must_match_the_span(self):
+        _, findings = self.audit(
+            "See `src/deep/app.rs:7-9`.", {("src/deep/app.rs", 7, 9): r"fn third"}
+        )
+        self.assertIn("does not match the span's shape", self.messages(findings))
+        _, findings = self.audit(
+            "See `src/deep/app.rs:8`.",
+            {("src/deep/app.rs", 8, 8): (r"let charge = 2;", r"^\}$")},
+        )
+        self.assertIn("does not match the span's shape", self.messages(findings))
 
     def test_citation_without_a_pin_is_refused(self):
         _, findings = self.audit("See `src/deep/app.rs:8`.", {})
@@ -149,7 +191,11 @@ class CiteCheckTest(unittest.TestCase):
 
     def test_pin_without_a_citation_is_refused(self):
         _, findings = self.audit(
-            "See `src/deep/app.rs:8`.", {("src/deep/app.rs", 8, 8, 8): r"let charge = 2;", ("src/deep/app.rs", 1, 1, 1): r"fn first"}
+            "See `src/deep/app.rs:8`.",
+            {
+                ("src/deep/app.rs", 8, 8): r"let charge = 2;",
+                ("src/deep/app.rs", 1, 1): r"fn first",
+            },
         )
         self.assertIn("stale pin", self.messages(findings))
         self.assertEqual(sum("stale pin" in f.message for f in findings), 1)
@@ -178,7 +224,7 @@ class CiteCheckTest(unittest.TestCase):
     def test_main_is_quiet_on_a_clean_tree(self):
         tree = Tree("See `app.rs:7`.", duplicate=False)
         self.addCleanup(tree.close)
-        pins = {("src/deep/app.rs", 7, 7, 7): r"fn third"}
+        pins = {("src/deep/app.rs", 7, 7): r"fn third"}
         out = io.StringIO()
         with mock.patch.object(cc, "PINS", pins), contextlib.redirect_stdout(out):
             status = cc.main(["--root", str(tree.root)])
@@ -202,7 +248,7 @@ class RepositoryTest(unittest.TestCase):
             src, _ = cc.resolve_file(c.file_token, REPO, index)
             if src is not None:
                 used.add((src.relative_to(REPO).as_posix(), c.start, c.end))
-        unused = sorted(p for p in cc.PINS if p[:3] not in used)
+        unused = sorted(p for p in cc.PINS if p not in used)
         self.assertEqual(unused, [], f"pins no citation points at: {unused}")
 
 

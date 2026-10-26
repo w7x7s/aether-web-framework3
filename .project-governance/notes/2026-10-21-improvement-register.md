@@ -2728,11 +2728,12 @@ removed one.
 - **The defect, stated as a measurement.** Track 75 re-derived seven citations because it had to edit
   them, and said so in this register: the rest of the class was left registered rather than swept.
   This track swept it, and the guess was low. At `e81efed` the human set carried **61** citations over
-  **40** distinct spans; **29** of them, in **7 of the 14** documents, named a span that does not hold
-  what the sentence claims. Resolution and bounds were already clean — every file existed, every span
-  was inside its file — which is precisely why the defect survived: an existence check passes on a
-  coordinate that lands on unrelated code. `app.rs:1946-1950` was another branch of the same
-  `conn_buf` loop; `response.rs:287` was a date write beside the header emitter.
+  **40** distinct spans; **36** coordinates, in **8 of the 14** documents, named a span that does not
+  hold what the sentence claims (29 replaced in `b8d6ffa`, 7 more once every pin was read - below).
+  Resolution and bounds were already clean — every file existed, every span was inside its file —
+  which is precisely why the defect survived: an existence check passes on a coordinate that lands on
+  unrelated code. `app.rs:1946-1950` was another branch of the same `conn_buf` loop; `response.rs:287`
+  was a date write beside the header emitter.
 - **The classes, because they recur.** `app.rs` moved by whole-region insertions (1769→1915,
   1857→2008, 1540→1680, 1631→1771, 239→250, 535→580, and four multi-line spans into
   2185-2189 / 2190 / 2224-2234 / 2102-2106, plus 2329→2499-2501); `response.rs` moved its writer out
@@ -2741,6 +2742,15 @@ removed one.
   whole-request one); `worker.rs` 133→23; `trie.rs` 84→100 in two documents; `jwt.rs` 82→84 in two.
   A citation into a file that grows above the target is wrong the day it is written or silently right
   for a while, which is the same reason this project stopped trusting frozen literals.
+- **The seven the pins found, after the sweep looked finished.** Reading each pin against its span
+  rather than trusting the first sweep exposed three more defects: `docs/02:66` quoted a parse-loop
+  excerpt at `app.rs:1624-1636` (the accept arm) and `app.rs:1936-1950` (the write deadline), two
+  regions of the right function that the excerpt does not show - replaced by the composite the code
+  actually has (`app.rs:1766-1776` head and call, `:2093` the buffer advance, `:2133`/`:2184` the two
+  arms); `docs/09`'s `IntoResponseError` span started at `:99`, inside the preceding doc comment, true
+  at `:110`; and `node.rs:41-43` stopped one line before `supports_method`'s closing brace, true at
+  `42-44`, in three documents. Seven coordinates, and each was a span whose *ends* were wrong while
+  its start or its content was close enough to pass an anchor-anywhere check.
 - **The three that no scanner could see.** `docs/05:129` listed five refusal coordinates, but only
   `app.rs:1540` was backticked; `1986` / `2036` / `2090` / `2120` were plain digits. The sentence is
   now four backticked citations (`app.rs:1680`, `:2142`, `:2192`, `:2576`) and the count it states —
@@ -2749,23 +2759,30 @@ removed one.
 - **The gate is committed, not a script that ran once.** `.project-governance/tools/cite_check.py`
   reads both citation forms (`file.rs:NNN[-MMM]` and a bare `:NNN` inherited from the file named
   earlier on the same line), resolves an exact repo-relative path first and then a unique basename
-  (ambiguity is a failure), and refuses six conditions: no such file, ambiguous basename, span
-  outside the file, a citation whose span has no pin, a pinned span whose anchor is not on the pinned
-  line, and a pin no citation points at. The pin is `(file, first, last, anchor line) -> regex` on a
-  four-file corpus of 43 spans. The anchor line belongs in the key: the first version accepted an
-  anchor anywhere in the span, and a blank line inserted above a 3-line citation then moved the
-  anchor without producing a finding — the exact off-by-one that had shipped in `docs/02`.
-- **17 unittests, and the repository test refuses to pass vacuously.** Each refusal is pinned on a
-  four-file tree, including the two-directional hint ("now matches only at `src/deep/app.rs:8`") and
-  a shifted-source case that keeps the anchor inside the span but on the wrong line. The test that
-  runs against this repository asserts `>= 50` citations and zero findings, so deleting the corpus
-  turns the gate red instead of green.
+  (ambiguity is a failure), and fails on nine conditions: a bare coordinate naming no file, no such
+  file, an ambiguous basename, a span outside the file, a citation whose span has no pin, a pin whose
+  shape disagrees with the span, a first line that moved or was replaced, a last line that moved or
+  was replaced, and a pin no citation points at. **The pin is
+  `(file, first line, last line) -> regex | (first regex, last regex)`**, 45 of them for 45 spans.
+  Both ends are in the key because the first version pinned one anchor line, and a pin that proves
+  only the first line is blind to an insertion *inside* the span: `docs/02`'s off-by-one survived a
+  mutant precisely because a 3-line span tolerates a one-line shift. A multi-line pin therefore states
+  what its first and last lines must say and the checker refuses a pin whose shape disagrees with the
+  span, so no span can be half-checked - this repository's "re-derive both ends" rule, mechanised.
+- **19 unittests, and the repository test refuses to pass vacuously.** Each refusal is pinned on a
+  four-file tree, including the two-directional hints ("the pattern now matches only at
+  `src/deep/app.rs:8`"; "now matches at ...:5, 10, and it is not unique"), a shifted-source case that
+  keeps the span alive one line off, and an edit *inside* the span that moves its end while its start
+  stays put. The test that runs against this repository asserts `>= 50` citations, zero findings, and
+  that every pin is used, so deleting the corpus turns the gate red instead of green.
 - **Falsified by four mutants on the real tree**, after the first version of the anchor rule survived
   one of them: a doc coordinate edited by one line → *not pinned*; a cited symbol renamed → *the span
-  does not hold what the prose claims*; one blank line above a cited span → *the anchor sits on a
-  different line* (pinned at `:2499`, found at `:2500`); one blank line at the top of `app.rs` →
-  **25 findings**, every citation below it, no survivors. The second and third runs are also what
-  found two tool defects: `@dataclass` cannot be loaded through
+  does not hold what the prose claims*; one blank line above a cited span → *the span's first line
+  moved* (pinned at `:2499`, found at `:2500`); one blank line at the top of `app.rs` → **25
+  findings**, every citation below it, no survivors. The both-ends redesign was then falsified in its
+  own direction on a fixture: a line inserted inside `fn third` leaves the first line matching and
+  moves the closing brace, and only the last-line pin reports it. The second and third mutant runs are
+  also what found two tool defects: `@dataclass` cannot be loaded through
   `importlib.util.spec_from_file_location` without a `sys.modules` entry (the records are
   `NamedTuple`), and the finding text used `→`, which crashed on a cp1252 stdout — a finding that
   cannot be printed is a crash where a report was owed.
@@ -2784,8 +2801,8 @@ removed one.
 - **Ledger.** `done PROB-0032`: problems 6 → 5 (0004, 0005, 0009, 0011, 0012 remain), and the ID
   stays in the allocation history the recycling ratchet reads.
 - **Gates on the final tree.** `cargo test --workspace` **527 / 0 / 1** over 50 `test result:` lines
-  (no markdown in this tree is a build input and the two new Python files are not built, so the count
-  could not move); `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
-  -- -D warnings` exit 0 / 0 warnings; governance `Ran 59 tests` / **OK** (42 + 17 new);
-  `cite_check.py` **64 citations / 43 spans / 0 findings**, exit 0; `validate` **exit 1** on the same
-  four standing lines. **Nothing pushed.**
+  (no markdown in this tree is a build input and the Python files are not built, so the count could
+  not move); `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0 / 0 warnings; governance `Ran 61 tests` / **OK** (42 before this track, 19
+  new); `cite_check.py` **66 citations / 45 spans / 0 findings**, exit 0; `validate` **exit 1** on the
+  same four standing lines. **Nothing pushed.**

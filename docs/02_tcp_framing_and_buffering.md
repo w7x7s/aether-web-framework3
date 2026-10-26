@@ -63,8 +63,10 @@ Check conn_buf again (Instant loop for pipelined requests!)
 
 ## 3. كود المعالجة في الـ Runtime (`app.rs`)
 
-هذا المقتطف من حلقة الخدمة الفعلية في `framework/aether/src/app.rs:1624-1636` و`app.rs:1936-1950`
-(حُذف منه جسم تنفيذ الطلب وأسباب الخطأ)، وهو ليُقرأ لا ليُترجَم: الدالة التي تُحلّل الرأس هي
+هذا المقتطف مركّب من حلقة الخدمة الفعلية: رأس الحلقة ونداء المحلل عند
+`framework/aether/src/app.rs:1766-1776`، وتقديم البافر بـ `split_to(consumed)` عند `:2093`،
+وفرعا `Ok(None)` و`Err(err)` عند `app.rs:2133` و`app.rs:2184` (حُذف منه جسم تنفيذ الطلب وأسباب الخطأ)،
+وهو ليُقرأ لا ليُترجَم: الدالة التي تُحلّل الرأس هي
 `parse_request_incremental` وليست `RequestView::parse` (الأخيرة موجودة في
 `framework/http/src/parser.rs:44` لكنها تخصّ حلقة `runtime/worker.rs` القديمة):
 

@@ -233,7 +233,7 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 77 | PROB-0012 | **yes** (CI runner or a Linux host) | `cargo check --target x86_64-unknown-linux-gnu` |
 | 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
 | 79 | evidence durability | no | move the track-72 probes into a committed probe |
-| 80 | PROB-0032 | no | done 2026-10-27 — 29 of the 61 citations in the `docs/` human set named a span that did not hold the prose; all re-derived, and `cite_check.py` now fails on the next one; see §11 |
+| 80 | PROB-0032 | no | done 2026-10-27 — 36 of the 61 citations in the `docs/` human set named a span that did not hold the prose; all re-derived, and `cite_check.py` now fails on the next one; see §11 |
 | 81 | PROB-0033 | no | done 2026-10-27 — baselines taken with `wait_for_registration`; three full-suite runs 527 / 0 / 1; a leaked handler guard caught by both fixed tests; see §10 |
 
 I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 80 is done (§11); 76,
@@ -260,18 +260,24 @@ than rewritten on suspicion, and the file's other two `150 ms` occurrences are n
 
 The plan was one sentence: read each cited span and require it to hold what the prose claims. The
 measurement made it worth writing a gate rather than fixing a list. At `e81efed` the `docs/` human set
-carried 61 citations over 40 distinct spans, and **29** of them — in 7 of the 14 documents — named a
-span that did not hold the prose. Every one resolved to an existing file and an in-bounds span, so an
-existence check had passed them all; `app.rs:1946-1950` pointed at another branch of the same
-`conn_buf` loop, and `response.rs:287` at a date write beside the header emitter.
+carried 61 citations over 40 distinct spans, and **36** coordinates — in 8 of the 14 documents —
+named a span that did not hold the prose. Every one resolved to an existing file and an in-bounds
+span, so an existence check had passed them all; `app.rs:1946-1950` pointed at another branch of the
+same `conn_buf` loop, and `response.rs:287` at a date write beside the header emitter. The last seven
+were found only by reading every pin: `docs/02` quoted a parse-loop excerpt at the accept arm and the
+write deadline rather than at the loop it pastes, `docs/09` started an `IntoResponseError` span inside
+the doc comment above it, and `node.rs:41-43` stopped one line short of the function's closing brace.
 
 `.project-governance/tools/cite_check.py` now reads both citation forms, resolves exact path then
-unique basename, and refuses a missing file, an ambiguous basename, an out-of-bounds span, an unpinned
-span, an anchor that is not on the pinned line, and a pin no citation points at. Pins are
-`(file, first, last, anchor line) -> regex`; the anchor line is in the key because the first version
-accepted the anchor anywhere in the span and let a blank line inserted above a 3-line citation pass —
-the same off-by-one that had shipped in `docs/02`. Four mutants on the real tree, 17 unittests, and a
-repository test that asserts `>= 50` citations so an emptied corpus fails instead of passing.
+unique basename, and fails on nine conditions including a missing file, an ambiguous basename, an
+out-of-bounds span, an unpinned span, a pin whose shape disagrees with the span, and a first or last
+line that moved or was replaced. Pins are `(file, first line, last line) -> regex |
+(first regex, last regex)`, 45 for 45 spans; both ends are in the key because a pin that proves one
+anchor line is blind to an insertion *inside* the span — the same off-by-one that had shipped in
+`docs/02` survived the first version of the gate because a 3-line span tolerates a one-line shift.
+Four mutants on the real tree, a fixture that moves the span's end without touching its start, 19
+unittests, and a repository test that asserts `>= 50` citations and that every pin is used, so an
+emptied corpus fails instead of passing.
 
 The notes corpus was measured too: 268 citations, 32 unresolvable (external crates, other projects,
 sentence-local short forms), so it is not mechanically gate-able at a prize worth paying. The seven

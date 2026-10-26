@@ -68,7 +68,7 @@ impl Method {
 
 **الميزة:**
 - فحص ما إذا كان المسار يدعم الأسلوب المطلوب يتم بتعليمة معالج واحدة (Single CPU Cycle)، وهو جسم
-  `RouteNode::supports_method` كما هو في `framework/router/src/node.rs:41-43`
+  `RouteNode::supports_method` كما هو في `framework/router/src/node.rs:42-44`
   (الحقل على العقدة اسمه `allowed_methods`، لا `allowed_methods_mask`):
   ```rust
   (self.allowed_methods & method.bitmask()) != 0

@@ -97,7 +97,7 @@
 - **تجزئة بدون Heap Allocations:** استخدام `SmallVec<[&str; 8]>` على الـ Stack لمطابقة مقاطع المسار في $O(K)$ حيث $K$ هو عمق المسار فقط.
 - **مطابقة أسلوب الطلب بتعليمة معالج واحدة (64-bit Bitmask):** يشغل كل أسلوب بتاً واحداً من حقل
   `u64` اسمه `allowed_methods` على عقدة الـ Trie، والفحص هو
-  (`framework/http/src/method.rs:25-43` و`framework/router/src/node.rs:41-43`):
+  (`framework/http/src/method.rs:25-43` و`framework/router/src/node.rs:42-44`):
   ```rust
   (self.allowed_methods & method.bitmask()) != 0
   ```

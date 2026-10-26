@@ -99,7 +99,7 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
      parameter form; a `/users/:id` route stays a *literal* segment (see `router/src/trie.rs:100`).
   3. **Catch-All Wildcards** (`/static/*filepath`) -> Checked last.
 - **Zero-Allocation Stack Traversal:** Path splitting uses `SmallVec<[&str; 8]>` on the CPU stack.
-- **64-bit Method Bitmask:** Checking whether a route supports `GET`, `POST`, `PUT`, `DELETE`, etc., is executed in a **single CPU instruction**. Each method owns one bit of the node's `allowed_methods: u64` (`framework/http/src/method.rs:25-43` numbers the bits, `framework/router/src/node.rs:41-43` is the test):
+- **64-bit Method Bitmask:** Checking whether a route supports `GET`, `POST`, `PUT`, `DELETE`, etc., is executed in a **single CPU instruction**. Each method owns one bit of the node's `allowed_methods: u64` (`framework/http/src/method.rs:25-43` numbers the bits, `framework/router/src/node.rs:42-44` is the test):
   ```rust
   (self.allowed_methods & method.bitmask()) != 0
   ```
