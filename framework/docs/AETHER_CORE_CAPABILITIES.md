@@ -17,7 +17,7 @@ This document specifies the core engineering assets, non-negotiable architectura
 
 ### 1.1 Single-Pass Zero-Copy HTTP/1.1 Parser (`RequestView`)
 - **Location:** `framework/http/src/parser.rs`
-- **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:262`), which returns
+- **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:338`), which returns
   the borrowed `RequestView` plus the decoded body and the consumed-byte count. `RequestView::parse`
   (`parser.rs:44`) is the `Content-Length`-only variant and is called only by the unused
   `framework/runtime/src/worker.rs:34`.

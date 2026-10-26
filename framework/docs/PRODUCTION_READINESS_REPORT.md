@@ -336,6 +336,23 @@ and not a count: a cached replay that had warnings to report would still hand th
 exit non-zero, and the run above was made on a warm cache (0.78 s) with nothing to replay. Counting
 `warning` lines is what the note warns about, and this tree no longer has any to count.
 
+**Re-measured on the track-73 slice-3 tree, 2026-10-26 — the `fmt` row is green.** The table above
+stays as the slice-2 reading it is, including its red `fmt` row; this slice changed only Markdown, and
+the gates were re-executed here anyway:
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | exit **0**, zero diff blocks — the standing format debt is closed by seven per-crate batches (`63b6326..e7644b9`), not by a repo-wide sweep. `FEATURE_COMPLETENESS_MATRIX.md` item 16 records the chain it retired and the two things the green run does not buy (no CI enforces it; the reading is `rustfmt 1.9.0-stable` with no `rustfmt.toml`) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit **0**, zero `warning`/`error` lines, re-run on this tree |
+| `cargo test --workspace` | **513 passed / 0 failed / 1 ignored**, exit 0, 50 per-target `test result:` lines |
+| `cargo build --workspace --examples` | exit 0 |
+| `python .project-governance/tools/project_governance_bootstrap.py validate` | exit **1**, the same four standing lines (three `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`) — permanent by track 73 slice 1, and ratcheted |
+| `python -B -m unittest discover -s .project-governance/tools/tests` | 42 / 0, exit 0 |
+
+**One gate is no longer red, so the ledger line is the only standing red**, and it is red on purpose:
+`validate` refuses ID reuse, and the three recycles are records in an append-only log that this
+project will not rewrite. **Nothing pushed.**
+
 **The clippy rows are cache-sensitive.** `cargo clippy` replays cached results per crate and does
 not reprint the individual warnings, so the same command on a warm cache reported **9** `^warning`
 lines and 2 distinct lints where the cold run reports 46 and 16 — the summaries (`generated N
@@ -400,7 +417,7 @@ consecutive run with identical per-target tallies: unit **271** (`aether` 33 →
 **474 passed / 0 failed / 1 ignored**. A fifth run the same day, after the pre-commit path
 verification had added its one invariant comment to `app.rs`, reproduced the identical per-target
 tallies — same 271 / 198 / 5, same 50 result lines, same total. A sixth, on the tree this slice
-ships — after the rationale comment that had sat above the `E4003` emission at `app.rs:98` was
+ships — after the rationale comment that had sat above the `E4003` emission at `app.rs:100` was
 deleted, leaving that change a single line — reproduced them again, and the six new tests re-run one
 at a time each report `1 passed`. The readings above are kept as dated history of the trees they
 measured; the sixth describes the tree in the repository.
@@ -450,7 +467,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:521`; PROB-0022, closed).
+`framework/aether/src/http2.rs:525`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -1104,8 +1121,8 @@ Two claims the falsification corrected, rather than confirmed:
    registered for `POST`, the guard answered `405` before the chain and removing it handed a `POST`
    a `101`.
 2. **The hand-built `101` is already body-less.** The HTTP layer refuses a body and a
-   `Content-Length` for any 1xx ([`framework/http/src/response.rs:269,279`](../http/src/response.rs),
-   unit-tested at `response.rs:697`),
+   `Content-Length` for any 1xx ([`framework/http/src/response.rs:292-294,302-304`](../http/src/response.rs)
+   — both gated by `status_forbids_body` at `:338` — unit-tested at `response.rs:730-748`),
    so what the client receives is `HTTP/1.1 101` with the ordinary post-pass headers (`Date`,
    `X-Request-ID`), no `Sec-WebSocket-Accept`, no body, and a connection that still serves HTTP/1.1 —
    the earlier draft's "post-pass included, body and all" was an assumption the wire did not support.
