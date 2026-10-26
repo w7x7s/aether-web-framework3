@@ -3,7 +3,7 @@
 //! (`aether_scheduler::sim`). Prints markdown tables; output is transcribed
 //! verbatim into framework/docs/SCHEDULING_COMPARISON.md.
 //!
-//! Run: cargo run -p aether-benchmarks --bin sched_compare --release [job_count]
+//! Run: `cargo run -p aether-benchmarks --bin sched_compare --release [job_count]`
 
 use std::env;
 

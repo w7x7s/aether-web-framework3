@@ -588,8 +588,8 @@ impl RequestContext {
     /// Parse the body as an RFC 7578 `multipart/form-data` payload.
     ///
     /// The returned parts borrow from [`Self::body`], so no file contents are copied.
-    /// Returns [`MultipartError::UnsupportedContentType`] when the request is not a
-    /// multipart form. The request body is already bounded by the server's configured
+    /// Returns [`aether_http::multipart::MultipartError::UnsupportedContentType`] when the request
+    /// is not a multipart form. The request body is already bounded by the server's configured
     /// body limit before the handler runs.
     pub fn multipart(
         &self,

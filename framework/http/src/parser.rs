@@ -491,8 +491,8 @@ fn is_token_char(b: u8) -> bool {
 /// and the decoded bytes, so each wire byte is parsed exactly once.
 ///
 /// The framing rules (hex size lines, extensions, chunk-trailing CRLF, trailer fields and
-/// their budgets) live only in [`ChunkedBodyDecoder::feed`]; `Content-Length`-framed
-/// requests never touch it.
+/// their budgets) live only in `ChunkedBodyDecoder::feed`, which is private and reached only
+/// through [`parse_request_incremental`]; `Content-Length`-framed requests never touch it.
 #[derive(Default)]
 pub struct ChunkedBodyDecoder {
     /// Absolute offset in the connection buffer of the first wire byte not yet validated.

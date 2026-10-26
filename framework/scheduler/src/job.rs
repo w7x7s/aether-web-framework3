@@ -62,7 +62,7 @@ impl JobClass {
     }
 }
 
-/// Description of a job handed to [`SchedulerEngine::admit`].
+/// Description of a job handed to [`crate::SchedulerEngine::admit`].
 #[derive(Debug, Clone, Copy)]
 pub struct NewJob {
     pub kind: JobKind,

@@ -50,7 +50,7 @@ struct Ticket {
 /// extensions allocates no more than it did before this feature existed.
 ///
 /// Priced, and priced only as far as it can be. Every entry adds [`EXTENSION_ENTRY_MEMORY`] plus
-/// [`size_of`](std::mem::size_of) of the value to the running request's memory registration, and
+/// [`size_of`] of the value to the running request's memory registration, and
 /// [`insert_sized`](Self::insert_sized) adds the heap the value's owner says it holds. What nobody
 /// can name is the heap of a type that does not declare it: an arbitrary `Send + Sync + 'static`
 /// value has no measurable size from here, and `get_mut` can grow one that was declared. A payload

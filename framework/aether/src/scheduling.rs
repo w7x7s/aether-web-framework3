@@ -75,7 +75,7 @@ pub const WRITE_BUF_INITIAL_CAPACITY: usize = 4096;
 
 /// What one entry of a request's [`Extensions`](crate::extensions::Extensions) map costs the
 /// allocator apart from the value stored in it, charged on top of
-/// [`size_of`](std::mem::size_of) of the value itself.
+/// [`size_of`] of the value itself.
 ///
 /// Measured 2026-10-26 by a counting allocator around the map shape the framework actually builds
 /// (`Option<Box<HashMap<TypeId, Entry>>>`, `Entry` being the boxed value plus its two `u64` price
