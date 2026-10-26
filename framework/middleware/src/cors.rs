@@ -67,7 +67,11 @@ impl CorsMiddleware {
             return;
         };
 
-        set_header_once(response, "Access-Control-Allow-Origin", effective.to_string());
+        set_header_once(
+            response,
+            "Access-Control-Allow-Origin",
+            effective.to_string(),
+        );
         if effective != "*" {
             add_vary_origin(response);
         }
@@ -79,7 +83,11 @@ impl CorsMiddleware {
             );
         }
         if self.credentials_allowed(effective) {
-            set_header_once(response, "Access-Control-Allow-Credentials", "true".to_string());
+            set_header_once(
+                response,
+                "Access-Control-Allow-Credentials",
+                "true".to_string(),
+            );
         }
     }
 
@@ -111,7 +119,11 @@ impl CorsMiddleware {
             return false;
         }
 
-        set_header_once(response, "Access-Control-Allow-Origin", effective.to_string());
+        set_header_once(
+            response,
+            "Access-Control-Allow-Origin",
+            effective.to_string(),
+        );
         // A preflight answer is decided by three request fields, not only `Origin`: the
         // 204/403 outcome also changes with `Access-Control-Request-Method` and
         // `Access-Control-Request-Headers`. Varying on `Origin` alone lets a shared cache
@@ -135,7 +147,11 @@ impl CorsMiddleware {
             );
         }
         if self.credentials_allowed(effective) {
-            set_header_once(response, "Access-Control-Allow-Credentials", "true".to_string());
+            set_header_once(
+                response,
+                "Access-Control-Allow-Credentials",
+                "true".to_string(),
+            );
         }
         set_header_once(
             response,
@@ -197,8 +213,16 @@ impl CorsMiddleware {
                 return true;
             }
             // Simple headers are always permitted without being listed.
-            const SAFELISTED: [&str; 4] = ["accept", "accept-language", "content-language", "content-type"];
-            if SAFELISTED.iter().any(|h| h.eq_ignore_ascii_case(requested_header)) {
+            const SAFELISTED: [&str; 4] = [
+                "accept",
+                "accept-language",
+                "content-language",
+                "content-type",
+            ];
+            if SAFELISTED
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(requested_header))
+            {
                 return true;
             }
             self.config
@@ -308,7 +332,10 @@ mod tests {
         mw.apply_for_origin(&mut res, Some("https://example.com"));
 
         assert_eq!(header(&res, "Access-Control-Allow-Origin"), vec!["*"]);
-        assert_eq!(header(&res, "Access-Control-Allow-Credentials"), vec!["true"]);
+        assert_eq!(
+            header(&res, "Access-Control-Allow-Credentials"),
+            vec!["true"]
+        );
     }
 
     #[test]
@@ -398,7 +425,10 @@ mod tests {
             header(&res, "Access-Control-Allow-Origin"),
             vec!["https://app.example.com"]
         );
-        assert_eq!(header(&res, "Access-Control-Allow-Credentials"), vec!["true"]);
+        assert_eq!(
+            header(&res, "Access-Control-Allow-Credentials"),
+            vec!["true"]
+        );
         assert_eq!(header(&res, "Vary"), vec!["Origin"]);
     }
 
@@ -407,7 +437,12 @@ mod tests {
         let mw = CorsMiddleware::new(CorsConfig::default());
         let mut res = Response::status(204, "No Content");
 
-        let allowed = mw.apply_preflight(&mut res, Some("https://example.com"), Some("POST"), Some("content-type"));
+        let allowed = mw.apply_preflight(
+            &mut res,
+            Some("https://example.com"),
+            Some("POST"),
+            Some("content-type"),
+        );
         assert!(allowed);
         assert_eq!(header(&res, "Access-Control-Max-Age"), vec!["86400"]);
         assert_eq!(
@@ -471,7 +506,12 @@ mod tests {
         });
         let mut res = Response::status(204, "No Content");
 
-        assert!(!mw.apply_preflight(&mut res, Some("https://evil.example.com"), Some("GET"), None));
+        assert!(!mw.apply_preflight(
+            &mut res,
+            Some("https://evil.example.com"),
+            Some("GET"),
+            None
+        ));
         assert!(header(&res, "Access-Control-Allow-Origin").is_empty());
     }
 

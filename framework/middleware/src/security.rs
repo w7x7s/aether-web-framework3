@@ -54,7 +54,11 @@ impl SecurityHeadersMiddleware {
 
     /// Apply security headers to the outgoing response
     pub fn apply(&self, response: &mut Response) {
-        set_unless_present(response, "X-Content-Type-Options", self.content_type_options);
+        set_unless_present(
+            response,
+            "X-Content-Type-Options",
+            self.content_type_options,
+        );
         set_unless_present(response, "X-Frame-Options", self.frame_options);
         set_unless_present(response, "X-XSS-Protection", self.xss_protection);
 
@@ -176,9 +180,15 @@ mod tests {
         let mut res = Response::text("hi");
         mw.apply(&mut res);
 
-        assert_eq!(header(&res, "Content-Security-Policy"), vec!["default-src 'self'"]);
+        assert_eq!(
+            header(&res, "Content-Security-Policy"),
+            vec!["default-src 'self'"]
+        );
         assert_eq!(header(&res, "Permissions-Policy"), vec!["geolocation=()"]);
-        assert_eq!(header(&res, "Cross-Origin-Resource-Policy"), vec!["same-origin"]);
+        assert_eq!(
+            header(&res, "Cross-Origin-Resource-Policy"),
+            vec!["same-origin"]
+        );
         assert!(header(&res, "Strict-Transport-Security").is_empty());
     }
 }

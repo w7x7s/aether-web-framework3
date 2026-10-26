@@ -43,7 +43,9 @@ impl Default for RateLimitConfig {
 pub enum RateLimitDecision {
     Allowed,
     /// `retry_after` is never zero: a client that is told to wait gets a real interval.
-    Limited { retry_after: Duration },
+    Limited {
+        retry_after: Duration,
+    },
 }
 
 /// What the limiter has done since creation, for operators and tests.
@@ -131,7 +133,8 @@ impl RateLimiter {
             }
             self.limited.fetch_add(1, Ordering::Relaxed);
             return RateLimitDecision::Limited {
-                retry_after: per.saturating_sub(now.saturating_duration_since(slot.last))
+                retry_after: per
+                    .saturating_sub(now.saturating_duration_since(slot.last))
                     .max(Duration::from_micros(1)),
             };
         }
@@ -319,8 +322,15 @@ mod tests {
         );
 
         // Long after every slot expired, the sweep makes room and tracking resumes.
-        assert_eq!(l.check(ip(10), t0 + Duration::from_millis(5000)), RateLimitDecision::Allowed);
-        assert_eq!(l.counters().failed_open, 1, "the sweep should have freed space");
+        assert_eq!(
+            l.check(ip(10), t0 + Duration::from_millis(5000)),
+            RateLimitDecision::Allowed
+        );
+        assert_eq!(
+            l.counters().failed_open,
+            1,
+            "the sweep should have freed space"
+        );
     }
 
     #[test]
@@ -359,11 +369,19 @@ mod tests {
         let l = limiter(2, 1000, 4);
         let t0 = Instant::now();
         assert_eq!(l.check(ip(12), t0), RateLimitDecision::Allowed);
-        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut guard = lock(&l.slots);
-            guard.insert(ip(13), Slot { tokens: 1, last: t0 });
-            panic!("poison it");
-        })));
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                let mut guard = lock(&l.slots);
+                guard.insert(
+                    ip(13),
+                    Slot {
+                        tokens: 1,
+                        last: t0,
+                    },
+                );
+                panic!("poison it");
+            },
+        )));
         assert_eq!(l.check(ip(12), t0), RateLimitDecision::Allowed);
         assert!(lock(&l.slots).contains_key(&ip(13)));
     }

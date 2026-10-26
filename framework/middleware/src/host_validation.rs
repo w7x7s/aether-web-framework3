@@ -211,8 +211,12 @@ mod tests {
     fn rejects_other_hosts_and_nothing_is_an_empty_match() {
         let h = v(&["example.com"]);
         for candidate in [
-            "notexample.com", "example.org", "sub.example.com", "evil.com/#@example.com",
-            "e.com", "",
+            "notexample.com",
+            "example.org",
+            "sub.example.com",
+            "evil.com/#@example.com",
+            "e.com",
+            "",
         ] {
             assert!(!h.accepts(Some(candidate)), "{candidate} must not match");
         }
@@ -249,11 +253,17 @@ mod tests {
         assert!(h.accepts(Some("a.example.com")));
         assert!(h.accepts(Some("A.B.EXAMPLE.com:443")));
         assert!(h.accepts(Some("deep.sub.example.com")));
-        assert!(!h.accepts(Some("example.com")), "the apex is a different name");
+        assert!(
+            !h.accepts(Some("example.com")),
+            "the apex is a different name"
+        );
         assert!(!h.accepts(Some("notexample.com")));
         assert!(!h.accepts(Some("example.com.evil.net")));
         assert!(HostValidation::new(["*."]).is_err());
-        assert!(HostValidation::new(["*.com"]).is_err(), "a TLD wildcard would list the whole zone");
+        assert!(
+            HostValidation::new(["*.com"]).is_err(),
+            "a TLD wildcard would list the whole zone"
+        );
     }
 
     #[test]
@@ -281,6 +291,10 @@ mod tests {
             res.body
         );
         // A framing-legal empty body must not become a second Content-Length source.
-        assert!(!res.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")));
+        assert!(
+            !res.headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+        );
     }
 }

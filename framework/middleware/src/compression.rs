@@ -17,9 +17,9 @@ impl Default for CompressionConfig {
     fn default() -> Self {
         Self {
             enable_gzip: true,
-            enable_brotli: false, // Brotli is slower, disable by default
+            enable_brotli: false,       // Brotli is slower, disable by default
             min_compression_size: 1024, // Only compress responses >= 1KB
-            compression_level: 6, // Default balance between speed and compression
+            compression_level: 6,       // Default balance between speed and compression
         }
     }
 }
@@ -113,11 +113,12 @@ impl CompressionMiddleware {
     }
 
     fn compress_gzip(&self, data: &[u8]) -> Result<Bytes, std::io::Error> {
-        use flate2::write::GzEncoder;
         use flate2::Compression;
+        use flate2::write::GzEncoder;
         use std::io::Write;
 
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::new(self.config.compression_level));
+        let mut encoder =
+            GzEncoder::new(Vec::new(), Compression::new(self.config.compression_level));
         encoder.write_all(data)?;
         Ok(Bytes::from(encoder.finish()?))
     }
@@ -130,7 +131,7 @@ impl CompressionMiddleware {
             Vec::new(),
             4096, // buffer size
             self.config.compression_level,
-            22,   // lg_window_size
+            22, // lg_window_size
         );
         writer.write_all(data)?;
         Ok(Bytes::from(writer.into_inner()))
@@ -138,7 +139,9 @@ impl CompressionMiddleware {
 
     fn update_content_length(&self, response: &mut Response) {
         // Remove old Content-Length and add new one
-        response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
+        response
+            .headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
         response.add_header("Content-Length", response.body.len().to_string());
     }
 }
@@ -184,7 +187,8 @@ fn is_precompressed_content_type(response: &Response) -> bool {
             // `get(..n)` yields None when `n` lands mid-char: a Content-Type carrying a
             // non-ASCII byte (app-controlled, but the panic escapes handler isolation
             // because this runs in the connection task) must not kill the socket.
-            mime.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p))
+            mime.get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p))
         })
 }
 
@@ -211,7 +215,11 @@ fn add_vary(response: &mut Response) {
 /// `gzip;q=0` explicitly forbids gzip even though the token `gzip` is present. Per RFC 9110
 /// §12.5.1 a q-value of 0 means "not acceptable", and an unlisted coding is only acceptable
 /// when the wildcard `*` is present. Ties prefer Brotli, which has the better ratio.
-pub fn select_encoding(accept: &str, gzip_enabled: bool, brotli_enabled: bool) -> Option<&'static str> {
+pub fn select_encoding(
+    accept: &str,
+    gzip_enabled: bool,
+    brotli_enabled: bool,
+) -> Option<&'static str> {
     let mut gzip_q: Option<f32> = None;
     let mut br_q: Option<f32> = None;
     let mut wildcard_q: Option<f32> = None;
@@ -275,7 +283,12 @@ mod tests {
         assert_eq!(response.body.len(), 5);
         middleware.apply(&mut response, Some("gzip"));
         // Should not be compressed (too small)
-        assert!(response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")));
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
+        );
     }
 
     #[test]
@@ -288,7 +301,12 @@ mod tests {
         middleware.apply(&mut response, Some("gzip"));
 
         // Should be compressed
-        assert!(response.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip"));
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip")
+        );
         // Compressed data should be smaller
         assert!(response.body.len() < original_len);
     }
@@ -301,15 +319,29 @@ mod tests {
     #[test]
     fn test_non_ascii_content_type_does_not_panic_the_prefix_check() {
         let middleware = CompressionMiddleware::default();
-        for ct in ["text/é", "video/é", "audio/x‑m4a", "é/video/mp4", "application/json;charset=útf-8"] {
+        for ct in [
+            "text/é",
+            "video/é",
+            "audio/x‑m4a",
+            "é/video/mp4",
+            "application/json;charset=útf-8",
+        ] {
             let mut response = Response::text_dynamic("a".repeat(2000));
-            response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            response
+                .headers
+                .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
             response.add_header("Content-Type", ct);
             middleware.apply(&mut response, Some("gzip"));
             let already_compressed = ct.starts_with("video/") || ct.starts_with("audio/");
-            let encoded = response.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
+            let encoded = response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
             if already_compressed {
-                assert!(!encoded, "{ct} is already-compressed media and must be left alone");
+                assert!(
+                    !encoded,
+                    "{ct} is already-compressed media and must be left alone"
+                );
             } else {
                 assert!(encoded, "{ct} is ordinary text and must still compress");
             }
@@ -317,11 +349,16 @@ mod tests {
 
         // The real prefix rule still works for well-formed types.
         let mut response = Response::text_dynamic("a".repeat(2000));
-        response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        response
+            .headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
         response.add_header("Content-Type", "video/mp4");
         middleware.apply(&mut response, Some("gzip"));
         assert!(
-            response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
             "video/* must never be recompressed"
         );
     }
@@ -335,7 +372,12 @@ mod tests {
         middleware.apply(&mut response, None);
 
         // Should not be compressed
-        assert!(response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")));
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
+        );
     }
 
     /// A cache must be told the body depends on Accept-Encoding, or it can serve a gzip body
@@ -360,14 +402,18 @@ mod tests {
         let mut response = Response::text_dynamic("a".repeat(2000));
         middleware.apply(&mut response, Some("identity"));
 
-        assert!(response
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("vary") && v.contains("Accept-Encoding")));
-        assert!(response
-            .headers
-            .iter()
-            .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")));
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("vary") && v.contains("Accept-Encoding"))
+        );
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
+        );
     }
 
     #[test]
@@ -443,7 +489,10 @@ mod tests {
             response.body = Bytes::from("a".repeat(2000));
             middleware.apply(&mut response, Some("gzip"));
             assert!(
-                response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("vary")),
+                response
+                    .headers
+                    .iter()
+                    .all(|(k, _)| !k.eq_ignore_ascii_case("vary")),
                 "{} must not gain Vary",
                 status
             );
@@ -457,14 +506,23 @@ mod tests {
         // q=0 means "not acceptable" (RFC 9110 §12.5.1).
         assert_eq!(select_encoding("gzip;q=0", true, false), None);
         assert_eq!(select_encoding("gzip;q=0.0", true, false), None);
-        assert_eq!(select_encoding("br;q=0, gzip;q=0.5", true, true), Some("gzip"));
+        assert_eq!(
+            select_encoding("br;q=0, gzip;q=0.5", true, true),
+            Some("gzip")
+        );
 
         // An explicit q=0 beats a wildcard.
         assert_eq!(select_encoding("*;q=1, gzip;q=0", true, false), None);
 
         // Highest q wins, regardless of header order.
-        assert_eq!(select_encoding("gzip;q=0.5, br;q=0.9", true, true), Some("br"));
-        assert_eq!(select_encoding("br;q=0.3, gzip;q=0.8", true, true), Some("gzip"));
+        assert_eq!(
+            select_encoding("gzip;q=0.5, br;q=0.9", true, true),
+            Some("br")
+        );
+        assert_eq!(
+            select_encoding("br;q=0.3, gzip;q=0.8", true, true),
+            Some("gzip")
+        );
 
         // Ties prefer Brotli (better ratio).
         assert_eq!(select_encoding("gzip, br", true, true), Some("br"));
@@ -535,13 +593,19 @@ mod tests {
             "IMAGE/JPEG",
             "image/jpeg; charset=binary",
         ] {
-            let mut response = Response::bytes(Bytes::from("a".repeat(2000)), "application/octet-stream");
-            response.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            let mut response =
+                Response::bytes(Bytes::from("a".repeat(2000)), "application/octet-stream");
+            response
+                .headers
+                .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
             response.add_header("Content-Type", mime);
 
             middleware.apply(&mut response, Some("gzip"));
             assert!(
-                response.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
+                response
+                    .headers
+                    .iter()
+                    .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
                 "{} should not be recompressed",
                 mime
             );
@@ -550,10 +614,12 @@ mod tests {
         // Text-like types still compress.
         let mut response = Response::text_dynamic("a".repeat(2000));
         middleware.apply(&mut response, Some("gzip"));
-        assert!(response
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip"));
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "gzip")
+        );
     }
 
     /// An incompressible body must not be replaced by a larger "compressed" one.
@@ -562,7 +628,9 @@ mod tests {
         let middleware = CompressionMiddleware::default();
 
         // Pseudorandom bytes do not compress; gzip framing would make them bigger.
-        let noise: Vec<u8> = (0..4096u32).map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xFF) as u8).collect();
+        let noise: Vec<u8> = (0..4096u32)
+            .map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xFF) as u8)
+            .collect();
         let mut response = Response::bytes(Bytes::from(noise.clone()), "application/octet-stream");
 
         middleware.apply(&mut response, Some("gzip"));
@@ -573,10 +641,12 @@ mod tests {
             response.body.len()
         );
         if response.body.len() == noise.len() {
-            assert!(response
-                .headers
-                .iter()
-                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")));
+            assert!(
+                response
+                    .headers
+                    .iter()
+                    .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
+            );
         }
     }
 
@@ -593,10 +663,12 @@ mod tests {
 
         middleware.apply(&mut response, Some("br"));
 
-        assert!(response
-            .headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "br"));
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v == "br")
+        );
         assert!(response.body.len() < body.len());
 
         let mut decoded = Vec::new();
@@ -616,7 +688,9 @@ mod tests {
         middleware.apply(&mut response, Some("gzip"));
 
         let mut decoded = String::new();
-        GzDecoder::new(&response.body[..]).read_to_string(&mut decoded).unwrap();
+        GzDecoder::new(&response.body[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
         assert_eq!(decoded, body);
 
         let cl = response
