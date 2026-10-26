@@ -146,7 +146,7 @@ re-measured on that tree: 526 / 0 / 1 over 50 result lines, clippy and `fmt` exi
   bodies must not wrap foreign owners" plus a test that the three real producers stay priceable. A
   per-response copy to buy an unreachable case is the wrong trade.
 
-## 4. Track 75 — stop advertising one quantity and enforcing another (PROB-0028)
+## 4. Track 75 (closed 2026-10-26) — stop advertising one quantity and enforcing another (PROB-0028)
 
 Measured: chunked bodies cost ~6 wire bytes per payload byte at 1-byte chunks, so the reachable decoded
 body is far under the advertised `max_body_bytes`. Track 70 settled that the *wire* bound is correct
@@ -155,6 +155,27 @@ enforced quantity everywhere it is advertised (`ServerLimits`, `DEPLOYMENT.md`, 
 state the decoded ceiling the wire bound actually permits; (b) then decide whether a framing-overhead
 cap belongs in the API at all. Do not move the bound from wire to decoded bytes — that is a memory
 regression dressed as a correctness fix.
+
+Closed as (a) + (b), with the ceiling measured rather than computed on paper. The boundary is
+`a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes` (`http_e2e.rs:1654`): a 62-byte
+head plus one-byte chunks at six wire bytes each, so 350,879 payload bytes are 2,105,341 on the wire
+and served with the whole decoded body in the handler's hands, while 350,880 are 2,105,347 and are
+refused 413 — 16.7 % of the advertised 2 MiB. Falsified in both directions on the guard itself: +6
+bytes there fails the served half by name, −6 fails the refused half; the file was restored and the
+tree re-tested. Both quantities are now stated together at every site that advertises one:
+`ServerLimits::max_body_bytes` and `AetherConfig::max_body_bytes`, the guard's own comment, the
+`AETHER_MAX_BODY_BYTES` row and security bullet in `framework/README.md`, the matrix's Body-budget row,
+and `docs/07` §4, both `docs/09` struct blocks, `docs/00`'s RFC-9112 items in each language, and
+`docs/04`'s CL branch. `framework/docs/DEPLOYMENT.md` was checked and names no body-size number, so it
+had no site to rename. (b) is a refusal, not an omission: a separate framing-overhead cap would refuse
+legitimate clients for a cost the wire bound has already priced, and moving the bound to decoded bytes
+would break the memory registration track 32 and track 70 built. What an operator still cannot do —
+name the two budgets separately rather than only as their sum — is written into the improvement
+register as an open idea, not a defect, because nothing measured shows the sum being wrong.
+Re-deriving the citations around these sites found six pointing at code that no longer holds the
+quoted snippet; they are fixed with this track and the rest of the class is PROB-0032 (track 80).
+The `cargo doc --workspace --no-deps` run went from seven phantom links to none: four in the crates
+this track touched, three in crates it did not (`benchmarks`, `runtime`, `scheduler`).
 
 ## 5. Track 76 — API coherence: four items whose cost is user-visible churn
 
@@ -207,11 +228,12 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 72 | PROB-0030 | no | done — reproduced, fixed, three mutants caught |
 | 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half ratcheted (slice 1); clippy half closed — `--workspace --all-targets -- -D warnings` exits 0 (slice 2); only the `fmt` decision is left |
 | 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | done — priced on a live server, both on HTTP/1.1 and h2c; 513 -> 526 |
-| 75 | PROB-0028 | small: label or new cap | re-measure the reachable decoded ceiling |
+| 75 | PROB-0028 | no — the label was the defect, and the cap was refused on evidence | done — ceiling re-measured (350,879 served / 350,880 refused, 16.7 %), both quantities named at every advertised site, one wire test added; 526 -> 527 |
 | 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
 | 77 | PROB-0012 | **yes** (CI runner or a Linux host) | `cargo check --target x86_64-unknown-linux-gnu` |
 | 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
 | 79 | evidence durability | no | move the track-72 probes into a committed probe |
+| 80 | PROB-0032 | no | re-derive every `path:line` in the `docs/` human set against the span's own text; four were confirmed dead on 2026-10-26 while fixing §4's sites |
 
-I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 76, 77 and 78 are
-stopped on the owner's decisions and machine, not on analysis.
+I will take 73, 74, 75, 79 and 80 as far as the evidence allows without asking again; 76, 77 and 78
+are stopped on the owner's decisions and machine, not on analysis.

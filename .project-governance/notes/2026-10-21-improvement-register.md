@@ -2052,6 +2052,23 @@ making param names per-registration.
   the quadratic-decode item already on this register. Not patched because connection memory is
   priced by header+body *capacity* (PROB-0008, track 32); letting wire exceed that budget makes the
   registered number false.
+  **Closed 2026-10-26 (track 75) as the naming decision this entry said it was.** The quantities are now
+  named where a user reads them (`ServerLimits::max_body_bytes`, `AetherConfig::max_body_bytes`, the
+  guard's own comment, `framework/README.md`'s `AETHER_MAX_BODY_BYTES` row, the matrix's Body-budget
+  row, and the human-facing set — `docs/07` §4, both `docs/09` struct blocks, `docs/00`'s RFC-9112
+  items in both languages, `docs/04`'s CL branch), the boundary was
+  re-measured rather than carried: with the same defaults and the same 6-wire-bytes-per-payload-byte
+  framing, 350 879 payload bytes are served and 350 880 are refused — **16.7 %** of the advertised
+  2 MiB, which is the exact ceiling where this entry's "about 18 %" was one sampled upload. No
+  framing cap was added: the wire bound already prices framing, and a second cap would refuse
+  legitimate clients for a cost the memory budget has already taken. Naming the limit in `docs/`
+  meant reading the citations beside it, and seven of those pointed at code that no longer holds the
+  snippet the prose claimed; the seven are re-derived with this track and the rest of the set —
+  `docs/05`'s response-emit coordinates and the same class in these notes — is registered as
+  PROB-0032 (track 80). What an operator still cannot
+  do is name the two budgets separately — the wire budget is only ever the sum — so a per-request
+  framing allowance beside `max_body_bytes` is an open *idea*, not a defect: nothing measured here
+  shows the sum being the wrong number, which is why it is written here rather than in the ledger.
 - **PROB-0029 — the buffer-limit 413 is sometimes never delivered.** Same live measurement: at
   2,280,063 wire bytes the client reads `HTTP/1.1 413 Payload Too Large`; at 2,400,063 and every
   larger size tried (410,000 / 420,000 / 430,000 / 500,000 payload bytes) the client reads **nothing**

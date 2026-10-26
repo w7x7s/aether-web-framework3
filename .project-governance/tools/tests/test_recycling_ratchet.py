@@ -61,6 +61,14 @@ def flagged(text, marker):
     return found
 
 
+def open_ids(root):
+    """Every ID the open lists hold, uppercased the way `ledger_allocations` does."""
+    found = set()
+    for key in ("requirements", "problems", "proposals", "criticisms"):
+        found |= {item["id"].upper() for item in pgb.load_json_list(root, key)}
+    return found
+
+
 def recycled_from_data(root):
     """Every ID the ledger records as allocated twice or more, computed here.
 
@@ -72,6 +80,34 @@ def recycled_from_data(root):
         for item_id, uses in pgb.ledger_allocations(root).items()
         if len(uses) >= 2
     }
+
+
+def forged_pair(root):
+    """One ID the open lists hold and one they do not, each allocated exactly once.
+
+    This is the fixture for `test_a_new_reuse_is_not_absorbed_by_the_standing_set`,
+    derived rather than named. The first version hard-coded PROB-0028 as "an ID
+    that is open today", and the day a track closed it the test read its own
+    missing `[OPEN VS HISTORY]` line as a detector failure — a red gate whose fix
+    would have been to re-open an item or widen the standing set. What the
+    fixture needs is the relationship (one reuse only the ledger can see, one the
+    open lists also hold), not the names.
+    """
+    single = {
+        item_id
+        for item_id, uses in pgb.ledger_allocations(root).items()
+        if len(uses) == 1
+    } - STANDING_RECYCLED
+    open_now = open_ids(root)
+    closed, reused_open = sorted(single - open_now), sorted(single & open_now)
+    if not closed or not reused_open:
+        raise AssertionError(
+            "this test cannot state which IDs to forge: it needs at least one ID "
+            f"allocated once and closed (found {closed}) and one allocated once and "
+            f"still open (found {reused_open}). An empty open ledger would make the "
+            "sensitivity it pins untestable, so say so instead of skipping."
+        )
+    return closed[0], reused_open[-1]
 
 
 class RealLedgerRatchetTest(unittest.TestCase):
@@ -133,12 +169,14 @@ class RealLedgerRatchetTest(unittest.TestCase):
         # ID that is open today (so both detectors must fire). The standing set must
         # be reported unchanged around them, and the new names must appear as
         # themselves rather than blending into the three red lines already there.
+        # Which IDs play those two roles comes from `forged_pair`, not from a literal.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gov = self.copy_ledger(root)
+            closed_id, open_id = forged_pair(root)
             with (gov / "event_log.jsonl").open("a", encoding="utf-8") as log:
-                for forged, title in (("PROB-0030", "closed, reused"),
-                                      ("PROB-0028", "open, reused")):
+                for forged, title in ((closed_id, "closed, reused"),
+                                      (open_id, "open, reused")):
                     log.write(
                         json.dumps(
                             {
@@ -154,22 +192,22 @@ class RealLedgerRatchetTest(unittest.TestCase):
             printed = flagged(out, "[RECYCLED ID] ")
             self.assertEqual(
                 printed,
-                STANDING_RECYCLED | {"PROB-0030", "PROB-0028"},
+                STANDING_RECYCLED | {closed_id, open_id},
                 f"the forged reuses must appear as themselves and the standing set must "
                 f"be reported unchanged around them:\n{out}",
             )
             self.assertEqual(
                 flagged(out, "[OPEN VS HISTORY] "),
-                STANDING_OPEN_ON_RECYCLED | {"PROB-0028"},
+                STANDING_OPEN_ON_RECYCLED | {open_id},
                 f"only the reused-and-open ID should join the open set:\n{out}",
             )
             self.assertEqual(
                 code, 1, "a recycled ID must keep the gate red, not merely be listed"
             )
             self.assertNotIn(
-                "[OPEN VS HISTORY] PROB-0030",
+                f"[OPEN VS HISTORY] {closed_id}",
                 out,
-                "PROB-0030 is closed, so only the ledger can expose its reuse",
+                f"{closed_id} is closed, so only the ledger can expose its reuse",
             )
 
     def test_pruning_the_history_is_the_only_way_to_silence_the_gate(self):

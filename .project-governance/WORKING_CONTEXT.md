@@ -22,8 +22,8 @@ current per-target table is `framework/docs/BASELINE_MEASUREMENTS.md`, re-measur
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 74: **526 tests, 0 failures, 1 ignored**
-— 305 unit + 216 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 75: **527 tests, 0 failures, 1 ignored**
+— 305 unit + 217 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
 the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
@@ -40,7 +40,9 @@ markdown, and no markdown in this tree is a build input, so 513 stood across its
 every body producer this framework has, two `extensions_e2e` wire tests that park a live request and
 read its registration back (a declared payload charged in full and released with the request; an
 undeclared one charged container-only and still served), and one `http2_e2e` wire test for the same over
-h2c — took it to 526.
+h2c — took it to 526, and track 75's one — a `http_e2e` wire test that uploads a 1-byte-chunk body
+to one payload byte below the connection's wire budget and one byte past it, pinning 350,879 served
+and 350,880 refused — took it to 527.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -743,6 +745,134 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 75 — **PROB-0028 closed as the naming decision it was: the enforced number was
+already right, the label was not**):
+Taken from `notes/2026-10-26-remediation-roadmap.md` §4 under the standing mandate
+«كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع», whose two parts were (a) name the
+enforced quantity everywhere it is advertised and state the ceiling it actually permits, (b) then
+decide whether a framing cap belongs in the API.
+- **The two enforcements, located before anything was written.** `framework/http/src/parser.rs:262`
+  bounds a declared `Content-Length`, `:647`/`:664` bound a chunked decode as it runs, and
+  `framework/aether/src/http2.rs:432` bounds DATA payloads — all three on **decoded** bytes. HTTP/1.1
+  applies an earlier bound on **wire** bytes at `framework/aether/src/app.rs:2247`,
+  `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344 on the defaults. So the memory
+  budget is priced correctly (track 32 and track 70 established why: framing and the decoder's copy
+  are both resident until the request completes) and only the name was wrong. HTTP/2 has no mismatch
+  because its frames are not buffered as wire bytes.
+- **The ceiling, measured rather than computed.** At 1-byte chunks the framing costs six wire bytes
+  per payload byte (`1\r\nx\r\n`), this request's head is 62 bytes and the terminator 5, so
+  350,879 payload bytes are 2,105,341 on the wire — served, with the handler holding all 350,879
+  decoded bytes — while 350,880 are 2,105,347 and are refused 413. That is **16.7 %** of the
+  advertised 2 MiB, and it replaces this problem's own earlier "about 18 %", which was one sampled
+  upload rather than the boundary. A `Content-Length` upload still reaches the full 2 MiB.
+- **The test is the falsification of the label.**
+  `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`
+  (`framework/tests/tests/http_e2e.rs:1654`) drives both halves over two live raw sockets and asserts
+  the served half's decoded length, so it cannot pass on a truncated body. Three mutants were run
+  against it on this tree, each with a pre-declared expected red:
+  **replace the guard's wire comparison with `false`** (`framework/aether/src/app.rs:2247`) — the test
+  fails at the 413 assertion with `left: 200`, which is the reading that says the refusal is the wire
+  guard's and not the parser's, since a 350 880-byte decoded body is well inside the parser's
+  2 097 152; **`FITS` := 350 880** — the served half fails with `left: 413`, so nothing beyond the
+  boundary gets a 200; **`FITS` := 350 873** (six bytes back) — the refused half fails with `left: 200`,
+  so the boundary is the stated byte and not merely something earlier. All three reds are the correct
+  outcome; none of them is a test that passes on a different rule. `app.rs` and `http_e2e.rs` were then
+  restored from backups and the numstat re-read as 8/3 and 63/0 — that, not the prose, is what says the
+  mutations left. Reading the real diff earlier in this track caught a defect of my own: the insertion
+  had been anchored on the first line of the neighbouring doc comment and silently deleted it, leaving
+  `a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_client`'s comment starting
+  mid-sentence. Restored, and the file's diff is now 63 insertions / 0 deletions — the numstat is the
+  check that says so, not the prose.
+- **Where the two quantities are now named.** `ServerLimits::max_body_bytes` and
+  `AetherConfig::max_body_bytes` carry the pair and the arithmetic; the guard's comment says wire and
+  points at the field; `framework/README.md`'s `AETHER_MAX_BODY_BYTES` row and its security-limits
+  bullet state the boundary; the matrix's Body-budget row describes both enforcements and the ±6
+  falsification; `PRODUCTION_READINESS_REPORT` gained §17 and an eleventh dated recount reading. In the
+  human set: `docs/07` §4 (it already had the right sum and no distinction), both `docs/09` struct
+  blocks, `docs/00`'s RFC-9112 hardening item in Arabic and English, `docs/04`'s CL branch.
+  `framework/docs/DEPLOYMENT.md` was looked for and names no body-size number, so it had nothing to
+  rename — recorded rather than skipped silently.
+- **Three changes refused.** Not moved to decoded bytes (a memory regression dressed as correctness,
+  exactly as the roadmap warned). Not renamed to say "wire": one field is read on two frontends and on
+  HTTP/2 it *is* the decoded cap. No new framing-overhead cap: the wire bound already prices framing,
+  and a second cap would refuse legitimate clients for a cost the budget has already taken. The residue
+  is an open *idea*, not a defect, and sits in the improvement register — an operator still cannot name
+  the two budgets separately, only as a sum.
+- **A gate that had never been run cleanly is now clean.** `cargo doc --workspace --no-deps` warned
+  about seven phantom links: two `[size_of]` redundant targets this author added in track 74, a
+  `MultipartError` path that named nothing, a link to the private `ChunkedBodyDecoder::feed`, and
+  three in crates outside this track (`benchmarks`' `[job_count]` run line, `runtime`'s link to
+  `aether::AetherApp` which is not its dependency, `scheduler`'s unqualified `SchedulerEngine::admit`).
+  All seven are fixed, and the run now exits 0 with 0 warning lines — verified with the command in this
+  bullet, not inherited from the earlier per-crate reading.
+- **Seven coordinates in `docs/` did not hold their own quoted code, and all seven sat in files this
+  track had to edit, so all seven are re-derived here** — counted off the diff, not off memory: four in
+  `docs/07` (read-timeout span → `app.rs:2224-2234`, semaphore span → `:1611-1618`, buffer ceiling →
+  `:2247` and shrink → `:2102-2106`) and three in `docs/04` (parser excerpt → `parser.rs:207-265`,
+  CL.TE test → `:689`, `hmac::verify` → `jwt.rs:84`). Each was content-checked, not existence-checked:
+  the span was read and required to hold the snippet or the named item the prose quotes. The rest of the
+  class is registered as **PROB-0032** and scheduled as track 80: `docs/05`'s response-emit coordinates
+  are dead wholesale, and the same is true of several citations inside
+  `.project-governance/notes/2026-10-21-improvement-register.md`.
+- **Counts, re-derived from the 50 `test result:` lines.** `cargo test --workspace` is
+  **527 passed / 0 failed / 1 ignored** = 305 unit + 217 integration + 5 doc, with `http_e2e` 52.
+  Every live site moved from 526/216/51 and none of the dated readings was rewritten: root `README.md`,
+  `framework/README.md` (:55 and §suite paragraph), `BASELINE_MEASUREMENTS.md` (its per-target table,
+  its chain extended by this slice's one test), `FEATURE_COMPLETENESS_MATRIX.md` (evidence bullet, its
+  "53 tests added since 474", the `http_e2e` family list, §Unit/Integration rows), and the
+  `PRODUCTION_READINESS_REPORT` §10 evidence list. The reproducible rule: 526 plus the one
+  `#[tokio::test]` attribute this slice added.
+- **The gate this track's own closure broke, and what it says.** `python -B -m unittest discover -s
+  .project-governance/tools/tests` ran **42 tests, 1 failure, exit 1** on the tree after `done
+  PROB-0028`. The failure was not the standing red — `validate` still printed exactly its four
+  pre-existing findings — but `test_recycling_ratchet.RealLedgerRatchetTest
+  .test_a_new_reuse_is_not_absorbed_by_the_standing_set`, the test that forges two second allocations
+  on a copy of the real ledger and requires both detectors to name them. It hard-coded `PROB-0028` as
+  "an ID that is open today", and this track closed it: the forged reuse still printed as
+  `[RECYCLED ID]`, `[OPEN VS HISTORY]` correctly stayed silent for a closed item, and the test read that
+  as a detector failure. Two exits were refused — widening `STANDING_OPEN_ON_RECYCLED` (a deliberate act
+  per that file's own header, and here it would have absorbed a *fixture* choice into an integrity
+  baseline) and re-opening PROB-0028 to keep a test green. The root cause was the fixture naming a
+  repository fact instead of deriving one: `forged_pair()` now picks, from the live ledger, one ID
+  allocated once and closed and one allocated once and still open, and raises `AssertionError` when no
+  such pair exists — so an emptied open ledger stops the test loudly rather than letting it pass with
+  nothing to forge. `STANDING_RECYCLED` and `STANDING_OPEN_ON_RECYCLED` are untouched.
+  Sensitivity re-proved on the repaired test by handing `validate` four defects, each of which the test
+  must reject: never print `[OPEN VS HISTORY]` (red, correct); print it for *every* recycled ID
+  (red — it must not flag the closed forgery); skip a reuse whose ID is not open (red — this is exactly
+  the absorption the test exists to catch); drop every `[RECYCLED ID]` line (red). Then
+  `Ran 42 tests ... OK`, exit 0. The probe driver is `C:/tmp/t75-ratchet-probes.py`; the same class of
+  drift as PROB-0032, one file earlier: a claim frozen as a literal, falsified only by the ledger
+  changing underneath it.
+- **Split into four commits, with the first one's tree verified on its own.** `cea1cee` (the seven
+  rustdoc links), `3f375b3` (the naming + the boundary test), `8603d82` (the markdown docs), this record
+  + the ledger + the ratchet fix. `app.rs` carries two unrelated concerns, so it was staged hunk by
+  hunk (`git apply --cached` on a single-hunk patch, the remainder re-read as 2/2 then 6/1) rather than
+  letting a doc-comment link fix travel inside a naming commit. The order is what makes every
+  intermediate tree gate-clean: the link repair comes first, so `cea1cee`'s own tree is the one the
+  doc gate is true of. Verified by stashing the rest under a unique tag (`t75-verify-A-hamza`), running
+  `cargo fmt --all -- --check` (0 bytes), `cargo doc --workspace --no-deps` (0 warning lines, `Finished`
+  + `Generated` on stderr-free success) and `cargo test --workspace --doc` (**5 passed / 0 failed**, the
+  only non-zero `test result:` row) on that bare tree, then `git stash apply stash@{0}` — not `pop` —
+  and comparing the restored numstat against the 20-file fingerprint taken before the stash: identical,
+  so the entry was dropped only after its contents were proven back in place.
+- **Gates on this tree, re-run after that fix.** `cargo fmt --all -- --check` 0 bytes; `cargo clippy
+  --workspace --all-targets -- -D warnings` 0 warnings; `cargo doc --workspace --no-deps` 0 warnings;
+  `cargo test --workspace` exit 0 at 527 / 0 / 1; `cargo build --workspace --examples` exit 0; governance
+  `python -B -m unittest discover -s .project-governance/tools/tests` exit 0 (42 / OK); `validate`
+  **exit 1** on the same four pre-existing findings (3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`),
+  recorded as failed and not worked around.
+- **Ledger.** `new problem` added **PROB-0032** first, then `done PROB-0028`: open problems 6 → 7 → 6,
+  `status` re-read as `Requirements: 1 | Problems: 6 | Proposals: 1 | Criticisms: 0`, and the event log
+  holds `new_problem PROB-0032` and `done_and_deleted PROB-0028`. The 6 now open: 0004, 0005, 0009,
+  0011, 0012, 0032.
+- **No throughput claim.** The boundary is a byte count read off a live socket. Nothing here is a
+  request-per-second or latency result, and no benchmark was run; the owner measures those.
+- **Nothing pushed.**
+- **Next without the owner:** track 79 (evidence durability — the probes this track cites are inside the
+  tests that pin them, which is the shape 79 wants everywhere), then track 80 (PROB-0032's coordinate
+  re-derivation). 76, 77 and 78 stay blocked on the owner's decisions or a machine that is not here;
+  task #69's pinned worker-count sweep still needs the owner's run.
 2026-10-26 (track 74 — **PROB-0016 and PROB-0027 closed; the first was closed by a measurement that
 contradicted its own first answer**):
 Taken from `notes/2026-10-26-remediation-roadmap.md` under the standing mandate
