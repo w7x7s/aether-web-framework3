@@ -43,7 +43,8 @@ undeclared one charged container-only and still served), and one `http2_e2e` wir
 h2c — took it to 526, and track 75's one — a `http_e2e` wire test that uploads a 1-byte-chunk body
 to one payload byte below the connection's wire budget and one byte past it, pinning 350,879 served
 and 350,880 refused — took it to 527; track 81 added none (it repaired two racing baselines in
-`http2_e2e`, so the count is unchanged while the tree changed).
+`http2_e2e`, so the count is unchanged while the tree changed), and track 80 added none (markdown, one
+Python checker and its unittests, none of which `cargo test --workspace` builds), so 527 stood.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -746,6 +747,73 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-27 (track 80 — **PROB-0032 closed: every `path:line` in `docs/` is now checked against the
+code it names, and 29 of them named something else**):
+Taken from `notes/2026-10-26-remediation-roadmap.md` §9 under the standing mandate, at the owner's
+«قرر بنفسك». The stated method was content, not existence: resolve the file, require the span inside
+it, read the span, and accept the citation only if the span holds what the sentence claims.
+- **The corpus, measured before and after.** At `e81efed` the documents carried **61** citations
+  (60 of the form `file.rs:NNN[-MMM]` and one bare `:664` on `docs/07:86`) over 40 distinct spans.
+  After this track: **64** over 43 spans — three coordinates on `docs/05:129` were prose-only digits
+  (`app.rs:1540` was backticked, `1986`/`2036`/`2090`/`2120` were not), so no scanner saw them; that
+  sentence is now four citations, and the count it states was wrong too (four refusal sites today,
+  not five).
+- **What was dead.** Resolution and bounds were already clean; the coordinates were not. Twenty-nine
+  citations in 7 of the 14 documents now name a different span than they did: `app.rs` 1769→1915,
+  1857→2008, 1540→1680, 1631→1771, 2029-2034→2185-2189, 2034→2190, 2068-2083→2224-2234,
+  1946-1950→2102-2106, 2329→2499-2501, 239→250, 285-322→296-333, 535→580; `serve.rs` 423-428→487-495;
+  `parser.rs` 262→338; `response.rs` 206-236→225-255, 227-235→246-255, 238→257, 287→310;
+  `worker.rs` 133→23; `trie.rs` 84→100 (two documents); `jwt.rs` 82→84 (two documents). Several old
+  coordinates landed on unrelated code rather than blank space — `app.rs:1946-1950` was another
+  branch of the same loop, `response.rs:287` was a date write — which is why existence checks pass on
+  them. The `docs/04` and `docs/07` slice of the same class landed earlier, in `8603d82` with track 75.
+  The two writer spans were first re-derived as `225-253` and `246-253`, then widened by two lines:
+  the third function's body ends at `:255`, so a span that stopped at `:253` showed its signature and
+  not its delegation — the prose calls them three functions that all delegate, and the cited span has
+  to hold that.
+- **The gate, committed rather than scripted once.** `.project-governance/tools/cite_check.py` reads
+  both citation forms, resolves an exact path first then a unique basename, and fails on six things:
+  no such file, ambiguous basename, span out of bounds, a citation whose span has no pin, a pinned
+  span whose anchor is not at the pinned line, and a pin no citation points at. The pin is
+  `(file, first line, last line, anchor line) -> regex`; the anchor line is part of the key because
+  the first version anchored "somewhere inside the span" and let a real defect through (below). 17
+  unittests pin each refusal on a four-file tree, and the repository test refuses to pass vacuously
+  (`>= 50` citations).
+- **Falsified before it was trusted.** Four mutants on the real tree: a doc coordinate edited by one
+  line → *not pinned*; a cited symbol renamed → *the span does not hold what the prose claims*;
+  one blank line inserted above a cited span → *the anchor sits on a different line* (pinned at
+  :2499, found at :2500); one blank line inserted at the top of `app.rs` → **25 findings**, every
+  `app.rs` citation below it, no survivors. The third mutant passed against the first version of the
+  checker — a 3-line span with a mid-span anchor tolerates a 1-line shift — which is exactly the
+  off-by-one that shipped in `docs/02`, so the pin was changed to record the anchor's line before the
+  sweep was trusted.
+- **Two tool defects found by running it.** `@dataclass` cannot be loaded through
+  `importlib.util.spec_from_file_location` without a `sys.modules` entry — the pattern the existing
+  governance tests use — so the records are `NamedTuple`; and the finding text used `→`, which
+  crashed under a cp1252 stdout: a finding that cannot be printed is a crash where a report was owed,
+  so the output is ASCII and stdout is reconfigured with `errors="replace"`.
+- **The notes, measured and named rather than claimed.** PROB-0032 also ordered the
+  `.project-governance/notes/` corpus. It holds **268** citations, of which **32** do not resolve to
+  a unique in-tree file — they name external crates (`actix-http-3.19.0/src/config.rs:207`), other
+  projects (`rust_aether/src/main.rs:71`) or a short form whose file is the sentence
+  (`scheduling.rs:489`). That corpus is not mechanically gate-able at a prize worth paying, so the
+  seven coordinates the problem named were re-derived by hand: `app.rs:190`→`:201` (with
+  `canonical_reason` and `Response::json_status` read to confirm neither clamps — the finding stands),
+  `serve.rs:481`→`:508`, `response.rs:357`→`:383` and `asserted at :829`→`:877`,
+  `status_forbids_body` `312-314`→`338-339`, and the `Payload Too Large` sites, four in the register
+  and **three** today (`app.rs:2187`, `:2573`, `http2.rs:372`). The same block's claim that no doc
+  asserts the phrase was false — `docs/00:204` says it in both languages — and was corrected with a
+  dated marker rather than deleted. What remains unverified there is said so, not implied.
+- **Ledger.** `done PROB-0032` closed it: problems 6 → 5, and the five that remain are 0004, 0005,
+  0009, 0011, 0012. The event log gains `done_and_deleted PROB-0032`; the ID stays in the allocation
+  history the recycling ratchet reads, so closing it does not free the number.
+- **Gates on this tree.** `cargo test --workspace` **527 passed / 0 failed / 1 ignored** over 50
+  `test result:` lines; `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0, 0 warnings; governance `python -B -m unittest discover -s
+  .project-governance/tools/tests` exit 0 at **59 tests** (42 before, 17 new); `cite_check.py` exit 0
+  at 64 citations / 43 spans / 0 findings; `validate` **exit 1** on the same four standing findings.
+  **Nothing pushed.**
+
 2026-10-27 (track 81 — **PROB-0033 closed: two memory-release tests measured the harness's own
 scheduling, and track 75's final re-verify of its committed tree is what caught them**):
 Not on the roadmap. It surfaced because track 75 re-ran the full ladder on the tree it had just

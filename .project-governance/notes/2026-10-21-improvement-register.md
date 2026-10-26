@@ -2064,8 +2064,10 @@ making param names per-registration.
   legitimate clients for a cost the memory budget has already taken. Naming the limit in `docs/`
   meant reading the citations beside it, and seven of those pointed at code that no longer holds the
   snippet the prose claimed; the seven are re-derived with this track and the rest of the set —
-  `docs/05`'s response-emit coordinates and the same class in these notes — is registered as
-  PROB-0032 (track 80). What an operator still cannot
+  `docs/05`'s response-emit coordinates and the same class in these notes — was registered as
+  PROB-0032 and closed by track 80 on 2026-10-27: 29 of the 61 citations in the human set named a
+  span that did not hold the prose, all 29 were re-derived, and
+  `.project-governance/tools/cite_check.py` now fails on the next one. What an operator still cannot
   do is name the two budgets separately — the wire budget is only ever the sum — so a per-request
   framing allowance beside `max_body_bytes` is an open *idea*, not a defect: nothing measured here
   shows the sum being the wrong number, which is why it is written here rather than in the ledger.
@@ -2104,21 +2106,29 @@ making param names per-registration.
 ### Minor findings from the same read (DOCUMENT-class; none is authorized work)
 
 - A handler-authored informational response other than `101` is written as a bare status line, body
-  forbidden by `status_forbids_body` (`framework/http/src/response.rs:312-314` covers
+  forbidden by `status_forbids_body` (`framework/http/src/response.rs:338-339` covers
   `100..200`), so the client waits for a response that is legal to end there. Track 58 (**A6**)
   refused `101` deliberately and *stated* that nothing else in the informational class was decided —
   this line is that remaining edge, not a contradiction of A6.
-- `err.error_status()` reaches the status line unclamped (`framework/aether/src/app.rs:190`): the
+- `err.error_status()` reaches the status line unclamped (`framework/aether/src/app.rs:201`): the
   value comes from a user-implemented `IntoResponseError`, and no range check sits between it and the
-  wire, so `fn error_status(&self) -> u16 { 42 }` or `999` is served verbatim.
-- `post_process` pushes `X-Request-ID` unconditionally (`framework/aether/src/serve.rs:481`), so a
+  wire — `canonical_reason` and `Response::json_status` both take the `u16` verbatim — so
+  `fn error_status(&self) -> u16 { 42 }` or `999` is served as written.
+- `post_process` pushes `X-Request-ID` unconditionally (`framework/aether/src/serve.rs:508`), so a
   response that already carries the field ends up with two entries of the same name.
 - Two reason phrases for one status inside one framework: the hand-written refusals say
-  `Payload Too Large` (`app.rs:2093`, `:2149`, `:2179`, `http2.rs:372`) while
-  `canonical_reason(413)` says `Content Too Large` (`response.rs:357`, asserted at `:829`) —
-  RFC 9110's current name. `grep` over `framework/tests/tests/` and `framework/docs/*.md` finds
-  **no** test or doc asserting `Payload Too Large`, so aligning them costs no test churn; it does
-  change bytes on the wire, which is why it is registered and not done.
+  `Payload Too Large` (`app.rs:2187`, `:2573`, `http2.rs:372`) while
+  `canonical_reason(413)` says `Content Too Large` (`response.rs:383`, asserted at `:877`) —
+  RFC 9110's current name. `grep` over `framework/tests/tests/` finds **no** test asserting
+  `Payload Too Large`, but `docs/00` does name the phrase in both languages (line 204 of each), so
+  aligning them costs no test churn and two doc lines; it does change bytes on the wire, which is
+  why it is registered and not done.
+
+  *(Coordinates in these four bullets re-derived on 2026-10-27 by track 80: `status_forbids_body`
+  at `response.rs:338-339`, the unclamped call at `app.rs:201`, the `X-Request-ID` push at
+  `serve.rs:508`, `canonical_reason(413)` at `response.rs:383` and its assertion at `:877`. The
+  `Payload Too Large` sites this block listed as four are three on today's tree. The "no doc
+  asserts it" sentence was measured on 2026-10-21 and is no longer true.)*
 - `framework/runtime/src/worker.rs:24-34` parses each `&read_buf[..n]` standalone and discards the
   `_consumed` length that `RequestView::parse` returns, so that loop cannot serve a request split
   across two reads nor two pipelined requests in one read. It is **not** on the `AetherApp` path —
@@ -2712,3 +2722,70 @@ removed one.
   50 `test result:` lines; `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace
   --all-targets -- -D warnings` exit 0 / 0 warnings; governance `Ran 42 tests` / **OK**; `validate`
   **exit 1** on the same four standing lines. **Nothing pushed.**
+
+## Track 80 — every `path:line` in `docs/` checked against the code it names (PROB-0032, 2026-10-27)
+
+- **The defect, stated as a measurement.** Track 75 re-derived seven citations because it had to edit
+  them, and said so in this register: the rest of the class was left registered rather than swept.
+  This track swept it, and the guess was low. At `e81efed` the human set carried **61** citations over
+  **40** distinct spans; **29** of them, in **7 of the 14** documents, named a span that does not hold
+  what the sentence claims. Resolution and bounds were already clean — every file existed, every span
+  was inside its file — which is precisely why the defect survived: an existence check passes on a
+  coordinate that lands on unrelated code. `app.rs:1946-1950` was another branch of the same
+  `conn_buf` loop; `response.rs:287` was a date write beside the header emitter.
+- **The classes, because they recur.** `app.rs` moved by whole-region insertions (1769→1915,
+  1857→2008, 1540→1680, 1631→1771, 239→250, 535→580, and four multi-line spans into
+  2185-2189 / 2190 / 2224-2234 / 2102-2106, plus 2329→2499-2501); `response.rs` moved its writer out
+  from under the prose (206-236→225-255, 227-235→246-255, 238→257, and `write_sanitized_field_value`
+  287→310); `serve.rs` 423-428→487-495; `parser.rs` 262→338 (the incremental parser replaced the
+  whole-request one); `worker.rs` 133→23; `trie.rs` 84→100 in two documents; `jwt.rs` 82→84 in two.
+  A citation into a file that grows above the target is wrong the day it is written or silently right
+  for a while, which is the same reason this project stopped trusting frozen literals.
+- **The three that no scanner could see.** `docs/05:129` listed five refusal coordinates, but only
+  `app.rs:1540` was backticked; `1986` / `2036` / `2090` / `2120` were plain digits. The sentence is
+  now four backticked citations (`app.rs:1680`, `:2142`, `:2192`, `:2576`) and the count it states —
+  five — was wrong too. A prose count of sites is a claim like any other, and this one had drifted in
+  both directions: the list lost one site and gained four.
+- **The gate is committed, not a script that ran once.** `.project-governance/tools/cite_check.py`
+  reads both citation forms (`file.rs:NNN[-MMM]` and a bare `:NNN` inherited from the file named
+  earlier on the same line), resolves an exact repo-relative path first and then a unique basename
+  (ambiguity is a failure), and refuses six conditions: no such file, ambiguous basename, span
+  outside the file, a citation whose span has no pin, a pinned span whose anchor is not on the pinned
+  line, and a pin no citation points at. The pin is `(file, first, last, anchor line) -> regex` on a
+  four-file corpus of 43 spans. The anchor line belongs in the key: the first version accepted an
+  anchor anywhere in the span, and a blank line inserted above a 3-line citation then moved the
+  anchor without producing a finding — the exact off-by-one that had shipped in `docs/02`.
+- **17 unittests, and the repository test refuses to pass vacuously.** Each refusal is pinned on a
+  four-file tree, including the two-directional hint ("now matches only at `src/deep/app.rs:8`") and
+  a shifted-source case that keeps the anchor inside the span but on the wrong line. The test that
+  runs against this repository asserts `>= 50` citations and zero findings, so deleting the corpus
+  turns the gate red instead of green.
+- **Falsified by four mutants on the real tree**, after the first version of the anchor rule survived
+  one of them: a doc coordinate edited by one line → *not pinned*; a cited symbol renamed → *the span
+  does not hold what the prose claims*; one blank line above a cited span → *the anchor sits on a
+  different line* (pinned at `:2499`, found at `:2500`); one blank line at the top of `app.rs` →
+  **25 findings**, every citation below it, no survivors. The second and third runs are also what
+  found two tool defects: `@dataclass` cannot be loaded through
+  `importlib.util.spec_from_file_location` without a `sys.modules` entry (the records are
+  `NamedTuple`), and the finding text used `→`, which crashed on a cp1252 stdout — a finding that
+  cannot be printed is a crash where a report was owed.
+- **The notes corpus was measured and left un-gated, with the residue named.** PROB-0032 also ordered
+  `.project-governance/notes/`. It holds **268** citations, **32** of which do not resolve to a unique
+  in-tree file — external crates (`actix-http-3.19.0/src/config.rs:207`), other projects
+  (`rust_aether/src/main.rs:71`), short forms whose file is the sentence (`scheduling.rs:489`). A gate
+  there would need a hand-authored exclusion list larger than the finding set, so only the seven
+  coordinates the problem named were re-derived by hand: `app.rs:190`→`:201` (with
+  `canonical_reason` and `Response::json_status` read to confirm neither clamps — the finding stands),
+  `serve.rs:481`→`:508`, `response.rs:357`→`:383`, its assertion `:829`→`:877`,
+  `status_forbids_body` `312-314`→`338-339`, and the `Payload Too Large` sites, four in the register
+  and **three** in code today (`app.rs:2187`, `:2573`, `http2.rs:372`). The same block's claim that
+  no doc asserts the phrase was false — `docs/00:204` says it in both languages — corrected in place
+  with a dated marker rather than deleted. What stayed unverified there is said so, not implied.
+- **Ledger.** `done PROB-0032`: problems 6 → 5 (0004, 0005, 0009, 0011, 0012 remain), and the ID
+  stays in the allocation history the recycling ratchet reads.
+- **Gates on the final tree.** `cargo test --workspace` **527 / 0 / 1** over 50 `test result:` lines
+  (no markdown in this tree is a build input and the two new Python files are not built, so the count
+  could not move); `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0 / 0 warnings; governance `Ran 59 tests` / **OK** (42 + 17 new);
+  `cite_check.py` **64 citations / 43 spans / 0 findings**, exit 0; `validate` **exit 1** on the same
+  four standing lines. **Nothing pushed.**
