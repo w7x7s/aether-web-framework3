@@ -50,7 +50,6 @@ impl SchedServer {
         tokio::time::timeout(Duration::from_secs(10), self.task)
             .await
             .expect("serve task exits on shutdown")?
-            .map_err(|e| e)
     }
 }
 
@@ -194,8 +193,10 @@ async fn handler_timeout_releases_its_slot() {
     // releases the slot — the 504 path must not strand capacity.
     let rcfg = SchedulingResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..Default::default() };
 
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(200);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(200),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
     app.get_async("/hang", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_secs(30)).await;

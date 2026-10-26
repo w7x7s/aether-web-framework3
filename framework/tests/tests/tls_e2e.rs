@@ -157,21 +157,21 @@ async fn read_response<R: tokio::io::AsyncRead + Unpin>(io: &mut R) -> String {
             break;
         }
         bytes.extend_from_slice(&chunk[..n]);
-        if head_end.is_none() {
-            if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&bytes[..pos]).to_lowercase();
-                head_end = Some(pos + 4);
-                expected_body = head
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-            }
+        if head_end.is_none()
+            && let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&bytes[..pos]).to_lowercase();
+            head_end = Some(pos + 4);
+            expected_body = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
         }
-        if let Some(end) = head_end {
-            if bytes.len() >= end + expected_body {
-                break;
-            }
+        if let Some(end) = head_end
+            && bytes.len() >= end + expected_body
+        {
+            break;
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()

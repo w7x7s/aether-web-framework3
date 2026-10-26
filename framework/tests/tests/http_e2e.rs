@@ -905,8 +905,10 @@ async fn cors_preflight_is_scoped_to_real_routes() {
 
 #[tokio::test]
 async fn body_and_header_limits_are_enforced_with_413_and_431() {
-    let mut body_config = AetherConfig::default();
-    body_config.max_body_bytes = 16;
+    let body_config = AetherConfig {
+        max_body_bytes: 16,
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(body_config);
     app.post("/echo", |req| format!("{}", req.body.len()));
 
@@ -922,8 +924,10 @@ async fn body_and_header_limits_are_enforced_with_413_and_431() {
 
     // A small header budget must produce 431, not the connection-buffer 413 guard. Keep the
     // body budget large so the total buffered request stays under the connection limit.
-    let mut header_config = AetherConfig::default();
-    header_config.max_header_bytes = 64;
+    let header_config = AetherConfig {
+        max_header_bytes: 64,
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(header_config);
     app.get("/echo", |_| "ok");
 
@@ -960,8 +964,10 @@ async fn handler_panics_are_isolated_to_one_response() {
 
 #[tokio::test]
 async fn slow_trickle_receives_408_within_the_total_deadline() {
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(300);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(300),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
     app.get("/slow", |_| "slow");
 
@@ -1408,8 +1414,10 @@ async fn error_responses_survive_unread_pipelined_bytes() {
     // Windows send an RST over the client's still-unread request bytes, which
     // discards the 431/400 response that was just written. The client must
     // actually receive the error status line, not a connection reset.
-    let mut header_config = AetherConfig::default();
-    header_config.max_header_bytes = 4096;
+    let header_config = AetherConfig {
+        max_header_bytes: 4096,
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(header_config);
     app.get("/echo", |_| "ok");
 
@@ -1573,7 +1581,7 @@ async fn host_validation_refuses_an_off_list_host_before_routing() {
     HITS.store(0, Ordering::Relaxed);
 
     let mut app = AetherApp::new();
-    app.enable_host_validation(&["good.com"]);
+    app.enable_host_validation(["good.com"]);
     app.get("/ping", |_| {
         HITS.fetch_add(1, Ordering::Relaxed);
         "pong"
@@ -1922,8 +1930,10 @@ async fn a_middleware_that_answers_after_next_refuses_the_upgrade() {
 /// HTTP route gets — never a `101` followed by a socket nobody owns.
 #[tokio::test]
 async fn a_middleware_hanging_after_next_times_the_upgrade_request_out() {
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(150);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(150),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
     app.use_middleware(|req: RequestContext, next: Next| async move {
         let response = next(req).await;

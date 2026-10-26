@@ -228,11 +228,11 @@ mod tests {
 
         // Partial header
         let part1 = &full[..15];
-        assert!(matches!(RequestView::parse(part1, &limits).unwrap(), None));
+        assert!(RequestView::parse(part1, &limits).unwrap().is_none());
 
         // Header complete, partial body
         let part2 = &full[..full.len() - 3];
-        assert!(matches!(RequestView::parse(part2, &limits).unwrap(), None));
+        assert!(RequestView::parse(part2, &limits).unwrap().is_none());
 
         // Complete request
         let (req, consumed) = RequestView::parse(full, &limits).unwrap().unwrap();

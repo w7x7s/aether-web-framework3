@@ -76,7 +76,7 @@ impl JwtValidator {
         if signed_len > token.len() {
             return Err(AetherError::MalformedRequest);
         }
-        let signed_data = token[..signed_len].as_bytes();
+        let signed_data = &token.as_bytes()[..signed_len];
 
         // `ring` performs the comparison in constant time over the full tag.
         hmac::verify(&self.key, signed_data, &sig_bytes)
@@ -122,22 +122,22 @@ impl JwtValidator {
         let now = options.now_unix.unwrap_or_else(current_unix_time);
         let leeway = options.leeway_secs;
 
-        if let Some(exp) = numeric_claim(&claims, "exp")? {
-            if now > exp.saturating_add(leeway) {
-                return Err(AetherError::ValidationFailed("Token expired".into()));
-            }
+        if let Some(exp) = numeric_claim(&claims, "exp")?
+            && now > exp.saturating_add(leeway)
+        {
+            return Err(AetherError::ValidationFailed("Token expired".into()));
         }
-        if let Some(nbf) = numeric_claim(&claims, "nbf")? {
-            if now.saturating_add(leeway) < nbf {
-                return Err(AetherError::ValidationFailed("Token not yet valid".into()));
-            }
+        if let Some(nbf) = numeric_claim(&claims, "nbf")?
+            && now.saturating_add(leeway) < nbf
+        {
+            return Err(AetherError::ValidationFailed("Token not yet valid".into()));
         }
-        if let Some(iat) = numeric_claim(&claims, "iat")? {
-            if iat > now.saturating_add(leeway) {
-                return Err(AetherError::ValidationFailed(
-                    "Token issued in the future".into(),
-                ));
-            }
+        if let Some(iat) = numeric_claim(&claims, "iat")?
+            && iat > now.saturating_add(leeway)
+        {
+            return Err(AetherError::ValidationFailed(
+                "Token issued in the future".into(),
+            ));
         }
         if let Some(expected_issuer) = &options.issuer {
             let issuer = claims

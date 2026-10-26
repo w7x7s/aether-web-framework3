@@ -629,15 +629,15 @@ async fn read_response(
     rd.read_exact(&mut body)
         .await
         .map_err(|err| ReadError::Io(format!("read body: {err}")))?;
-    if let Some(want) = expect {
-        if &body != want {
-            return Err(ReadError::Mismatch(format!(
-                "body mismatch: got {} bytes {:?}, want {} bytes",
-                body.len(),
-                String::from_utf8_lossy(&body[..body.len().min(40)]),
-                want.len()
-            )));
-        }
+    if let Some(want) = expect
+        && &body != want
+    {
+        return Err(ReadError::Mismatch(format!(
+            "body mismatch: got {} bytes {:?}, want {} bytes",
+            body.len(),
+            String::from_utf8_lossy(&body[..body.len().min(40)]),
+            want.len()
+        )));
     }
     if (200..300).contains(&status) {
         Ok(Response::Ok)

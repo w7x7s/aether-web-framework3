@@ -163,7 +163,7 @@ impl H2Client {
         );
 
         let (send, conn) = h2::client::handshake(tls).await.expect("h2 handshake");
-        let driver = tokio::spawn(async move { conn.await });
+        let driver = tokio::spawn(conn);
         Self {
             send,
             origin: format!("https://{domain}"),
@@ -182,7 +182,7 @@ impl H2Client {
     async fn connect_plain(addr: SocketAddr) -> Self {
         let tcp = TcpStream::connect(addr).await.expect("connect");
         let (send, conn) = h2::client::handshake(tcp).await.expect("h2c handshake");
-        let driver = tokio::spawn(async move { conn.await });
+        let driver = tokio::spawn(conn);
         Self {
             send,
             origin: format!("http://{addr}"),
@@ -453,7 +453,7 @@ async fn head_carries_the_framing_and_no_payload() {
 async fn authority_satisfies_the_host_policy_a_host_header_would() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.enable_host_validation(&["aether-h2.test"]);
+    app.enable_host_validation(["aether-h2.test"]);
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -569,8 +569,10 @@ async fn a_101_from_a_middleware_is_refused_over_h2() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_body_over_the_budget_is_413_and_the_connection_still_works() {
     let pki = pki("aether-h2.test");
-    let mut config = AetherConfig::default();
-    config.max_body_bytes = 16;
+    let config = AetherConfig {
+        max_body_bytes: 16,
+        ..AetherConfig::default()
+    };
     let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -619,8 +621,10 @@ async fn a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream() {
     // The 16-byte-limit test above refuses on the first frame. This is the case a real upload
     // hits: many accepted frames, and the limit crossed somewhere in the middle.
     let pki = pki("aether-h2.test");
-    let mut config = AetherConfig::default();
-    config.max_body_bytes = 128 * 1024;
+    let config = AetherConfig {
+        max_body_bytes: 128 * 1024,
+        ..AetherConfig::default()
+    };
     let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -640,8 +644,10 @@ async fn a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_body_gets_a_response_instead_of_a_hang() {
     let pki = pki("aether-h2.test");
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(300);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(300),
+        ..AetherConfig::default()
+    };
     let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;
     let client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -1384,8 +1390,10 @@ async fn a_stream_the_memory_budget_cannot_cover_is_refused_without_harming_the_
     // would each succeed, because a finished stream releases its registration; the pressure only
     // appears while two are genuinely live at once, which is what HTTP/2 makes possible on one
     // socket and HTTP/1.1 does not.
-    let mut resources = SchedulingResourceConfig::default();
-    resources.memory_budget_bytes = 72 * 1024;
+    let resources = SchedulingResourceConfig {
+        memory_budget_bytes: 72 * 1024,
+        ..SchedulingResourceConfig::default()
+    };
     app.with_scheduling_resources(SchedulingConfig::default(), resources);
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;

@@ -233,8 +233,10 @@ async fn async_handler_panic_returns_500_and_keepalive_survives() {
 /// cancelled at its await point, not merely ignored.
 #[tokio::test]
 async fn async_handler_over_timeout_is_aborted_with_504_and_close() {
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(150);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(150),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
 
     let finished = Arc::new(AtomicBool::new(false));
@@ -284,8 +286,10 @@ async fn async_handler_over_timeout_is_aborted_with_504_and_close() {
 /// completion (an abort cannot interrupt an in-flight poll).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
-    let mut config = AetherConfig::default();
-    config.max_request_time = Duration::from_millis(150);
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(150),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
 
     let completed = Arc::new(AtomicBool::new(false));
@@ -389,10 +393,12 @@ async fn client_disconnect_does_not_cancel_running_handler() {
 /// completes after `serve_with_shutdown` has already returned.
 #[tokio::test]
 async fn drain_timeout_aborts_connection_but_handler_finishes_orphaned() {
-    let mut config = AetherConfig::default();
     // Drain budget is keep_alive_timeout.min(30s); shrink it so the abort fires
     // while the handler is still mid-flight.
-    config.keep_alive_timeout = Duration::from_millis(200);
+    let config = AetherConfig {
+        keep_alive_timeout: Duration::from_millis(200),
+        ..AetherConfig::default()
+    };
     let mut app = AetherApp::with_config(config);
 
     let hits = Arc::new(AtomicUsize::new(0));
