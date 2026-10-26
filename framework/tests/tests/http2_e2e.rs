@@ -1349,10 +1349,16 @@ async fn finished_streams_leave_no_memory_registration_behind() {
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
-    let open = layer.resources().registered_memory_bytes;
-    // The connection itself is already registered at this point, so "nothing leaked" cannot be
-    // measured against zero here. What this asserts is the stream-level charge: a finished
-    // stream gives its buffer registration back while the socket behind it stays open.
+    // "Nothing leaked" cannot be measured against zero while the connection's own charge is still
+    // landing, and it lands on the server's accept schedule, not on the client's handshake. So the
+    // baseline is taken only once it is actually there: the connection's `CONN_BASE_MEMORY`, and
+    // nothing else. What this asserts is the stream-level charge on top of it — a finished stream
+    // gives its buffer registration back while the socket behind it stays open.
+    let open = wait_for_registration(&layer, CONN_BASE_MEMORY).await;
+    assert_eq!(
+        open, CONN_BASE_MEMORY,
+        "the idle connection's own charge is the baseline this test measures against"
+    );
     let mut send = client.send.clone();
     let request = http::Request::builder()
         .method("POST")
@@ -1455,7 +1461,14 @@ async fn a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the
 
     let server = TestServer::start(app.enable_h2c()).await;
     let mut client = H2Client::connect_plain(server.addr).await;
-    let open = layer.resources().registered_memory_bytes;
+    // The connection's own `CONN_BASE_MEMORY` lands on the server's accept schedule, so the
+    // baseline the stream charge must return to is taken only once it is actually there. Sampling
+    // it at zero would let the settle assertion below pass without proving any release.
+    let open = wait_for_registration(&layer, CONN_BASE_MEMORY).await;
+    assert_eq!(
+        open, CONN_BASE_MEMORY,
+        "the idle connection's own charge is the baseline this test measures against"
+    );
 
     let plain = client.request("GET", "/ext/plain", None, &[]).await;
     let big = client.request("GET", "/ext/big", None, &[]).await;
