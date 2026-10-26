@@ -27,8 +27,8 @@ pub struct ServerLimits {
 impl Default for ServerLimits {
     fn default() -> Self {
         Self {
-            max_header_bytes: 8 * 1024,          // 8 KB max header budget
-            max_body_bytes: 2 * 1024 * 1024,     // 2 MB max body
+            max_header_bytes: 8 * 1024,      // 8 KB max header budget
+            max_body_bytes: 2 * 1024 * 1024, // 2 MB max body
             // 100 field lines, the same ceiling hyper's `httparse` configuration uses. The
             // real bound on a header section is `max_header_bytes` above; this one exists to
             // stop a per-line work amplification attack, and 64 rejected legitimate clients
@@ -40,7 +40,7 @@ impl Default for ServerLimits {
             // budget while leaving room for the gRPC and browser clients that pipeline
             // aggressively.
             max_concurrent_streams: 100,
-            max_connections: 10_000,             // 10k concurrent connections limit
+            max_connections: 10_000, // 10k concurrent connections limit
             read_timeout: Duration::from_secs(5), // Slowloris mitigation
             write_timeout: Duration::from_secs(10),
             keep_alive_timeout: Duration::from_secs(60),

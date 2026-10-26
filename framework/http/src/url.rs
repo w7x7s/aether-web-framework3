@@ -96,17 +96,11 @@ mod tests {
     #[test]
     fn test_utf8_round_trip() {
         let arabic = "مرحبا";
-        let encoded: String = arabic
-            .bytes()
-            .map(|b| format!("%{:02X}", b))
-            .collect();
+        let encoded: String = arabic.bytes().map(|b| format!("%{:02X}", b)).collect();
         assert_eq!(percent_decode(&encoded), arabic);
 
         let emoji = "😀 café";
-        let encoded: String = emoji
-            .bytes()
-            .map(|b| format!("%{:02X}", b))
-            .collect();
+        let encoded: String = emoji.bytes().map(|b| format!("%{:02X}", b)).collect();
         assert_eq!(percent_decode(&encoded), emoji);
 
         // Raw UTF-8 with a single escape mixed in.

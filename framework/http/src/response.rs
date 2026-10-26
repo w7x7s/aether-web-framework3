@@ -29,8 +29,19 @@ fn encode_cookie_component(s: &str, is_value: bool) -> String {
             b.is_ascii_alphanumeric()
                 || matches!(
                     b,
-                    b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-'
-                        | b'^' | b'_' | b'`' | b'|' | b'~'
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
                 )
         }
     }
@@ -57,7 +68,10 @@ impl Response {
 
     pub fn json(body: Bytes) -> Self {
         let mut r = Self::ok();
-        r.headers.push(("Content-Type", "application/json; charset=utf-8".to_string()));
+        r.headers.push((
+            "Content-Type",
+            "application/json; charset=utf-8".to_string(),
+        ));
         r.headers.push(("Content-Length", body.len().to_string()));
         r.body = body;
         r
@@ -67,7 +81,10 @@ impl Response {
     pub fn json_status(status: u16, status_text: &'static str, body: impl Into<Bytes>) -> Self {
         let b = body.into();
         let mut r = Self::status(status, status_text);
-        r.headers.push(("Content-Type", "application/json; charset=utf-8".to_string()));
+        r.headers.push((
+            "Content-Type",
+            "application/json; charset=utf-8".to_string(),
+        ));
         r.headers.push(("Content-Length", b.len().to_string()));
         r.body = b;
         r
@@ -75,7 +92,8 @@ impl Response {
 
     pub fn text(body: &'static str) -> Self {
         let mut r = Self::ok();
-        r.headers.push(("Content-Type", "text/plain; charset=utf-8".to_string()));
+        r.headers
+            .push(("Content-Type", "text/plain; charset=utf-8".to_string()));
         r.headers.push(("Content-Length", body.len().to_string()));
         r.body = Bytes::from_static(body.as_bytes());
         r
@@ -83,7 +101,8 @@ impl Response {
 
     pub fn html(body: &'static str) -> Self {
         let mut r = Self::ok();
-        r.headers.push(("Content-Type", "text/html; charset=utf-8".to_string()));
+        r.headers
+            .push(("Content-Type", "text/html; charset=utf-8".to_string()));
         r.headers.push(("Content-Length", body.len().to_string()));
         r.body = Bytes::from_static(body.as_bytes());
         r
@@ -239,7 +258,11 @@ impl Response {
         use std::io::Write;
         {
             let mut writer = bytes::BufMut::writer(&mut *out);
-            let _ = write!(writer, "HTTP/1.{} {} {}\r\n", minor, self.status, self.status_text);
+            let _ = write!(
+                writer,
+                "HTTP/1.{} {} {}\r\n",
+                minor, self.status, self.status_text
+            );
 
             let mut has_date = false;
             for (k, v) in &self.headers {
@@ -297,7 +320,10 @@ fn write_sanitized_field_value<W: std::io::Write>(w: &mut W, value: &str) -> std
 /// `h2` rejects the whole field. One implementation means a handler cannot get a response-split
 /// byte through on one protocol and a refused stream on the other.
 pub fn sanitize_field_value(value: &str) -> std::borrow::Cow<'_, str> {
-    if !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == b'\0') {
+    if !value
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == b'\0')
+    {
         return std::borrow::Cow::Borrowed(value);
     }
     std::borrow::Cow::Owned(
@@ -462,7 +488,11 @@ fn write_http_date_now<W: std::io::Write>(writer: &mut W) {
         *guard = Some((secs, format_http_date(secs)));
     }
     // Unset immediately after the assignment above; unwrap cannot fail here.
-    let date = guard.as_ref().expect("date cache populated above").1.as_str();
+    let date = guard
+        .as_ref()
+        .expect("date cache populated above")
+        .1
+        .as_str();
     let _ = write!(writer, "Date: {date}\r\n");
 }
 
@@ -521,9 +551,18 @@ mod tests {
         assert_eq!(format_http_date(86399), "Thu, 01 Jan 1970 23:59:59 GMT");
         assert_eq!(format_http_date(86400), "Fri, 02 Jan 1970 00:00:00 GMT");
         // Leap-day and month/year boundary handling
-        assert_eq!(format_http_date(1709164800), "Thu, 29 Feb 2024 00:00:00 GMT");
-        assert_eq!(format_http_date(1709251200), "Fri, 01 Mar 2024 00:00:00 GMT");
-        assert_eq!(format_http_date(1740787200), "Sat, 01 Mar 2025 00:00:00 GMT");
+        assert_eq!(
+            format_http_date(1709164800),
+            "Thu, 29 Feb 2024 00:00:00 GMT"
+        );
+        assert_eq!(
+            format_http_date(1709251200),
+            "Fri, 01 Mar 2024 00:00:00 GMT"
+        );
+        assert_eq!(
+            format_http_date(1740787200),
+            "Sat, 01 Mar 2025 00:00:00 GMT"
+        );
     }
 
     #[test]
@@ -565,7 +604,8 @@ mod tests {
     }
 
     #[test]
-    fn test_cached_date_single_emission_per_response() {        let mut out = BytesMut::new();
+    fn test_cached_date_single_emission_per_response() {
+        let mut out = BytesMut::new();
         Response::text("hi").write_http1_to(&mut out);
         let text = std::str::from_utf8(&out).unwrap();
         let head = text.split("\r\n\r\n").next().unwrap();
@@ -643,7 +683,11 @@ mod tests {
             .lines()
             .filter(|l| l.to_ascii_lowercase().starts_with("content-length:"))
             .count();
-        assert_eq!(count, 1, "must emit exactly one Content-Length, got: {}", text);
+        assert_eq!(
+            count, 1,
+            "must emit exactly one Content-Length, got: {}",
+            text
+        );
         assert!(text.contains(&format!("Content-Length: {}", res.body.len())));
         assert!(!text.contains("9999"));
     }
@@ -660,7 +704,11 @@ mod tests {
             .filter(|l| l.to_ascii_lowercase().starts_with("date:"))
             .count();
         assert_eq!(count, 1);
-        assert!(text.contains("GMT\r\n"), "date must be IMF-fixdate: {}", text);
+        assert!(
+            text.contains("GMT\r\n"),
+            "date must be IMF-fixdate: {}",
+            text
+        );
     }
 
     #[test]
@@ -841,7 +889,11 @@ mod tests {
         let mut out = BytesMut::new();
         res.write_http1_to(&mut out);
         let text = std::str::from_utf8(&out).unwrap();
-        assert!(text.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"), "got: {}", text);
+        assert!(
+            text.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"),
+            "got: {}",
+            text
+        );
 
         // Previously any non-redirect status fell through to "See Other".
         let res = Response::redirect("/x", 200);
@@ -854,8 +906,7 @@ mod tests {
     /// emitted.
     #[test]
     fn test_caller_transfer_encoding_never_emitted() {
-        let res = Response::text_dynamic("hi")
-            .header("Transfer-Encoding", "chunked");
+        let res = Response::text_dynamic("hi").header("Transfer-Encoding", "chunked");
         let mut out = BytesMut::new();
         res.write_http1_to(&mut out);
         let text = String::from_utf8_lossy(&out).to_lowercase();

@@ -13,10 +13,10 @@ pub use header::{HeaderMap, HeaderView, standard_headers};
 pub use limits::ServerLimits;
 pub use method::Method;
 pub use multipart::{MultipartError, MultipartForm, Part};
-pub use parser::{parse_request, RequestView};
-pub use response::{canonical_reason, status_forbids_body, Response};
+pub use parser::{RequestView, parse_request};
+pub use response::{Response, canonical_reason, status_forbids_body};
 pub use static_files::{
-    generate_etag, if_range_matches, mime_from_extension, parse_range_header, serve_static,
-    serve_static_with_range, RangeDecision,
+    RangeDecision, generate_etag, if_range_matches, mime_from_extension, parse_range_header,
+    serve_static, serve_static_with_range,
 };
 pub use url::{form_decode, percent_decode, percent_decode_cow};

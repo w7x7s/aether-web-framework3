@@ -63,8 +63,8 @@ pub struct MultipartForm<'a> {
 impl<'a> MultipartForm<'a> {
     /// Parse `body` according to the supplied `Content-Type` field value.
     pub fn parse(content_type: &str, body: &'a [u8]) -> Result<Self, MultipartError> {
-        let (media_type, params) =
-            parse_value_with_parameters(content_type).map_err(|_| MultipartError::InvalidContentType)?;
+        let (media_type, params) = parse_value_with_parameters(content_type)
+            .map_err(|_| MultipartError::InvalidContentType)?;
         if !media_type.eq_ignore_ascii_case("multipart/form-data") {
             return Err(MultipartError::UnsupportedContentType);
         }
@@ -106,7 +106,8 @@ impl<'a> MultipartForm<'a> {
                 return Err(MultipartError::TooManyParts);
             }
 
-            let next = find_delimiter(body, &delimiter, cursor).ok_or(MultipartError::MalformedBody)?;
+            let next =
+                find_delimiter(body, &delimiter, cursor).ok_or(MultipartError::MalformedBody)?;
             // The CRLF immediately preceding the next delimiter belongs to that delimiter.
             parts.push(parse_part(&body[cursor..next.delimiter_start])?);
 
@@ -125,7 +126,9 @@ impl<'a> MultipartForm<'a> {
 
     /// First part whose `name` matches exactly.
     pub fn get(&self, name: &str) -> Option<&Part<'a>> {
-        self.parts.iter().find(|part| part.name.as_deref() == Some(name))
+        self.parts
+            .iter()
+            .find(|part| part.name.as_deref() == Some(name))
     }
 
     /// Every part with the given name (HTML forms may submit duplicate fields).
@@ -165,7 +168,9 @@ impl fmt::Display for MultipartError {
             Self::UnsupportedContentType => "request is not multipart/form-data",
             Self::InvalidContentType => "multipart Content-Type is malformed",
             Self::MissingBoundary => "multipart Content-Type is missing a boundary parameter",
-            Self::InvalidBoundary => "multipart boundary is empty, too long, or contains forbidden bytes",
+            Self::InvalidBoundary => {
+                "multipart boundary is empty, too long, or contains forbidden bytes"
+            }
             Self::MalformedBody => "multipart body is truncated or delimiters are malformed",
             Self::TooManyParts => "multipart form contains too many parts",
             Self::MissingPartHeaders => "multipart part is missing its header block",
@@ -271,7 +276,8 @@ fn parse_part(bytes: &[u8]) -> Result<Part<'_>, MultipartError> {
             }
             let value = trim_ows(&line[colon + 1..]);
             let name = std::str::from_utf8(name).map_err(|_| MultipartError::InvalidPartHeader)?;
-            let value = std::str::from_utf8(value).map_err(|_| MultipartError::InvalidPartHeader)?;
+            let value =
+                std::str::from_utf8(value).map_err(|_| MultipartError::InvalidPartHeader)?;
             headers.push((name.to_string(), value.to_string()));
             if headers.len() > MAX_PART_HEADERS {
                 return Err(MultipartError::TooManyPartHeaders);
@@ -284,8 +290,8 @@ fn parse_part(bytes: &[u8]) -> Result<Part<'_>, MultipartError> {
         .find(|(name, _)| name.eq_ignore_ascii_case("content-disposition"))
         .map(|(_, value)| value.as_str())
         .ok_or(MultipartError::MissingContentDisposition)?;
-    let (disposition_type, params) =
-        parse_value_with_parameters(disposition).map_err(|_| MultipartError::InvalidContentDisposition)?;
+    let (disposition_type, params) = parse_value_with_parameters(disposition)
+        .map_err(|_| MultipartError::InvalidContentDisposition)?;
     if !disposition_type.eq_ignore_ascii_case("form-data") {
         return Err(MultipartError::InvalidContentDisposition);
     }
@@ -319,7 +325,9 @@ fn parse_part(bytes: &[u8]) -> Result<Part<'_>, MultipartError> {
 
 /// Parses `value; key=value; key="quoted value"` into the leading value and its parameters.
 /// Parameter names are lowercased; values are returned with quotes and escapes resolved.
-fn parse_value_with_parameters(input: &str) -> Result<(String, Vec<(String, String)>), MultipartError> {
+fn parse_value_with_parameters(
+    input: &str,
+) -> Result<(String, Vec<(String, String)>), MultipartError> {
     let bytes = input.as_bytes();
     let mut pos = 0usize;
     while pos < bytes.len() && bytes[pos] != b';' {
@@ -364,7 +372,9 @@ fn parse_value_with_parameters(input: &str) -> Result<(String, Vec<(String, Stri
                 match bytes[pos] {
                     b'\\' => {
                         pos += 1;
-                        let escaped = *bytes.get(pos).ok_or(MultipartError::InvalidContentDisposition)?;
+                        let escaped = *bytes
+                            .get(pos)
+                            .ok_or(MultipartError::InvalidContentDisposition)?;
                         if escaped == b'\r' || escaped == b'\n' {
                             return Err(MultipartError::InvalidContentDisposition);
                         }
@@ -377,7 +387,10 @@ fn parse_value_with_parameters(input: &str) -> Result<(String, Vec<(String, Stri
                             // sequence and the next `input[pos..]` panicked on a
                             // non-char-boundary slice (remote DoS via
                             // `filename="x\é"`).
-                            let ch = input[pos..].chars().next().ok_or(MultipartError::InvalidContentDisposition)?;
+                            let ch = input[pos..]
+                                .chars()
+                                .next()
+                                .ok_or(MultipartError::InvalidContentDisposition)?;
                             out.push(ch);
                             pos += ch.len_utf8();
                         }
@@ -394,7 +407,10 @@ fn parse_value_with_parameters(input: &str) -> Result<(String, Vec<(String, Stri
                     }
                     _ => {
                         // The input is already valid UTF-8; copy one full character.
-                        let ch = input[pos..].chars().next().ok_or(MultipartError::InvalidContentDisposition)?;
+                        let ch = input[pos..]
+                            .chars()
+                            .next()
+                            .ok_or(MultipartError::InvalidContentDisposition)?;
                         out.push(ch);
                         pos += ch.len_utf8();
                     }
@@ -462,8 +478,20 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn is_token_byte(byte: u8) -> bool {
     matches!(
         byte,
-        b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
-            | b'`' | b'|' | b'~'
+        b'!' | b'#'
+            | b'$'
+            | b'%'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'^'
+            | b'_'
+            | b'`'
+            | b'|'
+            | b'~'
     ) || byte.is_ascii_alphanumeric()
 }
 
@@ -524,7 +552,10 @@ Content-Type: application/octet-stream\r\n\
         let parsed = MultipartForm::parse("multipart/form-data; boundary=\"b\"", body).unwrap();
         let part = parsed.get("upload").unwrap();
         assert_eq!(part.filename.as_deref(), Some("report.bin"));
-        assert_eq!(part.content_type.as_deref(), Some("application/octet-stream"));
+        assert_eq!(
+            part.content_type.as_deref(),
+            Some("application/octet-stream")
+        );
         assert_eq!(part.data, b"\x00\x01\xffbinary");
     }
 
@@ -552,7 +583,10 @@ v\r\n\
         // `café` = \xc3\xa9; `😀` = \xf0\x9f\x98\x80, as raw UTF-8 bytes on the wire.
         let body = b"--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"caf\\\xc3\xa9.png\"\r\n\r\nv\r\n--b--";
         let parsed = MultipartForm::parse("multipart/form-data; boundary=b", body).unwrap();
-        assert_eq!(parsed.get("x").unwrap().filename.as_deref(), Some("café.png"));
+        assert_eq!(
+            parsed.get("x").unwrap().filename.as_deref(),
+            Some("café.png")
+        );
 
         // 4-byte sequences must round-trip too.
         let body4 = b"--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"a\\\xf0\x9f\x98\x80b\"\r\n\r\nv\r\n--b--";
@@ -564,7 +598,8 @@ v\r\n\
     fn rejects_escape_of_line_break_and_unterminated_quote() {
         // The header line is split at its CRLF first, so the value ends with a lone
         // backslash: the escape has nothing to consume and must error, not panic.
-        let esc_crlf = b"--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"a\\\r\n\r\nv\r\n--b--";
+        let esc_crlf =
+            b"--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"a\\\r\n\r\nv\r\n--b--";
         assert_eq!(
             MultipartForm::parse("multipart/form-data; boundary=b", esc_crlf).unwrap_err(),
             MultipartError::InvalidContentDisposition
@@ -659,7 +694,8 @@ line\r\n\r\n\
     fn rejects_oversized_boundary_and_non_form_type() {
         let long = "a".repeat(MAX_BOUNDARY_LEN + 1);
         assert_eq!(
-            MultipartForm::parse(&format!("multipart/form-data; boundary={long}"), b"").unwrap_err(),
+            MultipartForm::parse(&format!("multipart/form-data; boundary={long}"), b"")
+                .unwrap_err(),
             MultipartError::InvalidBoundary
         );
         assert_eq!(
@@ -670,13 +706,15 @@ line\r\n\r\n\
 
     #[test]
     fn rejects_folded_and_invalid_part_headers() {
-        let folded = b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\nX: a\r\n b\r\n\r\nv\r\n--b--";
+        let folded =
+            b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\nX: a\r\n b\r\n\r\nv\r\n--b--";
         assert_eq!(
             MultipartForm::parse("multipart/form-data; boundary=b", folded).unwrap_err(),
             MultipartError::InvalidPartHeader
         );
 
-        let bad_name = b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\nBad Name: v\r\n\r\nv\r\n--b--";
+        let bad_name =
+            b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\nBad Name: v\r\n\r\nv\r\n--b--";
         assert_eq!(
             MultipartForm::parse("multipart/form-data; boundary=b", bad_name).unwrap_err(),
             MultipartError::InvalidPartHeader
@@ -694,7 +732,9 @@ line\r\n\r\n\
     fn enforces_part_count_limit() {
         let mut body = Vec::new();
         for _ in 0..=MAX_PARTS {
-            body.extend_from_slice(b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nv\r\n");
+            body.extend_from_slice(
+                b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nv\r\n",
+            );
         }
         body.extend_from_slice(b"--b--\r\n");
         assert_eq!(

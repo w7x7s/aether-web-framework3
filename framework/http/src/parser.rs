@@ -41,7 +41,10 @@ impl<'req> RequestView<'req> {
     ///
     /// `Transfer-Encoding` is deliberately rejected here; use [`parse_request`] for the
     /// runtime path that also supports chunked decoding.
-    pub fn parse(buf: &'req [u8], limits: &ServerLimits) -> Result<Option<(Self, usize)>, AetherError> {
+    pub fn parse(
+        buf: &'req [u8],
+        limits: &ServerLimits,
+    ) -> Result<Option<(Self, usize)>, AetherError> {
         let Some((head, header_len)) = Self::parse_head(buf, limits, false)? else {
             return Ok(None);
         };
@@ -405,7 +408,11 @@ pub fn parse_request_incremental<'req>(
     // the caller to reset it) means a finished body can never be reported twice — a second
     // parse of the same buffer would otherwise short-circuit and hand back an empty body.
     decoder.reset();
-    Ok(Some((RequestView::from_head(head, &[]), Some(body), consumed)))
+    Ok(Some((
+        RequestView::from_head(head, &[]),
+        Some(body),
+        consumed,
+    )))
 }
 
 /// Parses a request, decoding a `Transfer-Encoding: chunked` body into an owned buffer.
@@ -458,8 +465,20 @@ fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
-                | b'`' | b'|' | b'~'
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
         )
 }
 
@@ -546,7 +565,8 @@ impl ChunkedBodyDecoder {
                 let avail = data.len() - self.pos;
                 let take = avail.min(self.chunk_remaining);
                 if take > 0 {
-                    self.body.extend_from_slice(&data[self.pos..self.pos + take]);
+                    self.body
+                        .extend_from_slice(&data[self.pos..self.pos + take]);
                     self.pos += take;
                     self.chunk_remaining -= take;
                 }
@@ -620,10 +640,10 @@ impl ChunkedBodyDecoder {
             {
                 return Err(AetherError::MalformedRequest);
             }
-            let size_str = std::str::from_utf8(size_part)
-                .map_err(|_| AetherError::MalformedRequest)?;
-            let size = u64::from_str_radix(size_str, 16)
-                .map_err(|_| AetherError::MalformedRequest)?;
+            let size_str =
+                std::str::from_utf8(size_part).map_err(|_| AetherError::MalformedRequest)?;
+            let size =
+                u64::from_str_radix(size_str, 16).map_err(|_| AetherError::MalformedRequest)?;
             if size > limits.max_body_bytes as u64 {
                 return Err(AetherError::BodyLimitExceeded);
             }
@@ -658,7 +678,8 @@ mod tests {
     #[test]
     fn test_smuggling_dual_content_length_rejected() {
         let limits = ServerLimits::default();
-        let raw = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello";
+        let raw =
+            b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello";
         let result = RequestView::parse(raw, &limits);
         assert!(matches!(result, Err(AetherError::MalformedRequest)));
     }
@@ -692,10 +713,14 @@ mod tests {
             b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n".as_slice(),
             b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding : chunked\r\n\r\n".as_slice(),
             b"POST / HTTP/1.1\r\nTRANSFER-ENCODING: chunked\r\n\r\n".as_slice(),
-            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: identity, chunked\r\n\r\n".as_slice(),
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: identity, chunked\r\n\r\n"
+                .as_slice(),
         ] {
             assert!(
-                matches!(RequestView::parse(raw, &limits), Err(AetherError::MalformedRequest)),
+                matches!(
+                    RequestView::parse(raw, &limits),
+                    Err(AetherError::MalformedRequest)
+                ),
                 "expected rejection for {:?}",
                 String::from_utf8_lossy(raw)
             );
@@ -714,7 +739,10 @@ mod tests {
             b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5 5\r\n\r\n".as_slice(),
         ] {
             assert!(
-                matches!(RequestView::parse(raw, &limits), Err(AetherError::MalformedRequest)),
+                matches!(
+                    RequestView::parse(raw, &limits),
+                    Err(AetherError::MalformedRequest)
+                ),
                 "expected rejection for {:?}",
                 String::from_utf8_lossy(raw)
             );
@@ -732,7 +760,8 @@ mod tests {
         ));
 
         // Just past usize::MAX on 64-bit: parse::<usize> fails, still rejected.
-        let raw2 = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 99999999999999999999999999\r\n\r\n";
+        let raw2 =
+            b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 99999999999999999999999999\r\n\r\n";
         assert!(matches!(
             RequestView::parse(raw2, &limits),
             Err(AetherError::MalformedRequest)
@@ -765,7 +794,10 @@ mod tests {
         // One past the limit: 431.
         let over_limit = build(5);
         assert!(
-            matches!(RequestView::parse(&over_limit, &limits), Err(AetherError::HeaderTooLarge)),
+            matches!(
+                RequestView::parse(&over_limit, &limits),
+                Err(AetherError::HeaderTooLarge)
+            ),
             "configured max_headers_count must be enforced"
         );
     }
@@ -954,14 +986,21 @@ mod tests {
         let limits = ServerLimits::default();
 
         // Headers not terminated yet.
-        assert!(RequestView::parse(b"GET / HTTP/1.1\r\nHost: x\r\n", &limits)
-            .unwrap()
-            .is_none());
+        assert!(
+            RequestView::parse(b"GET / HTTP/1.1\r\nHost: x\r\n", &limits)
+                .unwrap()
+                .is_none()
+        );
 
         // Headers complete, body short.
-        assert!(RequestView::parse(b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nabc", &limits)
+        assert!(
+            RequestView::parse(
+                b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\nabc",
+                &limits
+            )
             .unwrap()
-            .is_none());
+            .is_none()
+        );
 
         // Empty buffer.
         assert!(RequestView::parse(b"", &limits).unwrap().is_none());
@@ -976,7 +1015,9 @@ mod tests {
         let (req1, consumed1) = RequestView::parse(raw, &limits).unwrap().unwrap();
         assert_eq!(req1.path, "/a");
 
-        let (req2, consumed2) = RequestView::parse(&raw[consumed1..], &limits).unwrap().unwrap();
+        let (req2, consumed2) = RequestView::parse(&raw[consumed1..], &limits)
+            .unwrap()
+            .unwrap();
         assert_eq!(req2.path, "/b");
         assert_eq!(consumed1 + consumed2, raw.len());
     }
@@ -1054,7 +1095,10 @@ mod tests {
         let (req, owned, consumed) = parse_request(raw, &limits).unwrap().unwrap();
         assert_eq!(req.path, "/upload");
         assert_eq!(owned.as_deref(), Some(b"hello".as_slice()));
-        assert!(req.body.is_empty(), "owned bodies must not alias the connection buffer");
+        assert!(
+            req.body.is_empty(),
+            "owned bodies must not alias the connection buffer"
+        );
         assert_eq!(consumed, raw.len());
 
         let raw = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
@@ -1223,7 +1267,8 @@ mod tests {
             ..ServerLimits::default()
         };
 
-        let raw = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: 1\r\n\r\n";
+        let raw =
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: 1\r\n\r\n";
         let (_, owned, _) = parse_request(raw, &limits).unwrap().unwrap();
         assert_eq!(owned.as_deref(), Some(b"".as_slice()));
 
@@ -1247,7 +1292,8 @@ mod tests {
     #[test]
     fn test_chunked_token_is_case_insensitive() {
         let limits = ServerLimits::default();
-        let raw = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: Chunked \r\n\r\n1\r\nx\r\n0\r\n\r\n";
+        let raw =
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: Chunked \r\n\r\n1\r\nx\r\n0\r\n\r\n";
         let (_, owned, _) = parse_request(raw, &limits).unwrap().unwrap();
         assert_eq!(owned.as_deref(), Some(b"x".as_slice()));
     }
@@ -1258,9 +1304,18 @@ mod tests {
     /// decided the connection's keep-alive semantics.
     #[test]
     fn test_version_minor_reads_only_the_first_line() {
-        assert_eq!(request_line_version_minor(b"GET / HTTP/1.0\nHost: x\n\n"), 0);
-        assert_eq!(request_line_version_minor(b"GET / HTTP/1.1\nHost: x\n\n"), 1);
-        assert_eq!(request_line_version_minor(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n"), 0);
+        assert_eq!(
+            request_line_version_minor(b"GET / HTTP/1.0\nHost: x\n\n"),
+            0
+        );
+        assert_eq!(
+            request_line_version_minor(b"GET / HTTP/1.1\nHost: x\n\n"),
+            1
+        );
+        assert_eq!(
+            request_line_version_minor(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n"),
+            0
+        );
 
         let crlf = b"GET /x?y=1 HTTP/1.1\r\nReferer: http://e/HTTP/1.0/page\r\n\r\n";
         assert_eq!(request_line_version_minor(crlf), 1);
@@ -1293,9 +1348,11 @@ mod tests {
             .unwrap();
         assert_eq!(req.path, "/");
 
-        assert!(parse_request(b"GET / HTTP/1.0\r\n\r\n", &limits)
-            .unwrap()
-            .is_some());
+        assert!(
+            parse_request(b"GET / HTTP/1.0\r\n\r\n", &limits)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// RFC 9112 §6.5: trailers must not carry framing- or routing-critical fields. The
@@ -1332,22 +1389,26 @@ mod tests {
         let limits = ServerLimits::default();
         let cases = [
             // NBSP-prefixed/suffixed chunked -> must NOT be treated as chunked
-            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: \xc2\xa0chunked\r\n\r\n0\r\n\r\n".as_slice(),
-            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\xc2\xa0\r\n\r\n0\r\n\r\n".as_slice(),
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: \xc2\xa0chunked\r\n\r\n0\r\n\r\n"
+                .as_slice(),
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\xc2\xa0\r\n\r\n0\r\n\r\n"
+                .as_slice(),
             // NBSP-padded Content-Length -> must NOT parse as the number
             b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: \xc2\xa05\r\n\r\nhello".as_slice(),
             b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\xc2\xa0\r\n\r\nhello".as_slice(),
         ];
         for raw in cases {
             assert!(
-                matches!(parse_request(raw, &limits), Err(AetherError::MalformedRequest)),
+                matches!(
+                    parse_request(raw, &limits),
+                    Err(AetherError::MalformedRequest)
+                ),
                 "expected rejection for {:?}",
                 String::from_utf8_lossy(raw)
             );
         }
         // OWS (SP/HTAB) continues to be accepted.
-        let ok =
-            b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length:\t5 \r\n\r\nhello";
+        let ok = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length:\t5 \r\n\r\nhello";
         assert!(parse_request(ok, &limits).unwrap().is_some());
     }
 
@@ -1364,9 +1425,11 @@ mod tests {
             parse_request(b"GET / HTTP/1.1\r\nHost:\t\r\n\r\n", &limits),
             Err(AetherError::MalformedRequest)
         ));
-        assert!(parse_request(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", &limits)
-            .unwrap()
-            .is_some());
+        assert!(
+            parse_request(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", &limits)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// `Expect: 100-continue` must be recognised from the head alone, before the body
@@ -1446,17 +1509,29 @@ mod tests {
             let mut completed = None;
             for piece in raw.chunks(step) {
                 buf.extend_from_slice(piece);
-                let parsed = parse_request_incremental(&buf, &limits, &mut decoder)
-                    .unwrap_or_else(|error| panic!("legal body rejected at step {step}: {error:?}"));
+                let parsed = parse_request_incremental(&buf, &limits, &mut decoder).unwrap_or_else(
+                    |error| panic!("legal body rejected at step {step}: {error:?}"),
+                );
                 if let Some((view, owned, consumed)) = parsed {
-                    assert!(view.body.is_empty(), "chunked body must not borrow the buffer");
+                    assert!(
+                        view.body.is_empty(),
+                        "chunked body must not borrow the buffer"
+                    );
                     completed = Some((owned.unwrap(), consumed));
                     break;
                 }
             }
             let (body, consumed) = completed.expect("chunked body never completed");
-            assert_eq!(body, b"helloabc".to_vec(), "resumed decode lost or doubled bytes");
-            assert_eq!(consumed, raw.len(), "consumed offset must cover the trailers");
+            assert_eq!(
+                body,
+                b"helloabc".to_vec(),
+                "resumed decode lost or doubled bytes"
+            );
+            assert_eq!(
+                consumed,
+                raw.len(),
+                "consumed offset must cover the trailers"
+            );
         }
     }
 
@@ -1528,7 +1603,8 @@ mod tests {
     #[test]
     fn test_incremental_decoder_ignores_an_offset_past_a_shorter_buffer() {
         let limits = ServerLimits::default();
-        let head: Vec<u8> = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let head: Vec<u8> =
+            b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         let raw: Vec<u8> = [head.as_slice(), b"3\r\nabc\r\n4\r\nwxyz\r\n0\r\n\r\n"].concat();
 
         let mut decoder = ChunkedBodyDecoder::new();
@@ -1558,4 +1634,3 @@ mod tests {
         assert_eq!(consumed, raw.len());
     }
 }
-

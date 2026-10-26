@@ -79,7 +79,9 @@ pub fn safe_resolve_path(root_dir: &Path, request_path: &str) -> Result<PathBuf,
     }
 
     // Reject absolute paths (starting with / on Unix or drive letters on Windows)
-    if request_path.starts_with('/') || (request_path.len() >= 2 && request_path.as_bytes()[1] == b':') {
+    if request_path.starts_with('/')
+        || (request_path.len() >= 2 && request_path.as_bytes()[1] == b':')
+    {
         return Err(());
     }
 
@@ -262,7 +264,9 @@ pub fn serve_static_with_range(
         let mut not_modified = Response::status(304, "Not Modified");
         not_modified.headers.push(("ETag", etag));
         not_modified.headers.push(("Cache-Control", cache_control));
-        not_modified.headers.push(("Accept-Ranges", "bytes".to_string()));
+        not_modified
+            .headers
+            .push(("Accept-Ranges", "bytes".to_string()));
         return not_modified;
     }
 
@@ -276,7 +280,8 @@ pub fn serve_static_with_range(
     match range_decision {
         RangeDecision::Unsatisfiable => {
             let mut res = Response::status(416, "Range Not Satisfiable");
-            res.headers.push(("Content-Range", format!("bytes */{}", content.len())));
+            res.headers
+                .push(("Content-Range", format!("bytes */{}", content.len())));
             res.headers.push(("ETag", etag));
             res.headers.push(("Cache-Control", cache_control));
             res.headers.push(("Accept-Ranges", "bytes".to_string()));
@@ -287,7 +292,8 @@ pub fn serve_static_with_range(
             let body = content.slice(start as usize..=end as usize);
             let mut res = Response::status(206, "Partial Content");
             res.headers.push(("Content-Type", mime.to_string()));
-            res.headers.push(("Content-Range", format!("bytes {}-{}/{}", start, end, len)));
+            res.headers
+                .push(("Content-Range", format!("bytes {}-{}/{}", start, end, len)));
             res.headers.push(("ETag", etag));
             res.headers.push(("Cache-Control", cache_control));
             res.headers.push(("Accept-Ranges", "bytes".to_string()));
@@ -297,7 +303,8 @@ pub fn serve_static_with_range(
         RangeDecision::Ignore => {
             let mut res = Response::ok();
             res.headers.push(("Content-Type", mime.to_string()));
-            res.headers.push(("Content-Length", content.len().to_string()));
+            res.headers
+                .push(("Content-Length", content.len().to_string()));
             res.headers.push(("ETag", etag));
             res.headers.push(("Cache-Control", cache_control));
             res.headers.push(("Accept-Ranges", "bytes".to_string()));
@@ -331,7 +338,15 @@ mod tests {
     #[test]
     fn test_windows_device_and_stream_paths_are_rejected() {
         let root = Path::new("public");
-        for hostile in ["CON", "nul", "COM1", "lpt9.txt", "app.js:hidden", "name.", "name "] {
+        for hostile in [
+            "CON",
+            "nul",
+            "COM1",
+            "lpt9.txt",
+            "app.js:hidden",
+            "name.",
+            "name ",
+        ] {
             assert!(
                 safe_resolve_path(root, hostile).is_err(),
                 "{hostile} must not resolve under the static root"
@@ -344,8 +359,14 @@ mod tests {
     #[test]
     fn test_etag_is_a_valid_quoted_entity_tag() {
         let etag = generate_etag(b"hello");
-        assert!(etag.starts_with('"') && etag.ends_with('"'), "bad etag {etag}");
-        assert!(!etag.contains("W/"), "strong ETag must not embed a weak prefix: {etag}");
+        assert!(
+            etag.starts_with('"') && etag.ends_with('"'),
+            "bad etag {etag}"
+        );
+        assert!(
+            !etag.contains("W/"),
+            "strong ETag must not embed a weak prefix: {etag}"
+        );
         assert_eq!(etag, generate_etag(b"hello"));
         assert_ne!(etag, generate_etag(b"hellO"));
     }
@@ -354,12 +375,30 @@ mod tests {
     fn test_range_header_decisions() {
         use RangeDecision::*;
         let len = 10;
-        assert_eq!(parse_range_header("bytes=0-4", len), Satisfiable { start: 0, end: 4 });
-        assert_eq!(parse_range_header("bytes=5-", len), Satisfiable { start: 5, end: 9 });
-        assert_eq!(parse_range_header("bytes=-3", len), Satisfiable { start: 7, end: 9 });
-        assert_eq!(parse_range_header("bytes=0-999", len), Satisfiable { start: 0, end: 9 });
-        assert_eq!(parse_range_header("Bytes=0-0", len), Satisfiable { start: 0, end: 0 });
-        assert_eq!(parse_range_header("bytes=-99", len), Satisfiable { start: 0, end: 9 });
+        assert_eq!(
+            parse_range_header("bytes=0-4", len),
+            Satisfiable { start: 0, end: 4 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=5-", len),
+            Satisfiable { start: 5, end: 9 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=-3", len),
+            Satisfiable { start: 7, end: 9 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=0-999", len),
+            Satisfiable { start: 0, end: 9 }
+        );
+        assert_eq!(
+            parse_range_header("Bytes=0-0", len),
+            Satisfiable { start: 0, end: 0 }
+        );
+        assert_eq!(
+            parse_range_header("bytes=-99", len),
+            Satisfiable { start: 0, end: 9 }
+        );
         assert_eq!(parse_range_header("bytes=10-", len), Unsatisfiable);
         assert_eq!(parse_range_header("bytes=20-30", len), Unsatisfiable);
         assert_eq!(parse_range_header("bytes=-0", len), Unsatisfiable);
@@ -385,7 +424,8 @@ mod tests {
     #[test]
     fn test_range_response_headers_and_body() {
         let content = Bytes::from_static(b"0123456789");
-        let res = serve_static_with_range("a.txt", content.clone(), None, None, Some("bytes=2-5"), 60);
+        let res =
+            serve_static_with_range("a.txt", content.clone(), None, None, Some("bytes=2-5"), 60);
         assert_eq!(res.status, 206);
         assert_eq!(res.body, Bytes::from_static(b"2345"));
         let header = |name: &str| {
@@ -406,7 +446,10 @@ mod tests {
         assert_eq!(res.status, 416);
         assert!(res.body.is_empty());
         assert_eq!(
-            res.headers.iter().find(|(k, _)| *k == "Content-Range").map(|(_, v)| v.as_str()),
+            res.headers
+                .iter()
+                .find(|(k, _)| *k == "Content-Range")
+                .map(|(_, v)| v.as_str()),
             Some("bytes */10")
         );
     }
@@ -465,7 +508,10 @@ mod tests {
             assert_eq!(res.status, 304, "header {header} should match");
             assert_eq!(res.body.len(), 0);
             assert_eq!(
-                res.headers.iter().find(|(k, _)| *k == "ETag").map(|(_, v)| v.as_str()),
+                res.headers
+                    .iter()
+                    .find(|(k, _)| *k == "ETag")
+                    .map(|(_, v)| v.as_str()),
                 Some(etag.as_str())
             );
         }
@@ -474,7 +520,10 @@ mod tests {
         assert_eq!(res.status, 200);
         assert_eq!(res.body, content);
         assert_eq!(
-            res.headers.iter().find(|(k, _)| *k == "Cache-Control").map(|(_, v)| v.as_str()),
+            res.headers
+                .iter()
+                .find(|(k, _)| *k == "Cache-Control")
+                .map(|(_, v)| v.as_str()),
             Some("public, max-age=60")
         );
     }
