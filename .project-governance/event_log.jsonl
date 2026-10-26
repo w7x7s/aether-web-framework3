@@ -78,3 +78,5 @@
 {"time": "2026-10-26T20:08:56Z", "action": "done_and_deleted", "id": "PROB-0027", "from": "problems"}
 {"time": "2026-10-26T20:58:56Z", "action": "new_problem", "id": "PROB-0032", "title": "The docs/ human-facing set cites line numbers that no longer hold their own quoted code"}
 {"time": "2026-10-26T20:59:34Z", "action": "done_and_deleted", "id": "PROB-0028", "from": "problems"}
+{"time": "2026-10-26T22:24:06Z", "action": "new_problem", "id": "PROB-0033", "title": "Two HTTP/2 memory-registration tests sampled their baseline at handshake time, so under suite load the connection's own charge had not landed and the release assertion could only fail"}
+{"time": "2026-10-26T22:27:57Z", "action": "done_and_deleted", "id": "PROB-0033", "from": "problems"}

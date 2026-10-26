@@ -234,6 +234,24 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
 | 79 | evidence durability | no | move the track-72 probes into a committed probe |
 | 80 | PROB-0032 | no | re-derive every `path:line` in the `docs/` human set against the span's own text; four were confirmed dead on 2026-10-26 while fixing §4's sites |
+| 81 | PROB-0033 | no | done 2026-10-27 — baselines taken with `wait_for_registration`; three full-suite runs 527 / 0 / 1; a leaked handler guard caught by both fixed tests; see §10 |
 
 I will take 73, 74, 75, 79 and 80 as far as the evidence allows without asking again; 76, 77 and 78
 are stopped on the owner's decisions and machine, not on analysis.
+
+## 10. Track 81 (executed 2026-10-27, unplanned) — a test baseline that measured the harness's own scheduling
+
+Not in this roadmap when it was drafted: track 75's final re-verify, run on the tree it had just
+committed rather than on the tree its own readings came from, returned `TEST=101`. Two `http2_e2e`
+tests sampled `registered_memory_bytes` immediately after the client handshake, but the connection's
+own `CONN_BASE_MEMORY` (32 KiB) is admitted by the server's accept task — so under suite load the
+sample read 0 and the settle assertion then asked whether a stream's charge had fallen to a baseline
+that never included the connection. Production was correct; the test measured the harness. Both sites
+now take the baseline with `wait_for_registration(&layer, CONN_BASE_MEMORY)` and assert it — the
+pattern the same file already carried at `:888` — and a deliberately leaked handler guard
+(`std::mem::forget`) makes both tests fail at their settle assertion (65552 vs 32768, 540856 vs
+524472), so the assertions are shown to have teeth. Called 81, not 76, only because 76–80 are
+reserved above: one number, one meaning. One fixed-pause wait of the same class remains in that file
+(`:1531`, a `150 ms` sleep before reading the stream's charges); it is recorded as unverified rather
+than rewritten on suspicion, and the file's other two `150 ms` occurrences are not this class
+(`:1251` asserts on elapsed time, `:841` sleeps inside a bounded poll loop).

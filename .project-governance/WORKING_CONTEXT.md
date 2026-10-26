@@ -42,7 +42,8 @@ read its registration back (a declared payload charged in full and released with
 undeclared one charged container-only and still served), and one `http2_e2e` wire test for the same over
 h2c — took it to 526, and track 75's one — a `http_e2e` wire test that uploads a 1-byte-chunk body
 to one payload byte below the connection's wire budget and one byte past it, pinning 350,879 served
-and 350,880 refused — took it to 527.
+and 350,880 refused — took it to 527; track 81 added none (it repaired two racing baselines in
+`http2_e2e`, so the count is unchanged while the tree changed).
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -745,6 +746,59 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-27 (track 81 — **PROB-0033 closed: two memory-release tests measured the harness's own
+scheduling, and track 75's final re-verify of its committed tree is what caught them**):
+Not on the roadmap. It surfaced because track 75 re-ran the full ladder on the tree it had just
+committed instead of on the tree its own readings came from, and that run returned `TEST=101`.
+- **The reading.** `a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`
+  failed at `framework/tests/tests/http2_e2e.rs:1487` *on `e81efed`* (the assertion now sits at
+  `:1502`, after this track's own edits) with
+  `a declared extension outlived its HTTP/2 stream` and `left: 32768, right: 0`. Run alone it passed
+  3/3 in the same window, so the failure is load-only. The suite also printed only **28**
+  `test result:` lines (394 passed / 1 failed / 1 ignored) because cargo stops after a failing target
+  — the one reading that displaced the recorded 527 for that moment, and it is recorded as a failure,
+  not smoothed into the green chain.
+- **Root cause, located rather than guessed.** The test sampled its baseline with
+  `let open = layer.resources().registered_memory_bytes;` immediately after `H2Client::connect_plain`.
+  The socket's own charge is `CONN_BASE_MEMORY = 32 * 1024` (`framework/aether/src/scheduling.rs:61`)
+  and it is admitted by the server's accept task at `framework/aether/src/app.rs:1658` — on the
+  server's schedule, not the client's handshake. Under suite load the sample read **0**, and that 0
+  then became the target `wait_for_registration(&layer, open)` polled back toward for 2 s: the test
+  asked whether the stream's charge had fallen to a baseline that never included the connection. The
+  production behaviour was correct throughout; the baseline was raced.
+- **The class, swept rather than patched once.** Three sites in that file take a settle baseline.
+  `:888` (the stalled-body test) already waited for `CONN_BASE_MEMORY` and said why in a comment —
+  that is the pattern. `:1458` was the failing one above; `:1352`
+  (`finished_streams_leave_no_memory_registration_behind`, blame `32df904`, 2026-10-22) had the same
+  shape *plus* a comment asserting "the connection itself is already registered at this point" — an
+  unverified assumption written as fact, which is why it survived: its 4×16 B trickle happens to give
+  the accept task time to land. Both now take `wait_for_registration(&layer, CONN_BASE_MEMORY)` and
+  assert the baseline equals it. The `assert_eq!(…, 0, "no baseline")` at `:2176` runs before any
+  client connects, and the two `wait_for_registration(&layer, 0)` sites run after `server.stop()`,
+  which joins the serving tasks — checked, unchanged.
+- **The mutants.** With the handler guard deliberately leaked in `dispatch`
+  (`std::mem::forget(g)` in `framework/aether/src/serve.rs`), both fixed tests fail at their settle
+  assertion — `65552` vs `32768` and `540856` vs `524472` — so the assertions detect a real leak and
+  the baseline is exactly the connection's charge, not a number chosen to make them pass. `serve.rs`
+  restored; `git diff --numstat` for it is empty.
+- **Why the number is 81.** 76–80 are already reserved in `notes/2026-10-26-remediation-roadmap.md`
+  (76 API coherence, 77 platform breadth, 78 performance, 79 evidence durability, 80 PROB-0032).
+  Taking 76 would put two meanings on one track number, which is the same defect the ledger's
+  recycled-ID ratchet exists to pin. The roadmap gains a §10 and a sequencing row instead.
+- **Gates on this tree.** Three consecutive `cargo test --workspace` runs each read **527 passed /
+  0 failed / 1 ignored** over 50 `test result:` lines; `cargo fmt --all -- --check` 0 bytes;
+  `cargo clippy --workspace --all-targets -- -D warnings` exit 0, 0 warnings; governance
+  `python -B -m unittest discover -s .project-governance/tools/tests` exit 0 (`Ran 42 tests`, OK,
+  re-run after PROB-0033 was allocated and after it was closed); `validate` **exit 1** on the same four
+  standing findings (3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`). **Nothing pushed.**
+- **Residual of the same class, named not fixed.** `http2_e2e.rs:1531` waits a fixed
+  `Duration::from_millis(150)` "for the admitted stream to be holding its charges inside the handler" —
+  a fixed pause is a bet on the scheduler, which is what this track just lost. It was not observed
+  failing, so it is recorded as unverified rather than rewritten on suspicion. The file's other two
+  `from_millis(150)` occurrences were checked and are not this class: `:1251` is an assertion on
+  elapsed time (the connection must not close before its keep-alive timeout), and `:841` is the sleep
+  inside a bounded poll loop that already re-checks its condition. Fixing flakiness by removing the
+  assumption (as here) rather than by retrying is the shape track 79 wants everywhere.
 2026-10-26 (track 75 — **PROB-0028 closed as the naming decision it was: the enforced number was
 already right, the label was not**):
 Taken from `notes/2026-10-26-remediation-roadmap.md` §4 under the standing mandate
@@ -868,6 +922,11 @@ decide whether a framing cap belongs in the API.
   0011, 0012, 0032.
 - **No throughput claim.** The boundary is a byte count read off a live socket. Nothing here is a
   request-per-second or latency result, and no benchmark was run; the owner measures those.
+- **This entry's own final re-verify is what found track 81.** Every reading above was taken on the
+  pre-commit tree. The same ladder re-run on the committed tree (`e81efed`) returned `TEST=101`: one
+  `http2_e2e` memory-release test failed on a baseline sampled before the connection's own charge had
+  landed. That red reading is kept as a red reading — the 527 above describes the tree those gates ran
+  on — and the defect became PROB-0033, closed in track 81.
 - **Nothing pushed.**
 - **Next without the owner:** track 79 (evidence durability — the probes this track cites are inside the
   tests that pin them, which is the shape 79 wants everywhere), then track 80 (PROB-0032's coordinate
