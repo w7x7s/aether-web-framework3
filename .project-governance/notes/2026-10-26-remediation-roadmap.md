@@ -129,6 +129,9 @@ shape that ships — the 128 first drafted from the *pre-pricing* shape was re-d
 `framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs`), the opt-in declaration shipped as
 `insert_sized`/`insert_extension_sized`, the capacity-only option was refused because a parsed payload
 retains 6.78–8.00x its wire bytes, and the PROB-0027 rule test covers five producers rather than three.
+Landed as `d681956` (code + tests), `725a6d5` (the probe), `e2fddeb` (docs), `d1eb68d` (governance), and
+re-measured on that tree: 526 / 0 / 1 over 50 result lines, clippy and `fmt` exit 0, examples build 0,
+`validate` still the same four permanent findings at exit 1.
 
 - **PROB-0016** — extension payloads ride `RequestContext` and are never reported to the budget, which
   prices connections, streams, socket buffers and bodies. Shape exists already: an absolute re-price on

@@ -831,6 +831,19 @@ two close *by measurement, not argument*.
   `PRODUCTION_READINESS_REPORT` §16 (the measurement, the refused option, the rules, the gates),
   `FEATURE_COMPLETENESS_MATRIX` item 17 → Closed and the extensions row, and the `IntoResponse` /
   `price_response_body` doc comments carry the user-facing rule.
+- **Committed as four, and re-verified on the tree the last one left.** `d681956` the code and its tests
+  (`scheduling.rs`, `extensions.rs`, `app.rs`, `http2.rs`, `serve.rs`, `extensions_e2e`, `http2_e2e`),
+  `725a6d5` the probe, `e2fddeb` the docs, `d1eb68d` governance — split by locus, each staged with its
+  files named, each `git diff --cached --stat` equal to the working diff it replaced. The intermediate
+  trees are the same Rust tree the gates ran on, and that is checkable rather than asserted:
+  `git diff --name-only d681956 HEAD` lists 13 files, of which the only `.rs` is the probe in
+  `framework/docs/perf-baseline` — a standalone crate, not a workspace member, which is why the `fmt`
+  check stays exit 0 with it on disk. On `d1eb68d` itself: `cargo test --workspace` 526 passed / 0 failed
+  / 1 ignored across 50 `test result: ok` lines, `cargo clippy --workspace --all-targets -- -D warnings`
+  with 0 warning lines, `cargo build --workspace --examples` finished, `cargo fmt --all -- --check` 0
+  bytes of output, governance `unittest discover` exit 0, `validate` exit 1 on the same four permanent
+  findings (3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`). Working tree clean but for
+  `.project-governance/tools/tests/__pycache__/`, which is not tracked and was not added.
 - **Nothing pushed.**
 - **Next without the owner:** track 75 (PROB-0028's label), then 79 (evidence durability — this slice's
   probe is committed *because* the last tracks' detectors were scratch files that got deleted with the
