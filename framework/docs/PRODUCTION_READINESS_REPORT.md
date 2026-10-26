@@ -458,6 +458,14 @@ same charge taken over HTTP/2), doc **5**, 50 `test result:` lines, total **526 
 attributes this slice added. This describes the tree in the repository now; the ninth superseded the
 eighth in the same way.
 
+Re-measured an eleventh time 2026-10-26, same method, on the tree that carries track 75's
+wire-budget naming: unit **305** (the tenth reading's count held — this slice added no unit test, it
+renamed nothing in code and moved no bound), integration **217** (216 → 217: `http_e2e` 51 → 52 for
+`a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`; every other target held its
+tenth-reading count), doc **5**, 50 `test result:` lines, total **527 passed / 0 failed / 1 ignored**.
+The count is reproducible by the same rule: 526 plus the one `#[tokio::test]` attribute this slice
+added. This describes the tree in the repository now; the tenth superseded the ninth in the same way.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
@@ -718,8 +726,10 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 51 raw-socket HTTP/1.1 end-to-end tests (recounted
-  2026-10-26 from the target's `test result:` line); 13 of them register a
+- `framework/tests/tests/http_e2e.rs` — 52 raw-socket HTTP/1.1 end-to-end tests (recounted
+  2026-10-26 from the target's `test result:` line, after track 75 added the wire-budget boundary
+  test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880);
+  13 of them register a
   WebSocket route *and* install middleware (recounted from the file: the §13
   upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
@@ -1352,3 +1362,73 @@ PROB-0019, not caused by this slice, and recorded as failed rather than worked a
 
 **No throughput claim.** These are allocation-accounting numbers measured by a counting allocator on
 one Windows/MSVC host. Nothing here is a request-per-second or latency result.
+
+## 17. Addendum — the body limit is enforced twice, on two quantities, and only one of them was named (PROB-0028), 2026-10-26
+
+PROB-0028 read as: `max_body_bytes` is advertised as a 2 MiB body cap, while what HTTP/1.1 actually
+applies first is a budget over the **wire** bytes a connection has buffered. The measurement confirmed
+the mismatch and the reason for it, and located the two enforcements:
+
+- the parser bounds the **decoded** body — the declared `Content-Length` at
+  [framework/http/src/parser.rs:262](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/http/src/parser.rs#L262),
+  the cumulative chunked decode at `:647` and `:664`, and HTTP/2's DATA payloads at
+  [framework/aether/src/http2.rs:432](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/http2.rs#L432);
+- the connection bounds the **wire** at
+  [framework/aether/src/app.rs:2247](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2247):
+  `conn_buf.len() + n > max_header_bytes + max_body_bytes`, which on the defaults is a
+  2,105,344-byte budget, answered 413 with `Connection: close`.
+
+Only HTTP/1.1 has both, because only HTTP/1.1 buffers framing and the decoded copy at the same time;
+on HTTP/2 the advertised number *is* the decoded cap. A chunked body pays six wire bytes per payload
+byte (`1\r\nx\r\n`) plus a fixed 62-byte head, so the reachable payload ceiling is arithmetic the test
+measured rather than derived: **350,879 payload bytes served with 2,105,341 on the wire, 350,880
+refused with 2,105,347** — 16.7 % of the 2 MiB the field is named after, and a fifth of what the
+parser would have accepted. `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`
+([framework/tests/tests/http_e2e.rs:1654](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/tests/tests/http_e2e.rs#L1654))
+holds both halves on two live connections and asserts the served one reaches the handler whole. Three
+mutants were run against it, each with its red pre-declared: disabling the guard's wire comparison
+answers the refused request 200 — so the refusal is the guard's, not the parser's, which would have
+taken that body; `FITS` at 350 880 fails the served half with a 413; `FITS` at 350 873 fails the
+refused half with a 200, so the boundary is that byte and not something earlier. Both files were
+restored from backups and the diff re-read as 8/3 and 63/0, which is the check that the mutations left.
+
+**What changed is the name, not the bound.** The two quantities are now stated together on
+`ServerLimits::max_body_bytes` and `AetherConfig::max_body_bytes`, in the guard's own comment, in
+`framework/README.md`'s `AETHER_MAX_BODY_BYTES` row and security-limits bullet, in the matrix's
+Body-budget row, and in the human-facing set — `docs/07` §4 (which also had the correct sum but no
+distinction), both `ServerLimits`/`AetherConfig` blocks in `docs/09`, the RFC-9112 hardening items in
+`docs/00` in both languages, and the CL check in `docs/04`, whose two `parser.rs` coordinates were
+dead (`129-184` → `207-265`, `594` → `689`) and are re-derived.
+
+**Two changes refused, with reasons.** Moving the bound from wire to decoded bytes was refused: the
+wire bound is the memory price — every buffered wire byte is resident next to the decoder's copy until
+the request completes (that is how PROB-0008 prices connection memory) — and a decoded-only check
+would let a framing-heavy request hold more than the budget registers. Renaming the field to say
+"wire" was refused too, because it is one field read as two quantities on two frontends; and adding a
+separate framing-overhead cap was refused because the wire bound already prices framing, so a second
+cap would refuse legitimate clients for a cost the budget has already taken. The follow-up that would
+still be worth having is a knob that lets an operator name the two budgets separately instead of only
+as a sum; it is not registered as a defect, since nothing measured here shows the sum being wrong.
+
+**Gates on this tree.** `cargo fmt --all -- --check` clean; `cargo clippy --workspace --all-targets
+-- -D warnings` clean; `cargo doc --workspace --no-deps` clean of **warnings**, which it was not
+before this slice: seven phantom links are gone — two redundant `[`size_of`]` targets introduced by
+track 74's doc edits, one `MultipartError` path that named nothing, one link to the private
+`ChunkedBodyDecoder::feed` in `parser.rs` (all four in crates this slice touched), plus three
+pre-existing ones in crates it did not (`benchmarks`' `[job_count]` run line, `runtime`'s
+`aether::AetherApp` link into a non-dependency, `scheduler`'s unqualified `SchedulerEngine::admit`);
+`cargo test --workspace` **527 passed / 0 failed /
+1 ignored** over 50 `test result:` lines (305 unit + 217 integration + 5 doc, `http_e2e` 52);
+`cargo build --workspace --examples` clean. `.project-governance` tool tests: **`Ran 42 tests`, exit 0
+— after this track's own closure broke one of them.**
+`test_recycling_ratchet`'s forged-reuse sensitivity test hard-coded `PROB-0028` as "an ID that is open
+today"; closing it left the forged reuse printing only `[RECYCLED ID]`, which the test reported as a
+detector failure. The fixture now derives its pair from the live ledger (one ID allocated once and
+closed, one allocated once and still open) and refuses to run when no such pair exists;
+`STANDING_RECYCLED` and `STANDING_OPEN_ON_RECYCLED` are untouched, and the repaired test still rejects
+all four mutated detectors (no `[OPEN VS HISTORY]` at all, one for every recycled ID, a recycled line
+skipped when its ID is closed, and every `[RECYCLED ID]` line dropped). `validate` remains **red** on
+the same four pre-existing recycled-ID findings (PROB-0019) — recorded as failed, not worked around.
+
+**No throughput claim.** The wire/decoded boundary is a byte count read off a live socket, not a rate.
+Nothing in this section is a request-per-second or latency result.

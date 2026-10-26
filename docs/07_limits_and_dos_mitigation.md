@@ -9,7 +9,8 @@
 ```rust
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // الحد الأقصى لحجم الترويسات (افتراضياً 8 KB)
-    pub max_body_bytes: usize,       // الحد الأقصى لحجم جسم الطلب (افتراضياً 2 MB)
+    pub max_body_bytes: usize,       // الحد الأقصى لحجم جسم الطلب المفكوك (افتراضياً 2 MB) —
+                                     // وHTTP/1.1 يرفض أولاً على بايتات الأسلاك (§4)
     pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (افتراضياً 100)
     pub max_concurrent_streams: u32, // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (افتراضياً 100)
     pub max_connections: usize,      // الحد الأقصى للاتصالات المتزامنة (افتراضياً 10,000)
@@ -26,7 +27,7 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2068-2083`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2224-2234`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
 لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
 
@@ -50,8 +51,8 @@ match read_result {
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2086` ثم يُضمّ المخزون عند
-`app.rs:2101`.)
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2247` ثم يُضمّ المخزون بعد
+خدمة الطلب عند `app.rs:2102-2106`.)
 إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
 انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
 
@@ -60,7 +61,7 @@ match read_result {
 
 ### 3. سقف الاتصالات المتزامنة (Connection Limiting via Semaphore):
 يتم تقييد حلقة الاستقبال `accept()` بـ `tokio::sync::Semaphore`. كما في
-`framework/aether/src/app.rs:1471-1478`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
+`framework/aether/src/app.rs:1611-1618`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
 الإيقاف، وفشل الـ acquire يُنهي حلقة القبول ولا يفشل الخدمة بـ `unwrap`:
 
 ```rust
@@ -79,6 +80,20 @@ let permit = tokio::select! {
 
 ### 4. التحكم الصارم بأحجام الذاكرة:
 إذا تجاوزت الترويسات 8 KB، يتم الرد بـ `431 Request Header Fields Too Large`.  
-إذا تجاوز الجسم 2 MB، يتم الرد بـ `413 Payload Too Large`.
-السقف المحسوب على المقبس هو مجموعهما: `conn_buf.len() + n > max_header_bytes + max_body_bytes`
-(`app.rs:2086`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل أن يكبر البافر أكثر.
+هناك حدّان مطبَّقان ولا يجوز قراءة أحدهما مكان الآخر:
+- **المفكوك (decoded):** المحلّل يفحص حجم الجسم بعد فك الترميز ضد `max_body_bytes` (2 MB
+  افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:262`) ولل chunked
+  التراكمي (`framework/http/src/parser.rs:647`، `:664`)، وللـ DATA على HTTP/2
+  (`framework/aether/src/http2.rs:432`).
+- **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
+  مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
+  (`framework/aether/src/app.rs:2247`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
+  أن يكبر البافر أكثر. هذا هو الحدّ الذي يحمي الذاكرة، لأن البايتات على الأسلاك والإسخة المفكوكة
+  كلاهما مقيم في الطلب حتى يكتمل.
+
+الفرق بينهما هو الترويسات (framing): جسم chunked مقطّع بقطع من بايت واحد يكلّف 6 بايت أسلاك
+مقابل كل بايت محتوى، لذلك أقصى محتوى ينفّذه حدّ الأسلاك على الإعدادات الافتراضية هو **350,879
+بايت** (350,880 تُرفض) — أي **16.7 %** من الـ 2 MB المعلنة. هذا مقاس وليس محسوباً:
+`a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`
+(`framework/tests/tests/http_e2e.rs`) يقدّم الطرفين على المقبس ويرفض نصفهما، ويتحرّك إذا تحرّك
+الحارس. رفع بـ `Content-Length` لا يرى هذا الفرق لأن إطاره ثابت.

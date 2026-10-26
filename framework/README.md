@@ -17,7 +17,9 @@ audit against Axum and Actix Web, including everything that is missing.
   keep-alive, exact consumed-byte accounting.
 - RFC 9112 smuggling defenses: dual `Content-Length`, `Content-Length` + `Transfer-Encoding`,
   unsupported transfer codings, and HTTP/1.0 chunked requests are rejected.
-- Security limits: 8 KiB header budget, 100 header field lines, 2 MiB body, 10 000 connections,
+- Security limits: 8 KiB header budget, 100 header field lines, 2 MiB decoded body (HTTP/1.1 also
+  refuses a request whose *wire* bytes pass the two budgets summed, which is what a chunked upload
+  hits first — see `AETHER_MAX_BODY_BYTES` below), 10 000 connections,
   5 s per-read idle timeout, a total receive deadline (default 30 s) that returns 408 to
   trickling clients, 10 s write timeout, 30 s handler timeout.
 - Radix routing with static > parameter > catch-all precedence, percent-decoded parameters,
@@ -50,7 +52,7 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 51 checked-in raw-socket end-to-end tests
+The regression suite includes 52 checked-in raw-socket end-to-end tests
 (`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
 tests (`tests/tests/extensions_e2e.rs`) and 38 HTTP/2 wire tests
 (`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`), which cover
@@ -193,7 +195,7 @@ The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 | `AETHER_HOST` | `0.0.0.0` | Bind host (IPv6 literals are bracketed) |
 | `AETHER_PORT` | `3000` | Bind port |
 | `AETHER_ENV` | `development` | Environment name |
-| `AETHER_MAX_BODY_BYTES` | `2097152` | Request body budget |
+| `AETHER_MAX_BODY_BYTES` | `2097152` | Decoded request body budget. HTTP/1.1 refuses a request whose **wire** bytes pass `AETHER_MAX_HEADER_BYTES + this`, so a chunked upload — framing costs 6 wire bytes per payload byte at 1-byte chunks — meets that bound first: on the defaults it is served to 350 879 payload bytes and refused at 350 880. HTTP/2 counts DATA payloads, so there the number is the decoded cap |
 | `AETHER_MAX_HEADER_BYTES` | `8192` | Request head budget |
 | `AETHER_WORKERS` | CPU count | Tokio worker threads. Applied when the app builds its own runtime (`AetherApp::run`, as `basic_api` does); on `listen`/`serve` the caller's runtime decides the count and the banner says so |
 | `AETHER_MAX_REQUEST_TIME_SECS` | `30` | Per-handler timeout |
@@ -334,9 +336,9 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-26 on the track-74 tree) is **526 tests, 0 failures, 1 ignored** — 305 unit +
-216 integration + 5 doc tests — with
-the integration half spread over 15 checked-in targets: 51 raw-socket end-to-end tests in
+The suite (re-measured 2026-10-26 on the track-75 tree) is **527 tests, 0 failures, 1 ignored** — 305 unit +
+217 integration + 5 doc tests — with
+the integration half spread over 15 checked-in targets: 52 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 38 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`,
 19 extractor tests; 36 integration tests put at least one middleware in the chain (13 in

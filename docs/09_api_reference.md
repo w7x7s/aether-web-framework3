@@ -255,7 +255,8 @@ app.static_asset(
 ```rust
 pub struct ServerLimits {
     pub max_header_bytes: usize,      // الحد الأقصى لحجم الترويسات بالبايت (الافتراضي: 8KB)
-    pub max_body_bytes: usize,        // الحد الأقصى لحجم جسم الطلب (الافتراضي: 2MB)
+    pub max_body_bytes: usize,        // حدّ حجم جسم الطلب المفكوك (الافتراضي: 2MB)؛ HTTP/1.1 يرفض
+                                      // أولاً على بايتات الأسلاك (docs/07 §4)
     pub max_headers_count: usize,     // أقصى عدد مسموح به من الترويسات (الافتراضي: 100)
     pub max_concurrent_streams: u32,  // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (الافتراضي: 100)
     pub max_connections: usize,       // سقف الاتصالات المتزامنة المفتوحة (الافتراضي: 10,000)
@@ -278,7 +279,8 @@ pub struct AetherConfig {
     pub host: String,                    // عنوان الاستماع (الافتراضي: "0.0.0.0")
     pub port: u16,                       // المنفذ (الافتراضي: 3000)
     pub environment: String,             // "development" | "production"
-    pub max_body_bytes: usize,           // 2MB
+    pub max_body_bytes: usize,           // 2MB مفكوك، وسقف المقبس على الأسلاك هو
+                                         // max_header_bytes + max_body_bytes
     pub max_header_bytes: usize,         // 8KB
     pub max_headers_count: usize,        // 100 سطر ترويسة لكل طلب
     pub max_concurrent_streams: u32,     // 100 تدفقة HTTP/2 لكل اتصال

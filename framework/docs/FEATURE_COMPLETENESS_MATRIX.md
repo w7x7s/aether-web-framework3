@@ -20,9 +20,9 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **526 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-26 on the track-74 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
-  and the 52 tests added since are the slices recorded per track in
+- `cargo test --workspace` — **527 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-26 on the track-75 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+  and the 53 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -48,15 +48,19 @@ row was exercised by tests or a live server check.
   lint-shaped rewrites and markdown), and track 74's thirteen — nine `extensions.rs` unit tests for the
   priced map, one `http2.rs` unit test that calls every body producer this framework has, two
   `extensions_e2e` wire tests that park a live request and read its registration back, one `http2_e2e`
-  wire test for the same over h2c — took it to 526. Every
+  wire test for the same over h2c — took it to 526, and track 75's one — a `http_e2e` wire test that
+  uploads a 1-byte-chunk body up to one payload byte below the connection's wire budget and one byte
+  past it, so the served half and the refused half are both measured rather than derived — took it to
+  527. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **305 unit tests** in the crates, **216 integration tests
-  across 15 checked-in targets** (`http_e2e` 51 raw-socket wire tests — the
+  **305 unit tests** in the crates, **217 integration tests
+  across 15 checked-in targets** (`http_e2e` 52 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, and shutdown aborting a live session; plus the two buffer-limit-413
   delivery tests, one where the client half-closes after uploading and one where it neither shuts
-  down nor drops its write half;
+  down nor drops its write half, plus one that pins the wire boundary itself — the same 1-byte-chunk
+  framing served at 350,879 payload bytes and refused with `413` at 350,880;
   `http2_e2e` 38, whose connections are built three ways — 19 `H2Client::connect` over TLS with ALPN
   `h2`, 16 `H2Client::connect_plain` over cleartext h2c, and 3 that hand-frame the socket: the
   preface-only close and the two concurrency-cap tests that share one overflow helper —
@@ -290,7 +294,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 |---|---|---|---|---|
 | Request-smuggling defenses | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Dual CL, CL+TE, unsupported TE codings, HTTP/1.0 chunked rejected; tests + live probes |
 | Header count/byte budgets | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 431 before parse; stack/heap header slots; tests. Default count budget raised 64 → 100 field lines, hyper's ceiling; `max_header_bytes` (8 KiB) is what actually bounds per-line work |
-| Body budget | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Declared, chunked cumulative, and exact-limit tests |
+| Body budget | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Two quantities, both enforced and both now named on the field (PROB-0028, closed 2026-10-26): the parser bounds the **decoded** body by `max_body_bytes` on both frontends, and HTTP/1.1 refuses earlier against a **wire** budget of `max_header_bytes + max_body_bytes`, because a request's framing and the decoder's copy are both resident until it completes. Declared, chunked cumulative, and exact-limit tests; `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes` pins the wire boundary with one payload byte of slack (on the defaults, 350 879 served and 350 880 refused), and moves when the guard moves — ±6 bytes on it flips each half of the pair |
 | Slow-client protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 5 s per-read idle timeout **and** a total receive deadline set by `max_request_time`; a trickle client receives 408 and is closed (verified live at an 8 s configured deadline). The same deadline covers body upload, so very slow large uploads are refused |
 | Concurrent-connection cap | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 10 000 default via semaphore |
 | Path-traversal protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `safe_resolve_path`; Windows ADS/device-name/trailing-dot rejection; live traversal checks |
@@ -342,8 +346,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 305 in-crate tests, re-measured 2026-10-26 on the track-74 tree (`cargo test --workspace`: 526 passed / 0 failed / 1 ignored, incl. 216 integration + 5 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 216 tests across 15 checked-in targets (counted from the per-target `test result:` lines, 2026-10-26), largest being `tests/http_e2e.rs` (51 raw-socket wire tests), `tests/http2_e2e.rs` (38), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 305 in-crate tests, re-measured 2026-10-26 on the track-75 tree (`cargo test --workspace`: 527 passed / 0 failed / 1 ignored, incl. 217 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 217 tests across 15 checked-in targets (counted from the per-target `test result:` lines, 2026-10-26), largest being `tests/http_e2e.rs` (52 raw-socket wire tests), `tests/http2_e2e.rs` (38), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |

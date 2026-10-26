@@ -82,7 +82,7 @@
 ### آليات الحماية الصارمة (RFC 9112):
 1. **منع هجوم تكرار Content-Length (Dual CL):** رفض أي طلب يحتوي على أكثر من ترويسة أو قيم مفصولة بفواصل فوراً بـ `400 Bad Request`.
 2. **منع هجوم الجمع بين Transfer-Encoding و Content-Length (CL.TE / TE.CL):** حظر فوري لأي محاولة دمج لضمان عدم اختراق الـ Reverse Proxies.
-3. **التحقق من الحدود الحجمية:** فحص صارم لحجم الترويسات ضد `max_header_bytes` وحجم الجسم ضد `max_body_bytes`.
+3. **التحقق من الحدود الحجمية:** فحص صارم لحجم الترويسات ضد `max_header_bytes` وحجم الجسم المفكوك ضد `max_body_bytes`. وHTTP/1.1 يرفض قبل ذلك على بايتات الأسلاك عند مجموع `max_header_bytes + max_body_bytes`، لذلك جسم chunked يبلغ سقف المقبس قبل أن يبلغ حدّ المحلّل (`docs/07` §4، ومثبَّت باختبار).
 
 ---
 
@@ -178,7 +178,7 @@ app.get_async("/items", |ctx: RequestContext| async move {
 ```rust
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // الحد الأقصى للترويسات (8 KB افتراضياً)
-    pub max_body_bytes: usize,       // الحد الأقصى للجسم (2 MB افتراضياً)
+    pub max_body_bytes: usize,       // حدّ حجم الجسم المفكوك (2 MB افتراضياً)
     pub max_headers_count: usize,    // الحد الأقصى لعدد الترويسات (100 ترويسة)
     pub max_concurrent_streams: u32, // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال (100)
     pub max_connections: usize,      // سقف الاتصالات المتزامنة (10,000 اتصال)

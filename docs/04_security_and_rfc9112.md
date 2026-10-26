@@ -23,7 +23,7 @@
 
 ## 2. كود التحقق الأمني في الـ Parser (`parser.rs`)
 
-المقتطف أدناه مُصرَّف من `framework/http/src/parser.rs:129-184`: أُبقيت فيه فروع التهريب فقط
+المقتطف أدناه مُصرَّف من `framework/http/src/parser.rs:207-265`: أُبقيت فيه فروع التهريب فقط
 (حُذف عدّاد `chunked` مقابل بقية الترميزات و`te_chunked`/`te_other` وفرع
 `allow_transfer_encoding`)، و`ows_trim` دالة خاصة داخل `parser.rs` و`HeaderView`/`HeaderMap` من
 `framework/http/src/header.rs`. فالكتلة تُقرأ لا تُترجَم في مشروع القارئ. كل رفضٍ هنا يخرج بـ
@@ -73,8 +73,13 @@ if let Some(cl) = content_length {
 }
 ```
 
+هذا الفرع يحجز المفكوك (decoded) لا الأسلاك: `Content-Length` المعلن يُقارن بعدد البايتات التي
+سيصلها المحلّل بعد فك الترميز. حدّ الأسلاك على HTTP/1.1 يسبقه وهو مجموع
+`max_header_bytes + max_body_bytes`، وأثره على جسم chunked مقاسٌ ومُثبَّتُ اختباراً في
+`docs/07` (§4).
+
 موثوقية هذه المسارات ليست ادّعاءً في نصّ: `test_smuggling_cl_te_conflict_rejected`
-(`framework/http/src/parser.rs:594`) تؤكّد رفض CL.TE على البايتات الخام.
+(`framework/http/src/parser.rs:689`) تؤكّد رفض CL.TE على البايتات الخام.
 
 ---
 
@@ -82,7 +87,7 @@ if let Some(cl) = content_length {
 
 عند التحقق من تواقيع JWT أو رموز الأمان:
 - لا يتم استخدام مقارنة السلاسل النصية القياسية `==` (والتي تخرج مبكراً عند أول بايت غير متطابق مسببة تسريب توقيت - Timing Attack).
-- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:82`)، وهي مقارنة ثابتة التوقيت
+- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:84`)، وهي مقارنة ثابتة التوقيت
   فوق الوسم بالكامل، إضافةً إلى مساعد المشروع نفسه
   `aether_security::constant_time::constant_time_eq` للمقارنات فوق البايتات
   (`framework/security/src/constant_time.rs:6`). لا يعتمد المشروع على crate اسمه `subtle`.

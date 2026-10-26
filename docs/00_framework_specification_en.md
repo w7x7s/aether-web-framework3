@@ -84,7 +84,7 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 ### Security Hardening (RFC 9112 Conformance):
 1. **Dual Content-Length Attack Prevention:** If multiple `Content-Length` headers or comma-separated lists are received, the request is rejected with `400 Bad Request`.
 2. **CL.TE / TE.CL Desync Prevention:** Combining `Transfer-Encoding` with `Content-Length` is strictly forbidden and rejected immediately.
-3. **Integer Overflow & Negative Range Protection:** All payload lengths are safely validated against `usize::MAX` and `ServerLimits::max_body_bytes`.
+3. **Integer Overflow & Negative Range Protection:** All payload lengths are safely validated against `usize::MAX` and `ServerLimits::max_body_bytes`. That is the *decoded* bound; HTTP/1.1 refuses a request earlier against a *wire* budget of `max_header_bytes + max_body_bytes`, so a chunked body meets the socket bound before the parser meets the decoded one (`docs/07_limits_and_dos_mitigation.md` §4, pinned by a test).
 4. **Header Limits:** Header block size is capped by `max_header_bytes` (returns `431 Request Header Fields Too Large` on violation).
 
 ---
@@ -178,7 +178,7 @@ registration path.
 ```rust
 pub struct ServerLimits {
     pub max_header_bytes: usize,     // 8 KB default
-    pub max_body_bytes: usize,       // 2 MB default
+    pub max_body_bytes: usize,       // 2 MB default, decoded body bytes (HTTP/1.1 also bounds wire bytes)
     pub max_headers_count: usize,    // 100 header field lines default
     pub max_concurrent_streams: u32, // 100 open HTTP/2 streams per connection
     pub max_connections: usize,      // 10,000 concurrent sockets
