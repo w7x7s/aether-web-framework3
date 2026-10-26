@@ -84,41 +84,46 @@ pub async fn handle_connection(
                         }
                         2 => {
                             // Health API
-                            Response::json(bytes::Bytes::from(r#"{"status":"healthy","engine":"Aether Rust v0.1.0","uptime_ns":1200}"#))
+                            Response::json(bytes::Bytes::from(
+                                r#"{"status":"healthy","engine":"Aether Rust v0.1.0","uptime_ns":1200}"#,
+                            ))
                         }
                         3 => {
                             // Users List API (JSON)
-                            Response::json(bytes::Bytes::from(r#"[
+                            Response::json(bytes::Bytes::from(
+                                r#"[
                                 {"id": 1, "name": "حمزة", "role": "Full Stack Architect"},
                                 {"id": 2, "name": "سارة", "role": "Systems Engineer"},
                                 {"id": 3, "name": "عمر", "role": "Performance Analyst"}
-                            ]"#))
+                            ]"#,
+                            ))
                         }
                         4 => {
                             // Single User with dynamic param
-                            let user_id = params.iter().find(|p| p.key == "id").map(|p| p.value).unwrap_or("unknown");
+                            let user_id = params
+                                .iter()
+                                .find(|p| p.key == "id")
+                                .map(|p| p.value)
+                                .unwrap_or("unknown");
                             Response::json(bytes::Bytes::from(format!(
                                 r#"{{"user_id":"{}","name":"Hamza","profile":"High-Performance Rust Web Engineer"}}"#,
                                 user_id
                             )))
                         }
-                        _ => {
-                            Response::json(bytes::Bytes::from(format!(
-                                r#"{{"status":"ok","matched_handler":{},"path":"{}"}}"#,
-                                handler_id, req.path
-                            )))
-                        }
+                        _ => Response::json(bytes::Bytes::from(format!(
+                            r#"{{"status":"ok","matched_handler":{},"path":"{}"}}"#,
+                            handler_id, req.path
+                        ))),
                     }
                 }
                 MatchResult::MethodNotAllowed { allowed_bitmask } => {
-                    let allow_header = aether_router::trie::RadixRouter::bitmask_to_allow_header(allowed_bitmask);
+                    let allow_header =
+                        aether_router::trie::RadixRouter::bitmask_to_allow_header(allowed_bitmask);
                     let mut res = Response::status(405, "Method Not Allowed");
                     res.add_header("Allow", allow_header);
                     res
                 }
-                MatchResult::NotFound => {
-                    Response::status(404, "Not Found")
-                }
+                MatchResult::NotFound => Response::status(404, "Not Found"),
             };
 
             // Format response into write buffer

@@ -1,7 +1,7 @@
 use aether::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 
 /// Global Application State
 struct AppState {
@@ -61,7 +61,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // 5. مسار GET مع قراءة معاملات الاستعلام والـ Cookies
     app.get("/search", |req| {
-        let q = req.query_decoded("q").unwrap_or_else(|| "default".to_string());
+        let q = req
+            .query_decoded("q")
+            .unwrap_or_else(|| "default".to_string());
         let session = req.cookie("session_id").unwrap_or("none");
         let trace = req.request_id();
         let body = serde_json::json!({
@@ -112,9 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // 8. تجميع المسارات في مجموعات (Route Grouping)
     app.group("/api/v1", |v1| {
-        v1.get("/health", |_req| {
-            r#"{"status":"healthy","v1":true}"#
-        });
+        v1.get("/health", |_req| r#"{"status":"healthy","v1":true}"#);
 
         v1.get_async("/users/{id}", |req: RequestContext| async move {
             let id = req.param("id").unwrap_or("0");

@@ -41,9 +41,7 @@ impl Email {
             // Do not echo the raw input into the error: it is caller-controlled and
             // unbounded, so interpolating it leaks request data into logs and response
             // bodies and invites log injection. The field name is enough to locate the fault.
-            return Err(AetherError::ValidationFailed(
-                "Invalid email format".into(),
-            ));
+            return Err(AetherError::ValidationFailed("Invalid email format".into()));
         }
         Ok(Self(s))
     }

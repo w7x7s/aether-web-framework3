@@ -1,6 +1,6 @@
 use aether_http::method::Method;
 use aether_router::trie::RadixRouter;
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
 
 fn bench_radix_router(c: &mut Criterion) {
     let mut router = RadixRouter::new();

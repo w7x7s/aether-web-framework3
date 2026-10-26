@@ -50,11 +50,15 @@ impl AetherError {
 
         match self {
             AetherError::Io(_err) => diag
-                .with_hint("Check if the network address/port is already occupied by another service.")
+                .with_hint(
+                    "Check if the network address/port is already occupied by another service.",
+                )
                 .with_suggestion("Change the listening port via AETHER_PORT environment variable.")
                 .with_suggestion("Stop conflicting background processes listening on the port."),
             AetherError::MalformedRequest => diag
-                .with_hint("The request violates RFC 9112 HTTP grammar or contains illegal headers.")
+                .with_hint(
+                    "The request violates RFC 9112 HTTP grammar or contains illegal headers.",
+                )
                 .with_suggestion("Ensure HTTP clients send valid HTTP/1.1 or HTTP/2 frames."),
             AetherError::BodyLimitExceeded => diag
                 .with_hint("Payload size exceeded the configured max_body_bytes limit.")

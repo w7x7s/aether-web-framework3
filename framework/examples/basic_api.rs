@@ -16,12 +16,16 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     // 2. مسار فحص الـ Health
     app.get("/health", |_req| {
-        Response::json(bytes::Bytes::from(r#"{"status":"healthy","engine":"Aether Rust"}"#))
+        Response::json(bytes::Bytes::from(
+            r#"{"status":"healthy","engine":"Aether Rust"}"#,
+        ))
     });
 
     // 3. مسار API للمستخدمين
     app.get("/api/users", |_req| {
-        Response::json(bytes::Bytes::from(r#"[{"id":1,"name":"حمزة"},{"id":2,"name":"سارة"}]"#))
+        Response::json(bytes::Bytes::from(
+            r#"[{"id":1,"name":"حمزة"},{"id":2,"name":"سارة"}]"#,
+        ))
     });
 
     // 4. مسار مع Dynamic Route Parameter (:id)

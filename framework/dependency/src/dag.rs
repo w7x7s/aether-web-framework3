@@ -58,7 +58,8 @@ impl DependencyGraph {
         }
 
         let mut in_degree: HashMap<NodeId, usize> = ids.iter().map(|&id| (id, 0)).collect();
-        let mut adj: HashMap<NodeId, Vec<NodeId>> = ids.iter().map(|&id| (id, Vec::new())).collect();
+        let mut adj: HashMap<NodeId, Vec<NodeId>> =
+            ids.iter().map(|&id| (id, Vec::new())).collect();
 
         for &id in &ids {
             for &dep in &self.nodes[&id].dependencies {
@@ -132,7 +133,9 @@ mod tests {
             dependencies: vec![1],
         });
 
-        let plan = graph.compile_execution_plan().expect("Compilation succeeds");
+        let plan = graph
+            .compile_execution_plan()
+            .expect("Compilation succeeds");
         assert_eq!(plan, vec![0, 1, 2]);
     }
 
@@ -182,7 +185,13 @@ mod tests {
     #[test]
     fn test_plan_is_deterministic_with_multiple_roots() {
         let mut graph = DependencyGraph::new();
-        for (id, deps) in [(4usize, vec![0usize]), (1, vec![]), (3, vec![]), (0, vec![]), (2, vec![])] {
+        for (id, deps) in [
+            (4usize, vec![0usize]),
+            (1, vec![]),
+            (3, vec![]),
+            (0, vec![]),
+            (2, vec![]),
+        ] {
             graph.add_node(DependencyNode {
                 id,
                 name: "N",

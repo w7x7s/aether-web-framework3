@@ -66,7 +66,9 @@ impl JwtValidator {
         }
 
         if header.is_empty() || payload.is_empty() || sig.is_empty() {
-            return Err(AetherError::ValidationFailed("Empty token component".into()));
+            return Err(AetherError::ValidationFailed(
+                "Empty token component".into(),
+            ));
         }
 
         let sig_bytes = decode_base64url(sig)
@@ -116,7 +118,9 @@ impl JwtValidator {
         let claims: serde_json::Value = serde_json::from_slice(&payload_bytes)
             .map_err(|_| AetherError::ValidationFailed("Payload is not valid JSON".into()))?;
         if !claims.is_object() {
-            return Err(AetherError::ValidationFailed("Payload must be a JSON object".into()));
+            return Err(AetherError::ValidationFailed(
+                "Payload must be a JSON object".into(),
+            ));
         }
 
         let now = options.now_unix.unwrap_or_else(current_unix_time);
@@ -298,7 +302,10 @@ mod tests {
         assert_eq!(p, payload);
 
         let tampered_payload = encode_base64url(br#"{"sub":"1234567890","name":"Hacker"}"#);
-        let tampered = format!("{header}.{tampered_payload}.{}", valid_token.rsplit('.').next().unwrap());
+        let tampered = format!(
+            "{header}.{tampered_payload}.{}",
+            valid_token.rsplit('.').next().unwrap()
+        );
         assert!(validator.verify_signature(&tampered).is_err());
 
         let fake = format!("{header}.{payload}.fakeSignature123");
@@ -322,13 +329,19 @@ mod tests {
         let verified = validator.verify(&good, &options).unwrap();
         assert_eq!(verified.claims["iss"], "aether");
 
-        let expired = token(r#"{"alg":"HS256"}"#, r#"{"iss":"aether","aud":"api","exp":900}"#);
+        let expired = token(
+            r#"{"alg":"HS256"}"#,
+            r#"{"iss":"aether","aud":"api","exp":900}"#,
+        );
         assert!(matches!(
             validator.verify(&expired, &options),
             Err(AetherError::ValidationFailed(_))
         ));
 
-        let not_yet = token(r#"{"alg":"HS256"}"#, r#"{"iss":"aether","aud":"api","nbf":1200}"#);
+        let not_yet = token(
+            r#"{"alg":"HS256"}"#,
+            r#"{"iss":"aether","aud":"api","nbf":1200}"#,
+        );
         assert!(validator.verify(&not_yet, &options).is_err());
 
         let wrong_iss = token(r#"{"alg":"HS256"}"#, r#"{"iss":"evil","aud":"api"}"#);

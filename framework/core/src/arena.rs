@@ -3,7 +3,7 @@
 //! Provides zero-allocation bump allocation for the lifetime of a single HTTP request.
 //! When a request finishes, resetting the arena is an O(1) pointer reset.
 
-use std::alloc::{alloc, dealloc, Layout};
+use std::alloc::{Layout, alloc, dealloc};
 use std::cell::Cell;
 use std::ptr::NonNull;
 
@@ -65,7 +65,9 @@ impl RequestArena {
         if next_offset <= self.capacity {
             self.offset.set(next_offset);
             unsafe {
-                Some(NonNull::new_unchecked(self.ptr.as_ptr().add(aligned_offset)))
+                Some(NonNull::new_unchecked(
+                    self.ptr.as_ptr().add(aligned_offset),
+                ))
             }
         } else {
             None
@@ -82,7 +84,10 @@ impl RequestArena {
         let dest = self.alloc(layout)?;
         unsafe {
             std::ptr::copy_nonoverlapping(slice.as_ptr(), dest.as_ptr() as *mut T, slice.len());
-            Some(std::slice::from_raw_parts(dest.as_ptr() as *const T, slice.len()))
+            Some(std::slice::from_raw_parts(
+                dest.as_ptr() as *const T,
+                slice.len(),
+            ))
         }
     }
 
@@ -151,22 +156,38 @@ mod tests {
         let arena = RequestArena::with_capacity(1024);
         for align in [128usize, 256, 4096] {
             let layout = Layout::from_size_align(8, align).unwrap();
-            assert!(arena.alloc(layout).is_none(), "align {} must be refused", align);
+            assert!(
+                arena.alloc(layout).is_none(),
+                "align {} must be refused",
+                align
+            );
         }
     }
 
     #[test]
     fn test_arena_exhaustion_returns_none() {
         let arena = RequestArena::with_capacity(64);
-        assert!(arena.alloc(Layout::from_size_align(64, 1).unwrap()).is_some());
-        assert!(arena.alloc(Layout::from_size_align(1, 1).unwrap()).is_none());
+        assert!(
+            arena
+                .alloc(Layout::from_size_align(64, 1).unwrap())
+                .is_some()
+        );
+        assert!(
+            arena
+                .alloc(Layout::from_size_align(1, 1).unwrap())
+                .is_none()
+        );
     }
 
     #[test]
     fn test_arena_zero_capacity_does_not_crash() {
         let arena = RequestArena::with_capacity(0);
         assert_eq!(arena.bytes_used(), 0);
-        assert!(arena.alloc(Layout::from_size_align(1, 1).unwrap()).is_none());
+        assert!(
+            arena
+                .alloc(Layout::from_size_align(1, 1).unwrap())
+                .is_none()
+        );
         drop(arena);
     }
 
@@ -182,7 +203,9 @@ mod tests {
     fn test_arena_used_and_remaining_agree() {
         let arena = RequestArena::with_capacity(256);
         let before = arena.bytes_remaining();
-        arena.alloc(Layout::from_size_align(100, 1).unwrap()).unwrap();
+        arena
+            .alloc(Layout::from_size_align(100, 1).unwrap())
+            .unwrap();
         assert_eq!(arena.bytes_used() + arena.bytes_remaining(), before);
     }
 }

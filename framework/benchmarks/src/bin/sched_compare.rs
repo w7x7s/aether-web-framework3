@@ -28,13 +28,20 @@ fn main() {
         .nth(1)
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(400);
-    println!("workloads: {} jobs per scenario, seeds: mixed-steady=7 burst=5 large-heavy=3 unknown-heavy=9", jobs_count);
-    println!("resources (identical for every policy): 3 divisible slots, queue bound 64, starvation guard 1500ms, adapt interval 100ms\n");
+    println!(
+        "workloads: {} jobs per scenario, seeds: mixed-steady=7 burst=5 large-heavy=3 unknown-heavy=9",
+        jobs_count
+    );
+    println!(
+        "resources (identical for every policy): 3 divisible slots, queue bound 64, starvation guard 1500ms, adapt interval 100ms\n"
+    );
 
     for (scenario, seed) in SCENARIOS {
         let jobs = workload(seed, scenario, jobs_count);
         println!("## scenario: {} (seed {})\n", scenario.name(), seed);
-        println!("| policy | done | rej | TAT mean ms | p50 | p95 | p99 | small p99 | large p99 | max start wait ms | starv. promos | makespan ms | work served | thr. work/s | cap. changes | class promos | peak queue | slices/large |");
+        println!(
+            "| policy | done | rej | TAT mean ms | p50 | p95 | p99 | small p99 | large p99 | max start wait ms | starv. promos | makespan ms | work served | thr. work/s | cap. changes | class promos | peak queue | slices/large |"
+        );
         println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for (policy, label) in POLICIES {
             let r = run(policy, &jobs, scenario);
