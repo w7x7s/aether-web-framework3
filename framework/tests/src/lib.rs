@@ -13,13 +13,15 @@ mod tests {
     use aether_router::trie::{MatchResult, RadixRouter};
     use aether_validation::validator::Email;
 
-
     #[test]
     fn test_error_codes_and_diagnostics() {
-        let diag = Diagnostic::new(ErrorCode::E1001ServerStartupFailed, "Address already in use")
-            .with_context("Address", "0.0.0.0:3000")
-            .with_hint("Port is occupied.")
-            .with_suggestion("Change port via AETHER_PORT=3001");
+        let diag = Diagnostic::new(
+            ErrorCode::E1001ServerStartupFailed,
+            "Address already in use",
+        )
+        .with_context("Address", "0.0.0.0:3000")
+        .with_hint("Port is occupied.")
+        .with_suggestion("Change port via AETHER_PORT=3001");
 
         let rendered = diag.format_terminal(false);
         assert!(rendered.contains("ERROR [E1001]"));
@@ -87,7 +89,10 @@ mod tests {
     fn test_static_mime_and_etag() {
         assert_eq!(mime_from_extension("html"), "text/html; charset=utf-8");
         assert_eq!(mime_from_extension("css"), "text/css; charset=utf-8");
-        assert_eq!(mime_from_extension("js"), "application/javascript; charset=utf-8");
+        assert_eq!(
+            mime_from_extension("js"),
+            "application/javascript; charset=utf-8"
+        );
         assert_eq!(mime_from_extension("png"), "image/png");
 
         let data = b"console.log('hello aether');";
@@ -224,7 +229,8 @@ mod tests {
     #[test]
     fn test_fragmented_tcp_read_handling() {
         let limits = ServerLimits::default();
-        let full = b"POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\n0123456789";
+        let full =
+            b"POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\n0123456789";
 
         // Partial header
         let part1 = &full[..15];

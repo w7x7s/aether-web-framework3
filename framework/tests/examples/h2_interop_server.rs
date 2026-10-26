@@ -51,16 +51,24 @@ fn pki(name: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         .distinguished_name
         .push(DnType::CommonName, name.to_string());
     leaf_params.use_authority_key_identifier_extension = true;
-    leaf_params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    leaf_params
+        .key_usages
+        .push(KeyUsagePurpose::DigitalSignature);
     leaf_params
         .extended_key_usages
         .push(ExtendedKeyUsagePurpose::ServerAuth);
     let leaf_key = KeyPair::generate().expect("leaf key");
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("signed leaf");
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("signed leaf");
 
     let mut chain = leaf.pem().into_bytes();
     chain.extend_from_slice(ca_cert.pem().as_bytes());
-    (chain, leaf_key.serialize_pem().into_bytes(), ca_cert.pem().into_bytes())
+    (
+        chain,
+        leaf_key.serialize_pem().into_bytes(),
+        ca_cert.pem().into_bytes(),
+    )
 }
 
 #[tokio::main]
@@ -75,9 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // framing here, it proves about this server rather than about rustls. `strict` keeps that
     // frontend enabled but puts `require_tls` underneath it, which is the combination a client
     // must not be able to walk through.
-    let mode = env::args()
-        .nth(2)
-        .unwrap_or_else(|| "tls".to_string());
+    let mode = env::args().nth(2).unwrap_or_else(|| "tls".to_string());
     let cleartext = mode == "h2c";
     let strict = mode == "strict";
 
@@ -89,7 +95,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
     // Large enough to be split across many DATA frames and to exercise flow control in both
     // directions: 5 MiB is far past any window size.
-    app.get("/big", |_| Response::text_dynamic("a".repeat(5 * 1024 * 1024)));
+    app.get("/big", |_| {
+        Response::text_dynamic("a".repeat(5 * 1024 * 1024))
+    });
     app.post_async("/echo", |req: RequestContext| async move {
         Response::text_dynamic(format!(
             "method={}|path={}|query={}|x-marker={}|body={}",
@@ -102,18 +110,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
     // Echoes the three fields an independent client can be made to send and the library under test
     // may or may not forward, so the interop check can tell "refused" from "stripped" from "seen".
-    app.get(
-        "/hdr",
-        |req: RequestContext| {
-            Response::text_dynamic(format!(
-                "connection={}|te={}|transfer-encoding={}|upgrade={}",
-                req.header("connection").unwrap_or("<none>"),
-                req.header("te").unwrap_or("<none>"),
-                req.header("transfer-encoding").unwrap_or("<none>"),
-                req.header("upgrade").unwrap_or("<none>"),
-            ))
-        },
-    );
+    app.get("/hdr", |req: RequestContext| {
+        Response::text_dynamic(format!(
+            "connection={}|te={}|transfer-encoding={}|upgrade={}",
+            req.header("connection").unwrap_or("<none>"),
+            req.header("te").unwrap_or("<none>"),
+            req.header("transfer-encoding").unwrap_or("<none>"),
+            req.header("upgrade").unwrap_or("<none>"),
+        ))
+    });
     // A WebSocket route, so an independent client can check what HTTP/2 does with one: the answer
     // is a 400, because HTTP/2 has no Upgrade mechanism (RFC 9113 §8.1).
     app.ws("/live", |_ctx, _socket| async move {});

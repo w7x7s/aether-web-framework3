@@ -2,9 +2,9 @@
 
 use aether::prelude::*;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct UserPath {
@@ -42,15 +42,20 @@ fn extractor_app() -> AetherApp {
     app.get_async("/named/{name}", |Path(name): Path<String>| async move {
         format!("hello {name}")
     });
-    app.get_async("/users/{id}/tabs/{tab}", |Path(p): Path<UserPath>| async move {
-        format!("{}@{}", p.id, p.tab)
-    });
+    app.get_async(
+        "/users/{id}/tabs/{tab}",
+        |Path(p): Path<UserPath>| async move { format!("{}@{}", p.id, p.tab) },
+    );
     app.get_async("/items/{id}", |req: RequestContext| async move {
         format!("get-id:{}", req.param("id").unwrap_or("?"))
     });
     app.post_async("/items/{item}", |req: RequestContext| async move {
         let item = req.param("item").unwrap_or("?").to_owned();
-        let leaked = if req.param("id").is_some() { "leaked" } else { "clean" };
+        let leaked = if req.param("id").is_some() {
+            "leaked"
+        } else {
+            "clean"
+        };
         format!("post-item:{item}:{leaked}")
     });
     app.get_async("/search", |Query(q): Query<PageQuery>| async move {
@@ -68,9 +73,10 @@ fn extractor_app() -> AetherApp {
         let n = h.0.fetch_add(1, Ordering::SeqCst);
         format!("hit {n}")
     });
-    app.get_async("/multi/{id}", |Path(id): Path<u32>, Query(q): Query<PageQuery>| async move {
-        format!("{id}:{}", q.page)
-    });
+    app.get_async(
+        "/multi/{id}",
+        |Path(id): Path<u32>, Query(q): Query<PageQuery>| async move { format!("{id}:{}", q.page) },
+    );
     app.get_async("/ctx", |req: RequestContext| async move {
         req.header("x-trace").unwrap_or("no-trace").to_string()
     });
@@ -116,7 +122,11 @@ async fn cross_name_params_extract_under_each_methods_name() {
 
     let res = client.post("/items/shirt").send().await;
     assert_eq!(res.status, 200);
-    assert_eq!(res.text(), "post-item:shirt:clean", "POST must not see the GET-only param name");
+    assert_eq!(
+        res.text(),
+        "post-item:shirt:clean",
+        "POST must not see the GET-only param name"
+    );
     client.shutdown().await;
 }
 
@@ -163,11 +173,17 @@ async fn sibling_same_method_param_routes_keep_their_own_capture_names() {
 }
 
 #[tokio::test]
-async fn path_rejects_non_numeric_primitive() {    let client = TestClient::start(extractor_app()).await;
+async fn path_rejects_non_numeric_primitive() {
+    let client = TestClient::start(extractor_app()).await;
     let res = client.get("/users/notanumber").send().await;
     assert_eq!(res.status, 400);
     let body: Value = res.json().expect("json error body");
-    assert!(body["error"].as_str().unwrap().contains("invalid path parameters"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid path parameters")
+    );
     client.shutdown().await;
 }
 
@@ -176,7 +192,10 @@ async fn query_struct_with_optional_field() {
     let client = TestClient::start(extractor_app()).await;
     let res = client.get("/search?page=3").send().await;
     assert_eq!(res.text(), "page=3 filter=none");
-    let res = client.get("/search?page=3&filter=active%20users").send().await;
+    let res = client
+        .get("/search?page=3&filter=active%20users")
+        .send()
+        .await;
     assert_eq!(res.text(), "page=3 filter=active users");
     client.shutdown().await;
 }
@@ -227,7 +246,12 @@ async fn json_rejects_malformed_body_with_400() {
         .await;
     assert_eq!(res.status, 400);
     let body: Value = res.json().expect("json error body");
-    assert!(body["error"].as_str().unwrap().contains("invalid JSON body"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid JSON body")
+    );
     client.shutdown().await;
 }
 
@@ -305,10 +329,12 @@ async fn state_extractor_missing_type_is_500() {
     let res = client.get("/oops").send().await;
     assert_eq!(res.status, 500);
     let body: Value = res.json().expect("json error body");
-    assert!(body["error"]
-        .as_str()
-        .unwrap()
-        .contains("managed state not found"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("managed state not found")
+    );
     client.shutdown().await;
 }
 
@@ -328,6 +354,10 @@ async fn extraction_failure_short_circuits_handler() {
         .send()
         .await;
     assert_eq!(res.status, 400);
-    assert_eq!(CALLED.load(Ordering::SeqCst), 0, "handler must not run on rejection");
+    assert_eq!(
+        CALLED.load(Ordering::SeqCst),
+        0,
+        "handler must not run on rejection"
+    );
     client.shutdown().await;
 }

@@ -94,12 +94,16 @@ fn pki(name: &str) -> Pki {
         .distinguished_name
         .push(DnType::CommonName, name.to_string());
     leaf_params.use_authority_key_identifier_extension = true;
-    leaf_params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    leaf_params
+        .key_usages
+        .push(KeyUsagePurpose::DigitalSignature);
     leaf_params
         .extended_key_usages
         .push(ExtendedKeyUsagePurpose::ServerAuth);
     let leaf_key = KeyPair::generate().expect("leaf key");
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("signed leaf");
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("signed leaf");
 
     let mut chain_pem = leaf.pem().into_bytes();
     chain_pem.extend_from_slice(ca_cert.pem().as_bytes());
@@ -137,8 +141,8 @@ async fn tls_connect(
 
     let tcp = TcpStream::connect(addr).await.expect("connect");
     let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
-    let name = rustls::pki_types::ServerName::try_from(domain.to_string())
-        .expect("domain is a dns name");
+    let name =
+        rustls::pki_types::ServerName::try_from(domain.to_string()).expect("domain is a dns name");
     connector
         .connect(name, tcp)
         .await
@@ -205,7 +209,10 @@ async fn one_port_answers_plaintext_and_tls() {
         tls.get_ref().1.alpn_protocol(),
         Some(&b"http/1.1"[..]),
         "ALPN must select http/1.1, got {:?}",
-        tls.get_ref().1.alpn_protocol().map(|p| String::from_utf8_lossy(p).into_owned())
+        tls.get_ref()
+            .1
+            .alpn_protocol()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
     );
     tls.write_all(PING).await.expect("send over tls");
     let secure = read_response(&mut tls).await;
@@ -257,9 +264,14 @@ async fn require_tls_closes_plaintext_without_answering_it() {
     // Refused means *refused*: the connection is closed, so the read ends at once rather than
     // hanging and rather than yielding an HTTP status a plaintext client could misread as
     // "tls is optional".
-    let read = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut buf)).await
+    let read = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut buf))
+        .await
         .expect("closed within the read timeout");
-    assert_eq!(read.expect("io"), 0, "plaintext must not receive a response");
+    assert_eq!(
+        read.expect("io"),
+        0,
+        "plaintext must not receive a response"
+    );
 
     // TLS still works while plaintext is refused.
     let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
@@ -360,9 +372,7 @@ async fn sni_chooses_the_named_identity_and_unknown_names_use_the_default() {
     let named = pki("aether.test");
     let acceptor = TlsAcceptor::builder()
         .insert(TlsIdentity::default_identity(cert_set(&default)))
-        .insert(
-            TlsIdentity::for_name("aether.test", cert_set(&named)).expect("a dns name"),
-        )
+        .insert(TlsIdentity::for_name("aether.test", cert_set(&named)).expect("a dns name"))
         .build()
         .expect("acceptor");
     let server = TestServer::start(app_with_ping().tls(acceptor)).await;
@@ -387,12 +397,7 @@ async fn sni_chooses_the_named_identity_and_unknown_names_use_the_default() {
 fn masked_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
     let mut out = vec![0x80 | opcode, 0x80 | payload.len() as u8];
     out.extend_from_slice(&mask);
-    out.extend(
-        payload
-            .iter()
-            .enumerate()
-            .map(|(i, b)| b ^ mask[i % 4]),
-    );
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
     out
 }
 
@@ -434,7 +439,8 @@ async fn websocket_upgrade_and_echo_run_over_tls() {
     });
 
     let pki = pki("localhost");
-    let server = TestServer::start(app.tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor"))).await;
+    let server =
+        TestServer::start(app.tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor"))).await;
     let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
         .await
         .expect("handshake");

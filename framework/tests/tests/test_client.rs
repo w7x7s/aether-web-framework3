@@ -4,9 +4,9 @@
 //! and that the public testing API exercises the full request path.
 
 use aether::prelude::*;
-use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn echo_app() -> AetherApp {
     let mut app = AetherApp::new();
@@ -43,7 +43,10 @@ async fn get_text_roundtrip() {
     assert_eq!(res.status, 200);
     assert_eq!(res.text(), "hello");
     assert!(res.is_success());
-    assert_eq!(res.header("content-type").unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(
+        res.header("content-type").unwrap(),
+        "text/plain; charset=utf-8"
+    );
     client.shutdown().await;
 }
 
@@ -58,7 +61,10 @@ async fn url_points_at_bound_port() {
 #[tokio::test]
 async fn path_params_and_decoded_query() {
     let client = TestClient::start(echo_app()).await;
-    let res = client.get("/users/42?q=%D9%85%D8%AD%D9%85%D8%AF").send().await;
+    let res = client
+        .get("/users/42?q=%D9%85%D8%AD%D9%85%D8%AF")
+        .send()
+        .await;
     assert_eq!(res.status, 200);
     assert_eq!(res.text(), "id=42 q=محمد");
     client.shutdown().await;

@@ -11,8 +11,8 @@
 
 use aether::prelude::*;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -91,7 +91,9 @@ struct Client {
 
 impl Client {
     async fn connect(addr: SocketAddr) -> Self {
-        let stream = TcpStream::connect(addr).await.expect("connect to test server");
+        let stream = TcpStream::connect(addr)
+            .await
+            .expect("connect to test server");
         stream.set_nodelay(true).expect("TCP_NODELAY");
         Self {
             stream,
@@ -187,7 +189,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 async fn sync_handler_panic_returns_500_and_keepalive_survives() {
     let mut app = AetherApp::new();
     app.get("/ok", |_| "ok");
-    app.get("/panic", |_| -> &'static str { panic!("intentional contract panic") });
+    app.get("/panic", |_| -> &'static str {
+        panic!("intentional contract panic")
+    });
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;

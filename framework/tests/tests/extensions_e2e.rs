@@ -7,9 +7,9 @@
 //! requests does not carry one request's values into the next.
 
 use aether::prelude::*;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use std::time::Duration;
 
 /// A per-request value deliberately **not** `Clone`: storing it proves the map does not require
 /// cloning (which would silently forbid the common case of a handler taking ownership).
@@ -68,7 +68,10 @@ async fn two_middlewares_share_one_map_and_both_values_survive() {
         next(req).await
     });
     app.get_async("/who", |req: RequestContext| async move {
-        let principal = req.extension::<Principal>().map(|p| p.0.clone()).unwrap_or_default();
+        let principal = req
+            .extension::<Principal>()
+            .map(|p| p.0.clone())
+            .unwrap_or_default();
         let tenant = req.extension::<Tenant>().map(|t| t.0).unwrap_or_default();
         Response::text_dynamic(format!("{principal}|tenant={tenant}"))
     });
@@ -89,7 +92,9 @@ async fn a_group_extension_reaches_its_routes_and_no_others() {
         });
         g.get_async("/who", |req: RequestContext| async move {
             Response::text_dynamic(
-                req.extension::<Principal>().map(|p| p.0.clone()).unwrap_or("none".to_string()),
+                req.extension::<Principal>()
+                    .map(|p| p.0.clone())
+                    .unwrap_or("none".to_string()),
             )
         });
     });
@@ -97,7 +102,9 @@ async fn a_group_extension_reaches_its_routes_and_no_others() {
     // map must be empty rather than inherited from the neighbouring route.
     app.get_async("/public/who", |req: RequestContext| async move {
         Response::text_dynamic(
-            req.extension::<Principal>().map(|p| p.0.clone()).unwrap_or("none".to_string()),
+            req.extension::<Principal>()
+                .map(|p| p.0.clone())
+                .unwrap_or("none".to_string()),
         )
     });
 
@@ -125,11 +132,9 @@ async fn extensions_do_not_leak_between_requests_on_one_connection() {
     assert!(first.contains("mw:first"), "first request: {first}");
 
     // Same connection, no marker at all: what the handler must see is an absent extension.
-    tcp.write_all(
-        b"GET /who HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n",
-    )
-    .await
-    .expect("write second request");
+    tcp.write_all(b"GET /who HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write second request");
     let mut second = String::new();
     tokio::time::timeout(Duration::from_secs(5), tcp.read_to_string(&mut second))
         .await

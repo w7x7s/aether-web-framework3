@@ -12,8 +12,8 @@
 //! Certificates are minted per run by `rcgen`; nothing here is secret and nothing is committed.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use aether::prelude::*;
@@ -102,12 +102,16 @@ fn pki(name: &str) -> Pki {
         .distinguished_name
         .push(DnType::CommonName, name.to_string());
     leaf_params.use_authority_key_identifier_extension = true;
-    leaf_params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+    leaf_params
+        .key_usages
+        .push(KeyUsagePurpose::DigitalSignature);
     leaf_params
         .extended_key_usages
         .push(ExtendedKeyUsagePurpose::ServerAuth);
     let leaf_key = KeyPair::generate().expect("leaf key");
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).expect("signed leaf");
+    let leaf = leaf_params
+        .signed_by(&leaf_key, &issuer)
+        .expect("signed leaf");
 
     let mut chain_pem = leaf.pem().into_bytes();
     chain_pem.extend_from_slice(ca_cert.pem().as_bytes());
@@ -202,9 +206,7 @@ impl H2Client {
         body: Option<Vec<u8>>,
         headers: &[(&str, &str)],
     ) -> H2Response {
-        let mut builder = http::Request::builder()
-            .method(method)
-            .uri(self.uri(path));
+        let mut builder = http::Request::builder().method(method).uri(self.uri(path));
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
@@ -236,9 +238,8 @@ impl H2Client {
             .uri(self.uri(path))
             .body(())
             .expect("request");
-        let (response_future, _send_stream) = send
-            .send_request(request, true)
-            .expect("stream accepted");
+        let (response_future, _send_stream) =
+            send.send_request(request, true).expect("stream accepted");
         tokio::spawn(async move { read_body(response_future.await.expect("response head")).await })
     }
 
@@ -354,10 +355,9 @@ fn build_app(config: Option<AetherConfig>) -> AetherApp {
     });
     // A handler that dies. Only the panic test asks for it, and what it proves is that the panic
     // is contained by the task boundary the dispatch already runs every handler on.
-    app.get(
-        "/boom",
-        |_| -> Response { panic!("deliberate: a panicking handler must cost one response only") },
-    );
+    app.get("/boom", |_| -> Response {
+        panic!("deliberate: a panicking handler must cost one response only")
+    });
     app
 }
 
@@ -382,8 +382,7 @@ async fn h2_over_tls_answers_a_post_with_framing_and_headers() {
 
     assert_eq!(response.status, 200, "body: {}", response.body);
     assert_eq!(
-        response.body,
-        "method=POST|path=/echo|query=flag=on|x-marker=marked|body=payload-bytes",
+        response.body, "method=POST|path=/echo|query=flag=on|x-marker=marked|body=payload-bytes",
         "the h2 frontend must produce the same request view HTTP/1 does"
     );
     assert_eq!(
@@ -603,14 +602,29 @@ async fn a_body_larger_than_the_receive_window_arrives_whole() {
 
     let body = vec![b'k'; 256 * 1024];
     let response = client
-        .request("POST", "/echo", Some(body.clone()), &[("x-marker", "big-upload")])
+        .request(
+            "POST",
+            "/echo",
+            Some(body.clone()),
+            &[("x-marker", "big-upload")],
+        )
         .await;
 
-    assert_eq!(response.status, 200, "a whole upload must be served, not timed out");
-    assert!(response.body.contains("x-marker=big-upload"), "headers: {}", &response.body[..60.min(response.body.len())]);
+    assert_eq!(
+        response.status, 200,
+        "a whole upload must be served, not timed out"
+    );
+    assert!(
+        response.body.contains("x-marker=big-upload"),
+        "headers: {}",
+        &response.body[..60.min(response.body.len())]
+    );
     let echoed = response.body.split_once("|body=").expect("echo shape").1;
     assert_eq!(echoed.len(), body.len(), "the body arrived truncated");
-    assert!(echoed.bytes().all(|b| b == b'k'), "the body arrived corrupted");
+    assert!(
+        echoed.bytes().all(|b| b == b'k'),
+        "the body arrived corrupted"
+    );
 
     client.close().await;
     server.stop().await;
@@ -631,7 +645,10 @@ async fn a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream() {
     let response = client
         .request("POST", "/echo", Some(vec![b'm'; 256 * 1024]), &[])
         .await;
-    assert_eq!(response.status, 413, "a body that crosses the budget mid-stream is refused");
+    assert_eq!(
+        response.status, 413,
+        "a body that crosses the budget mid-stream is refused"
+    );
 
     let after = client.request("GET", "/fast", None, &[]).await;
     assert_eq!(after.status, 200, "the connection survived the refusal");
@@ -1354,7 +1371,10 @@ async fn finished_streams_leave_no_memory_registration_behind() {
     let response = read_body(response_future.await.expect("response head")).await;
     assert_eq!(
         (response.status, response.body.as_str()),
-        (200, "method=POST|path=/echo|query=|x-marker=|body=1234123412341234"),
+        (
+            200,
+            "method=POST|path=/echo|query=|x-marker=|body=1234123412341234"
+        ),
         "a body delivered in several DATA frames must reassemble intact"
     );
     drop(send_stream);
@@ -1449,8 +1469,9 @@ async fn closed_without_a_response(tcp: &mut TcpStream) {
     }
     let mut offset = 0usize;
     while offset + 9 <= bytes.len() {
-        let length =
-            (bytes[offset] as usize) << 16 | (bytes[offset + 1] as usize) << 8 | bytes[offset + 2] as usize;
+        let length = (bytes[offset] as usize) << 16
+            | (bytes[offset + 1] as usize) << 8
+            | bytes[offset + 2] as usize;
         let kind = bytes[offset + 3];
         assert!(
             kind != 0 && kind != 1,
@@ -1483,8 +1504,7 @@ async fn h2c_answers_a_post_on_a_plaintext_socket_when_enabled() {
 
     assert_eq!(response.status, 200, "body: {}", response.body);
     assert_eq!(
-        response.body,
-        "method=POST|path=/echo|query=flag=on|x-marker=h2c|body=cleartext-payload",
+        response.body, "method=POST|path=/echo|query=flag=on|x-marker=h2c|body=cleartext-payload",
         "a cleartext HTTP/2 request must produce the same view HTTP/1 and TLS/HTTP/2 do"
     );
     assert_eq!(
@@ -1608,7 +1628,10 @@ async fn h2c_is_still_refused_when_tls_is_required() {
         .await
         .expect("closed within the read timeout")
         .expect("io");
-    assert_eq!(read, 0, "a required-TLS port must not serve cleartext HTTP/2");
+    assert_eq!(
+        read, 0,
+        "a required-TLS port must not serve cleartext HTTP/2"
+    );
 
     // And the refusal is per connection: the listener is unchanged, and TLS still works.
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
@@ -1755,7 +1778,12 @@ fn tally(frames: &[(u8, u32, Vec<u8>)]) -> (usize, Vec<(u32, u32)>) {
     let reset = frames
         .iter()
         .filter(|(kind, _, payload)| *kind == 3 && payload.len() == 4)
-        .map(|(_, id, payload)| (*id, u32::from_be_bytes(payload[..4].try_into().expect("4 bytes"))))
+        .map(|(_, id, payload)| {
+            (
+                *id,
+                u32::from_be_bytes(payload[..4].try_into().expect("4 bytes")),
+            )
+        })
         .collect::<Vec<_>>();
     (answered.len(), reset)
 }
@@ -1768,10 +1796,13 @@ fn advertised_setting(frames: &[(u8, u32, Vec<u8>)], setting: u16) -> Option<u32
         .iter()
         .filter(|(kind, stream_id, _)| *kind == 4 && *stream_id == 0)
         .find_map(|(_, _, payload)| {
-            payload.chunks(6).filter(|pair| pair.len() == 6).find_map(|pair| {
-                (u16::from_be_bytes([pair[0], pair[1]]) == setting)
-                    .then(|| u32::from_be_bytes([pair[2], pair[3], pair[4], pair[5]]))
-            })
+            payload
+                .chunks(6)
+                .filter(|pair| pair.len() == 6)
+                .find_map(|pair| {
+                    (u16::from_be_bytes([pair[0], pair[1]]) == setting)
+                        .then(|| u32::from_be_bytes([pair[2], pair[3], pair[4], pair[5]]))
+                })
         })
 }
 
@@ -1950,7 +1981,10 @@ async fn a_field_line_budget_set_through_the_config_is_the_number_it_counts() {
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
     let response = client.request("GET", "/fast", None, &over).await;
-    assert_eq!(response.status, 431, "the configured budget of {BUDGET} lines was not the bound used");
+    assert_eq!(
+        response.status, 431,
+        "the configured budget of {BUDGET} lines was not the bound used"
+    );
 
     // Exactly the budget: served. `max_headers_count` means "this many lines are allowed", and a
     // frontend that refused at the boundary would be enforcing budget-minus-one.
@@ -2078,7 +2112,6 @@ async fn a_peer_that_vanishes_mid_body_leaves_no_registration_behind() {
     );
 }
 
-
 // ---------------------------------------------------------------------------------------------
 // Request-scoped extensions over HTTP/2.
 //
@@ -2194,11 +2227,9 @@ async fn the_same_request_gives_the_same_extension_over_http1_and_h2c() {
     // live on that context. So the transport must not be able to change the answer: any
     // difference would mean one frontend drops or replaces the map on the way in.
     let mut tcp = TcpStream::connect(server.addr).await.expect("connect");
-    tcp.write_all(
-        b"GET /who?m=parity HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-    )
-    .await
-    .expect("write request");
+    tcp.write_all(b"GET /who?m=parity HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write request");
     let mut text = String::new();
     tokio::time::timeout(Duration::from_secs(5), tcp.read_to_string(&mut text))
         .await

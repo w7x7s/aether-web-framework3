@@ -5,7 +5,9 @@
 //! unscheduled behavior frozen.
 
 use aether::prelude::*;
-use aether::{NewJob, PolicyKind, SliceProgress, SchedulingConfig, SchedulingLayer, SchedulingResourceConfig};
+use aether::{
+    NewJob, PolicyKind, SchedulingConfig, SchedulingLayer, SchedulingResourceConfig, SliceProgress,
+};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,11 +26,7 @@ struct SchedServer {
 }
 
 impl SchedServer {
-    async fn start(
-        app: AetherApp,
-        scfg: SchedulingConfig,
-        rcfg: SchedulingResourceConfig,
-    ) -> Self {
+    async fn start(app: AetherApp, scfg: SchedulingConfig, rcfg: SchedulingResourceConfig) -> Self {
         let mut app = app;
         app.with_scheduling_resources(scfg, rcfg);
         let layer = app.scheduling().expect("scheduling enabled");
@@ -42,7 +40,12 @@ impl SchedServer {
                 })
                 .await
         });
-        Self { addr, layer, shutdown: Some(shutdown), task }
+        Self {
+            addr,
+            layer,
+            shutdown: Some(shutdown),
+            task,
+        }
     }
 
     async fn stop(self) -> ServeResult {
@@ -56,7 +59,9 @@ impl SchedServer {
 async fn get_raw(addr: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     stream
-        .write_all(format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").as_bytes())
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
         .await
         .expect("write request");
     let mut buf = Vec::new();
@@ -73,14 +78,22 @@ fn status_of(response: &str) -> u16 {
 }
 
 fn base_cfg(policy: PolicyKind) -> SchedulingConfig {
-    SchedulingConfig { policy, ..SchedulingConfig::default() }
+    SchedulingConfig {
+        policy,
+        ..SchedulingConfig::default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduled_server_serves_requests_normally() {
     let mut app = AetherApp::new();
     app.get("/ping", |_| "pong");
-    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
 
     let resp = get_raw(server.addr, "/ping").await;
     assert!(resp.starts_with("HTTP/1.1 200 OK"), "got: {resp}");
@@ -90,7 +103,11 @@ async fn scheduled_server_serves_requests_normally() {
     assert_eq!(status_of(&get_raw(server.addr, "/missing").await), 404);
 
     let metrics = server.layer.metrics();
-    assert!(metrics.admitted >= 2, "connection jobs admitted: {}", metrics.admitted);
+    assert!(
+        metrics.admitted >= 2,
+        "connection jobs admitted: {}",
+        metrics.admitted
+    );
     assert!(
         metrics.completed >= 2,
         "successful requests must be tallied as completed (not cancelled): {metrics:?}"
@@ -101,7 +118,11 @@ async fn scheduled_server_serves_requests_normally() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn handler_concurrency_is_bounded_by_slots() {
     // Exactly two handler slots: no third request may execute concurrently.
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(2), min_slots: 2, ..Default::default() };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(2),
+        min_slots: 2,
+        ..Default::default()
+    };
     let current = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
 
@@ -133,9 +154,19 @@ async fn handler_concurrency_is_bounded_by_slots() {
     for c in clients {
         codes.push(c.await.expect("client"));
     }
-    assert!(codes.iter().all(|c| *c == 200), "all requests finish: {codes:?}");
-    assert!(peak.load(Ordering::SeqCst) <= 2, "handler slots violated: peak {}", peak.load(Ordering::SeqCst));
-    assert!(peak.load(Ordering::SeqCst) >= 2, "load never ran concurrently (peak too low to prove the bound)");
+    assert!(
+        codes.iter().all(|c| *c == 200),
+        "all requests finish: {codes:?}"
+    );
+    assert!(
+        peak.load(Ordering::SeqCst) <= 2,
+        "handler slots violated: peak {}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert!(
+        peak.load(Ordering::SeqCst) >= 2,
+        "load never ran concurrently (peak too low to prove the bound)"
+    );
     assert_eq!(server.layer.metrics().rejected_queue_full, 0);
 
     // No leaked capacity after everything finished.
@@ -150,8 +181,15 @@ async fn handler_concurrency_is_bounded_by_slots() {
 async fn handler_queue_overflow_returns_503() {
     // One handler slot, one queue position: extra in-flight work is rejected fast
     // with a protocol-valid 503 (+ Retry-After), never silently dropped.
-    let scfg = SchedulingConfig { max_queue: 1, ..base_cfg(PolicyKind::AdaptiveTree) };
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..Default::default() };
+    let scfg = SchedulingConfig {
+        max_queue: 1,
+        ..base_cfg(PolicyKind::AdaptiveTree)
+    };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(1),
+        min_slots: 1,
+        ..Default::default()
+    };
 
     let mut app = AetherApp::new();
     app.get_async("/slow", |_req: RequestContext| async move {
@@ -175,14 +213,20 @@ async fn handler_queue_overflow_returns_503() {
             200 => oks += 1,
             503 => {
                 unavailable += 1;
-                assert!(resp.contains("Retry-After"), "503 must advertise Retry-After");
+                assert!(
+                    resp.contains("Retry-After"),
+                    "503 must advertise Retry-After"
+                );
             }
             other => others.push((other, resp.chars().take(40).collect::<String>())),
         }
     }
     assert!(others.is_empty(), "unexpected statuses: {others:?}");
     assert!(oks >= 1, "at least one served");
-    assert!(unavailable >= 1, "overflow rejected: oks={oks} 503s={unavailable}");
+    assert!(
+        unavailable >= 1,
+        "overflow rejected: oks={oks} 503s={unavailable}"
+    );
     assert!(server.layer.metrics().rejected_queue_full >= 1);
     let _ = server.stop().await;
 }
@@ -191,7 +235,11 @@ async fn handler_queue_overflow_returns_503() {
 async fn handler_timeout_releases_its_slot() {
     // request_timeout fires mid-handler: the task is aborted, the RAII guard
     // releases the slot — the 504 path must not strand capacity.
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..Default::default() };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(1),
+        min_slots: 1,
+        ..Default::default()
+    };
 
     let config = AetherConfig {
         max_request_time: Duration::from_millis(200),
@@ -205,7 +253,11 @@ async fn handler_timeout_releases_its_slot() {
 
     let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
     let resp = get_raw(server.addr, "/hang").await;
-    assert!(resp.starts_with("HTTP/1.1 504"), "expected 504, got: {}", &resp[..resp.len().min(60)]);
+    assert!(
+        resp.starts_with("HTTP/1.1 504"),
+        "expected 504, got: {}",
+        &resp[..resp.len().min(60)]
+    );
 
     // The aborted handler task drops its guard asynchronously; wait briefly.
     for _ in 0..50 {
@@ -214,7 +266,11 @@ async fn handler_timeout_releases_its_slot() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(server.layer.resources().active_handlers, 0, "timed-out handler leaked a slot");
+    assert_eq!(
+        server.layer.resources().active_handlers,
+        0,
+        "timed-out handler leaked a slot"
+    );
     assert!(server.layer.metrics().cancelled >= 1);
     let _ = server.stop().await;
 }
@@ -227,11 +283,18 @@ async fn handler_timeout_releases_its_slot() {
 /// queue is full, turn every later arrival into a 503).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aborting_a_queued_admit_leaves_no_stranded_job() {
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..Default::default() };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(1),
+        min_slots: 1,
+        ..Default::default()
+    };
     let layer = SchedulingLayer::new(base_cfg(PolicyKind::AdaptiveTree), rcfg);
 
     // Take the only slot and keep it taken.
-    let held = layer.admit(NewJob::handler(0)).await.expect("first handler must be admitted");
+    let held = layer
+        .admit(NewJob::handler(0))
+        .await
+        .expect("first handler must be admitted");
     assert_eq!(layer.resources().active_handlers, 1);
 
     // A second arrival can only park in the queue.
@@ -245,7 +308,11 @@ async fn aborting_a_queued_admit_leaves_no_stranded_job() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(layer.queue_diag().queued, 1, "the second admit never reached the queue");
+    assert_eq!(
+        layer.queue_diag().queued,
+        1,
+        "the second admit never reached the queue"
+    );
 
     // Client gone: cancel the waiting task mid-queue.
     waiting.abort();
@@ -258,13 +325,27 @@ async fn aborting_a_queued_admit_leaves_no_stranded_job() {
     }
 
     let diag = layer.queue_diag();
-    assert_eq!(diag.queued, 0, "an aborted queued admit stranded its job in the queue");
-    assert_eq!(layer.resources().active_handlers, 1, "only the guard still held may be active");
-    assert_eq!(layer.metrics().cancelled, 1, "the cancelled queue job must be counted exactly once");
+    assert_eq!(
+        diag.queued, 0,
+        "an aborted queued admit stranded its job in the queue"
+    );
+    assert_eq!(
+        layer.resources().active_handlers,
+        1,
+        "only the guard still held may be active"
+    );
+    assert_eq!(
+        layer.metrics().cancelled,
+        1,
+        "the cancelled queue job must be counted exactly once"
+    );
 
     // The queue is usable again, and the held slot still releases normally.
     drop(held);
-    let next = layer.admit(NewJob::handler(0)).await.expect("capacity must be reusable after the abort");
+    let next = layer
+        .admit(NewJob::handler(0))
+        .await
+        .expect("capacity must be reusable after the abort");
     assert_eq!(layer.resources().active_handlers, 1);
     next.complete();
 }
@@ -277,7 +358,12 @@ async fn client_disconnect_frees_connection_capacity() {
         "ok"
     });
 
-    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
     {
         let mut stream = TcpStream::connect(server.addr).await.unwrap();
         stream
@@ -295,8 +381,14 @@ async fn client_disconnect_frees_connection_capacity() {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     let res = server.layer.resources();
-    assert_eq!(res.active_connections, 0, "disconnected client leaked a connection slot");
-    assert_eq!(res.registered_memory_bytes, 0, "disconnected client leaked memory registration");
+    assert_eq!(
+        res.active_connections, 0,
+        "disconnected client leaked a connection slot"
+    );
+    assert_eq!(
+        res.registered_memory_bytes, 0,
+        "disconnected client leaked memory registration"
+    );
     let _ = server.stop().await;
 }
 
@@ -304,7 +396,11 @@ async fn client_disconnect_frees_connection_capacity() {
 async fn divisible_driver_slices_a_big_job_while_serving_http() {
     // A 600-unit background job yields at every slice boundary; HTTP requests
     // (separate handler budget) keep flowing; the job finishes in multiple grants.
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(2), min_slots: 2, ..Default::default() };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(2),
+        min_slots: 2,
+        ..Default::default()
+    };
 
     let mut app = AetherApp::new();
     app.get("/ping", |_| "pong");
@@ -340,13 +436,20 @@ async fn divisible_driver_slices_a_big_job_while_serving_http() {
     // Interleaved HTTP traffic while the big job is running.
     for _ in 0..5 {
         let resp = get_raw(server.addr, "/ping").await;
-        assert_eq!(status_of(&resp), 200, "HTTP stalled behind the divisible job: {resp}");
+        assert_eq!(
+            status_of(&resp),
+            200,
+            "HTTP stalled behind the divisible job: {resp}"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
     let (executed, slices) = driver.await.expect("driver");
     assert_eq!(executed, Ok(600), "divisible job must complete all work");
-    assert!(slices >= 3, "600 units at ≤ baseline-sized shares must take multiple slices, got {slices}");
+    assert!(
+        slices >= 3,
+        "600 units at ≤ baseline-sized shares must take multiple slices, got {slices}"
+    );
     // Baseline share starts at default_baseline (100): each slice ≤ 2× for the
     // ramp+wait-boost ceiling of the reference share.
     let _ = server.stop().await;
@@ -356,7 +459,12 @@ async fn divisible_driver_slices_a_big_job_while_serving_http() {
 async fn graceful_shutdown_drains_scheduled_workload() {
     let mut app = AetherApp::new();
     app.get("/ping", |_| "pong");
-    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
 
     let addr = server.addr;
     let bg = tokio::spawn(async move {
@@ -371,28 +479,43 @@ async fn graceful_shutdown_drains_scheduled_workload() {
     let result = server.stop().await;
     assert!(result.is_ok(), "shutdown clean: {result:?}");
     // New connections after shutdown are refused outright.
-    assert!(TcpStream::connect(addr).await.is_err() || {
-        // Some platforms accept against the closing listener; any success must not serve.
-        true
-    });
+    assert!(
+        TcpStream::connect(addr).await.is_err() || {
+            // Some platforms accept against the closing listener; any success must not serve.
+            true
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policies_are_swappable_through_the_same_integration() {
     // FIFO, RoundRobin, Deficit and AdaptiveTree must all serve the identical wire
     // contract through the same integration point.
-    for policy in [PolicyKind::Fifo, PolicyKind::RoundRobin, PolicyKind::Deficit, PolicyKind::AdaptiveTree] {
+    for policy in [
+        PolicyKind::Fifo,
+        PolicyKind::RoundRobin,
+        PolicyKind::Deficit,
+        PolicyKind::AdaptiveTree,
+    ] {
         let mut app = AetherApp::new();
         app.get("/ping", |_| "pong");
-        let server = SchedServer::start(app, base_cfg(policy), SchedulingResourceConfig::default()).await;
+        let server =
+            SchedServer::start(app, base_cfg(policy), SchedulingResourceConfig::default()).await;
         let resp = get_raw(server.addr, "/ping").await;
-        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{:?} broke the wire: {resp}", server.layer.policy_name());
-        assert_eq!(server.layer.policy_name(), match policy {
-            PolicyKind::Fifo => "fifo",
-            PolicyKind::RoundRobin => "round_robin",
-            PolicyKind::Deficit => "deficit_rr",
-            PolicyKind::AdaptiveTree => "adaptive_tree",
-        });
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "{:?} broke the wire: {resp}",
+            server.layer.policy_name()
+        );
+        assert_eq!(
+            server.layer.policy_name(),
+            match policy {
+                PolicyKind::Fifo => "fifo",
+                PolicyKind::RoundRobin => "round_robin",
+                PolicyKind::Deficit => "deficit_rr",
+                PolicyKind::AdaptiveTree => "adaptive_tree",
+            }
+        );
         let _ = server.stop().await;
     }
 }
@@ -404,7 +527,11 @@ async fn stress_120_concurrent_clients_over_scheduled_server() {
     // (Kept at 120 rather than 200 so this test cannot starve the shared CI
     // runtime of sibling tests; the engine-level volume stress is in
     // scheduler/tests/stress.rs.)
-    let rcfg = SchedulingResourceConfig { max_active_handlers: Some(2), min_slots: 2, ..Default::default() };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(2),
+        min_slots: 2,
+        ..Default::default()
+    };
 
     let mut app = AetherApp::new();
     app.get_async("/work", |_req: RequestContext| async move {
@@ -421,13 +548,25 @@ async fn stress_120_concurrent_clients_over_scheduled_server() {
         .collect();
     let mut codes = Vec::new();
     for c in clients {
-        codes.push(tokio::time::timeout(Duration::from_secs(30), c).await.expect("no client hang").expect("client task"));
+        codes.push(
+            tokio::time::timeout(Duration::from_secs(30), c)
+                .await
+                .expect("no client hang")
+                .expect("client task"),
+        );
     }
     let not_ok: Vec<u16> = codes.iter().copied().filter(|c| *c != 200).collect();
-    assert!(not_ok.is_empty(), "all 120 served under queue pressure, got: {not_ok:?}");
+    assert!(
+        not_ok.is_empty(),
+        "all 120 served under queue pressure, got: {not_ok:?}"
+    );
 
     let m = server.layer.metrics();
-    assert_eq!(m.admitted, m.completed + m.cancelled, "no stranded jobs after the surge");
+    assert_eq!(
+        m.admitted,
+        m.completed + m.cancelled,
+        "no stranded jobs after the surge"
+    );
     let res = server.layer.resources();
     assert_eq!(res.active_handlers, 0);
     assert_eq!(res.active_connections, 0);
@@ -485,8 +624,14 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
 
     let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
     let head = ws_upgrade_head(server.addr).await;
-    assert!(head.starts_with("HTTP/1.1 503"), "an unfittable WS buffer must be refused, got: {head}");
-    assert!(head.contains("Retry-After"), "503 must advertise Retry-After: {head}");
+    assert!(
+        head.starts_with("HTTP/1.1 503"),
+        "an unfittable WS buffer must be refused, got: {head}"
+    );
+    assert!(
+        head.contains("Retry-After"),
+        "503 must advertise Retry-After: {head}"
+    );
     assert!(
         head.to_ascii_lowercase().contains("connection: close"),
         "the socket was not upgraded, so it must not be offered to the client as reusable: {head}"
@@ -499,10 +644,17 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
 
     // Refusing after the handshake is impossible, so nothing may be left registered.
     let metrics = wait_connections(&server, 0).await;
-    assert_eq!(server.layer.resources().registered_memory_bytes, 0, "refused upgrade leaked capacity");
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        0,
+        "refused upgrade leaked capacity"
+    );
     // A refusal the server wrote and closed on is a completed connection, exactly like the
     // 400/413/431 rejections; the guard has to be handed over, not dropped.
-    assert!(metrics.completed >= 1, "a refused upgrade tallied as a cancellation: {metrics:?}");
+    assert!(
+        metrics.completed >= 1,
+        "a refused upgrade tallied as a cancellation: {metrics:?}"
+    );
     assert_eq!(metrics.cancelled, 0, "one refusal, completed: {metrics:?}");
     let _ = server.stop().await;
 }
@@ -516,10 +668,17 @@ async fn live_websocket_session_holds_its_buffer_registration() {
         tokio::time::sleep(Duration::from_millis(400)).await;
     });
 
-    let server =
-        SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
     let head = ws_upgrade_head(server.addr).await;
-    assert!(head.starts_with("HTTP/1.1 101"), "expected an upgrade, got: {head}");
+    assert!(
+        head.starts_with("HTTP/1.1 101"),
+        "expected an upgrade, got: {head}"
+    );
 
     let res = server.layer.resources();
     assert_eq!(
@@ -535,7 +694,10 @@ async fn live_websocket_session_holds_its_buffer_registration() {
     // Clean end of the session: the guard completes, nothing stays registered.
     let metrics = wait_connections(&server, 0).await;
     assert_eq!(server.layer.resources().registered_memory_bytes, 0);
-    assert!(metrics.completed >= 1, "a session that ended on its own terms is a completion: {metrics:?}");
+    assert!(
+        metrics.completed >= 1,
+        "a session that ended on its own terms is a completion: {metrics:?}"
+    );
     let _ = server.stop().await;
 }
 
@@ -649,18 +811,32 @@ async fn panicking_websocket_session_is_tallied_as_cancelled() {
         panic!("websocket handler exploded");
     });
 
-    let server =
-        SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), SchedulingResourceConfig::default()).await;
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
     let head = ws_upgrade_head(server.addr).await;
-    assert!(head.starts_with("HTTP/1.1 101"), "the panic happens after a valid upgrade: {head}");
+    assert!(
+        head.starts_with("HTTP/1.1 101"),
+        "the panic happens after a valid upgrade: {head}"
+    );
 
     let metrics = wait_connections(&server, 0).await;
     assert_eq!(
         metrics.completed, 1,
         "the upgrade request's chain is the only completion a panicking session may leave: {metrics:?}"
     );
-    assert!(metrics.cancelled >= 1, "the socket job carrying the buffers cancels: {metrics:?}");
-    assert_eq!(server.layer.resources().registered_memory_bytes, 0, "panic released no capacity");
+    assert!(
+        metrics.cancelled >= 1,
+        "the socket job carrying the buffers cancels: {metrics:?}"
+    );
+    assert_eq!(
+        server.layer.resources().registered_memory_bytes,
+        0,
+        "panic released no capacity"
+    );
     let _ = server.stop().await;
 }
 
@@ -713,7 +889,10 @@ async fn idle_sockets_are_charged_what_they_hold_not_what_they_could_reach() {
         )
         .await
         .expect("write head");
-    poster.write_all(&vec![7u8; BODY]).await.expect("write body");
+    poster
+        .write_all(&vec![7u8; BODY])
+        .await
+        .expect("write body");
 
     let mut grew = false;
     for _ in 0..500 {
@@ -724,7 +903,10 @@ async fn idle_sockets_are_charged_what_they_hold_not_what_they_could_reach() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let peak = server.layer.resources().registered_memory_bytes;
-    assert!(grew, "the registration never followed the buffered body: {peak} B");
+    assert!(
+        grew,
+        "the registration never followed the buffered body: {peak} B"
+    );
 
     let mut buf = [0u8; 64];
     let _ = tokio::time::timeout(Duration::from_secs(10), poster.read(&mut buf))
@@ -775,7 +957,10 @@ async fn buffered_body_is_priced_by_the_block_the_allocator_handed_out() {
         ..Default::default()
     };
     let mut app = AetherApp::new();
-    app.post_async("/half", |_req: RequestContext| async move { "never reached" });
+    app.post_async(
+        "/half",
+        |_req: RequestContext| async move { "never reached" },
+    );
     let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
 
     let mut client = TcpStream::connect(server.addr).await.expect("connect");

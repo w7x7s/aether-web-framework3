@@ -8,11 +8,11 @@
 
 use aether::prelude::*;
 use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -77,8 +77,12 @@ impl HttpResponse {
     }
 
     fn json(&self) -> Value {
-        serde_json::from_slice(&self.body)
-            .unwrap_or_else(|error| panic!("body is not JSON ({error}): {:?}", String::from_utf8_lossy(&self.body)))
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!(
+                "body is not JSON ({error}): {:?}",
+                String::from_utf8_lossy(&self.body)
+            )
+        })
     }
 }
 
@@ -89,7 +93,9 @@ struct Client {
 
 impl Client {
     async fn connect(addr: SocketAddr) -> Self {
-        let stream = TcpStream::connect(addr).await.expect("connect to test server");
+        let stream = TcpStream::connect(addr)
+            .await
+            .expect("connect to test server");
         stream.set_nodelay(true).expect("set TCP_NODELAY");
         Self {
             stream,
@@ -302,15 +308,24 @@ async fn routing_params_405_allow_head_and_404() {
     let response = client.response(true).await;
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"hello world");
-    assert_eq!(response.header("Content-Type"), Some("text/plain; charset=utf-8"));
+    assert_eq!(
+        response.header("Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
 
     // Route captures are percent-decoded exactly once, after routing on the raw path.
-    client.send_request("GET", "/users/%D9%85", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/users/%D9%85", &[], b"")
+        .await
+        .unwrap();
     let response = client.response(true).await;
     assert_eq!(response.status, 200);
     assert_eq!(response.json()["id"], "م");
 
-    client.send_request("DELETE", "/users/7", &[], b"").await.unwrap();
+    client
+        .send_request("DELETE", "/users/7", &[], b"")
+        .await
+        .unwrap();
     let response = client.response(true).await;
     assert_eq!(response.status, 405);
     let allow = response.header("Allow").expect("405 must carry Allow");
@@ -318,18 +333,27 @@ async fn routing_params_405_allow_head_and_404() {
     assert!(allow.contains("PUT"), "Allow was {allow}");
     assert!(!allow.contains("DELETE"), "Allow was {allow}");
 
-    client.send_request("GET", "/missing", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/missing", &[], b"")
+        .await
+        .unwrap();
     assert_eq!(client.response(true).await.status, 404);
 
     // HEAD falls back to GET, preserving the representation headers but not the payload.
-    client.send_request("HEAD", "/text", &[], b"").await.unwrap();
+    client
+        .send_request("HEAD", "/text", &[], b"")
+        .await
+        .unwrap();
     let response = client.response(false).await;
     assert_eq!(response.status, 200);
     assert_eq!(response.header("Content-Length"), Some("11"));
     assert!(response.body.is_empty());
 
     // The connection is still usable for a subsequent request.
-    client.send_request("GET", "/static-only", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/static-only", &[], b"")
+        .await
+        .unwrap();
     assert_eq!(client.response(true).await.body, b"static");
 
     server.stop().await;
@@ -342,7 +366,9 @@ async fn keep_alive_pipelining_and_chunked_bodies() {
     app.get("/b", |_| "B");
     app.post("/echo", |req| {
         let body = String::from_utf8_lossy(&req.body).into_owned();
-        Response::json(Bytes::from(json!({ "body": body, "len": req.body.len() }).to_string()))
+        Response::json(Bytes::from(
+            json!({ "body": body, "len": req.body.len() }).to_string(),
+        ))
     });
 
     let server = TestServer::start(app).await;
@@ -353,8 +379,14 @@ async fn keep_alive_pipelining_and_chunked_bodies() {
     client.send(pipelined).await.unwrap();
     let first = client.response(true).await;
     let second = client.response(true).await;
-    assert_eq!((first.status, first.body.as_slice()), (200, b"A".as_slice()));
-    assert_eq!((second.status, second.body.as_slice()), (200, b"B".as_slice()));
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"A".as_slice())
+    );
+    assert_eq!(
+        (second.status, second.body.as_slice()),
+        (200, b"B".as_slice())
+    );
 
     // A third request on the same persistent connection.
     client.send_request("GET", "/b", &[], b"").await.unwrap();
@@ -414,20 +446,18 @@ async fn duplicate_request_header_fields_are_preserved() {
 async fn public_headers_map_deduplicates_case_insensitively() {
     let mut app = AetherApp::new();
     app.get("/probe", |req| {
-        Response::json(
-            Bytes::from(
-                json!({
-                    "map": req.headers,
-                    "header_upper": req.header("X-DUP"),
-                    "header_lower": req.header("x-dup"),
-                    "values": req.header_values("X-Dup"),
-                    "mixed_case_lookup": req.header("Content-Type"),
-                    "plain_lookup": req.header("content-type"),
-                    "missing": req.header("x-nope"),
-                })
-                .to_string(),
-            ),
-        )
+        Response::json(Bytes::from(
+            json!({
+                "map": req.headers,
+                "header_upper": req.header("X-DUP"),
+                "header_lower": req.header("x-dup"),
+                "values": req.header_values("X-Dup"),
+                "mixed_case_lookup": req.header("Content-Type"),
+                "plain_lookup": req.header("content-type"),
+                "missing": req.header("x-nope"),
+            })
+            .to_string(),
+        ))
     });
 
     let server = TestServer::start(app).await;
@@ -526,7 +556,7 @@ async fn multipart_form_data_is_parsed_end_to_end() {
                     400,
                     "Bad Request",
                     Bytes::from(json!({ "error": error.to_string() }).to_string()),
-                )
+                );
             }
         };
         let mut fields = serde_json::Map::new();
@@ -577,7 +607,10 @@ file-data\r\n\
         .send_request(
             "POST",
             "/upload",
-            &[("Content-Type", &format!("multipart/form-data; boundary={boundary}"))],
+            &[(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )],
             body.as_bytes(),
         )
         .await
@@ -601,7 +634,12 @@ file-data\r\n\
         .unwrap();
     let response = client.response(true).await;
     assert_eq!(response.status, 400);
-    assert!(response.json()["error"].as_str().unwrap().contains("boundary"));
+    assert!(
+        response.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("boundary")
+    );
 
     server.stop().await;
 }
@@ -619,12 +657,18 @@ async fn static_files_support_conditional_and_range_requests() {
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
-    client.send_request("GET", "/assets/data.txt", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/assets/data.txt", &[], b"")
+        .await
+        .unwrap();
     let full = client.response(true).await;
     assert_eq!(full.status, 200);
     assert_eq!(full.body, b"0123456789");
     assert_eq!(full.header("Accept-Ranges"), Some("bytes"));
-    let etag = full.header("ETag").expect("static response has an ETag").to_string();
+    let etag = full
+        .header("ETag")
+        .expect("static response has an ETag")
+        .to_string();
 
     client
         .send_request("GET", "/assets/data.txt", &[("If-None-Match", &etag)], b"")
@@ -660,10 +704,17 @@ async fn static_files_support_conditional_and_range_requests() {
     assert_eq!(unsatisfiable.status, 416);
     assert_eq!(unsatisfiable.header("Content-Range"), Some("bytes */10"));
 
-    for hostile in ["/assets/%2e%2e/secret.txt", "/assets/..%2fsecret.txt", "/assets/CON"] {
+    for hostile in [
+        "/assets/%2e%2e/secret.txt",
+        "/assets/..%2fsecret.txt",
+        "/assets/CON",
+    ] {
         client.send_request("GET", hostile, &[], b"").await.unwrap();
         let response = client.response(true).await;
-        assert_eq!(response.status, 404, "hostile static path {hostile} served content");
+        assert_eq!(
+            response.status, 404,
+            "hostile static path {hostile} served content"
+        );
     }
 
     server.stop().await;
@@ -676,9 +727,19 @@ async fn static_file_serves_disk_content_over_async_route() {
     std::fs::create_dir_all(&base).unwrap();
     let file = base.join("report.css");
     std::fs::write(&file, b"body{margin:0}").unwrap();
-    let served: &'static str = Box::leak(file.into_os_string().into_string().unwrap().into_boxed_str());
-    let missing: &'static str =
-        Box::leak(base.join("gone.css").into_os_string().into_string().unwrap().into_boxed_str());
+    let served: &'static str = Box::leak(
+        file.into_os_string()
+            .into_string()
+            .unwrap()
+            .into_boxed_str(),
+    );
+    let missing: &'static str = Box::leak(
+        base.join("gone.css")
+            .into_os_string()
+            .into_string()
+            .unwrap()
+            .into_boxed_str(),
+    );
 
     let mut app = AetherApp::new();
     app.static_file("/report.css", served);
@@ -686,13 +747,19 @@ async fn static_file_serves_disk_content_over_async_route() {
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
-    client.send_request("GET", "/report.css", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/report.css", &[], b"")
+        .await
+        .unwrap();
     let full = client.response(true).await;
     assert_eq!(full.status, 200);
     assert_eq!(full.body, b"body{margin:0}");
     assert!(full.header("Content-Type").unwrap().starts_with("text/css"));
 
-    client.send_request("GET", "/gone.css", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/gone.css", &[], b"")
+        .await
+        .unwrap();
     assert_eq!(client.response(true).await.status, 404);
 
     server.stop().await;
@@ -743,7 +810,10 @@ async fn http10_head_echoes_the_version_and_sends_no_body() {
     let resp = client.response(false).await;
     assert_eq!(resp.version, "HTTP/1.0");
     assert_eq!(resp.status, 200);
-    assert_eq!(resp.header("Content-Length").map(|v| v.parse::<usize>()), Some(Ok(4)));
+    assert_eq!(
+        resp.header("Content-Length").map(|v| v.parse::<usize>()),
+        Some(Ok(4))
+    );
     assert!(resp.body.is_empty(), "a HEAD response carries no payload");
     // Nothing may follow the head: the connection closes, so stray bytes would be a
     // desynchronised next-response boundary rather than a second message.
@@ -862,17 +932,22 @@ async fn cors_preflight_is_scoped_to_real_routes() {
     let preflight = client.response(true).await;
     assert_eq!(preflight.status, 204);
     assert_eq!(preflight.header("Access-Control-Allow-Origin"), Some("*"));
-    assert!(preflight
-        .header("Access-Control-Allow-Methods")
-        .unwrap()
-        .contains("POST"));
+    assert!(
+        preflight
+            .header("Access-Control-Allow-Methods")
+            .unwrap()
+            .contains("POST")
+    );
 
     // A registered OPTIONS handler wins over the automatic preflight response.
     client
         .send_request(
             "OPTIONS",
             "/custom",
-            &[("Origin", "https://example.com"), ("Access-Control-Request-Method", "POST")],
+            &[
+                ("Origin", "https://example.com"),
+                ("Access-Control-Request-Method", "POST"),
+            ],
             b"",
         )
         .await
@@ -897,7 +972,11 @@ async fn cors_preflight_is_scoped_to_real_routes() {
             )
             .await
             .unwrap();
-        assert_eq!(client.response(true).await.status, 403, "preflight {method} {path}");
+        assert_eq!(
+            client.response(true).await.status,
+            403,
+            "preflight {method} {path}"
+        );
     }
 
     server.stop().await;
@@ -947,12 +1026,17 @@ async fn body_and_header_limits_are_enforced_with_413_and_431() {
 async fn handler_panics_are_isolated_to_one_response() {
     let mut app = AetherApp::new();
     app.get("/ok", |_| "ok");
-    app.get("/panic", |_| -> &'static str { panic!("intentional test panic") });
+    app.get("/panic", |_| -> &'static str {
+        panic!("intentional test panic")
+    });
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
-    client.send_request("GET", "/panic", &[], b"").await.unwrap();
+    client
+        .send_request("GET", "/panic", &[], b"")
+        .await
+        .unwrap();
     assert_eq!(client.response(true).await.status, 500);
 
     client.send_request("GET", "/ok", &[], b"").await.unwrap();
@@ -1140,7 +1224,10 @@ async fn chunked_body_split_across_reads_is_decoded_once_per_connection() {
         .await
         .unwrap();
     let second = client.response(true).await;
-    assert_eq!((second.status, second.body.as_slice()), (200, b"zzz".as_slice()));
+    assert_eq!(
+        (second.status, second.body.as_slice()),
+        (200, b"zzz".as_slice())
+    );
 
     // A chunked request followed by a pipelined one in the same write stays framed.
     client
@@ -1150,9 +1237,15 @@ async fn chunked_body_split_across_reads_is_decoded_once_per_connection() {
         .await
         .unwrap();
     let third = client.response(true).await;
-    assert_eq!((third.status, third.body.as_slice()), (200, b"qq".as_slice()));
+    assert_eq!(
+        (third.status, third.body.as_slice()),
+        (200, b"qq".as_slice())
+    );
     let fourth = client.response(false).await;
-    assert_eq!(fourth.status, 405, "GET on a POST-only route is method-not-allowed");
+    assert_eq!(
+        fourth.status, 405,
+        "GET on a POST-only route is method-not-allowed"
+    );
 
     server.stop().await;
 }
@@ -1177,18 +1270,27 @@ async fn graceful_shutdown_stops_accepting_and_drains_keep_alive() {
     shutdown.await.expect("shutdown task panicked");
 
     let refused = TcpStream::connect(addr).await;
-    assert!(refused.is_err(), "a connection was accepted after graceful shutdown");
+    assert!(
+        refused.is_err(),
+        "a connection was accepted after graceful shutdown"
+    );
 }
 
 #[test]
 fn static_range_parser_contract() {
-    use aether_http::static_files::{parse_range_header, RangeDecision};
+    use aether_http::static_files::{RangeDecision, parse_range_header};
     assert_eq!(
         parse_range_header("bytes=1-3", 10),
         RangeDecision::Satisfiable { start: 1, end: 3 }
     );
-    assert_eq!(parse_range_header("bytes=99-", 10), RangeDecision::Unsatisfiable);
-    assert_eq!(parse_range_header("bytes=0-1,4-5", 10), RangeDecision::Ignore);
+    assert_eq!(
+        parse_range_header("bytes=99-", 10),
+        RangeDecision::Unsatisfiable
+    );
+    assert_eq!(
+        parse_range_header("bytes=0-1,4-5", 10),
+        RangeDecision::Ignore
+    );
 }
 
 #[tokio::test]
@@ -1220,13 +1322,26 @@ async fn websocket_upgrade_echo_fragmentation_ping_and_close() {
         .unwrap();
     let upgrade = client.response(false).await;
     assert_eq!(upgrade.status, 101);
-    assert!(upgrade.header("Upgrade").unwrap().eq_ignore_ascii_case("websocket"));
-    assert!(upgrade.header("Connection").unwrap().eq_ignore_ascii_case("upgrade"));
+    assert!(
+        upgrade
+            .header("Upgrade")
+            .unwrap()
+            .eq_ignore_ascii_case("websocket")
+    );
+    assert!(
+        upgrade
+            .header("Connection")
+            .unwrap()
+            .eq_ignore_ascii_case("upgrade")
+    );
     assert_eq!(
         upgrade.header("Sec-WebSocket-Accept"),
         Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
     );
-    assert!(upgrade.header("Content-Length").is_none(), "101 must not be framed as a body");
+    assert!(
+        upgrade.header("Content-Length").is_none(),
+        "101 must not be framed as a body"
+    );
 
     client
         .send(&ws_client_frame(true, 0x1, b"hello", [1, 2, 3, 4]))
@@ -1431,14 +1546,16 @@ async fn error_responses_survive_unread_pipelined_bytes() {
     // bytes are still sitting in its receive buffer at close time.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut buf = Vec::new();
-    let read =
-        tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
     server.stop().await;
     match read {
         Ok(Ok(_)) => {
             let text = String::from_utf8_lossy(&buf);
             let head = &text[..text.len().min(64)];
-            assert!(text.starts_with("HTTP/1.1 431"), "expected 431, got {head:?}");
+            assert!(
+                text.starts_with("HTTP/1.1 431"),
+                "expected 431, got {head:?}"
+            );
         }
         Ok(Err(err)) => panic!("connection was reset instead of closing with FIN: {err}"),
         Err(_) => panic!("no response and no close within timeout"),
@@ -1670,7 +1787,9 @@ async fn rate_limit_counters_track_every_refusal() {
         max_clients: 16,
     });
     app.get("/ping", |_| "pong");
-    let limiter = app.rate_limiter().expect("the limiter handle is taken before serve");
+    let limiter = app
+        .rate_limiter()
+        .expect("the limiter handle is taken before serve");
     assert_eq!(limiter.counters().limited, 0);
 
     let server = TestServer::start(app).await;
@@ -1679,7 +1798,11 @@ async fn rate_limit_counters_track_every_refusal() {
         client.send_request("GET", "/ping", &[], b"").await.unwrap();
         let _ = client.response(true).await;
     }
-    assert_eq!(limiter.counters().limited, 2, "three requests, one token, two refusals");
+    assert_eq!(
+        limiter.counters().limited,
+        2,
+        "three requests, one token, two refusals"
+    );
 
     server.stop().await;
 }
@@ -1823,9 +1946,7 @@ async fn a_middleware_can_refuse_a_websocket_upgrade() {
     // Refusing must not damage the connection either: an upgrade request that gets a status
     // answer is still an ordinary HTTP/1.1 request on a keep-alive socket.
     refused
-        .send(
-            b"GET /ping HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer letmein\r\n\r\n",
-        )
+        .send(b"GET /ping HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer letmein\r\n\r\n")
         .await
         .unwrap();
     let after = refused.response(true).await;
@@ -1904,8 +2025,7 @@ async fn a_middleware_that_answers_after_next_refuses_the_upgrade() {
         .unwrap();
     let after = refused.response(true).await;
     assert_eq!(
-        after.status,
-        200,
+        after.status, 200,
         "the refused upgrade must leave the connection usable"
     );
 
@@ -2102,13 +2222,15 @@ async fn editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgr
             // A guard trying to revoke by editing what it thinks are the request headers.
             req.headers.remove("Upgrade");
             req.headers.remove("Connection");
-            req.headers.insert("upgrade".to_string(), "webrtc".to_string());
+            req.headers
+                .insert("upgrade".to_string(), "webrtc".to_string());
             req.headers
                 .insert("sec-websocket-version".to_string(), "8".to_string());
         }
         if req.header("x-inject").is_some() {
             // The same power pointed the other way: writing the handshake headers in.
-            req.headers.insert("upgrade".to_string(), "websocket".to_string());
+            req.headers
+                .insert("upgrade".to_string(), "websocket".to_string());
             req.headers
                 .insert("connection".to_string(), "Upgrade".to_string());
             req.headers
@@ -2359,7 +2481,12 @@ async fn a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain()
         .await
         .unwrap();
     let refused = client.response(true).await;
-    assert_eq!(refused.status, 405, "body: {}", String::from_utf8_lossy(&refused.body));
+    assert_eq!(
+        refused.status,
+        405,
+        "body: {}",
+        String::from_utf8_lossy(&refused.body)
+    );
     assert_eq!(
         refused.header("Allow"),
         Some("GET"),
@@ -2445,7 +2572,8 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
         .unwrap();
     let response = client.response(true).await;
     assert_eq!(
-        response.status, 500,
+        response.status,
+        500,
         "an upgrade the guard never performed must not reach the client: {}",
         String::from_utf8_lossy(&response.body)
     );
@@ -2456,7 +2584,12 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
         "the refused upgrade must not carry the guard's body: {:?}",
         String::from_utf8_lossy(&response.body)
     );
-    for claimed in ["upgrade", "connection", "sec-websocket-accept", "content-type"] {
+    for claimed in [
+        "upgrade",
+        "connection",
+        "sec-websocket-accept",
+        "content-type",
+    ] {
         assert_eq!(
             response.header(claimed),
             None,
@@ -2482,16 +2615,18 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
     // Positive control, and the condition that decides whether the fix is safe: the same route and
     // the same middleware still upgrade when the guard actually calls `next`.
     let mut real = Client::connect(server.addr).await;
-    real
-        .send(
-            b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+    real.send(
+        b"GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
               Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
               Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
-        )
-        .await
-        .unwrap();
+    )
+    .await
+    .unwrap();
     let upgraded = real.response(false).await;
-    assert_eq!(upgraded.status, 101, "a real upgrade must still switch: {upgraded:?}");
+    assert_eq!(
+        upgraded.status, 101,
+        "a real upgrade must still switch: {upgraded:?}"
+    );
     assert_eq!(
         upgraded.header("sec-websocket-accept"),
         Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
@@ -2503,7 +2638,11 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
         (0x1u8, &b"session-started"[..]),
         "the session must start for a real upgrade"
     );
-    assert_eq!(sessions.load(Ordering::SeqCst), 1, "exactly one session ran");
+    assert_eq!(
+        sessions.load(Ordering::SeqCst),
+        1,
+        "exactly one session ran"
+    );
 
     server.stop().await;
 }
@@ -2542,8 +2681,7 @@ async fn a_101_without_a_handoff_is_never_served() {
     // A guard's `101` on a route with no handoff: no protocol transition happened, so serving it
     // would switch the client's framing on a socket this server still parses as HTTP/1.
     let mut fake = Client::connect(server.addr).await;
-    fake
-        .send(b"GET /plain HTTP/1.1\r\nHost: test\r\nx-fake-upgrade: 1\r\n\r\n")
+    fake.send(b"GET /plain HTTP/1.1\r\nHost: test\r\nx-fake-upgrade: 1\r\n\r\n")
         .await
         .unwrap();
     let refused = fake.response(true).await;
@@ -2560,8 +2698,7 @@ async fn a_101_without_a_handoff_is_never_served() {
     assert_eq!(refused.header("content-length"), Some("0"));
 
     // The same socket keeps serving HTTP/1, which is what the claim would have contradicted.
-    fake
-        .send(b"GET /plain HTTP/1.1\r\nHost: test\r\n\r\n")
+    fake.send(b"GET /plain HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
         .unwrap();
     assert_eq!(
@@ -2672,7 +2809,12 @@ async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
         .await
         .expect("the connection stayed open after graceful shutdown")
         .expect("failed to read the shutdown tail");
-    assert_eq!(read, 0, "shutdown sent bytes instead of aborting: {:?}", &buf[..read]);
+    assert_eq!(
+        read,
+        0,
+        "shutdown sent bytes instead of aborting: {:?}",
+        &buf[..read]
+    );
     assert_eq!(
         returned.load(Ordering::SeqCst),
         0,
