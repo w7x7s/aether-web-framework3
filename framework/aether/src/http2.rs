@@ -641,13 +641,16 @@ async fn send(
 /// allocation once per stream that reads it; and `bytes` reports an owner-backed block
 /// (`Bytes::from_owner`) as never recoverable *even for its sole handle*, because handing an
 /// owner's buffer to a `BytesMut` would have to copy it — that one is a real gap, bounded by the
-/// handler's choice and not closeable from here without allocating. A body sliced from a larger
+/// handler's choice and not closeable from here without allocating. Hence the rule this function
+/// depends on, stated on [`IntoResponse`](crate::app::IntoResponse): an HTTP/2 response body is
+/// built with `Bytes::from`, never with `Bytes::from_owner`. A body sliced from a larger
 /// buffer is priced from its first byte to the end of that buffer: an unused tail is reported and
 /// so priced, an unused prefix is not reported by `Bytes` and so stays unpriced.
 ///
 /// `a_body_the_stream_solely_owns_is_priced_by_its_allocation_not_by_a_copy`,
-/// `a_body_sliced_from_a_larger_block_is_priced_only_up_to_its_end` and
-/// `the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones` pin each of those
+/// `a_body_sliced_from_a_larger_block_is_priced_only_up_to_its_end`,
+/// `the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones` and
+/// `every_body_this_framework_produces_is_a_block_the_budget_can_name` pin each of those
 /// sentences against the function, including that no shape below is copied on the way through.
 ///
 /// Best effort, like the HTTP/1 write buffer: a budget that refuses is not a reason to withhold
@@ -1720,6 +1723,86 @@ mod tests {
         assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
         drop(conn_guard);
         assert_eq!(layer.resources().registered_memory_bytes, 0);
+    }
+
+    /// The rule the unpriced owner-backed residue is acceptable *because* of: every body this
+    /// framework produces is a block the stream owns alone, and so a block
+    /// [`price_response_body`] can name without copying it. Tested by calling the producers rather
+    /// than restating them — `IntoResponse for String`, `IntoResponse for (u16, String)`,
+    /// `Response::text_dynamic`, `Response::html_dynamic` and `Response::file` (the fs-read asset
+    /// shape, which is also what `static_dir` and the embedded-asset route hand over, and what the
+    /// compression middleware's `Bytes::from(finished_vec)` produces). None of them wraps a foreign
+    /// owner, which is what makes "an HTTP/2 response body must not be built with
+    /// `Bytes::from_owner`" a rule about code in this repository rather than a hope about what a
+    /// handler author chooses.
+    #[tokio::test]
+    async fn every_body_this_framework_produces_is_a_block_the_budget_can_name() {
+        const BODY: usize = 64 * 1024;
+
+        let layer = SchedulingLayer::new(SchedulingConfig::default(), ResourceConfig::default());
+        let conn_guard = layer
+            .admit(NewJob::connection(CONN_BASE_MEMORY))
+            .await
+            .expect("connection admitted");
+        let mut charge = stream_charge(&layer, conn_guard.id());
+        let base = CONN_BASE_MEMORY + STREAM_BASE_MEMORY;
+
+        let asset = std::env::temp_dir().join(format!(
+            "aether-h2-body-producers-{}-{BODY}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&asset, vec![b'k'; BODY]).expect("temp asset writable");
+
+        // Each producer called the way a route calls it, with the pointer it put into the response
+        // where the source string is still identifiable after the move.
+        let text: String = "m".repeat(BODY);
+        let text_ptr = text.as_ptr();
+        let string_body = <String as crate::app::IntoResponse>::into_response(text).body;
+
+        let pair: String = "n".repeat(BODY);
+        let pair_ptr = pair.as_ptr();
+        let tuple_body =
+            <(u16, String) as crate::app::IntoResponse>::into_response((200, pair)).body;
+
+        let dynamic = AetherResponse::text_dynamic("p".repeat(BODY)).body;
+        let html = AetherResponse::html_dynamic("q".repeat(BODY)).body;
+        let file = AetherResponse::file(&asset)
+            .expect("temp asset readable")
+            .body;
+        std::fs::remove_file(&asset).expect("temp asset removable");
+
+        for (producer, body, first_byte) in [
+            ("IntoResponse for String", string_body, text_ptr),
+            ("IntoResponse for (u16, String)", tuple_body, pair_ptr),
+            ("Response::text_dynamic", dynamic, std::ptr::null()),
+            ("Response::html_dynamic", html, std::ptr::null()),
+            ("Response::file", file, std::ptr::null()),
+        ] {
+            assert_eq!(body.len(), BODY, "{producer} must carry the payload");
+            let priced = price_response_body(body, Some(&mut charge));
+            if !first_byte.is_null() {
+                assert_eq!(
+                    priced.as_ptr(),
+                    first_byte,
+                    "{producer}'s buffer must be reused, not replaced by a copy of the payload"
+                );
+            }
+            let registered = layer.resources().registered_memory_bytes;
+            assert!(
+                registered >= base + BODY as u64,
+                "{producer} produced a body pricing left at {registered} — a response body the \
+                 stream owns alone is a block the budget can name"
+            );
+            drop(priced);
+            assert!(
+                charge.buffer_set(0),
+                "clearing the stream's block leaves its base charge"
+            );
+            assert_eq!(layer.resources().registered_memory_bytes, base);
+        }
+
+        drop(charge);
+        drop(conn_guard);
     }
 
     /// One `h2` stream whose request body the test feeds from the *server* side, over an in-memory

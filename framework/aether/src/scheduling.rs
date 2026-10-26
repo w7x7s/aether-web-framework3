@@ -73,6 +73,24 @@ pub const CONN_BUF_INITIAL_CAPACITY: usize = 8192;
 /// block a large response made it reserve, which `clear()` never shrinks.
 pub const WRITE_BUF_INITIAL_CAPACITY: usize = 4096;
 
+/// What one entry of a request's [`Extensions`](crate::extensions::Extensions) map costs the
+/// allocator apart from the value stored in it, charged on top of
+/// [`size_of`](std::mem::size_of) of the value itself.
+///
+/// Measured 2026-10-26 by a counting allocator around the map shape the framework actually builds
+/// (`Option<Box<HashMap<TypeId, Entry>>>`, `Entry` being the boxed value plus its two `u64` price
+/// fields, 32 bytes): the first entry costs 264 bytes (the 48-byte boxed map plus its hashbrown table
+/// and first slot) and each further entry ~148 bytes marginal — 16 entries cost 2 492 bytes, with 2, 4
+/// and 8 at 268, 684 and 1 288. 160 rounds that marginal cost up, because over-pricing a container is
+/// safe and under-pricing it is what these constants exist to avoid. The residual is a one-time ~104
+/// bytes on the first entry of a map (264 − 160), constant per request and stated rather than smoothed
+/// away. `framework/docs/perf-baseline/extensions_pricing-2026-10-26.rs` is the probe that produced
+/// that table; it measures the pre-pricing shape (`HashMap<TypeId, Box<dyn Any + Send + Sync>>`, 16
+/// bytes less per slot) in the same run — 200 bytes for its first entry, 1 724 for 16, ~101 marginal —
+/// which is where the earlier draft of this constant (128) came from and is why it was raised: a
+/// container price belongs to the shape that ships, not to the one that was convenient to measure.
+pub const EXTENSION_ENTRY_MEMORY: u64 = 160;
+
 /// Read-only view of why the queue is not draining. Obtained from
 /// [`SchedulingLayer::queue_diag`]; computing it changes no scheduling decision.
 ///

@@ -1402,6 +1402,101 @@ async fn finished_streams_leave_no_memory_registration_behind() {
     );
 }
 
+/// The HTTP/2 frontend runs the handler through the same core dispatch, so a declared extension is
+/// priced by the same registration there — shown here rather than assumed from code sharing. Each
+/// handler samples the layer from inside the server at the same phase of its own request, so the
+/// reading is not a race against a parked stream, and both requests ride one connection with the
+/// same stream base and the same body admission. The difference between the two readings is the
+/// extension and nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream() {
+    const HEAP: usize = 512 * 1024;
+
+    fn registered_of(response: &H2Response) -> u64 {
+        response
+            .body
+            .split('|')
+            .find_map(|field| field.strip_prefix("registered="))
+            .unwrap_or_else(|| panic!("handler did not report a registration: {}", response.body))
+            .parse()
+            .unwrap_or_else(|_| panic!("registration is not a number: {}", response.body))
+    }
+
+    let mut app = AetherApp::new();
+    app.with_scheduling_resources(
+        SchedulingConfig::default(),
+        SchedulingResourceConfig::default(),
+    );
+    let layer = app.scheduling().expect("scheduling must be enabled");
+
+    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+        if req.path == "/ext/big" {
+            req.insert_extension_sized(vec![7u8; HEAP], HEAP);
+        }
+        next(req).await
+    });
+    for (path, declares) in [("/ext/plain", false), ("/ext/big", true)] {
+        let reporter = Arc::clone(&layer);
+        app.get_async(path, move |req: RequestContext| {
+            let reporter = Arc::clone(&reporter);
+            async move {
+                let held = if declares {
+                    req.extension::<Vec<u8>>().map_or(0, Vec::len)
+                } else {
+                    0
+                };
+                Response::text_dynamic(format!(
+                    "held={held}|registered={}",
+                    reporter.resources().registered_memory_bytes
+                ))
+            }
+        });
+    }
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+    let open = layer.resources().registered_memory_bytes;
+
+    let plain = client.request("GET", "/ext/plain", None, &[]).await;
+    let big = client.request("GET", "/ext/big", None, &[]).await;
+
+    assert_eq!(plain.status, 200, "body: {}", plain.body);
+    assert_eq!(big.status, 200, "body: {}", big.body);
+    assert!(
+        big.body.starts_with(&format!("held={HEAP}|")),
+        "the handler must see the value the middleware declared: {}",
+        big.body
+    );
+    assert!(
+        plain.body.starts_with("held=0|"),
+        "a route that declared nothing must see nothing: {}",
+        plain.body
+    );
+    assert_eq!(
+        registered_of(&big) - registered_of(&plain),
+        aether::scheduling::EXTENSION_ENTRY_MEMORY
+            + std::mem::size_of::<Vec<u8>>() as u64
+            + HEAP as u64,
+        "a declared payload over HTTP/2 must register the same bytes it does over HTTP/1"
+    );
+
+    // Released with the stream, not with the connection: the handler job's registration is given
+    // back by the stream task while the socket behind it is still open, so this is sampled before
+    // the client disconnects.
+    let settled = wait_for_registration(&layer, open).await;
+    assert_eq!(
+        settled, open,
+        "a declared extension outlived its HTTP/2 stream"
+    );
+    client.close().await;
+    server.stop().await;
+    assert_eq!(
+        layer.resources().registered_memory_bytes,
+        0,
+        "the connection's own registration survived shutdown"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_the_memory_budget_cannot_cover_is_refused_without_harming_the_other() {
     let pki = pki("aether-h2.test");

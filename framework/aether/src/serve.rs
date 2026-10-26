@@ -452,11 +452,10 @@ impl ServiceCore {
         parts: RequestParts,
         state: &Arc<AppStateContainer>,
     ) -> Response {
-        let ctx = RequestContext::from_parts(parts, state);
         let handler = Arc::clone(handler);
         // Handler execution admission (opt-in scheduling): bounded concurrent handlers,
         // 503 on overflow. Handlers are indivisible — never preempted.
-        let body_mem = ctx.body.len() as u64 + 16_384;
+        let body_mem = parts.body.len() as u64 + 16_384;
         let guard: HandlerGuard = match &self.scheduling {
             Some(l) => match l.admit(aether_scheduler::NewJob::handler(body_mem)).await {
                 Ok(g) => Some(g),
@@ -468,7 +467,13 @@ impl ServiceCore {
             },
             None => None,
         };
-
+        // Built after admission so the map can be pointed at this request's registration: a value
+        // a middleware attaches is charged against the job that is live while the value is live,
+        // and the charge disappears when the job is released.
+        let mut ctx = RequestContext::from_parts(parts, state);
+        if let (Some(l), Some(g)) = (&self.scheduling, &guard) {
+            ctx.attach_extension_charge(Arc::clone(l), g.id());
+        }
         let task_handle = tokio::spawn(async move {
             // Success must count as completed so handler runs feed the adaptive baselines;
             // on panic or abort the guard still releases via Drop.

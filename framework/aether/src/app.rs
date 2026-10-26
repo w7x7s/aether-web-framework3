@@ -41,6 +41,15 @@ pub(crate) fn next_request_id() -> String {
 }
 
 /// Trait converting various types into a unified HTTP Response.
+///
+/// One rule governs the body: build it with `Bytes::from` (from a `Vec<u8>`, a `String`, or a
+/// `&'static [u8]` via `Bytes::from_static`), not with `Bytes::from_owner`. HTTP/2 prices a stream
+/// by the allocation its response body retains, and it recovers that allocation with
+/// `Bytes::try_into_mut` — which `bytes` never allows for an owner-backed block, even for the sole
+/// handle, because handing an owner's buffer back would require copying it. An `from_owner` body is
+/// therefore served correctly but held unpriced, and the memory budget under-counts the stream by
+/// exactly that heap. Every body this framework produces follows the rule;
+/// `every_body_this_framework_produces_is_a_block_the_budget_can_name` keeps them on it.
 pub trait IntoResponse: Send {
     fn into_response(self) -> Response;
 }
@@ -387,6 +396,38 @@ impl RequestContext {
     /// Shorthand for `self.extensions_mut().insert(value)`.
     pub fn insert_extension<T: Send + Sync + 'static>(&mut self, value: T) -> Option<T> {
         self.extensions.insert(value)
+    }
+
+    /// Shorthand for `self.extensions_mut().insert_sized(value, owned_heap)` — the same insert,
+    /// with the heap behind the value declared so the request's memory registration can hold it.
+    ///
+    /// Use it whenever the attached value is bigger than the struct it is stored in: a parsed
+    /// document, a buffered report, a decompressed asset. Without the declaration the budget sees
+    /// the container and the inline size, which for a `String` is 24 bytes no matter how many
+    /// megabytes the `String` points at.
+    pub fn insert_extension_sized<T: Send + Sync + 'static>(
+        &mut self,
+        value: T,
+        owned_heap: usize,
+    ) -> Option<T> {
+        self.extensions.insert_sized(value, owned_heap)
+    }
+
+    /// The bytes this request's extension map has asked the scheduler to register for its values.
+    /// Zero when the server runs without a scheduling layer.
+    pub fn extension_charged_bytes(&self) -> u64 {
+        self.extensions.charged_bytes()
+    }
+
+    /// Route this request's extension charges at the handler job the scheduler admitted for it.
+    /// Called by the serving core between admission and the handler call; the registration is
+    /// released with that job, so a payload's bytes cannot outlive the request that made them.
+    pub(crate) fn attach_extension_charge(
+        &mut self,
+        layer: Arc<crate::scheduling::SchedulingLayer>,
+        id: aether_scheduler::JobId,
+    ) {
+        self.extensions.attach_charge(layer, id);
     }
 
     /// The peer address of the TCP connection that carried this request.
