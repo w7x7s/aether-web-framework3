@@ -84,6 +84,10 @@ impl Version {
 }
 
 /// What the caller must do next with what the core produced.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing the upgrade context costs an allocation per upgrade to shrink a per-call stack value"
+)]
 pub(crate) enum ServeOutcome {
     /// Serve `response`, then apply the frontend's own `Connection`/keep-alive rules using
     /// `close_after_response`.
@@ -219,6 +223,10 @@ impl ServiceCore {
         // route for this path — the previous blanket 204 made user-registered OPTIONS
         // handlers unreachable.
         let mut preflight: Option<Response> = None;
+        // Kept nested rather than collapsed into a three-condition chain: the body is a
+        // 30-line block with its own comments, and re-indenting it to satisfy a style lint
+        // would make the CORS preflight decision harder to read in review.
+        #[expect(clippy::collapsible_if, reason = "nesting kept for a commented block")]
         if method_enum == Method::Options && !matches!(match_result, MatchResult::Found { .. }) {
             if let Some(ref cors_mw) = self.cors {
                 let requested_method = header_first(header_multi, "access-control-request-method");
@@ -480,10 +488,10 @@ impl ServiceCore {
     ) {
         response.headers.push(("X-Request-ID", fix.req_id));
 
-        if !fix.is_preflight {
-            if let Some(ref c) = self.cors {
-                c.apply_for_origin(response, fix.origin);
-            }
+        if !fix.is_preflight
+            && let Some(ref c) = self.cors
+        {
+            c.apply_for_origin(response, fix.origin);
         }
         if let Some(ref s) = self.security {
             s.apply(response);
@@ -496,16 +504,16 @@ impl ServiceCore {
         // the *request* alone, so without this the server would emit `Connection: close`
         // and then keep reading on a socket it just told the client to abandon — a framing
         // split. On HTTP/2 the field carries no meaning, so the response cannot close it.
-        if !*close_after_response && fix.response_can_close {
-            if response.headers.iter().any(|(k, v)| {
+        if !*close_after_response
+            && fix.response_can_close
+            && response.headers.iter().any(|(k, v)| {
                 k.eq_ignore_ascii_case("connection")
-                    && v
-                        .split(',')
+                    && v.split(',')
                         .map(|t| t.trim_matches(|c| c == ' ' || c == '\t'))
                         .any(|t| t.eq_ignore_ascii_case("close"))
-            }) {
-                *close_after_response = true;
-            }
+            })
+        {
+            *close_after_response = true;
         }
 
         if self.logger.enabled {

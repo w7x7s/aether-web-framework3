@@ -100,8 +100,8 @@ impl RadixRouter {
             let (node_type, is_catchall) = if seg.starts_with('{') && seg.ends_with('}') {
                 let name = &seg[1..seg.len() - 1];
                 (NodeType::Param(name.to_string()), false)
-            } else if seg.starts_with('*') {
-                let name = if seg.len() > 1 { &seg[1..] } else { "wildcard" };
+            } else if let Some(rest) = seg.strip_prefix('*') {
+                let name = if rest.is_empty() { "wildcard" } else { rest };
                 (NodeType::CatchAll(name.to_string()), true)
             } else {
                 (NodeType::Static, false)
@@ -258,6 +258,13 @@ impl RadixRouter {
         }
     }
 
+    /// The traversal state is passed as separate arguments instead of a context struct: the
+    /// walk is per-request hot code and every argument except `params` and `allowed_bitmask`
+    /// is a copy-free borrow of data the caller already owns.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive trie walk: bundling these into a struct would add a per-call aggregate without removing any state"
+    )]
     fn search<'a>(
         &'a self,
         curr: &'a RouteNode,
@@ -285,13 +292,20 @@ impl RadixRouter {
 
         // 1. Static children first: an exact literal beats any dynamic match.
         for child in &curr.children {
-            if let NodeType::Static = &child.node_type {
-                if child.prefix == seg {
-                    let res =
-                        self.search(child, method, path, segments, index + 1, params, allowed_bitmask);
-                    if matches!(res, Search::Found { .. }) {
-                        return res;
-                    }
+            if let NodeType::Static = &child.node_type
+                && child.prefix == seg
+            {
+                let res = self.search(
+                    child,
+                    method,
+                    path,
+                    segments,
+                    index + 1,
+                    params,
+                    allowed_bitmask,
+                );
+                if matches!(res, Search::Found { .. }) {
+                    return res;
                 }
             }
         }

@@ -445,10 +445,10 @@ async fn read_body_buffer(
         }
         // Charge the block this stream now reserves, the way the HTTP/1 loop re-prices its
         // socket buffer. A budget that cannot cover it sheds this stream, never the server.
-        if let Some(c) = charge.as_mut() {
-            if !c.buffer_set(buf.capacity() as u64) {
-                return Err(Refusal::TooLarge);
-            }
+        if let Some(c) = charge.as_mut()
+            && !c.buffer_set(buf.capacity() as u64)
+        {
+            return Err(Refusal::TooLarge);
         }
     }
     Ok(buf.freeze())
@@ -490,14 +490,14 @@ fn header_maps(
         }
     }
 
-    if !header_multi.contains_key("host") {
-        if let Some(authority) = parts.uri.authority() {
-            let authority = authority.as_str().to_string();
-            headers.insert("host".to_string(), authority.clone());
-            let mut lines: HeaderLines = Default::default();
-            lines.push(authority);
-            header_multi.insert("host".to_string(), lines);
-        }
+    if !header_multi.contains_key("host")
+        && let Some(authority) = parts.uri.authority()
+    {
+        let authority = authority.as_str().to_string();
+        headers.insert("host".to_string(), authority.clone());
+        let mut lines: HeaderLines = Default::default();
+        lines.push(authority);
+        header_multi.insert("host".to_string(), lines);
     }
 
     Some((headers, header_multi))
@@ -600,10 +600,8 @@ async fn send(
         Ok(res) => res.into_parts(),
         Err(_) => return,
     };
-    if !supplied_date {
-        if let Ok(value) = HeaderValue::from_bytes(http_date_now().as_bytes()) {
-            head.headers.insert("date", value);
-        }
+    if !supplied_date && let Ok(value) = HeaderValue::from_bytes(http_date_now().as_bytes()) {
+        head.headers.insert("date", value);
     }
     if !forbids_body {
         head.headers.insert("content-length", HeaderValue::from(body_len));
@@ -895,8 +893,10 @@ mod tests {
 
     #[test]
     fn a_request_head_over_the_line_budget_is_refused() {
-        let mut limits = ServerLimits::default();
-        limits.max_headers_count = 2;
+        let limits = ServerLimits {
+            max_headers_count: 2,
+            ..ServerLimits::default()
+        };
         assert!(
             header_maps(
                 &parts(

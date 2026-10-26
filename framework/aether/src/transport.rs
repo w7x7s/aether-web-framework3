@@ -20,6 +20,10 @@ use tokio::net::TcpStream;
 /// WebSocket handler is `WebSocket<Stream>`, so one signature serves plaintext, TLS, and
 /// (later) any other framing, instead of pinning the framework to `TcpStream` or pushing a
 /// box onto every connection.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing the TLS stream costs an allocation per connection, which this type's doc rule refuses"
+)]
 pub enum Stream {
     Plain(TcpStream),
     Tls(tokio_rustls::server::TlsStream<TcpStream>),

@@ -101,10 +101,10 @@ fn from_string_map<T: DeserializeOwned>(map: &HashMap<String, String>) -> Result
     T::deserialize(ParamsDeserializer { map }).map_err(|e| e.to_string())
 }
 
-/// `serde::de::value::MapDeserializer` does not support structs, and `StrDeserializer` does
-/// not parse numbers out of strings; both gaps break the extractor use cases (`Path<u32>`,
-/// `Path<MyStruct>`). These two minimal deserializers close that gap with full primitive
-/// parsing.
+// `serde::de::value::MapDeserializer` does not support structs, and `StrDeserializer` does
+// not parse numbers out of strings; both gaps break the extractor use cases (`Path<u32>`,
+// `Path<MyStruct>`). These two minimal deserializers close that gap with full primitive
+// parsing.
 
 struct ParamsDeserializer<'de> {
     map: &'de HashMap<String, String>,

@@ -555,10 +555,10 @@ impl RequestContext {
         let cookie_hdr = self.header("cookie")?;
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == name {
-                    return Some(v.trim());
-                }
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == name
+            {
+                return Some(v.trim());
             }
         }
         None
@@ -1352,15 +1352,16 @@ impl AetherApp {
     /// copied a subset of the fields by hand, so a field added to `AetherConfig` could be
     /// silently dropped by one of them and the configured bound would not be the enforced one.
     fn limits_for(config: &AetherConfig) -> ServerLimits {
-        let mut limits = ServerLimits::default();
-        limits.max_body_bytes = config.max_body_bytes;
-        limits.max_header_bytes = config.max_header_bytes;
-        limits.max_headers_count = config.max_headers_count;
-        limits.max_concurrent_streams = config.max_concurrent_streams;
-        limits.request_timeout = config.max_request_time;
-        limits.write_timeout = config.max_response_time;
-        limits.keep_alive_timeout = config.keep_alive_timeout;
-        limits
+        ServerLimits {
+            max_body_bytes: config.max_body_bytes,
+            max_header_bytes: config.max_header_bytes,
+            max_headers_count: config.max_headers_count,
+            max_concurrent_streams: config.max_concurrent_streams,
+            request_timeout: config.max_request_time,
+            write_timeout: config.max_response_time,
+            keep_alive_timeout: config.keep_alive_timeout,
+            ..ServerLimits::default()
+        }
     }
 
     /// Enable adaptive tree scheduling: bounded connection admission (503 on
@@ -1988,10 +1989,8 @@ impl AetherServer {
                                                 // left so Drop records the cancellation
                                                 // instead of feeding a crashed handler to the
                                                 // baseline.
-                                                if outcome.is_ok() {
-                                                    if let Some(g) = conn_guard.take() {
-                                                        g.complete();
-                                                    }
+                                                if outcome.is_ok() && let Some(g) = conn_guard.take() {
+                                                    g.complete();
                                                 }
                                             }
                                             _ = conn_shutdown.changed() => {
@@ -2635,10 +2634,10 @@ fn apply_listen_addr(config: &mut AetherConfig, addr: &str) -> Result<(), String
         }
     };
 
-    if let Some(h) = host {
-        if !h.is_empty() {
-            config.host = h.to_string();
-        }
+    if let Some(h) = host
+        && !h.is_empty()
+    {
+        config.host = h.to_string();
     }
     if !port.is_empty() {
         let p: u16 = port.parse().map_err(|_| {
@@ -2735,15 +2734,19 @@ mod tests {
     /// ignored. The count given to `build_runtime` is now the count Tokio starts.
     #[test]
     fn build_runtime_starts_the_configured_number_of_workers() {
-        let mut config = AetherConfig::default();
-        config.workers = 3;
+        let config = AetherConfig {
+            workers: 3,
+            ..AetherConfig::default()
+        };
         assert_eq!(active_workers(&AetherApp::with_config(config)), 3);
     }
 
     #[test]
     fn zero_workers_is_served_by_one_instead_of_a_builder_error() {
-        let mut config = AetherConfig::default();
-        config.workers = 0;
+        let config = AetherConfig {
+            workers: 0,
+            ..AetherConfig::default()
+        };
         assert_eq!(active_workers(&AetherApp::with_config(config)), 1);
     }
 
