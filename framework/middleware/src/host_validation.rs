@@ -234,9 +234,9 @@ mod tests {
 
     #[test]
     fn scheme_and_path_are_not_allowed_in_the_config_or_the_header() {
-        assert!(HostValidation::new(&["http://good.com"]).is_err());
-        assert!(HostValidation::new(&["good.com/path"]).is_err());
-        assert!(HostValidation::new(&["good.com:notaport"]).is_err());
+        assert!(HostValidation::new(["http://good.com"]).is_err());
+        assert!(HostValidation::new(["good.com/path"]).is_err());
+        assert!(HostValidation::new(["good.com:notaport"]).is_err());
         assert!(HostValidation::new(Vec::<String>::new()).is_err());
         let h = v(&["good.com"]);
         assert!(!h.accepts(Some("http://good.com")));
@@ -252,8 +252,8 @@ mod tests {
         assert!(!h.accepts(Some("example.com")), "the apex is a different name");
         assert!(!h.accepts(Some("notexample.com")));
         assert!(!h.accepts(Some("example.com.evil.net")));
-        assert!(HostValidation::new(&["*."]).is_err());
-        assert!(HostValidation::new(&["*.com"]).is_err(), "a TLD wildcard would list the whole zone");
+        assert!(HostValidation::new(["*."]).is_err());
+        assert!(HostValidation::new(["*.com"]).is_err(), "a TLD wildcard would list the whole zone");
     }
 
     #[test]

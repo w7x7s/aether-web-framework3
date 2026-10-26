@@ -28,13 +28,15 @@ pub struct CompressionMiddleware {
     config: CompressionConfig,
 }
 
+impl Default for CompressionMiddleware {
+    fn default() -> Self {
+        Self::new(CompressionConfig::default())
+    }
+}
+
 impl CompressionMiddleware {
     pub fn new(config: CompressionConfig) -> Self {
         Self { config }
-    }
-
-    pub fn default() -> Self {
-        Self::new(CompressionConfig::default())
     }
 
     /// Apply compression to response based on Accept-Encoding header
@@ -101,12 +103,12 @@ impl CompressionMiddleware {
 
         // Incompressible payloads can come out larger than they went in; keep the original
         // rather than paying bytes for nothing.
-        if let Ok(body) = compressed {
-            if body.len() < original_len {
-                response.body = body;
-                response.add_header("Content-Encoding", encoding);
-                self.update_content_length(response);
-            }
+        if let Ok(body) = compressed
+            && body.len() < original_len
+        {
+            response.body = body;
+            response.add_header("Content-Encoding", encoding);
+            self.update_content_length(response);
         }
     }
 

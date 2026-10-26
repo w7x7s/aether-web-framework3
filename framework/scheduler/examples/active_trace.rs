@@ -244,12 +244,12 @@ fn main() {
 
     // 5. Release live connections one by one: each release re-enters the rotation walk,
     //    so this is where an index holding non-divisible jobs shows up as work.
-    for k in 0..3 {
+    for conn in deep.iter().take(3) {
         t += 1_000;
         let now = ns(t);
-        e.complete(deep[k], now);
+        e.complete(*conn, now);
         let out = e.pump(now);
-        dump(&e, &format!("released connection {}", deep[k].0), &out);
+        dump(&e, &format!("released connection {}", conn.0), &out);
     }
 
     // 6. Free capacity, then jump the clock past the starvation guard, then pump once.

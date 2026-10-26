@@ -255,10 +255,10 @@ fn parse_head_into<'req>(
     if te_count > 0 && !allow_transfer_encoding {
         return Err(AetherError::MalformedRequest);
     }
-    if let Some(cl) = content_length {
-        if cl > limits.max_body_bytes {
-            return Err(AetherError::BodyLimitExceeded);
-        }
+    if let Some(cl) = content_length
+        && cl > limits.max_body_bytes
+    {
+        return Err(AetherError::BodyLimitExceeded);
     }
 
     Ok(Attempt::Head(Some((
@@ -314,12 +314,16 @@ pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
         // merely *contains* the token (`100-continue-x`, `x100-continue`) is a different
         // expectation and must not trigger an interim response.
         h.name.eq_ignore_ascii_case("expect")
-            && std::str::from_utf8(h.value).map_or(false, |v| {
+            && std::str::from_utf8(h.value).is_ok_and(|v| {
                 v.split(',')
                     .any(|tok| ows_trim(tok).eq_ignore_ascii_case("100-continue"))
             })
     })
 }
+
+/// One decoded request: the borrowed head view, the owned body when the framing produced one
+/// (a chunked body is assembled outside the buffer), and how many buffer bytes it consumed.
+pub type ParsedRequest<'req> = (RequestView<'req>, Option<Vec<u8>>, usize);
 
 /// Parses a request whose body may still be arriving, decoding a chunked body through
 /// caller-owned [`ChunkedBodyDecoder`] state.
@@ -332,7 +336,7 @@ pub fn parse_request_incremental<'req>(
     buf: &'req [u8],
     limits: &ServerLimits,
     decoder: &mut ChunkedBodyDecoder,
-) -> Result<Option<(RequestView<'req>, Option<Vec<u8>>, usize)>, AetherError> {
+) -> Result<Option<ParsedRequest<'req>>, AetherError> {
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
         return Ok(None);
     };
@@ -416,7 +420,7 @@ pub fn parse_request_incremental<'req>(
 pub fn parse_request<'req>(
     buf: &'req [u8],
     limits: &ServerLimits,
-) -> Result<Option<(RequestView<'req>, Option<Vec<u8>>, usize)>, AetherError> {
+) -> Result<Option<ParsedRequest<'req>>, AetherError> {
     parse_request_incremental(buf, limits, &mut ChunkedBodyDecoder::default())
 }
 
@@ -738,9 +742,11 @@ mod tests {
     /// `max_headers_count` must be enforced and reported as 431, not a generic 400.
     #[test]
     fn test_header_count_limit_is_enforced() {
-        let mut limits = ServerLimits::default();
-        limits.max_headers_count = 4;
-        limits.max_header_bytes = 64 * 1024;
+        let limits = ServerLimits {
+            max_headers_count: 4,
+            max_header_bytes: 64 * 1024,
+            ..ServerLimits::default()
+        };
 
         let build = |n: usize| {
             let mut raw = String::from("GET / HTTP/1.1\r\n");
@@ -767,9 +773,11 @@ mod tests {
     /// The limit must be honoured above the 64-slot stack array too, via the heap fallback.
     #[test]
     fn test_header_count_limit_above_stack_slots() {
-        let mut limits = ServerLimits::default();
-        limits.max_headers_count = 100;
-        limits.max_header_bytes = 64 * 1024;
+        let limits = ServerLimits {
+            max_headers_count: 100,
+            max_header_bytes: 64 * 1024,
+            ..ServerLimits::default()
+        };
 
         let build = |n: usize| {
             let mut raw = String::from("GET / HTTP/1.1\r\n");
@@ -900,8 +908,10 @@ mod tests {
     /// Exceeding the header byte budget must yield 431 whether or not the head is complete.
     #[test]
     fn test_header_byte_budget_enforced() {
-        let mut limits = ServerLimits::default();
-        limits.max_header_bytes = 128;
+        let limits = ServerLimits {
+            max_header_bytes: 128,
+            ..ServerLimits::default()
+        };
 
         // Complete but oversized.
         let big = format!("GET / HTTP/1.1\r\nX-Pad: {}\r\n\r\n", "a".repeat(4096));
@@ -921,8 +931,10 @@ mod tests {
     /// A `Content-Length` above the body budget must be refused before any body is read.
     #[test]
     fn test_body_limit_enforced_from_content_length() {
-        let mut limits = ServerLimits::default();
-        limits.max_body_bytes = 10;
+        let limits = ServerLimits {
+            max_body_bytes: 10,
+            ..ServerLimits::default()
+        };
 
         let raw = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 11\r\n\r\n0123456789a";
         assert!(matches!(
@@ -1178,8 +1190,10 @@ mod tests {
 
     #[test]
     fn test_chunked_body_limit_enforced() {
-        let mut limits = ServerLimits::default();
-        limits.max_body_bytes = 10;
+        let limits = ServerLimits {
+            max_body_bytes: 10,
+            ..ServerLimits::default()
+        };
 
         // Declared chunk size alone exceeds the budget: reject before buffering data.
         let raw = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n11\r\n";
@@ -1203,9 +1217,11 @@ mod tests {
 
     #[test]
     fn test_chunked_trailers_are_bounded() {
-        let mut limits = ServerLimits::default();
-        limits.max_header_bytes = 100;
-        limits.max_headers_count = 2;
+        let limits = ServerLimits {
+            max_header_bytes: 100,
+            max_headers_count: 2,
+            ..ServerLimits::default()
+        };
 
         let raw = b"POST / HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: 1\r\n\r\n";
         let (_, owned, _) = parse_request(raw, &limits).unwrap().unwrap();

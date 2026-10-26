@@ -60,6 +60,10 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
 
 /// Securely resolves a relative file path against a root directory, strictly preventing
 /// path traversal attacks (`../`, `%2e%2e/`, Windows backslash escapes, null bytes, symlink escapes).
+#[expect(
+    clippy::result_unit_err,
+    reason = "public API: the callers only branch on Ok/Err, and giving this a named error type would break every one of them"
+)]
 pub fn safe_resolve_path(root_dir: &Path, request_path: &str) -> Result<PathBuf, ()> {
     // Reject null bytes immediately
     if request_path.contains('\0') {
@@ -252,14 +256,14 @@ pub fn serve_static_with_range(
     let cache_control = format!("public, max-age={}", max_age_secs);
 
     // Conditional GET: 304 Not Modified check (weak comparison).
-    if let Some(req_etag) = if_none_match {
-        if etag_matches(req_etag, &etag) {
-            let mut not_modified = Response::status(304, "Not Modified");
-            not_modified.headers.push(("ETag", etag));
-            not_modified.headers.push(("Cache-Control", cache_control));
-            not_modified.headers.push(("Accept-Ranges", "bytes".to_string()));
-            return not_modified;
-        }
+    if let Some(req_etag) = if_none_match
+        && etag_matches(req_etag, &etag)
+    {
+        let mut not_modified = Response::status(304, "Not Modified");
+        not_modified.headers.push(("ETag", etag));
+        not_modified.headers.push(("Cache-Control", cache_control));
+        not_modified.headers.push(("Accept-Ranges", "bytes".to_string()));
+        return not_modified;
     }
 
     let range_decision = match range {

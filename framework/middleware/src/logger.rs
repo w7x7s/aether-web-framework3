@@ -1,20 +1,13 @@
 use std::time::Instant;
 
 /// High-performance logging middleware recording request timing with microsecond precision.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LoggerMiddleware {
+    /// Off by default: a request log on the hot path costs throughput, so a benchmark run
+    /// must opt in rather than opt out. `false` is also what `bool`'s `Default` gives, which
+    /// is why this struct derives rather than implements it.
     pub enabled: bool,
     pub show_timing: bool,
-}
-
-impl Default for LoggerMiddleware {
-    fn default() -> Self {
-        Self {
-            // Disabled on hot path by default in high-throughput benchmarks, configurable for dev
-            enabled: false,
-            show_timing: false,
-        }
-    }
 }
 
 impl LoggerMiddleware {

@@ -218,7 +218,7 @@ fn skip_walk_is_bounded_and_rotates() {
 
     // 65 queued / WINDOW examined per pump => one revolution completes in ceil(65/WINDOW) pumps.
     // Declared up front: the tail MUST be reached by then, and never earlier than the window allows.
-    let revolution = (65 + WINDOW - 1) / WINDOW;
+    let revolution = 65usize.div_ceil(WINDOW);
     let mut pumps = 0;
     while state(&e, tail) != JobState::Active {
         pumps += 1;

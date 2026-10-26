@@ -458,7 +458,7 @@ fn write_http_date_now<W: std::io::Write>(writer: &mut W) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().map_or(true, |(s, _)| *s != secs) {
+    if guard.as_ref().is_none_or(|(s, _)| *s != secs) {
         *guard = Some((secs, format_http_date(secs)));
     }
     // Unset immediately after the assignment above; unwrap cannot fail here.

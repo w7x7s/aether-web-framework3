@@ -443,8 +443,7 @@ impl SchedulerEngine {
         let baseline_v = self.policy.baseline().unwrap_or(self.st.cfg.default_baseline).max(1);
         let slots = self.st.resources.handler_slots();
         let mut budget = self.policy.round_budget(&self.st, slots, baseline_v);
-        loop {
-            let Some(id) = self.policy.pick_execution(&mut self.st, now) else { break };
+        while let Some(id) = self.policy.pick_execution(&mut self.st, now) {
             let q = self.policy.quota(&mut self.st, id, now, budget).min(budget);
             if let Some(j) = self.st.jobs.get_mut(&id) {
                 j.granted_this_round = true;

@@ -59,7 +59,7 @@ impl QuotaModel {
         });
 
         let target = cfg.target_slice_ms.max(1) as f64;
-        let has_more = job.remaining_work.map_or(true, |r| r > 0);
+        let has_more = job.remaining_work.is_none_or(|r| r > 0);
         if t_ms > 2.0 * target {
             job.adapt_multiplier = (job.adapt_multiplier * 0.5).clamp(0.25, 4.0);
         } else if t_ms < 0.5 * target && has_more {

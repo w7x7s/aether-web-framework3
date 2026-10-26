@@ -205,7 +205,7 @@ fn find_delimiter(body: &[u8], delimiter: &[u8], from: usize) -> Option<Delimite
             search = index + 1;
             continue;
         }
-        let delimiter_start = if index >= 2 { index - 2 } else { 0 };
+        let delimiter_start = index.saturating_sub(2);
 
         let mut pos = index + delimiter.len();
         let closing = body.get(pos..pos + 2) == Some(b"--");

@@ -78,7 +78,7 @@ impl CorsMiddleware {
                 self.config.expose_headers,
             );
         }
-        if self.credentials_allowed(&effective) {
+        if self.credentials_allowed(effective) {
             set_header_once(response, "Access-Control-Allow-Credentials", "true".to_string());
         }
     }
@@ -100,15 +100,15 @@ impl CorsMiddleware {
             return false;
         };
 
-        if let Some(m) = requested_method {
-            if !self.method_allowed(m) {
-                return false;
-            }
+        if let Some(m) = requested_method
+            && !self.method_allowed(m)
+        {
+            return false;
         }
-        if let Some(hdrs) = requested_headers {
-            if !self.headers_allowed(hdrs) {
-                return false;
-            }
+        if let Some(hdrs) = requested_headers
+            && !self.headers_allowed(hdrs)
+        {
+            return false;
         }
 
         set_header_once(response, "Access-Control-Allow-Origin", effective.to_string());
@@ -134,7 +134,7 @@ impl CorsMiddleware {
                 ],
             );
         }
-        if self.credentials_allowed(&effective) {
+        if self.credentials_allowed(effective) {
             set_header_once(response, "Access-Control-Allow-Credentials", "true".to_string());
         }
         set_header_once(
