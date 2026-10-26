@@ -70,13 +70,5 @@
     "created_at": "2026-10-25T22:30:05Z",
     "status": "open",
     "type": "problem"
-  },
-  {
-    "id": "PROB-0031",
-    "title": "One node binds one param name per method, so sibling routes expose the wrong capture key",
-    "description": "Recorded 2026-10-26 (track 69) from a first-hand read of framework/router/src/node.rs:57-72 and trie.rs:102-126. RouteNode::param_names is a Vec<(Method, String)> keyed by method alone, and set_param_name keeps the first entry per method (the comment claims a re-registration is impossible because duplicates are rejected - false: /users/{id}/edit and /users/{user} are different paths that both land on the same final node for GET, and only the method+handler pair at the leaf is checked by reject_duplicate). The node then answers param_name_for(method) with the first name ever registered, while trie.rs:265/:286 build the captured Param key from it and framework/aether/src/serve.rs:262-267 copies those pairs into the handler's param map - so whichever of the two routes the request actually matched, the handler sees the other route's key. Not fixed in track 69 because the correct shape is a per-registration name list threaded through the match (PathParams would have to carry the identity of the matched route, not just the node), which is a router-internal API change, and the alternative quick patch - last-registration-wins - is the same bug in the other direction. Status of the evidence: read from the code and reasoned about the collision; no wire test in this tree yet demonstrates a handler reading the wrong key.",
-    "created_at": "2026-10-25T22:30:14Z",
-    "status": "open",
-    "type": "problem"
   }
 ]

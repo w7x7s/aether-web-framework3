@@ -193,7 +193,16 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 - Fixed 405 `Allow` generation: the method bitmask now accumulates across **all**
   path-matching branches (static, param, catch-all), not just the first.
 - Retained duplicate-route detection (panic with diagnostic), catch-all full-path capture, and
-  static > param > catch-all backtracking. 16 tests.
+  static > param > catch-all backtracking. 24 tests (re-counted 2026-10-26 from the
+  `aether-router` lib `test result:` line).
+- Fixed the shared-`Param`-level name collapse (PROB-0031, 2026-10-26): a radix dynamic level is
+  shared by sibling routes, so `/users/{user}/edit` and `/users/{id}` both descend through one
+  `Param` child, and `RouteNode::param_names` keyed the declared name by *method* alone — each
+  handler therefore read the other route's capture key, because `reject_duplicate` compares
+  method+path at the leaf and the two paths differ. The node now stores the matched route's
+  ordered dynamic names where its handler lives and `RadixRouter::resolve_keys` restamps the
+  borrowed capture keys at the two `Search::Found` sites; the placeholder pushed while descending
+  is the node's own first name, which only the leaf can correct.
 
 ### 4.4 Static files (`http/src/static_files.rs`)
 
@@ -385,8 +394,16 @@ integration **211** (`http_e2e` 46 → 51, `http2_e2e` 30 → 37, `scheduling` 1
 doc **5**, 50 `test result:` lines, total **506 passed / 0 failed / 1 ignored**
 (`C:/tmp/t70_suite_final.log`). These arrows are the drift over every track since the sixth reading,
 not one track's; the per-track splits are in `.project-governance/WORKING_CONTEXT.md`. The line above
-that says the sixth describes the tree in the repository was true until those tracks landed; this one
-describes it now.
+that says the sixth describes the tree in the repository was true until those tracks landed; the
+seventh held until track 71 landed.
+
+Re-measured an eighth time 2026-10-26, same method (parsing every `test result:` line of
+`cargo test --workspace`), on the tree that carries track 71's router fix: unit **292** (the seventh
+reading had 290 — `aether-router` lib 22 → 24, the two new `trie.rs` naming tests), integration
+**212** (`extractors` 18 → 19, the one new sibling-route wire test; every other target held its
+seventh-reading count), doc **5**, 50 `test result:` lines, total **509 passed / 0 failed /
+1 ignored** (`C:/tmp/t71/ws_full.log`). This describes the tree in the repository now; the seventh
+superseded the sixth in the same way.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS

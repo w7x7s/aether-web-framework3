@@ -20,8 +20,8 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **506 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-26; the same per-target recount was 474 on 2026-10-23, twice, identical, and the 32 tests
+- `cargo test --workspace` — **509 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-26; the same per-target recount was 474 on 2026-10-23, twice, identical, and the 35 tests
   added since are the slices recorded per track in `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -38,9 +38,12 @@ row was exercised by tests or a live server check.
   `transport.rs` classifier tests, two `trie.rs` catch-all-position tests and one `http_e2e`
   HTTP/1.0-upgrade wire test — took it to 503, and track 70's three — two `http_e2e` wire tests and
   one `scheduling` wire test, each driving an over-budget chunked upload over a live socket so the
-  413 must arrive rather than merely be written — took it to 506. Every
+  413 must arrive rather than merely be written — took it to 506, and track 71's three — two
+  `trie.rs` unit tests and one `extractors` wire test, each pinning that a radix `Param` level
+  shared by two sibling routes reports each route's own capture name, in declaration order — took it
+  to 509. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **290 unit tests** in the crates, **211 integration tests
+  **292 unit tests** in the crates, **212 integration tests
   across 15 checked-in targets** (`http_e2e` 51 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
@@ -50,7 +53,7 @@ row was exercised by tests or a live server check.
   `http2_e2e` 37, whose connections are built three ways — 19 `H2Client::connect` over TLS with ALPN
   `h2`, 15 `H2Client::connect_plain` over cleartext h2c, and 3 that hand-frame the socket: the
   preface-only close and the two concurrency-cap tests that share one overflow helper —
-  `scheduler/tests/engine.rs` 21, `extractors` 18, `scheduling` 17, `test_client` 12, `tls_e2e` 9,
+  `scheduler/tests/engine.rs` 21, `extractors` 19, `scheduling` 17, `test_client` 12, `tls_e2e` 9,
   `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7,
   **`extensions_e2e` 6**, `memory_reprice` 4, `stress` 2, `policy_extension` 2) and **5 doc tests**.
   Inside the 50-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
@@ -232,7 +235,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | `application/x-www-form-urlencoded` | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `form_data()` |
 | Raw body bytes | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `RequestContext::body: Bytes` |
 | Multipart / file uploads | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | RFC 7578 parser (`http/src/multipart.rs`): borrowed parts, strict boundary/header grammar, quoted parameters, part/header/size bounds; 11 unit tests + E2E |
-| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>`, `Extension<T>` on the `*_async` methods (0–4 args); 18 wire tests in `tests/tests/extractors.rs` + 2 in `tests/tests/extensions_e2e.rs` |
+| Typed extractors (`FromRequest`) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extract.rs` + `aether/src/handler.rs`: `Path<T>`, `Query<T>`, `Json<T>`, `Form<T>`, `State<T>`, `Extension<T>` on the `*_async` methods (0–4 args); 19 wire tests in `tests/tests/extractors.rs` + 2 in `tests/tests/extensions_e2e.rs` |
 | Streaming request bodies | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Entire body buffered before the handler runs |
 | Request-scoped extensions/state | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/extensions.rs`: a `TypeId`-keyed map boxed on first insert (an unused request allocates nothing — `a_fresh_map_holds_nothing_and_has_not_allocated`), `insert`/`get`/`get_mut`/`remove`, values need not be `Clone` and are not shared (one request has one owner, so nothing is locked). Reached as `RequestContext::{extension, insert_extension, extensions, extensions_mut}` or as the `Extension<T>` argument (which clones, the same constraint Axum's `Extension<T>` carries; a missing value is a 500 rejection, not a handler that runs anyway). 8 unit tests + 6 wire (`tests/extensions_e2e.rs`: middleware→handler, two middlewares on one map, group scoping, no leak between keep-alive requests) + 3 over HTTP/2 (`http2_e2e.rs`: **per-stream** isolation proved with 4 concurrent streams that each hold the chain for 100 ms and must not see each other's value, and one-port HTTP/1.1-vs-h2c identical answers). **Limit:** extension payloads are not priced by the scheduler memory budget, which accounts sockets, bodies and answers only — a handler attaching a multi-megabyte value is accountable for its own size. A `WebSocket` handler reads the same map: since PROB-0017 the upgrade request runs its middleware chain before the handshake is validated, so a middleware-stamped value is present in the context handed to the session (`a_websocket_upgrade_runs_the_app_middleware_chain`) |
 
@@ -330,8 +333,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 290 in-crate tests, re-measured 2026-10-26 (`cargo test --workspace`: 506 passed / 0 failed / 1 ignored, incl. 211 integration + 5 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 211 tests across 15 checked-in targets (counted from the per-target `test result:` lines, 2026-10-26), largest being `tests/http_e2e.rs` (51 raw-socket wire tests), `tests/http2_e2e.rs` (37), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (18) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 292 in-crate tests, re-measured 2026-10-26 (`cargo test --workspace`: 509 passed / 0 failed / 1 ignored, incl. 212 integration + 5 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 212 tests across 15 checked-in targets (counted from the per-target `test result:` lines, 2026-10-26), largest being `tests/http_e2e.rs` (51 raw-socket wire tests), `tests/http2_e2e.rs` (37), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and thirteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, and that refusal's scope), plus shutdown aborting a live session with no close frame |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |

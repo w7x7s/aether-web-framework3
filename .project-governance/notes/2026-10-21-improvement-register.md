@@ -2079,7 +2079,8 @@ making param names per-registration.
   the other route's key. This is the subject the ledger recorded as
   “Router merges cross-named path params silently”; the comment claiming a re-registration is
   impossible is false for that reason. **Evidence status: read from the code and reasoned about the
-  collision; no wire test yet shows a handler reading the wrong key.** Not patched because the
+  collision; **closed on 2026-10-26 by track 71**, which produced the missing test and the fix (see
+  the track-71 section at the end of this register).** Not patched at registration time because the
   correct shape threads the name through the match (a router-internal API change) and the quick
   patch — last-registration-wins — is the same bug in the other direction.
 
@@ -2299,3 +2300,56 @@ the only later edits were markdown.
   responses; this track inherited it rather than introducing it. Making the refusal version-aware is a
   separate change with its own wire test, and folding it into a delivery fix would have put two claims
   in one commit.
+
+## Track 71 — PROB-0031 closed: a shared `Param` level must report each route's own name (2026-10-26)
+
+The owner's mandate for this track was «Ok تتخذ قرة» / the standing decision-independence policy: pick
+the next defect and close it. PROB-0031 was chosen because it was the largest registered logic defect
+whose close was a code change rather than a scope or pricing decision, and because it was the one
+item on the list whose evidence status was still only "read from the code".
+
+- **The reproduction was run before the fix, and it failed for the documented reason.** Registering
+  `GET /users/{user}/edit` (10) and `GET /users/{id}` (20) and matching `/users/42` returned
+  `params = [Param { key: "user", value: "42" }]` — handler 20's own path says `id`, but the shared
+  `Param` node answered `param_name_for(GET)` with the first name ever registered for that method.
+  Probe log: `C:/tmp/t71/`.
+- **Why `reject_duplicate` cannot catch it.** It compares the (method, path) pair at the leaf. These
+  are two different paths whose third segment competes for the same radix level, so no duplicate is
+  ever seen; the collapse happens in the *name*, which the old model stored once per (node, method).
+- **The shape chosen, and the one rejected.** Chosen: record the matched route's ordered dynamic
+  names on the node that holds its handler (`param_names: Vec<(Method, Vec<String>)>`, written once
+  by `add_route` from the `declared` list) and restamp `Param.key` at the `Search::Found` sites via
+  `RadixRouter::resolve_keys`. Rejected: *last-registration-wins* — the same defect pointed the other
+  way, and it would still answer one route's question with the other route's word. Rejected:
+  storing names on the `Param` node itself — that node is shared, which is the whole problem.
+- **Lifetimes and allocation stayed as they were.** `Param<'a>` borrows its key from the trie, so
+  restamping from the leaf's `&'a [String]` needs no new allocation, and `resolve_keys` runs on the
+  clone taken while the leaf node is in scope, preserving the 4-parameter `SmallVec` stack fast path
+  the `params.rs` doc promises.
+- **Test sensitivity was proven, not assumed** (`C:/tmp/t71/router_sensitivity.py`,
+  `C:/tmp/t71/revert_probe.py`, `C:/tmp/t71/m3.py`, each restoring the tree byte-identically):
+  injecting the two new `trie.rs` tests into the committed (pre-fix) node.rs+trie.rs makes both fail
+  (2 failed, exit 101); the `extractors.rs` wire test fails (1 failed) on the same reverted tree, so
+  the restamped key is proven to survive `serve.rs`'s param copy; and mutant M3
+  (`params.iter_mut().rev().zip(names)`) fails the two-param test it initially passed. M1 (drop the
+  leaf restamp) is killed by three tests, M4 (never record `declared`) by one.
+- **fmt debt was returned, not added.** The first `cargo fmt --all --check` after the change read 573
+  hunks / 65 files against the standing 570 / 65. All three new hunks were this track's own lines —
+  two over-long `assert_eq!` in `extractors.rs` and one stray blank line at `node.rs` EOF — corrected
+  by hand to rustfmt's own output. The pre-existing drift *in those same files* was left untouched,
+  because reformatting a file one edits is a repo-wide reformat in disguise and moves the gate
+  reading without making the project greener. Re-run: 570 / 65, exit 1, unchanged.
+- **Count sweep this track owed the live docs** (all re-derived from the 50 `test result:` lines, not
+  copied from a doc): total **509** = 292 unit + 212 integration + 5 doc; `aether-router` lib 22 →
+  **24**; `extractors` 18 → **19**. Updated: `README.md`, `framework/README.md`,
+  `framework/docs/BASELINE_MEASUREMENTS.md` (provenance chain + router row + integration row + total
+  row + the 292 note at the Unit Tests snapshot), `framework/docs/FEATURE_COMPLETENESS_MATRIX.md`
+  (evidence block, per-target list, Typed-extractors row, Unit + Integration rows, "35 tests added
+  since"), `framework/docs/PRODUCTION_READINESS_REPORT.md` (new eighth reading, the seventh marked
+  superseded in place, §4.3 router entry + its stale "16 tests"),
+  `.project-governance/WORKING_CONTEXT.md` (counts paragraph + this track's entry).
+- **Left as found, stated rather than implied.** Cross-method naming (`/items/{id}` GET vs
+  `/items/{item}` POST) was already handled by the per-method map and its two tests were green before
+  and after — this track fixed the *sibling-same-method* case only. The `Path<T>`/`Query<T>`
+  extractor docs needed no change: the defect was in which key a capture arrived under, not in how a
+  key is read.

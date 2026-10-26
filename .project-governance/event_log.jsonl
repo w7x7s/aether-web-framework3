@@ -72,3 +72,4 @@
 {"time": "2026-10-25T22:30:05Z", "action": "new_problem", "id": "PROB-0030", "title": "WebSocket frames are written with no timeout, so a peer that stops reading parks a session and its buffer charge"}
 {"time": "2026-10-25T22:30:14Z", "action": "new_problem", "id": "PROB-0031", "title": "One node binds one param name per method, so sibling routes expose the wrong capture key"}
 {"time": "2026-10-25T23:25:49Z", "action": "done_and_deleted", "id": "PROB-0029", "from": "problems"}
+{"time": "2026-10-26T00:13:07Z", "action": "done_and_deleted", "id": "PROB-0031", "from": "problems"}

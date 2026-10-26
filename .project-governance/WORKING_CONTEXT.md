@@ -20,15 +20,17 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 70: **506 tests, 0 failures, 1 ignored**
-— 290 unit + 211 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 71: **509 tests, 0 failures, 1 ignored**
+— 292 unit + 212 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
 the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
 `price_response_body` and one refused-upload registration case — took it to 497, track 69's six —
 three `transport.rs` classifier tests, two `trie.rs` catch-all tests, one `http_e2e` HTTP/1.0-upgrade
-wire test — took it to 503, and track 70's three `http_e2e`/`scheduling` wire tests for delivering a
-buffer-limit 413 took it to 506.
+wire test — took it to 503, track 70's three `http_e2e`/`scheduling` wire tests for delivering a
+buffer-limit 413 took it to 506, and track 71's three — two `trie.rs` unit tests and one `extractors`
+wire test pinning that a shared radix `Param` level reports each sibling route's own capture name —
+took it to 509.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -195,6 +197,11 @@ Docs only — no code changed, no test or build re-run needed beyond the counts 
 `aether-security`" branch of the fix was not silently dropped: it is recorded as PROP-0001.
 
 ## Active Track 8 — Per-method path param names (2026-10-20, PROB-0007 closed)
+> The API described below is the 2026-10-20 tree's. Track 71 (2026-10-26) replaced it: that design
+> fixed cross-*method* naming but still answered one *method*'s two sibling routes with the first
+> name registered, which is PROB-0031. `param_names` is now `Vec<(Method, Vec<String>)>`, held on the
+> node that owns the handler, and `param_name_for`/`set_param_name` are gone — see the track-71 entry.
+
 `/users/{id}` GET + `/users/{user}` POST collapsed onto one radix node and extraction only ever
 saw the first-registered name, so the POST handler's `ctx.param("user")` was `None` — a silent
 wrong-answer, not an error. The kind-based child lookup was deliberate (name-matched siblings made
@@ -722,6 +729,62 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 71 — **PROB-0031 closed: a radix `Param` level shared by sibling routes no longer
+answers both handlers with the first-registered capture name. The defect track 69 registered as
+"read from the code, no wire test yet" now has a first-hand reproduction and a fix**):
+Continuing the owner's standing mandate («اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق الكود» and «Ok تتخذ
+قرة»), this track took the largest registered logic defect whose close is a contained router change.
+No performance claim is made anywhere on it.
+- **Reproduction came first, on the unmodified tree.** A `trie.rs` probe registering
+  `GET /users/{user}/edit` and `GET /users/{id}` failed with `left: None, right: Some("42")` — the
+  request matched `/users/42` (handler 20) but the capture arrived under `user`, the
+  first-registered name, because `RouteNode::param_names` was `Vec<(Method, String)>` keyed by
+  method alone and `param_name_for(GET)` answered the same name for both routes. `reject_duplicate`
+  never saw it: it compares method+handler at the leaf, and these are different paths.
+- **The fix records the name where only the leaf can know it.** `param_names` is now
+  `Vec<(Method, Vec<String>)>` and `add_route` threads the route's ordered dynamic names
+  (`declared`) onto the node that holds its handler; the two `Search::Found` sites
+  (leaf + catch-all) call the new `RadixRouter::resolve_keys`, which restamps each `Param.key` from
+  that list before the params are cloned out. The key pushed while *descending* is only a
+  placeholder — the shared `Param` node cannot know which sibling route will win — so
+  `resolve_keys` runs against the clone made while the leaf node is still in scope, keeping the
+  borrow of the trie (`&'a str`) intact and the zero-alloc `SmallVec` shape unchanged.
+  `param_name_for`/`set_param_name` are gone; nothing outside `router/src` referenced them.
+- **Three tests, each mutation-proven against the pre-fix tree** (`C:/tmp/t71/`):
+  `sibling_routes_on_one_param_node_capture_under_their_own_names` and
+  `multi_param_siblings_restamp_captures_in_declaration_order` (`trie.rs`) both FAIL (2 failed) when
+  node.rs+trie.rs are reverted to HEAD, so they are not carried by the fix — they require it. The
+  second one exists because the first is single-parameter: a reversed name↔capture zip (mutant M3)
+  passes every one-param test, so `/a/{x}/{y}` vs `/a/{one}/{two}/z` pins positional pairing.
+  `sibling_same_method_param_routes_keep_their_own_capture_names` (`extractors.rs`) drives the same
+  shape over the real serving path and fails (1 failed) on the reverted tree, proving the restamped
+  key survives the `serve.rs:262-266` param copy into `RequestContext::param`.
+- **Mutant readings.** M1 (delete the leaf restamp) — killed by 3 tests; M4 (drop `declared`
+  registration) — killed by 1; M3 (reverse the zip) — **initially undetected**, which is why the
+  two-param test was added; after it M3 fails as required. A mutant that passes is a hole in the
+  test, not a free pass for the code.
+- **Left as found, stated rather than implied.** Cross-*method* naming (`/items/{id}` GET vs
+  `/items/{item}` POST) was already correct and its two tests stayed green untouched. The catch-all
+  placeholder path is exercised by the catch-all `Found` site's own `resolve_keys`, not by a new
+  test — the existing catch-all tests confirm the value but the cross-name catch-all key collision is
+  symmetric with the param case and shares the same restamp.
+- **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **509 passed / 0
+  failed / 1 ignored**, 50 result lines = 292 unit + 212 integration + 5 doc (from track 70's 506:
+  `aether-router` lib 22 → 24, `extractors` 18 → 19). `cargo fmt --all --check` exit 1 at the
+  standing **570 hunks / 65 files** — the first run read 573, and the three new hunks were this
+  track's own added lines (two long `assert_eq!`s in `extractors.rs`, one stray EOF blank in
+  `node.rs`), hand-corrected to rustfmt's shape so the track adds no fmt debt and pre-existing
+  drift in those files was not reformatted. `cargo clippy -p aether --all-targets` at **13 lib + 16
+  lib-test**, `-p aether-router` at **3 lib + 3 lib-test** (the 8-arg `search` and the two pre-existing
+  `trie.rs` lints — none in a track-71 range); `resolve_keys` added no finding. `validate` exit 1 with
+  its three pre-existing `[RECYCLED ID]` rows and `[OPEN VS HISTORY] REQ-0001`, no new violation.
+  `status` recount: Problems 10 → **9** after PROB-0031 closed. `fmt`, `clippy` and `validate`
+  **stay red** for those recorded reasons — the project is not green overall.
+- **Still open after this track**: PROB-0027 (owner-backed heap the budget cannot name), PROB-0012
+  (first Linux run), PROB-0028 (advertised limit vs wire budget — a pricing decision), PROB-0030
+  (WS `write_frame` has no deadline — read from code, not reproduced), the pinned same-session
+  worker-count sweep (task #69), and the unattributed p50 gap.
+
 2026-10-26 (track 70 — **PROB-0029 closed: an over-budget request is now answered, not reset. The
 diagnosis track 69 registered was wrong in one respect — the FIN *was* being sent — and the missing
 piece was discarding the peer's queued bytes before the socket closes**):
