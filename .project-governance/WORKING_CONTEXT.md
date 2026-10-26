@@ -733,6 +733,78 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 73, third slice — **the `fmt` gate is green, and the price was every line number in the
+docs**):
+Taken from the roadmap's last open step in track 73 (`notes/2026-10-26-remediation-roadmap.md` §2), under
+the standing mandate «كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع».
+- **The decision, and why the softer option was refused.** This track offered itself two honest shapes for
+  the 560-hunk debt: ~8 per-crate commits, or one dated sentence in `PRODUCTION_READINESS_REPORT`
+  accepting it. The sentence was refused for the reason slice 1 had just established about `validate`: a
+  gate deliberately left red carries no marginal information — it reads the same whether the tree got
+  worse or not — and every later track compares exit codes, so "accepted debt" would have become exactly
+  the noise slice 1 pinned. Markdown and governance notes only in this slice; the Rust changes are the
+  seven `fmt` commits already in the history.
+- **`cargo fmt --all -- --check` → 0 hunks / 0 files / exit 0**, closed by seven commits along crate
+  boundaries: `63b6326` (core, dependency, security, validation, runtime, benchmarks, examples), `a46f6f4`
+  (router + websocket), `dbc3b78` (http), `aec827b` (middleware), `018b5a5` (`aether`), `3506038`
+  (scheduler), `e7644b9` (the e2e test package). The checkable claim about the split is its shape: `git
+  show --name-only` per commit lists exactly the `framework/` directories its subject line names, so no
+  commit is the unreviewable repo-wide sweep the standing rule forbids.
+- **The cost the batches imposed, measured rather than guessed.** Reformatting preserves content and
+  destroys positions, so every doc coordinate naming current code moved. A scratch detector
+  (`C:/tmp/t73/drift.py`, and `drift_pre.py` for the before-reading) aligned each touched `.rs` between
+  `7bb4356` (last commit before the batches) and `HEAD` with `difflib` over stripped lines and replayed
+  every `*.rs:NNN[-MMM]` citation in `framework/docs` + both READMEs through that map: **55 carried
+  numbers on the pre-`fmt` docs (56 as printed, before the detector dedups F7's double-cited
+  `connection.rs:305–307`), 26 left on the swept tree (27 counted)** — 29 resolved by this sweep. Triage
+  was by kind of claim, not by file: "where this lives now" is re-derived from the file; a coordinate
+  inside a dated record
+  (track entries, the perf-baseline snapshots, the `git show 907dfcd^:` pins, rows that already disclaim
+  their own coordinate) keeps the tree it measured, because rewriting that falsifies the record instead of
+  the map. **`dc5203a` rewrote 62 coordinate readings** across six shipped docs — 41 attached
+  (`ACTIX_FAIR_COMPARISON` 24, `ERROR_HANDLING_GUIDE_AR` 6, `FEATURE_COMPLETENESS_MATRIX` 4,
+  `PRODUCTION_READINESS_REPORT` 4, `FULL_FRAMEWORK_DOCUMENTATION_AR` 2, `AETHER_CORE_CAPABILITIES` 1) plus
+  21 bare `` `:NNN` `` continuations (17 of them ACTIX) — counted by regex over `git show -U0`, because
+  this entry's first draft said "46 (28/6/5/4/2/1)" and that hand count is not reproducible by any rule.
+  Every one re-read from the source: the map is a pointer, not an authority — 41 attached rewrites to
+  resolve 29 of its flags means 12 coordinates it declared unmoved had in fact moved, and F1's
+  `http_e2e.rs:1336` was already dead before the batches landed, invisible to a detector that only reports
+  numbers that moved.
+- **Two holes in the checker, both found by attacking it, both recorded because the next citation sweep
+  will hit them again.** (a) `path/file.rs:NNN` is invisible to the bare form: F6's second wire test is
+  cited `` `:756` `` after the file was named earlier on the line, and only a second pass resolving bare
+  numbers against the line's own file found it. (b) resolving by basename is a false-positive machine:
+  `config.rs:207` inside a row about Actix's `actix-http-3.19.0/src/config.rs` resolves to an in-repo
+  `config.rs` and is then reported out-of-bounds on a file nobody meant — the repository has two
+  candidates (`framework/aether/src/config.rs`, 191 lines, `framework/scheduler/src/config.rs`, 127), and
+  the resolver written twice in this session blamed a different one each time, so even the file the
+  checker points at is not a stable reading. Re-measured over `framework/docs` + both READMEs +
+  `.project-governance` (28 Markdown files): **474 attached citations, 18 resolving to no file in this
+  repository** (Actix registry sources, `aether-probe`, `benchmarks/rust_aether`), **12 reported
+  out-of-bounds — 8 the `config.rs:207` collision, four of them this slice's own notes quoting the example
+  so the census now counts its own report, and 4 bare `scheduling.rs:NNN` governance citations that land
+  on `framework/aether/src/scheduling.rs` (397 lines) when the writer meant the scheduler engine or the
+  wire-test file.** The 447 this entry first wrote was the same census before these notes grew;
+  `framework/docs` alone carries 72 Markdown citations (73 strings — the extra lives in a saved `.rs`
+  artifact), and that is the scope the 55 → 26 drift figures are quoted against.
+- **Matrix item 16 changed from a decision to a fact** — "Lints are gated as of 2026-10-26; format is not,
+  and that is a decision" → "Lints and format are both gated as of 2026-10-26" — keeping its dated chain
+  (574 / 66 → 567 → 558 → 570 / 65 → 560 / 65 → 0) and adding what the green run does **not** buy: there
+  is no CI in this repository, so the gate is a command, not an enforcement, and a later slice can
+  re-introduce drift silently; and `rustfmt 1.9.0-stable` with **no `rustfmt.toml`** means every choice
+  inside the reading is this toolchain's default, not a project decision.
+- **Gates, all re-executed on this tree.** `cargo fmt --all -- --check` exit **0** with zero `Diff in`
+  blocks. `cargo clippy --workspace --all-targets -- -D warnings` exit **0**, 0 `warning`/`error` lines.
+  `cargo test --workspace` exit **0** at **513 passed / 0 failed / 1 ignored** over 50 `test result:`
+  lines. `cargo build --workspace --examples` exit 0. `validate` exit **1** with the same four standing
+  lines (three `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`), untouched by this slice. Governance Python
+  suite `Ran 42 tests` / **OK**, exit 0. **Nothing pushed.**
+- **Track 73 is closed: all three of its gates now read what they mean.** The ledger line is the only red
+  gate left, and it is red by construction and pinned by slice 1, so the project is still not described as
+  green overall. Next without the owner: track 74 (PROB-0016 extension pricing, PROB-0027 as a documented
+  rule), 75 (PROB-0028's label) and 79 (evidence durability — this slice's detectors are scratch and will
+  be deleted with it, which is the gap 79 exists to close). 76, 77 and 78 stay blocked on the owner or on
+  a machine that is not this one.
 2026-10-26 (track 73, second slice — **the clippy debt is closed, and the gate it replaces was weaker
 than the one now standing: `cargo clippy --workspace --all-targets -- -D warnings` exits 0**):
 Continued under the same mandate («كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع») and the

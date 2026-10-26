@@ -8,20 +8,21 @@ commit locally (no push).
 
 ## 0. The frame: the gates that are red, and stay red until they are not
 
-At drafting: format, lints and the ledger. After track 73 slice 2 the lints row is green, so two remain
-red — format and the permanent, now-ratcheted ledger line.
+At drafting: format, lints and the ledger. After track 73 slice 2 the lints row is green; after slice 3
+(seven per-crate `fmt` batches, `63b6326..e7644b9`) the format row is green too. One red gate remains:
+the permanent, now-ratcheted ledger line.
 
-| gate | exact command | reading on the track-73 slice-2 tree |
+| gate | exact command | reading on the track-73 slice-3 tree |
 | --- | --- | --- |
-| format | `cargo fmt --all -- --check` | 560 hunks / 65 files, exit 1 (570 / 65 before track 73 slice 2) |
+| format | `cargo fmt --all -- --check` | 0 hunks / 0 files, exit **0** (was 560 / 65 on slice 2 and 570 / 65 before it — the chain is in `FEATURE_COMPLETENESS_MATRIX.md` item 16) |
 | lints | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings, exit 0 (track 73 slice 2; replaces the scoped per-crate readings listed below the table) |
 | ledger | `python .project-governance/tools/project_governance_bootstrap.py validate` | exit 1: 3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001` — permanent, and now ratcheted (track 73 slice 1) |
 | ledger tests | `python -B -m unittest discover -s .project-governance/tools/tests` | 42 / 0, exit 0 (track 73 slice 1; was 37) |
 | suite | `cargo test --workspace`, per-target `test result:` lines | 513 / 0 / 1 (50 lines) |
 
-The format and lints rows were re-executed on this slice's tree; the ledger, ledger-test and suite rows
-were too (`cargo build --workspace --examples` exits 0, which is what makes the scheduler example edit
-in the lint batch a checked change rather than an uncompiled one).
+All six rows were re-executed on the slice-3 tree, plus `cargo build --workspace --examples` (exit 0).
+The `fmt` half of this track also owed the docs a coordinate sweep, because reformatting moves line
+numbers: see §2's slice-3 record for what was re-derived and what was left as a dated reading.
 
 The readings the workspace `-D warnings` row replaces, kept so the replacement is checkable: 13 lib + 16
 lib-test for `-p aether --all-targets`, 3 + 3 for `-p aether-router`, 9 for `http/src`, 7 for
@@ -58,7 +59,7 @@ Logs: `C:/tmp/t72/mutants.log`, `mutants_m23.log`, `mutants_m1m3.log`. Two lesso
 a detector that **hangs** instead of failing is worthless (M2 hung until the drain loop learned to exit
 on EOF), and a trickle test that stops trickling before it asserts lets M3 survive (it did, once).
 
-## 2. Track 73 — make the red gates honest rather than permanent
+## 2. Track 73 (closed 2026-10-26, three slices) — make the red gates honest rather than permanent
 
 Order matters: ledger → lints → format.
 - **`validate` — done, and not by ledger repair.** The draft of this note said the recycled rows were
@@ -90,10 +91,35 @@ Order matters: ledger → lints → format.
   same 65 files, and rustfmt's 2024 shape for a let-chain was derived by checking each collapsed site
   against `rustfmt --edition 2024 --check` rather than by eye — a chain that *starts* with a `let` is
   split one term per line, a chain that starts with a bool expression may stay inline.
-- **format last, and bounded**: 560 hunks across 65 files is unreviewable as one commit, and repo-wide
-  reformatting is forbidden. Split into ~8 groups along crate boundaries, each its own commit. If the
-  owner prefers to keep the debt, say so in `PRODUCTION_READINESS_REPORT` in one sentence instead of
-  leaving a number that reads as almost-fixed.
+- **format — done, in seven per-crate commits, and for the same reason the ledger was ratcheted rather
+  than excused.** The two honest shapes this note offered were ~8 per-crate commits or one dated sentence
+  accepting the debt. The debt sentence was refused: track 73 slice 1 had just established that a
+  permanently-red check carries no marginal information — it prints the same thing whether the tree got
+  worse or not — and a `fmt` row deliberately left red is that same failure wearing a decision. So the
+  batches went in along crate boundaries, largest-diff-file last: `63b6326` leaf crates (core, dependency,
+  security, validation, runtime, benchmarks, examples), `a46f6f4` router + websocket, `dbc3b78` http,
+  `aec827b` middleware, `018b5a5` `aether`, `3506038` scheduler, `e7644b9` the e2e test package. What is
+  checkable about the split is its shape: `git show --name-only` on each of the seven lists `framework/`
+  directories the subject line already names — one crate for batches two to seven, and the seven leaf
+  crates (core, dependency, security, validation, runtime, benchmarks, examples) for batch one — so no
+  commit is a repo-wide sweep and each is reviewable on its own, and the workspace gates re-executed on
+  the finished tree (the §0 table) are what say the last batch did not break something an earlier one
+  depended on. `cargo fmt --all -- --check` now exits **0** with zero diff blocks.
+  The cost the sweep imposed is the part worth recording: reformatting moves line numbers, so every doc
+  coordinate naming current code had to be re-read against the new tree. The re-derived set is
+  `ACTIX_FAIR_COMPARISON.md` F1 (`tests/http_e2e.rs:1527`) and F4–F7 (scheduling `:376-383`/`:234-238`/
+  `:391-397`/disarms `:240,:253,:257,:264,:269`, `QueueToken` test `:284`, `static_file` `app.rs:1121-1126`,
+  `http_e2e.rs:725`, `serve.rs:158-169`, `app.rs:1853-1864`, `connection_has_token` `app.rs:2610-2622`,
+  its unit test `app.rs:2965`, `read_limit` `app.rs:2183-2188`, `http_e2e.rs:770`/`:826`, WS `:168-172`,
+  `app.rs:2013-2017`/`:1188-1191`, WS tests `:721`/`:734`/`:862`/`:902`/`:959`, `MIN_PROGRESS_FOR_RENEWAL`
+  `:452`), `FEATURE_COMPLETENESS_MATRIX.md` (`price_response_body` `http2.rs:662`,
+  `MIN_PROGRESS_FOR_RENEWAL` `http2.rs:525`), `AETHER_CORE_CAPABILITIES.md` (`parser.rs:338`),
+  `ERROR_HANDLING_GUIDE_AR.md` (`app.rs:101-129`/`131-149`/`151-177`/`171-176`/`179-204`,
+  `http_e2e.rs:2830`/`:2866`) and `PRODUCTION_READINESS_REPORT.md` (bodyless-`1xx` guards
+  `response.rs:292-294,302-304`, `status_forbids_body` `:338`, its test `:730-748`). Coordinates inside
+  dated records — the `.project-governance` track entries, the perf-baseline snapshots, the
+  `git show 907dfcd^:` pins, and the rows that already say "no longer describes" — were left holding the
+  coordinates of the trees they measured, which is the rule, not an oversight.
 
 ## 3. Track 74 — the two memory-pricing holes that are still open (PROB-0016, PROB-0027)
 
