@@ -5,8 +5,8 @@
 //! Windows device names cannot escape the root. Files are read with `tokio::fs` to keep
 //! blocking I/O off the reactor.
 
-use aether_http::static_files::{safe_resolve_path, serve_static_with_range};
 use aether_http::response::Response;
+use aether_http::static_files::{safe_resolve_path, serve_static_with_range};
 use bytes::Bytes;
 use std::path::Path;
 

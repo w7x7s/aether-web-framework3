@@ -27,9 +27,8 @@ use aether_router::trie::{MatchResult, RadixRouter};
 use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
-    connection_has_token, header_first, header_value_multi, wrap_with_middleware,
-    AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestParts,
-    RequestContext, WsHandlerFn,
+    AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestContext, RequestParts,
+    WsHandlerFn, connection_has_token, header_first, header_value_multi, wrap_with_middleware,
 };
 
 /// Everything a protocol frontend needs to serve a request, shared across connections.
@@ -256,7 +255,11 @@ impl ServiceCore {
                             requested_method.as_deref(),
                             requested_headers.as_deref(),
                         );
-                    preflight = Some(if allowed { r } else { Response::status(403, "Forbidden") });
+                    preflight = Some(if allowed {
+                        r
+                    } else {
+                        Response::status(403, "Forbidden")
+                    });
                 }
             }
         }
@@ -303,8 +306,11 @@ impl ServiceCore {
                                     Box::pin(async { Response::status(101, "Switching Protocols") })
                                 })
                             };
-                            let middleware =
-                                self.ws_middleware.get(&handler_id).cloned().unwrap_or_default();
+                            let middleware = self
+                                .ws_middleware
+                                .get(&handler_id)
+                                .cloned()
+                                .unwrap_or_default();
                             let guard = if middleware.is_empty() {
                                 terminal
                             } else {
@@ -345,8 +351,16 @@ impl ServiceCore {
 
                                     match aether_websocket::validate_handshake(
                                         "GET",
-                                        if upgrade.is_empty() { None } else { Some(&upgrade) },
-                                        if connection.is_empty() { None } else { Some(&connection) },
+                                        if upgrade.is_empty() {
+                                            None
+                                        } else {
+                                            Some(&upgrade)
+                                        },
+                                        if connection.is_empty() {
+                                            None
+                                        } else {
+                                            Some(&connection)
+                                        },
                                         sec_version.as_deref(),
                                         key.as_deref(),
                                     ) {

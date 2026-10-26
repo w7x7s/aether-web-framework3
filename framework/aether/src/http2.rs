@@ -28,14 +28,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use h2::server::SendResponse;
 use h2::RecvStream;
+use h2::server::SendResponse;
 use http::{HeaderName, HeaderValue, StatusCode};
 
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
-use aether_http::response::{http_date_now, sanitize_field_value, status_forbids_body};
 use aether_http::response::Response as AetherResponse;
+use aether_http::response::{http_date_now, sanitize_field_value, status_forbids_body};
 use aether_scheduler::JobId;
 
 use crate::app::{HeaderLines, RequestParts};
@@ -471,7 +471,8 @@ fn header_maps(
     limits: &ServerLimits,
 ) -> Option<(HashMap<String, String>, HashMap<String, HeaderLines>)> {
     let mut headers: HashMap<String, String> = HashMap::with_capacity(parts.headers.len());
-    let mut header_multi: HashMap<String, HeaderLines> = HashMap::with_capacity(parts.headers.len());
+    let mut header_multi: HashMap<String, HeaderLines> =
+        HashMap::with_capacity(parts.headers.len());
 
     let mut lines = 0usize;
     // `HeaderMap::iter` yields one item per value, so repeated lines are counted individually —
@@ -484,7 +485,10 @@ fn header_maps(
         let key = name.as_str().to_ascii_lowercase();
         let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
         let first = !header_multi.contains_key(&key);
-        header_multi.entry(key.clone()).or_default().push(value.clone());
+        header_multi
+            .entry(key.clone())
+            .or_default()
+            .push(value.clone());
         if first {
             headers.insert(key, value);
         }
@@ -604,7 +608,8 @@ async fn send(
         head.headers.insert("date", value);
     }
     if !forbids_body {
-        head.headers.insert("content-length", HeaderValue::from(body_len));
+        head.headers
+            .insert("content-length", HeaderValue::from(body_len));
     }
 
     // Priced before the head is queued, so whoever holds the response head can also see the
@@ -614,10 +619,11 @@ async fn send(
     } else {
         out.body
     };
-    let mut sender = match response.send_response(http::Response::from_parts(head, ()), !carries_payload) {
-        Ok(sender) => sender,
-        Err(_) => return,
-    };
+    let mut sender =
+        match response.send_response(http::Response::from_parts(head, ()), !carries_payload) {
+            Ok(sender) => sender,
+            Err(_) => return,
+        };
     if carries_payload {
         write_body(&mut sender, body, write_timeout).await;
     }
@@ -800,8 +806,7 @@ impl StreamCharge {
 impl Drop for StreamCharge {
     fn drop(&mut self) {
         if self.held != 0 {
-            self.layer
-                .adjust_memory(self.conn_job, -(self.held as i64));
+            self.layer.adjust_memory(self.conn_job, -(self.held as i64));
         }
     }
 }
@@ -832,7 +837,11 @@ mod tests {
     fn header_keys_are_lowercased_and_the_first_line_wins() {
         let (single, multi) = header_maps(
             &parts(
-                &[("X-Marker", "first"), ("x-marker", "second"), ("Accept", "text/html")],
+                &[
+                    ("X-Marker", "first"),
+                    ("x-marker", "second"),
+                    ("Accept", "text/html"),
+                ],
                 "https://aether-h2.test/p",
             ),
             &ServerLimits::default(),
@@ -849,7 +858,10 @@ mod tests {
             "a repeated field line must not be silently merged or dropped"
         );
         assert_eq!(
-            multi["accept"].iter().map(String::as_str).collect::<Vec<_>>(),
+            multi["accept"]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             vec!["text/html"]
         );
         assert!(
@@ -888,7 +900,10 @@ mod tests {
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
-        assert_eq!(single.get("host").map(String::as_str), Some("explicit.test"));
+        assert_eq!(
+            single.get("host").map(String::as_str),
+            Some("explicit.test")
+        );
     }
 
     #[test]
@@ -919,11 +934,7 @@ mod tests {
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
-        assert!(
-            !single.contains_key("host"),
-            "got {:?}",
-            single.get("host")
-        );
+        assert!(!single.contains_key("host"), "got {:?}", single.get("host"));
     }
 
     /// The e2e drain test goes through `TestServer`, where the listener's watchdog is armed with

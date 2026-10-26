@@ -169,7 +169,9 @@ impl SchedulingLayer {
     fn lock(&self) -> MutexGuard<'_, SchedulerEngine> {
         // The engine is pure sync code that never panics internally; a foreign
         // panic while locked must not brick the server (fail-open policy, design §8).
-        self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn pump_now(&self) {
@@ -229,7 +231,11 @@ impl SchedulingLayer {
             id
         };
         // Covers the window between engine admission and AdmissionGuard creation.
-        let mut token = QueueToken { layer: Arc::clone(self), id, armed: true };
+        let mut token = QueueToken {
+            layer: Arc::clone(self),
+            id,
+            armed: true,
+        };
         if self.lock().job_state(id) == Some(JobState::Active) {
             token.disarm();
             return Ok(self.guard(id));
@@ -267,7 +273,11 @@ impl SchedulingLayer {
     }
 
     fn guard(self: &Arc<Self>, id: JobId) -> AdmissionGuard {
-        AdmissionGuard { layer: Arc::clone(self), id, finished: false }
+        AdmissionGuard {
+            layer: Arc::clone(self),
+            id,
+            finished: false,
+        }
     }
 
     /// Divisible-work driver: runs `f` one granted slice at a time, yielding
@@ -284,14 +294,20 @@ impl SchedulingLayer {
         F: FnMut(Work) -> Fut,
         Fut: std::future::Future<Output = SliceProgress>,
     {
-        let guard = self.admit(NewJob::divisible(work_hint, memory_bytes)).await?;
+        let guard = self
+            .admit(NewJob::divisible(work_hint, memory_bytes))
+            .await?;
         let id = guard.id;
         let mut executed: Work = 0;
         loop {
             let grant = {
                 let mut e = self.lock();
                 let now = self.now();
-                e.pump(now).grants.into_iter().find(|g| g.job == id).map(|g| g.quota)
+                e.pump(now)
+                    .grants
+                    .into_iter()
+                    .find(|g| g.job == id)
+                    .map(|g| g.quota)
             };
             let Some(quota) = grant.filter(|q| *q > 0) else {
                 let wait = self.notify.notified();
@@ -306,7 +322,8 @@ impl SchedulingLayer {
             let progress = f(quota).await;
             let elapsed = started.elapsed();
             executed = executed.saturating_add(progress.work);
-            self.lock().report_slice(id, progress.work, elapsed, self.now());
+            self.lock()
+                .report_slice(id, progress.work, elapsed, self.now());
             if progress.done {
                 break;
             }

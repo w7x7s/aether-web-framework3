@@ -69,9 +69,12 @@ impl AetherConfig {
         }
 
         if let Ok(port_str) = env::var("AETHER_PORT") {
-            cfg.port = port_str
-                .parse::<u16>()
-                .map_err(|_| format!("Invalid AETHER_PORT value '{}': Must be a valid port (1-65535)", port_str))?;
+            cfg.port = port_str.parse::<u16>().map_err(|_| {
+                format!(
+                    "Invalid AETHER_PORT value '{}': Must be a valid port (1-65535)",
+                    port_str
+                )
+            })?;
         }
 
         if let Ok(env_str) = env::var("AETHER_ENV") {
@@ -134,9 +137,9 @@ impl AetherConfig {
         }
 
         if let Ok(streams_str) = env::var("AETHER_MAX_CONCURRENT_STREAMS") {
-            let streams = streams_str.parse::<u32>().map_err(|_| {
-                format!("Invalid AETHER_MAX_CONCURRENT_STREAMS: '{}'", streams_str)
-            })?;
+            let streams = streams_str
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid AETHER_MAX_CONCURRENT_STREAMS: '{}'", streams_str))?;
             if streams == 0 {
                 return Err(
                     "Invalid AETHER_MAX_CONCURRENT_STREAMS: '0' (advertises a connection that refuses every stream)"
@@ -150,7 +153,8 @@ impl AetherConfig {
     }
 
     pub fn is_production(&self) -> bool {
-        self.environment.eq_ignore_ascii_case("production") || self.environment.eq_ignore_ascii_case("prod")
+        self.environment.eq_ignore_ascii_case("production")
+            || self.environment.eq_ignore_ascii_case("prod")
     }
 
     /// `host:port` suitable for `TcpListener::bind`. IPv6 literals are bracketed, which the

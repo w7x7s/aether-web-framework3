@@ -23,11 +23,11 @@ use std::fmt;
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use rustls::ServerConfig;
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Why TLS material was refused, before it could break a live handshake.
@@ -61,9 +61,9 @@ impl fmt::Display for TlsError {
                 "private key is not usable (encrypted, or not a PKCS#8/PKCS#1/SEC1 PEM)",
             ),
             TlsError::KeyMismatch => f.write_str("certificate and private key do not match"),
-            TlsError::NoDefaultIdentity => f.write_str(
-                "no catch-all identity: supply one certificate with no server name",
-            ),
+            TlsError::NoDefaultIdentity => {
+                f.write_str("no catch-all identity: supply one certificate with no server name")
+            }
             TlsError::InvalidServerName(name) => {
                 write!(f, "server name is not usable for SNI: {name:?}")
             }
@@ -95,7 +95,9 @@ impl From<io::Error> for TlsError {
 /// "TLS 1.2 and 1.3 with ring" must mean that regardless of what else the application links.
 fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: std::sync::OnceLock<Arc<CryptoProvider>> = std::sync::OnceLock::new();
-    PROVIDER.get_or_init(|| Arc::new(ring::default_provider())).clone()
+    PROVIDER
+        .get_or_init(|| Arc::new(ring::default_provider()))
+        .clone()
 }
 
 /// A validated certificate chain plus the key that matches it.
@@ -129,15 +131,14 @@ impl TlsCertSet {
             return Err(TlsError::InvalidPrivateKey);
         }
         let mut kreader = io::BufReader::new(key_pem);
-        let key = match rustls_pemfile::read_one(&mut kreader)
-            .map_err(|_| TlsError::NoPrivateKey)?
-        {
-            Some(rustls_pemfile::Item::Pkcs8Key(k)) => PrivateKeyDer::Pkcs8(k),
-            Some(rustls_pemfile::Item::Pkcs1Key(k)) => PrivateKeyDer::Pkcs1(k),
-            Some(rustls_pemfile::Item::Sec1Key(k)) => PrivateKeyDer::Sec1(k),
-            Some(_) => return Err(TlsError::InvalidPrivateKey),
-            None => return Err(TlsError::NoPrivateKey),
-        };
+        let key =
+            match rustls_pemfile::read_one(&mut kreader).map_err(|_| TlsError::NoPrivateKey)? {
+                Some(rustls_pemfile::Item::Pkcs8Key(k)) => PrivateKeyDer::Pkcs8(k),
+                Some(rustls_pemfile::Item::Pkcs1Key(k)) => PrivateKeyDer::Pkcs1(k),
+                Some(rustls_pemfile::Item::Sec1Key(k)) => PrivateKeyDer::Sec1(k),
+                Some(_) => return Err(TlsError::InvalidPrivateKey),
+                None => return Err(TlsError::NoPrivateKey),
+            };
 
         let p = provider();
         let certified = CertifiedKey::from_der(chain, key, &p).map_err(classify_key_error)?;
@@ -301,7 +302,9 @@ pub struct TlsAcceptor {
 impl TlsAcceptor {
     /// Build an acceptor that serves one certificate set to every client.
     pub fn new(set: TlsCertSet) -> Result<Self, TlsError> {
-        Self::builder().insert(TlsIdentity::default_identity(set)).build()
+        Self::builder()
+            .insert(TlsIdentity::default_identity(set))
+            .build()
     }
 
     /// Start a multi-certificate (SNI) acceptor.
@@ -339,10 +342,7 @@ impl TlsAcceptor {
     /// The caller must bound this future with a timeout: a client that completes a TCP handshake
     /// and then dribbles ClientHello bytes holds a task and a buffer otherwise, which is the same
     /// slowloris class the HTTP/1.1 read path already defends against.
-    pub async fn accept<S>(
-        &self,
-        stream: S,
-    ) -> io::Result<tokio_rustls::server::TlsStream<S>>
+    pub async fn accept<S>(&self, stream: S) -> io::Result<tokio_rustls::server::TlsStream<S>>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
@@ -457,7 +457,9 @@ mod tests {
         let mut ca_params =
             rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SAN is valid");
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.distinguished_name.push(DnType::CommonName, "Aether test CA");
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "Aether test CA");
         ca_params.key_usages = vec![
             KeyUsagePurpose::DigitalSignature,
             KeyUsagePurpose::KeyCertSign,
@@ -469,9 +471,13 @@ mod tests {
 
         let mut leaf_params =
             rcgen::CertificateParams::new(vec![name.to_string()]).expect("name is a DNS name");
-        leaf_params.distinguished_name.push(DnType::CommonName, name);
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, name);
         leaf_params.use_authority_key_identifier_extension = true;
-        leaf_params.key_usages.push(KeyUsagePurpose::DigitalSignature);
+        leaf_params
+            .key_usages
+            .push(KeyUsagePurpose::DigitalSignature);
         leaf_params
             .extended_key_usages
             .push(ExtendedKeyUsagePurpose::ServerAuth);
@@ -609,8 +615,7 @@ mod tests {
         assert!(TlsIdentity::for_name("", set.clone()).is_err());
 
         let other = test_pki("example.com");
-        let other_set =
-            TlsCertSet::from_pem(&other.cert_pem, &other.key_pem).expect("loaded");
+        let other_set = TlsCertSet::from_pem(&other.cert_pem, &other.key_pem).expect("loaded");
         let shared = SharedCerts::from_identities(vec![
             TlsIdentity::default_identity(set.clone()),
             TlsIdentity::for_name("example.com", other_set.clone()).expect("named"),

@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -73,8 +73,10 @@ impl IntoResponse for (u16, &'static str) {
 impl IntoResponse for (u16, String) {
     fn into_response(self) -> Response {
         let mut res = Response::status(self.0, aether_http::response::canonical_reason(self.0));
-        res.headers.push(("Content-Type", "text/plain; charset=utf-8".to_string()));
-        res.headers.push(("Content-Length", self.1.len().to_string()));
+        res.headers
+            .push(("Content-Type", "text/plain; charset=utf-8".to_string()));
+        res.headers
+            .push(("Content-Length", self.1.len().to_string()));
         res.body = Bytes::from(self.1);
         res
     }
@@ -202,7 +204,7 @@ where
 }
 
 /// حاوية الحالة العامة المشتركة للتطبيق والآمنة للاستخدام عبر الـ Threads المتعددة (Thread-Safe Dependency Container).
-/// 
+///
 /// تستخدم لتطبيق نمط حقن التبعيات (Dependency Injection) بالاعتماد على `TypeId`،
 /// مما يسمح بمشاركة اتصالات قواعد البيانات، المخازن المؤقتة، والخدمات المشتركة بين جميع المعالجات.
 #[derive(Default, Clone)]
@@ -514,7 +516,9 @@ impl RequestContext {
     /// every layer of the server must agree on: middleware, handler, and the public
     /// [`Self::headers`] map all resolve a duplicated field to this line.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.lines_for(name).and_then(|values| values.first()).map(String::as_str)
+        self.lines_for(name)
+            .and_then(|values| values.first())
+            .map(String::as_str)
     }
 
     /// Every field line received for `name`, in wire order.
@@ -546,8 +550,14 @@ impl RequestContext {
     /// Returns [`MultipartError::UnsupportedContentType`] when the request is not a
     /// multipart form. The request body is already bounded by the server's configured
     /// body limit before the handler runs.
-    pub fn multipart(&self) -> Result<aether_http::multipart::MultipartForm<'_>, aether_http::multipart::MultipartError> {
-        aether_http::multipart::MultipartForm::parse(self.header("content-type").unwrap_or(""), &self.body)
+    pub fn multipart(
+        &self,
+    ) -> Result<aether_http::multipart::MultipartForm<'_>, aether_http::multipart::MultipartError>
+    {
+        aether_http::multipart::MultipartForm::parse(
+            self.header("content-type").unwrap_or(""),
+            &self.body,
+        )
     }
 
     /// قراءة قيمة ملف تعريف الارتباط (Cookie) بالاسم من ترويسة `Cookie`
@@ -588,7 +598,10 @@ impl RequestContext {
 pub type BoxFutureResponse = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
 pub type AsyncHandlerFn = Arc<dyn Fn(RequestContext) -> BoxFutureResponse + Send + Sync + 'static>;
 pub type WsHandlerFn = Arc<
-    dyn Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>
+    dyn Fn(
+            RequestContext,
+            WebSocket<crate::transport::Stream>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>
         + Send
         + Sync
         + 'static,
@@ -600,11 +613,15 @@ pub type Next = Arc<dyn Fn(RequestContext) -> BoxFutureResponse + Send + Sync + 
 
 /// Type-erased user middleware: receives the request plus the continuation, and produces the
 /// response (by calling `next`, by short-circuiting, or both).
-pub type MiddlewareEntry = Arc<dyn Fn(RequestContext, Next) -> BoxFutureResponse + Send + Sync + 'static>;
+pub type MiddlewareEntry =
+    Arc<dyn Fn(RequestContext, Next) -> BoxFutureResponse + Send + Sync + 'static>;
 
 /// Build the dispatch chain for one route: wrap `handler` with `middleware` so that the
 /// first middleware in the list runs first on the request path.
-pub(crate) fn wrap_with_middleware(handler: AsyncHandlerFn, middleware: &[MiddlewareEntry]) -> AsyncHandlerFn {
+pub(crate) fn wrap_with_middleware(
+    handler: AsyncHandlerFn,
+    middleware: &[MiddlewareEntry],
+) -> AsyncHandlerFn {
     let mut next = handler;
     for mw in middleware.iter().rev() {
         let mw = Arc::clone(mw);
@@ -919,7 +936,8 @@ impl AetherApp {
         let mut chain = Vec::with_capacity(self.user_middleware.len() + scoped.len());
         chain.extend(self.user_middleware.iter().map(Arc::clone));
         chain.extend(scoped.iter().map(Arc::clone));
-        self.handlers.insert(id, wrap_with_middleware(handler, &chain));
+        self.handlers
+            .insert(id, wrap_with_middleware(handler, &chain));
         self
     }
 
@@ -954,8 +972,10 @@ impl AetherApp {
         let mut chain = Vec::with_capacity(self.user_middleware.len() + scoped.len());
         chain.extend(self.user_middleware.iter().map(Arc::clone));
         chain.extend(scoped.iter().map(Arc::clone));
-        self.handlers
-            .insert(id, wrap_with_middleware(crate::handler::erase(handler), &chain));
+        self.handlers.insert(
+            id,
+            wrap_with_middleware(crate::handler::erase(handler), &chain),
+        );
         self
     }
 
@@ -1083,8 +1103,15 @@ impl AetherApp {
     }
 
     /// Register a static byte asset route directly (e.g. css, js, images, icons)
-    pub fn static_asset(&mut self, path: &str, content_type: &'static str, bytes: &'static [u8]) -> &mut Self {
-        self.get(path, move |_| Response::bytes(Bytes::from_static(bytes), content_type))
+    pub fn static_asset(
+        &mut self,
+        path: &str,
+        content_type: &'static str,
+        bytes: &'static [u8],
+    ) -> &mut Self {
+        self.get(path, move |_| {
+            Response::bytes(Bytes::from_static(bytes), content_type)
+        })
     }
 
     /// Register a static file from disk to be served directly on a path.
@@ -1253,7 +1280,10 @@ impl AetherApp {
     }
 
     /// Start the server, listening on `addr` (for example `127.0.0.1:3000` or `[::1]:3000`).
-    pub async fn listen(mut self, addr: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn listen(
+        mut self,
+        addr: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         apply_listen_addr(&mut self.config, addr)?;
         let config = self.config.clone();
         let server = self.bind_with_config(config).await?;
@@ -1261,7 +1291,10 @@ impl AetherApp {
     }
 
     /// Start the server with a full [`AetherConfig`].
-    pub async fn listen_with_config(self, config: AetherConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn listen_with_config(
+        self,
+        config: AetherConfig,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let server = self.bind_with_config(config).await?;
         server.serve().await
     }
@@ -1299,7 +1332,10 @@ impl AetherApp {
     ///
     /// This is the entry point for tests and for applications that need the real bound port
     /// before serving (bind `127.0.0.1:0` and read [`AetherServer::local_addr`]).
-    pub async fn bind(mut self, addr: &str) -> Result<AetherServer, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn bind(
+        mut self,
+        addr: &str,
+    ) -> Result<AetherServer, Box<dyn std::error::Error + Send + Sync>> {
         apply_listen_addr(&mut self.config, addr)?;
         let config = self.config.clone();
         self.bind_with_config(config).await
@@ -1429,7 +1465,11 @@ impl AetherServer {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let AetherServer { app, listener, local_addr } = self;
+        let AetherServer {
+            app,
+            listener,
+            local_addr,
+        } = self;
         let routes_count = app.handlers.len() + app.ws_handlers.len();
         // What the runtime actually has, not what was asked for: the worker count can only be
         // applied by an entry point that builds the runtime itself (`AetherApp::run`). An app
@@ -1437,7 +1477,11 @@ impl AetherServer {
         let workers_active = tokio::runtime::Handle::try_current()
             .map_or(0, |handle| handle.metrics().num_workers());
         let banner = ServerBanner {
-            env: if app.config.is_production() { "production" } else { "development" },
+            env: if app.config.is_production() {
+                "production"
+            } else {
+                "development"
+            },
             // The scheme the port actually answers, not the one the operator wishes it had: with
             // TLS configured the same listener also still serves plaintext, which the
             // `+ plaintext` below makes visible rather than hidden - unless `require_tls` is set,
@@ -2267,7 +2311,8 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_sync_scoped(Method::Get, &full_path, handler, &self.middleware);
+        self.app
+            .route_sync_scoped(Method::Get, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2277,7 +2322,8 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_async_scoped(Method::Get, &full_path, handler, &self.middleware);
+        self.app
+            .route_async_scoped(Method::Get, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2287,7 +2333,8 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_sync_scoped(Method::Post, &full_path, handler, &self.middleware);
+        self.app
+            .route_sync_scoped(Method::Post, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2297,7 +2344,8 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_async_scoped(Method::Post, &full_path, handler, &self.middleware);
+        self.app
+            .route_async_scoped(Method::Post, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2307,7 +2355,8 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_sync_scoped(Method::Put, &full_path, handler, &self.middleware);
+        self.app
+            .route_sync_scoped(Method::Put, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2317,7 +2366,8 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_async_scoped(Method::Put, &full_path, handler, &self.middleware);
+        self.app
+            .route_async_scoped(Method::Put, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2327,7 +2377,8 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_sync_scoped(Method::Delete, &full_path, handler, &self.middleware);
+        self.app
+            .route_sync_scoped(Method::Delete, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2337,7 +2388,8 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_async_scoped(Method::Delete, &full_path, handler, &self.middleware);
+        self.app
+            .route_async_scoped(Method::Delete, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2347,7 +2399,8 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_sync_scoped(Method::Patch, &full_path, handler, &self.middleware);
+        self.app
+            .route_sync_scoped(Method::Patch, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2357,7 +2410,8 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.route_async_scoped(Method::Patch, &full_path, handler, &self.middleware);
+        self.app
+            .route_async_scoped(Method::Patch, &full_path, handler, &self.middleware);
         self
     }
 
@@ -2654,7 +2708,7 @@ fn apply_listen_addr(config: &mut AetherConfig, addr: &str) -> Result<(), String
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
 
         let mut sigterm = match signal(SignalKind::terminate()) {
             Ok(sig) => sig,
@@ -2772,9 +2826,7 @@ mod tests {
         let from_default = AetherApp::limits_for(&AetherConfig::default());
         // The whole struct, field by field: a default that quietly moved would fail here rather
         // than only showing up as a changed limit in production.
-        assert_eq!(
-            from_default.max_body_bytes, server_default.max_body_bytes
-        );
+        assert_eq!(from_default.max_body_bytes, server_default.max_body_bytes);
         assert_eq!(
             from_default.max_header_bytes,
             server_default.max_header_bytes
@@ -2797,10 +2849,7 @@ mod tests {
             server_default.keep_alive_timeout
         );
         // Fields `AetherConfig` does not carry must survive the derivation untouched.
-        assert_eq!(
-            from_default.max_connections,
-            server_default.max_connections
-        );
+        assert_eq!(from_default.max_connections, server_default.max_connections);
         assert_eq!(from_default.read_timeout, server_default.read_timeout);
         assert_eq!(
             from_default.tls_handshake_timeout,
@@ -2820,7 +2869,10 @@ mod tests {
             ),
             (7, 3)
         );
-        assert_eq!(from_configured.max_body_bytes, server_default.max_body_bytes);
+        assert_eq!(
+            from_configured.max_body_bytes,
+            server_default.max_body_bytes
+        );
 
         // The second site, not just the first: `bind_with_config` re-derives through
         // `apply_config`, which used to keep the limits of whichever config the app was built
@@ -2891,7 +2943,10 @@ mod tests {
     fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, HeaderLines> {
         let mut map: HashMap<String, HeaderLines> = HashMap::new();
         for (name, values) in pairs {
-            map.insert((*name).to_string(), values.iter().map(|v| (*v).to_string()).collect());
+            map.insert(
+                (*name).to_string(),
+                values.iter().map(|v| (*v).to_string()).collect(),
+            );
         }
         map
     }
@@ -2899,7 +2954,10 @@ mod tests {
     #[test]
     fn duplicated_single_value_fields_resolve_to_the_first_wire_line() {
         let headers = multi(&[("origin", &["https://a.example", "https://b.example"])]);
-        assert_eq!(header_first(&headers, "origin").as_deref(), Some("https://a.example"));
+        assert_eq!(
+            header_first(&headers, "origin").as_deref(),
+            Some("https://a.example")
+        );
         assert_eq!(header_first(&headers, "missing"), None);
     }
 
@@ -2924,7 +2982,10 @@ mod tests {
     #[test]
     fn lines_beyond_the_inline_capacity_are_still_all_read() {
         let headers = multi(&[
-            ("accept-encoding", &["gzip", "br", "zstd", "deflate", "identity"]),
+            (
+                "accept-encoding",
+                &["gzip", "br", "zstd", "deflate", "identity"],
+            ),
             ("cookie", &["a=1", "b=2", "c=3", "d=4", "e=5", "f=6"]),
         ]);
         assert_eq!(

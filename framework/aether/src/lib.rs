@@ -19,16 +19,16 @@
 
 pub mod app;
 pub mod config;
-pub mod extract;
 pub mod extensions;
+pub mod extract;
 pub mod handler;
-mod static_dir;
 pub(crate) mod http2;
 pub mod scheduling;
 pub(crate) mod serve;
+mod static_dir;
 pub mod test_client;
-pub mod transport;
 pub mod tls;
+pub mod transport;
 
 pub use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
 pub use aether_core::error::AetherError;
@@ -36,7 +36,14 @@ pub use aether_http::method::Method;
 pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
 pub use aether_http::response::Response;
 pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
-pub use aether_middleware::{CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware, SecurityHeadersMiddleware};
+pub use aether_middleware::{
+    CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware,
+    SecurityHeadersMiddleware,
+};
+pub use aether_scheduler::{
+    NewJob, PolicyKind, ResourceConfig as SchedulingResourceConfig,
+    SchedulerMetrics as SchedulingMetrics, SchedulingConfig, Work as SchedWork,
+};
 pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 pub use app::{
@@ -44,17 +51,13 @@ pub use app::{
     Next, RequestContext, RouteGroup, WsHandlerFn,
 };
 pub use config::AetherConfig;
-pub use transport::Stream;
-pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use extensions::Extensions;
+pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;
-pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SliceProgress, SchedulingLayer};
+pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SchedulingLayer, SliceProgress};
 pub use test_client::{TestClient, TestRequest, TestResponse};
 pub use tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
-pub use aether_scheduler::{
-    NewJob, PolicyKind, ResourceConfig as SchedulingResourceConfig, SchedulerMetrics as SchedulingMetrics,
-    SchedulingConfig, Work as SchedWork,
-};
+pub use transport::Stream;
 
 pub mod prelude {
     pub use crate::app::{
@@ -62,10 +65,10 @@ pub mod prelude {
         MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn,
     };
     pub use crate::config::AetherConfig;
+    pub use crate::extensions::Extensions;
     pub use crate::extract::{
         Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State,
     };
-    pub use crate::extensions::Extensions;
     pub use crate::handler::Handler;
     pub use crate::test_client::{TestClient, TestRequest, TestResponse};
     pub use crate::tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
@@ -76,6 +79,10 @@ pub mod prelude {
     pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
     pub use aether_http::response::Response;
     pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
-    pub use aether_middleware::{CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitCounters, RateLimitDecision, RateLimiter, SecurityHeadersMiddleware};
+    pub use aether_middleware::{
+        CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, HostValidation,
+        LoggerMiddleware, RateLimitConfig, RateLimitCounters, RateLimitDecision, RateLimiter,
+        SecurityHeadersMiddleware,
+    };
     pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 }

@@ -230,7 +230,11 @@ impl<'de> Deserializer<'de> for ParamsDeserializer<'de> {
         ))
     }
 
-    fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, DeError> {
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        _len: usize,
+        visitor: V,
+    ) -> Result<V::Value, DeError> {
         self.deserialize_seq(visitor)
     }
 
@@ -316,14 +320,12 @@ struct ValueDeserializer<'de> {
 macro_rules! parse_num {
     ($method:ident, $visit:ident, $ty:ty) => {
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-            let parsed: $ty = self
-                .value
-                .trim()
-                .parse()
-                .map_err(|_| serde::de::Error::invalid_value(
+            let parsed: $ty = self.value.trim().parse().map_err(|_| {
+                serde::de::Error::invalid_value(
                     serde::de::Unexpected::Str(self.value),
                     &stringify!($ty),
-                ))?;
+                )
+            })?;
             visitor.$visit(parsed)
         }
     };
@@ -420,7 +422,11 @@ impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
         ))
     }
 
-    fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, DeError> {
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        _len: usize,
+        visitor: V,
+    ) -> Result<V::Value, DeError> {
         self.deserialize_seq(visitor)
     }
 
@@ -469,9 +475,13 @@ impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
 
 impl<T: DeserializeOwned> FromRequestParts for Path<T> {
     fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
-        from_string_map(&ctx.params)
-            .map(Path)
-            .map_err(|msg| reject(400, "Bad Request", format!("invalid path parameters: {msg}")))
+        from_string_map(&ctx.params).map(Path).map_err(|msg| {
+            reject(
+                400,
+                "Bad Request",
+                format!("invalid path parameters: {msg}"),
+            )
+        })
     }
 }
 
@@ -497,32 +507,37 @@ impl<T: DeserializeOwned> FromRequestParts for Query<T> {
             }
             None => HashMap::new(),
         };
-        from_string_map(&map)
-            .map(Query)
-            .map_err(|msg| reject(400, "Bad Request", format!("invalid query parameters: {msg}")))
+        from_string_map(&map).map(Query).map_err(|msg| {
+            reject(
+                400,
+                "Bad Request",
+                format!("invalid query parameters: {msg}"),
+            )
+        })
     }
 }
 
 impl<T: Send + Sync + 'static> FromRequestParts for State<T> {
     fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
-        ctx.state::<T>()
-            .map(State)
-            .ok_or_else(|| reject(500, "Internal Server Error", "managed state not found for type"))
+        ctx.state::<T>().map(State).ok_or_else(|| {
+            reject(
+                500,
+                "Internal Server Error",
+                "managed state not found for type",
+            )
+        })
     }
 }
 
 impl<T: Clone + Send + Sync + 'static> FromRequestParts for Extension<T> {
     fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
-        ctx.extension::<T>()
-            .cloned()
-            .map(Extension)
-            .ok_or_else(|| {
-                reject(
-                    500,
-                    "Internal Server Error",
-                    "no extension of this type on the request",
-                )
-            })
+        ctx.extension::<T>().cloned().map(Extension).ok_or_else(|| {
+            reject(
+                500,
+                "Internal Server Error",
+                "no extension of this type on the request",
+            )
+        })
     }
 }
 
@@ -556,8 +571,13 @@ impl<T: DeserializeOwned> FromRequest for Form<T> {
                 ));
             }
         }
-        let text = std::str::from_utf8(&ctx.body)
-            .map_err(|_| reject(400, "Bad Request", "form body is not valid UTF-8".to_string()))?;
+        let text = std::str::from_utf8(&ctx.body).map_err(|_| {
+            reject(
+                400,
+                "Bad Request",
+                "form body is not valid UTF-8".to_string(),
+            )
+        })?;
         let mut map = HashMap::with_capacity(8);
         for pair in text.split('&') {
             if pair.is_empty() {
