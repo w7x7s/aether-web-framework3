@@ -2678,3 +2678,37 @@ removed one.
   a documented rule), 75 (PROB-0028's label), 79 (evidence durability — this slice's detectors are scratch
   and will be deleted; the durable output is the re-derived doc text, which is the shape 79 asks for).
   76, 77 and 78 stay blocked on the owner or on a machine that is not this one.
+
+## Track 81 — a memory-release test sampled the harness's own scheduling (PROB-0033, 2026-10-27)
+
+- **What broke, and where it was found.** Track 75 re-ran its ladder on the tree it had just committed
+  and got `TEST=101`: `a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`
+  (`framework/tests/tests/http2_e2e.rs:1487` on `e81efed`; `:1502` after this track's edits) failed with
+  `left: 32768, right: 0`, then passed 3/3 when
+  run alone. Load-only, and production was never at fault.
+- **The defect class, stated so it can be recognised again.** Both memory-release tests in that file
+  took their baseline as a raw `registered_memory_bytes` read right after the client handshake, but the
+  connection's own `CONN_BASE_MEMORY` (32 KiB, `framework/aether/src/scheduling.rs:61`) is admitted by
+  the server's accept task (`framework/aether/src/app.rs:1658`), not by the handshake. The baseline is
+  therefore a sample of when the *test* ran, not of what the *server* held — and the settle assertion
+  built on it can only fail when the sample wins the race. A test whose expected value is read before
+  the state it measures exists is not measuring the framework; it is measuring the scheduler.
+- **How it was confirmed rather than argued.** A deliberately leaked handler guard
+  (`std::mem::forget(g)` in `serve.rs`'s `dispatch`) makes both fixed tests fail at the settle
+  assertion (65552 vs 32768; 540856 vs 524472). The new baseline is exactly the connection's charge and
+  a leaked stream registration is still caught, so the fix did not make the assertion vacuous.
+- **The rule the class deserves.** Where a test compares against "what the server held before", the
+  baseline is either `0` (sampled before any connection can exist) or a named constant reached through
+  a bounded poll — never a raw read of a value the server writes asynchronously. The same file already
+  carried the correct pattern at `:888`; the sweep that closed this did not add a helper, it pointed
+  the two stragglers at the existing one.
+- **Residual, named not fixed.** `http2_e2e.rs:1531` sleeps a fixed `150 ms` "for the admitted stream
+  to be holding its charges inside the handler". None of it was observed failing, so it was not
+  rewritten on suspicion; a fixed pause is the same bet this track lost, and a bounded poll is the
+  replacement once one is shown to flake. The file's other two `150 ms` occurrences are not this
+  class and were checked: `:1251` asserts on elapsed time (the idle connection must not close before
+  its keep-alive timeout) and `:841` sleeps inside a bounded loop that re-checks its condition.
+- **Gates on the final tree.** Three consecutive `cargo test --workspace` runs at **527 / 0 / 1** over
+  50 `test result:` lines; `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace
+  --all-targets -- -D warnings` exit 0 / 0 warnings; governance `Ran 42 tests` / **OK**; `validate`
+  **exit 1** on the same four standing lines. **Nothing pushed.**

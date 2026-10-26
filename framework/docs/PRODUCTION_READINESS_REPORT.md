@@ -1418,7 +1418,8 @@ track 74's doc edits, one `MultipartError` path that named nothing, one link to 
 pre-existing ones in crates it did not (`benchmarks`' `[job_count]` run line, `runtime`'s
 `aether::AetherApp` link into a non-dependency, `scheduler`'s unqualified `SchedulerEngine::admit`);
 `cargo test --workspace` **527 passed / 0 failed /
-1 ignored** over 50 `test result:` lines (305 unit + 217 integration + 5 doc, `http_e2e` 52);
+1 ignored** over 50 `test result:` lines (305 unit + 217 integration + 5 doc, `http_e2e` 52) — a reading
+of the pre-commit tree; the same ladder re-run on the committed tree is §18 and it was **red**;
 `cargo build --workspace --examples` clean. `.project-governance` tool tests: **`Ran 42 tests`, exit 0
 — after this track's own closure broke one of them.**
 `test_recycling_ratchet`'s forged-reuse sensitivity test hard-coded `PROB-0028` as "an ID that is open
@@ -1432,3 +1433,33 @@ the same four pre-existing recycled-ID findings (PROB-0019) — recorded as fail
 
 **No throughput claim.** The wire/decoded boundary is a byte count read off a live socket, not a rate.
 Nothing in this section is a request-per-second or latency result.
+
+## 18. Addendum — a memory-release test that measured the harness instead of the server (PROB-0033), 2026-10-27
+
+§17's green count came from the tree before its own commits. Re-running the same ladder on the
+committed tree returned `TEST=101`: `a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`
+failed at `framework/tests/tests/http2_e2e.rs:1487` on `e81efed` — the assertion sits at `:1502` after
+this section's own edits — with `a declared extension outlived its HTTP/2 stream` (`left: 32768,
+right: 0`) while passing 3/3 run alone: a load-only failure, and the report keeps it red rather than
+folding it into the 527.
+
+The cause was the test, not the server. Both memory-release tests cited as evidence in this report —
+the §16-era extension-pricing test and the older finished-stream test, in
+`framework/tests/tests/http2_e2e.rs` — took their baseline as `layer.resources().registered_memory_bytes`
+immediately after the client handshake. The connection's own charge — `CONN_BASE_MEMORY`, 32 KiB,
+`framework/aether/src/scheduling.rs:61` — is admitted by the server's accept task, not by the client's
+handshake, so under suite load the sample read 0 and the settle assertion then waited for a stream's
+charge to fall to a baseline that never included the connection. The third test of that shape in the
+same file (`:888`) already did it correctly: wait for `CONN_BASE_MEMORY`, then assert it.
+
+Both raced sites now wait and assert the same way. The assertions are shown to have teeth rather than
+assumed to: with the handler's admission guard deliberately leaked in `serve.rs`'s `dispatch`
+(`std::mem::forget`), both tests fail at the settle assertion (65552 vs 32768, and 540856 vs 524472) —
+so the baseline is exactly the connection's charge and a leaked stream registration is caught. After
+the fix, three consecutive `cargo test --workspace` runs each read **527 passed / 0 failed / 1
+ignored** over 50 `test result:` lines, and `cargo fmt --all -- --check` / `cargo clippy --workspace
+--all-targets -- -D warnings` remain clean (0 bytes / 0 warnings). One fixed-pause wait of the same
+class remains in that file — `:1531`, a `150 ms` sleep before the stream's charges are read — and is
+recorded as unverified rather than rewritten on suspicion; the file's other two `150 ms` occurrences
+are an elapsed-time assertion (`:1251`) and a sleep inside a bounded poll loop (`:841`). Nothing in
+this section is a rate or latency result.
