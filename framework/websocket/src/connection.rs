@@ -10,7 +10,7 @@ use aether_core::error::AetherError;
 use std::fmt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::{parse_client_frame, WsOpcode};
+use crate::{WsOpcode, parse_client_frame};
 
 /// A complete application message. Control frames are handled by the driver and never
 /// surfaced here.
@@ -84,10 +84,12 @@ impl fmt::Display for WsError {
             Self::InvalidUtf8 => f.write_str("WebSocket text message is not valid UTF-8"),
             Self::Closed => f.write_str("WebSocket close frame already sent"),
             Self::UnexpectedEof => f.write_str("WebSocket stream ended without a close frame"),
-            Self::IdleTimeout => f.write_str("WebSocket peer was idle past the configured read timeout"),
-            Self::WriteTimeout => {
-                f.write_str("WebSocket peer consumed no frame bytes past the configured write timeout")
+            Self::IdleTimeout => {
+                f.write_str("WebSocket peer was idle past the configured read timeout")
             }
+            Self::WriteTimeout => f.write_str(
+                "WebSocket peer consumed no frame bytes past the configured write timeout",
+            ),
         }
     }
 }
@@ -189,7 +191,8 @@ where
 
             match frame.opcode {
                 WsOpcode::Ping => {
-                    self.write_frame(WsOpcode::Pong, &frame.payload, true).await?;
+                    self.write_frame(WsOpcode::Pong, &frame.payload, true)
+                        .await?;
                 }
                 WsOpcode::Pong => {}
                 WsOpcode::Close => {
@@ -223,7 +226,8 @@ where
 
     pub async fn send_text(&mut self, text: &str) -> Result<(), WsError> {
         self.ensure_open(text.len())?;
-        self.write_frame(WsOpcode::Text, text.as_bytes(), true).await
+        self.write_frame(WsOpcode::Text, text.as_bytes(), true)
+            .await
     }
 
     pub async fn send_binary(&mut self, payload: &[u8]) -> Result<(), WsError> {
@@ -283,10 +287,7 @@ where
         Ok(())
     }
 
-    fn accept_data_frame(
-        &mut self,
-        frame: crate::ClientFrame,
-    ) -> Result<Option<Message>, WsError> {
+    fn accept_data_frame(&mut self, frame: crate::ClientFrame) -> Result<Option<Message>, WsError> {
         match frame.opcode {
             WsOpcode::Text | WsOpcode::Binary => {
                 if self.fragment_opcode.is_some() {
@@ -306,7 +307,9 @@ where
             }
             WsOpcode::Continuation => {
                 let Some(opcode) = self.fragment_opcode else {
-                    return Err(WsError::Protocol("continuation frame without a start frame"));
+                    return Err(WsError::Protocol(
+                        "continuation frame without a start frame",
+                    ));
                 };
                 if self.fragments.len() + frame.payload.len() > self.limits.max_message_bytes {
                     return Err(WsError::MessageTooLarge);
@@ -834,15 +837,15 @@ mod tests {
         let (opcode, _) = read_frame(&mut peer).await;
         assert_eq!(opcode, 0x8);
 
-        assert!(matches!(ws.ping(b"are you there").await, Err(WsError::Closed)));
+        assert!(matches!(
+            ws.ping(b"are you there").await,
+            Err(WsError::Closed)
+        ));
 
         // The refusal must be total: not one byte after the close frame.
         let mut stray = [0u8; 16];
-        let quiet = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            peer.read(&mut stray),
-        )
-        .await;
+        let quiet =
+            tokio::time::timeout(std::time::Duration::from_millis(50), peer.read(&mut stray)).await;
         assert!(
             quiet.is_err(),
             "a frame was written after Close: {:?}",

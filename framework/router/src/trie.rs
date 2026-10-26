@@ -68,7 +68,7 @@ impl RadixRouter {
     }
 
     /// تسجيل مسار جديد داخل شجرة التوجيه (مثل `/api/v1/users/{id}` أو `/static/*filepath`).
-    /// 
+    ///
     /// يتم تحليل المقاطع وإنشاء العقد الفرعية المناسبة مع فرزها لضمان أسبقية المطابقة الحتمية.
     ///
     /// المقطع الشامل (`*filepath`) يجب أن يكون آخر مقطع في المسار: لأنه يستهلك بقية المسار، فلا
@@ -122,12 +122,15 @@ impl RadixRouter {
             if let Some(name) = dyn_name {
                 declared.push(name.to_string());
             }
-            let child_idx = curr.children.iter().position(|c| match (&c.node_type, &node_type) {
-                (NodeType::Static, NodeType::Static) => c.prefix == seg,
-                (NodeType::Param(_), NodeType::Param(_)) => true,
-                (NodeType::CatchAll(_), NodeType::CatchAll(_)) => true,
-                _ => false,
-            });
+            let child_idx = curr
+                .children
+                .iter()
+                .position(|c| match (&c.node_type, &node_type) {
+                    (NodeType::Static, NodeType::Static) => c.prefix == seg,
+                    (NodeType::Param(_), NodeType::Param(_)) => true,
+                    (NodeType::CatchAll(_), NodeType::CatchAll(_)) => true,
+                    _ => false,
+                });
 
             if let Some(idx) = child_idx {
                 curr = &mut curr.children[idx];
@@ -319,8 +322,15 @@ impl RadixRouter {
                     key: key.as_str(),
                     value: seg,
                 });
-                let res =
-                    self.search(child, method, path, segments, index + 1, params, allowed_bitmask);
+                let res = self.search(
+                    child,
+                    method,
+                    path,
+                    segments,
+                    index + 1,
+                    params,
+                    allowed_bitmask,
+                );
                 if matches!(res, Search::Found { .. }) {
                     return res;
                 }
@@ -435,12 +445,18 @@ mod tests {
         }
 
         // Test Allow header generation
-        let allow = RadixRouter::bitmask_to_allow_header(Method::Get.bitmask() | Method::Post.bitmask());
+        let allow =
+            RadixRouter::bitmask_to_allow_header(Method::Get.bitmask() | Method::Post.bitmask());
         assert!(allow.contains("GET"));
         assert!(allow.contains("POST"));
         assert!(!allow.contains("PUT"));
 
-        let allow_all = RadixRouter::bitmask_to_allow_header(Method::Get.bitmask() | Method::Post.bitmask() | Method::Put.bitmask() | Method::Delete.bitmask());
+        let allow_all = RadixRouter::bitmask_to_allow_header(
+            Method::Get.bitmask()
+                | Method::Post.bitmask()
+                | Method::Put.bitmask()
+                | Method::Delete.bitmask(),
+        );
         assert!(allow_all.contains("GET"));
         assert!(allow_all.contains("POST"));
         assert!(allow_all.contains("PUT"));
@@ -475,7 +491,9 @@ mod tests {
             other => panic!("expected deep catch-all match, got {other:?}"),
         }
         match router.find(Method::Get, "/static/logo.png") {
-            MatchResult::Found { params, .. } => assert_eq!(get(&params, "filepath"), Some("logo.png")),
+            MatchResult::Found { params, .. } => {
+                assert_eq!(get(&params, "filepath"), Some("logo.png"))
+            }
             other => panic!("expected single-segment catch-all match, got {other:?}"),
         }
 
@@ -551,7 +569,9 @@ mod tests {
                 assert_eq!(params.len(), 1);
                 assert_eq!(get(&params, "user"), Some("42"));
             }
-            other => panic!("expected the sibling route with a static tail to match, got {other:?}"),
+            other => {
+                panic!("expected the sibling route with a static tail to match, got {other:?}")
+            }
         }
     }
 
@@ -586,7 +606,9 @@ mod tests {
                 assert_eq!(get(&params, "x"), None);
                 assert_eq!(get(&params, "y"), None);
             }
-            other => panic!("expected the two-param route with a static tail to match, got {other:?}"),
+            other => {
+                panic!("expected the two-param route with a static tail to match, got {other:?}")
+            }
         }
     }
 
@@ -603,7 +625,8 @@ mod tests {
                 let path_start = path.as_ptr() as usize;
                 let value_start = value.as_ptr() as usize;
                 assert!(
-                    value_start > path_start && value_start + value.len() <= path_start + path.len(),
+                    value_start > path_start
+                        && value_start + value.len() <= path_start + path.len(),
                     "catch-all value must point inside the original request path"
                 );
                 assert_eq!(value, "deep/nested/value");
@@ -815,7 +838,11 @@ mod tests {
             MatchResult::Found { handler_id, params } => {
                 assert_eq!(handler_id, 2);
                 assert_eq!(get(&params, "user"), Some("7"));
-                assert_eq!(get(&params, "id"), None, "POST declared {{user}}, not {{id}}");
+                assert_eq!(
+                    get(&params, "id"),
+                    None,
+                    "POST declared {{user}}, not {{id}}"
+                );
             }
             other => panic!("expected merged param route, got {other:?}"),
         }
@@ -823,7 +850,11 @@ mod tests {
             MatchResult::Found { handler_id, params } => {
                 assert_eq!(handler_id, 1);
                 assert_eq!(get(&params, "id"), Some("7"));
-                assert_eq!(get(&params, "user"), None, "GET declared {{id}}, not {{user}}");
+                assert_eq!(
+                    get(&params, "user"),
+                    None,
+                    "GET declared {{id}}, not {{user}}"
+                );
             }
             other => panic!("expected merged param route, got {other:?}"),
         }
@@ -877,7 +908,9 @@ mod tests {
 
         for path in ["/users/9", "/users/9/", "/users//9"] {
             match router.find(Method::Get, path) {
-                MatchResult::Found { params, .. } => assert_eq!(get(&params, "id"), Some("9"), "path={path}"),
+                MatchResult::Found { params, .. } => {
+                    assert_eq!(get(&params, "id"), Some("9"), "path={path}")
+                }
                 other => panic!("path={path} expected match, got {other:?}"),
             }
         }
@@ -923,7 +956,13 @@ mod tests {
         router.add_route(Method::Get, "/s/*rest", 1);
 
         // 64 segments deep, exercising the SmallVec spill to the heap.
-        let deep = format!("/s/{}", (0..64).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/"));
+        let deep = format!(
+            "/s/{}",
+            (0..64)
+                .map(|i| format!("d{i}"))
+                .collect::<Vec<_>>()
+                .join("/")
+        );
         match router.find(Method::Get, &deep) {
             MatchResult::Found { params, .. } => {
                 let value = get(&params, "rest").unwrap();

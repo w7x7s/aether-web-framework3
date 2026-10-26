@@ -47,7 +47,10 @@ impl RouteNode {
         if !self.supports_method(method) {
             return None;
         }
-        self.handlers.iter().find(|(m, _)| *m == method).map(|(_, h)| *h)
+        self.handlers
+            .iter()
+            .find(|(m, _)| *m == method)
+            .map(|(_, h)| *h)
     }
 
     pub fn add_handler(&mut self, method: Method, handler: HandlerId) {

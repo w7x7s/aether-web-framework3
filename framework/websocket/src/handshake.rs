@@ -5,7 +5,7 @@
 //! security primitive here, and `ring`'s legacy SHA-1 implementation is used to avoid a
 //! hand-written hash.
 
-use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
+use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use std::fmt;
 
 /// The fixed GUID from RFC 6455 §1.3.
@@ -218,7 +218,13 @@ mod tests {
     fn rejects_missing_or_invalid_fields() {
         let valid = "dGhlIHNhbXBsZSBub25jZQ==";
         assert_eq!(
-            validate_handshake("POST", Some("websocket"), Some("Upgrade"), Some("13"), Some(valid)),
+            validate_handshake(
+                "POST",
+                Some("websocket"),
+                Some("Upgrade"),
+                Some("13"),
+                Some(valid)
+            ),
             Err(HandshakeError::MethodNotGet)
         );
         assert_eq!(
@@ -230,7 +236,13 @@ mod tests {
             Err(HandshakeError::MissingUpgrade)
         );
         assert_eq!(
-            validate_handshake("GET", Some("websocket"), Some("keep-alive"), Some("13"), Some(valid)),
+            validate_handshake(
+                "GET",
+                Some("websocket"),
+                Some("keep-alive"),
+                Some("13"),
+                Some(valid)
+            ),
             Err(HandshakeError::MissingConnection)
         );
         assert_eq!(
@@ -238,7 +250,13 @@ mod tests {
             Err(HandshakeError::MissingVersion)
         );
         assert_eq!(
-            validate_handshake("GET", Some("websocket"), Some("Upgrade"), Some("8"), Some(valid)),
+            validate_handshake(
+                "GET",
+                Some("websocket"),
+                Some("Upgrade"),
+                Some("8"),
+                Some(valid)
+            ),
             Err(HandshakeError::UnsupportedVersion)
         );
         assert_eq!(
@@ -254,7 +272,13 @@ mod tests {
             "dGhlIHNhbXBsZSBub25jZQ==\r\n",
         ] {
             assert_eq!(
-                validate_handshake("GET", Some("websocket"), Some("Upgrade"), Some("13"), Some(key)),
+                validate_handshake(
+                    "GET",
+                    Some("websocket"),
+                    Some("Upgrade"),
+                    Some("13"),
+                    Some(key)
+                ),
                 Err(HandshakeError::InvalidKey),
                 "key {key:?} must be rejected"
             );

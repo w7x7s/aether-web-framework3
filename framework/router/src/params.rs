@@ -12,4 +12,3 @@ pub struct Param<'a> {
 }
 
 pub type PathParams<'a> = SmallVec<[Param<'a>; 4]>;
-

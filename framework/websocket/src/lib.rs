@@ -11,7 +11,7 @@ pub mod connection;
 pub mod handshake;
 
 pub use connection::{Message, WebSocket, WebSocketLimits, WsError};
-pub use handshake::{accept_for_key, validate_handshake, HandshakeError, WS_GUID};
+pub use handshake::{HandshakeError, WS_GUID, accept_for_key, validate_handshake};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum WsOpcode {
@@ -204,7 +204,10 @@ mod tests {
 
         for opcode in [0x3u8, 0x7, 0xB, 0xF] {
             let raw = frame(true, opcode, b"", None);
-            assert!(parse_frame(&raw).is_err(), "opcode {opcode:#x} must be rejected");
+            assert!(
+                parse_frame(&raw).is_err(),
+                "opcode {opcode:#x} must be rejected"
+            );
         }
     }
 
@@ -236,7 +239,10 @@ mod tests {
         // 126 encoded in the 7-bit form (not minimal) when it fits.
         let mut raw = vec![0x82, 126, 0, 100];
         raw.extend(std::iter::repeat_n(0u8, 100));
-        assert!(parse_frame(&raw).is_err(), "non-minimal 16-bit length must fail");
+        assert!(
+            parse_frame(&raw).is_err(),
+            "non-minimal 16-bit length must fail"
+        );
 
         // 64-bit length below 65536 is non-minimal.
         let mut raw = vec![0x82, 127];
