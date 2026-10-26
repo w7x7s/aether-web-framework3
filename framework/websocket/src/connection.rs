@@ -2,7 +2,9 @@
 //!
 //! Reads masked client frames, assembles fragmented messages, answers pings, and performs
 //! the closing handshake. Every read is bounded before the payload is buffered, so a frame
-//! header declaring a terabyte cannot make the server allocate it.
+//! header declaring a terabyte cannot make the server allocate it. Every write is bounded by
+//! the peer's consumption, so a peer that stops reading cannot park a session in a socket that
+//! will not take bytes.
 
 use aether_core::error::AetherError;
 use std::fmt;
@@ -30,6 +32,11 @@ pub struct WebSocketLimits {
     /// peer before the connection is failed with [`WsError::IdleTimeout`]. Any frame counts
     /// (including pings), so a heartbeat satisfies it. `None` disables the timeout.
     pub read_timeout: Option<std::time::Duration>,
+    /// Inactivity policy for sending: the maximum time the peer may leave one outgoing frame
+    /// with no bytes consumed before the write fails with [`WsError::WriteTimeout`]. Like
+    /// [`Self::read_timeout`] this bounds an interval, not a frame: a peer that keeps consuming
+    /// may take any total time for a large frame. `None` disables the timeout.
+    pub write_timeout: Option<std::time::Duration>,
 }
 
 impl Default for WebSocketLimits {
@@ -40,6 +47,11 @@ impl Default for WebSocketLimits {
             // A silent peer for two minutes is treated as gone: idle sockets otherwise
             // pin a task, a connection slot, and their read buffer indefinitely.
             read_timeout: Some(std::time::Duration::from_secs(120)),
+            // Ten seconds of zero consumption is the same peer-dead signal on the way out, and
+            // matches `ServerLimits::write_timeout`. It cannot be folded into `read_timeout`: a
+            // peer that pings while its receive window stays shut satisfies the read deadline and
+            // starves the write, and the read deadline only ever bounds a wait inside `recv`.
+            write_timeout: Some(std::time::Duration::from_secs(10)),
         }
     }
 }
@@ -56,6 +68,11 @@ pub enum WsError {
     UnexpectedEof,
     /// No bytes arrived from the peer within `WebSocketLimits::read_timeout`.
     IdleTimeout,
+    /// The peer consumed no bytes of an outgoing frame for `WebSocketLimits::write_timeout`.
+    /// The frame this error interrupted is only partly on the wire, so the connection's framing
+    /// is no longer trustworthy and the session must end; the transport is not closed here
+    /// because a close frame would be written into the same stalled socket.
+    WriteTimeout,
 }
 
 impl fmt::Display for WsError {
@@ -68,6 +85,9 @@ impl fmt::Display for WsError {
             Self::Closed => f.write_str("WebSocket close frame already sent"),
             Self::UnexpectedEof => f.write_str("WebSocket stream ended without a close frame"),
             Self::IdleTimeout => f.write_str("WebSocket peer was idle past the configured read timeout"),
+            Self::WriteTimeout => {
+                f.write_str("WebSocket peer consumed no frame bytes past the configured write timeout")
+            }
         }
     }
 }
@@ -347,6 +367,16 @@ where
         Ok(())
     }
 
+    /// Writes one server frame, unmasked as RFC 6455 §5.1 requires of a server.
+    ///
+    /// With `WebSocketLimits::write_timeout` set, the frame reaches the transport in pieces and
+    /// every wait for socket space is bounded. A peer that stops reading then costs the session one
+    /// interval instead of its lifetime: before this bound the wait belonged to the socket, and the
+    /// parked task held its connection slot and its buffer registration while `read_timeout` —
+    /// which only bounds a wait inside [`Self::recv`] — could not reach it.
+    ///
+    /// An interrupted write leaves a partial frame on the wire, so a [`WsError::WriteTimeout`]
+    /// invalidates the connection: the caller ends the session instead of retrying.
     async fn write_frame(
         &mut self,
         opcode: WsOpcode,
@@ -373,9 +403,22 @@ where
             10
         };
 
-        self.io.write_all(&header[..header_len]).await?;
-        self.io.write_all(payload).await?;
-        self.io.flush().await?;
+        match self.limits.write_timeout {
+            None => {
+                self.io.write_all(&header[..header_len]).await?;
+                self.io.write_all(payload).await?;
+                self.io.flush().await?;
+            }
+            Some(limit) => {
+                // Header, payload and flush draw on one budget: the peer may take any total time
+                // over a frame, as long as every interval it is given pays for the next one.
+                let mut budget = WriteBudget::new(limit);
+                let Self { io, .. } = self;
+                write_bounded(io, &header[..header_len], &mut budget).await?;
+                write_bounded(io, payload, &mut budget).await?;
+                flush_bounded(io, &mut budget).await?;
+            }
+        }
         Ok(())
     }
 
@@ -393,6 +436,77 @@ where
         }
         err
     }
+}
+
+/// The least payload one write interval must move to renew its deadline.
+///
+/// Renewal on *any* progress makes a session's lifetime unbounded for a peer that grants one
+/// window update per interval — the shape PROB-0022 settled for HTTP/2 — so the same timer doubles
+/// as a floor on how slowly a peer may consume: `MIN_PROGRESS_FOR_RENEWAL / write_timeout` of
+/// payload. Requiring it is what bounds a stalled peer; deliberately *not* putting an absolute
+/// per-frame cap alongside it is what keeps a large frame deliverable to a slow but reading one.
+/// The figure matches the HTTP/2 frontend so one timeout means one rate floor across both emitters.
+const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;
+
+/// One frame's share of the peer's write budget: the interval bound and the progress tally that
+/// decides whether a wait earns the next one.
+struct WriteBudget {
+    limit: std::time::Duration,
+    deadline: tokio::time::Instant,
+    earned: usize,
+}
+
+impl WriteBudget {
+    fn new(limit: std::time::Duration) -> Self {
+        Self {
+            limit,
+            deadline: tokio::time::Instant::now() + limit,
+            earned: 0,
+        }
+    }
+
+    /// Charges a completed write. Moving bytes is necessary for a renewal but not sufficient:
+    /// credit accumulated across waits counts toward the minimum, which then restarts the tally
+    /// and the clock with it.
+    fn record(&mut self, written: usize) {
+        self.earned += written;
+        if self.earned >= MIN_PROGRESS_FOR_RENEWAL {
+            self.earned = 0;
+            self.deadline = tokio::time::Instant::now() + self.limit;
+        }
+    }
+}
+
+/// Hand `buf` to the transport, failing the frame if the budget runs out before it does.
+async fn write_bounded<S>(io: &mut S, buf: &[u8], budget: &mut WriteBudget) -> Result<(), WsError>
+where
+    S: AsyncWrite + Unpin,
+{
+    let mut offset = 0usize;
+    while offset < buf.len() {
+        let written = tokio::time::timeout_at(budget.deadline, io.write(&buf[offset..]))
+            .await
+            .map_err(|_| WsError::WriteTimeout)??;
+        if written == 0 {
+            return Err(WsError::Io(std::io::Error::from(
+                std::io::ErrorKind::WriteZero,
+            )));
+        }
+        offset += written;
+        budget.record(written);
+    }
+    Ok(())
+}
+
+/// The same bound on the trailing flush, which a buffering transport (TLS) can make a real wait.
+async fn flush_bounded<S>(io: &mut S, budget: &mut WriteBudget) -> Result<(), WsError>
+where
+    S: AsyncWrite + Unpin,
+{
+    tokio::time::timeout_at(budget.deadline, io.flush())
+        .await
+        .map_err(|_| WsError::WriteTimeout)?
+        .map_err(WsError::Io)
 }
 
 fn map_parse_error(err: AetherError) -> WsError {
@@ -733,6 +847,146 @@ mod tests {
             quiet.is_err(),
             "a frame was written after Close: {:?}",
             stray
+        );
+    }
+
+    /// PROB-0030: `recv` bounded its reads and nothing bounded a write, so a peer that stopped
+    /// taking bytes parked the session for as long as it liked — and `read_timeout` could not reach
+    /// it, because a task sitting in a write never returns to the wait that deadline bounds. The
+    /// outer `timeout` is the reproduction: on the tree before this bound the send does not come
+    /// back at all, so the test reports the park rather than hanging the suite.
+    #[tokio::test]
+    async fn a_peer_that_stops_consuming_costs_the_session_one_write_interval() {
+        let (server, _peer) = tokio::io::duplex(8);
+        let window = std::time::Duration::from_millis(40);
+        let limits = WebSocketLimits {
+            read_timeout: Some(std::time::Duration::from_secs(30)),
+            write_timeout: Some(window),
+            ..WebSocketLimits::default()
+        };
+        let mut ws = WebSocket::from_parts(server, Vec::new(), limits);
+
+        let started = tokio::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ws.send_text(&"x".repeat(4096)),
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        let err = match outcome {
+            Err(_) => panic!("the send never returned: this write still has no deadline"),
+            Ok(Ok(())) => panic!("a 4 KiB frame left the socket a peer never read from"),
+            Ok(Err(err)) => err,
+        };
+        assert!(matches!(err, WsError::WriteTimeout), "got {err:?}");
+        assert!(
+            elapsed >= window,
+            "the peer was not even given its interval: {elapsed:?}"
+        );
+        assert!(
+            elapsed < window * 20,
+            "the stalled write outlived its interval: {elapsed:?}"
+        );
+    }
+
+    /// The bound is an interval, not a frame. A peer that consumes well above the renewal floor may
+    /// take any total time: this frame needs some fifteen drains and about twice the deadline to
+    /// deliver, and none of those waits may cut it off. An absolute per-frame cap fails here —
+    /// which is the other half of the trade `MIN_PROGRESS_FOR_RENEWAL` makes, and the reason the
+    /// bound is a rate floor rather than a size limit.
+    #[tokio::test]
+    async fn a_peer_that_reads_slowly_gets_the_whole_frame() {
+        let (server, mut peer) = tokio::io::duplex(16 * 1024);
+        let window = std::time::Duration::from_millis(100);
+        let limits = WebSocketLimits {
+            read_timeout: None,
+            write_timeout: Some(window),
+            ..WebSocketLimits::default()
+        };
+        let mut ws = WebSocket::from_parts(server, Vec::new(), limits);
+
+        let payload = "x".repeat(60 * 1024);
+        let body_len = payload.len();
+        let frame_len = body_len + 4;
+        let started = tokio::time::Instant::now();
+        let sender = tokio::spawn(async move { ws.send_text(&payload).await });
+
+        // Drain a 4 KiB slice every seventh of an interval: every gap between renewals is far
+        // inside the deadline, while the frame as a whole takes twice the deadline to deliver.
+        let mut received: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while received.len() < frame_len {
+            tokio::time::sleep(window / 7).await;
+            let n = peer.read(&mut chunk).await.expect("peer read");
+            if n == 0 {
+                // The writer gave up and dropped the session. Break rather than spin: a detector
+                // that hangs is worth less than one that fails, and the assertion below says why.
+                break;
+            }
+            received.extend_from_slice(&chunk[..n]);
+        }
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), sender)
+            .await
+            .expect("the send task never finished")
+            .expect("send task panicked");
+        let elapsed = started.elapsed();
+
+        assert!(
+            matches!(outcome, Ok(())),
+            "a reading peer was cut off: {outcome:?}"
+        );
+        assert!(
+            elapsed > window,
+            "the frame finished inside one interval, so this never tested a total time: {elapsed:?}"
+        );
+        assert_eq!(received[0], 0x81, "fin + text opcode");
+        assert_eq!(received[1], 126, "16-bit extended length");
+        assert_eq!(&received[2..4], &(body_len as u16).to_be_bytes());
+        assert_eq!(received.len(), frame_len);
+    }
+
+    /// The floor has to be paid, not merely touched. A peer that hands back one byte per interval
+    /// renews a deadline that renews on any progress, and buys itself a session that never ends —
+    /// the shape PROB-0022 settled for HTTP/2. So the trickle must still be running when the writer
+    /// is judged: four intervals of one byte every fifth of an interval, raced against the send, and
+    /// the send has to win by failing. A test that drained and then waited would let an
+    /// any-progress renewal look correct, because the writer is only stalled after the peer stops.
+    #[tokio::test]
+    async fn a_peer_that_trickles_one_byte_per_interval_is_shed() {
+        let (server, mut peer) = tokio::io::duplex(8);
+        let window = std::time::Duration::from_millis(100);
+        let limits = WebSocketLimits {
+            read_timeout: None,
+            write_timeout: Some(window),
+            ..WebSocketLimits::default()
+        };
+        let mut ws = WebSocket::from_parts(server, Vec::new(), limits);
+
+        let payload = "x".repeat(60 * 1024);
+        let mut sender = tokio::spawn(async move { ws.send_text(&payload).await });
+
+        let trickle = async {
+            let mut byte = [0u8; 1];
+            for _ in 0..20 {
+                tokio::time::sleep(window / 5).await;
+                if peer.read(&mut byte).await.unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+        };
+
+        let sent = tokio::select! {
+            joined = &mut sender => joined.expect("send task panicked"),
+            _ = trickle => panic!(
+                "a peer moving one byte per interval kept the write alive through four intervals; \
+                 renewal is being bought with any progress instead of the floor"
+            ),
+        };
+
+        assert!(
+            matches!(sent, Err(WsError::WriteTimeout)),
+            "the trickle peer was not shed on the write floor: {sent:?}"
         );
     }
 }

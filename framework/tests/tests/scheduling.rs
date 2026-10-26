@@ -538,6 +538,101 @@ async fn live_websocket_session_holds_its_buffer_registration() {
     let _ = server.stop().await;
 }
 
+/// PROB-0030's consequence, measured rather than inferred. A session parked in a write kept its
+/// slot and its 32 MiB buffer registration for as long as the peer liked, because `read_timeout`
+/// bounds only a wait inside `recv` and a task sitting in a write never reaches one: the probe run
+/// before this bound landed reported `active=1 registered=33603584` six seconds into a 300 ms read
+/// deadline (`C:/tmp/t72/probe_b.log`). Here the read deadline is 150x the write deadline, so only
+/// the write bound can be what releases the budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_peer_that_stops_reading_loses_its_buffer_registration() {
+    let mut app = AetherApp::new();
+    app = app.with_websocket_limits(WebSocketLimits {
+        read_timeout: Some(Duration::from_secs(30)),
+        write_timeout: Some(Duration::from_millis(200)),
+        ..WebSocketLimits::default()
+    });
+    app.ws("/ws", |_, mut socket| async move {
+        let text = "x".repeat(1024 * 1024);
+        loop {
+            if socket.send_text(&text).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let server = SchedServer::start(
+        app,
+        base_cfg(PolicyKind::AdaptiveTree),
+        SchedulingResourceConfig::default(),
+    )
+    .await;
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    stream
+        .write_all(
+            b"GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\n\
+              Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .expect("write upgrade");
+    let mut buf = vec![0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf))
+        .await
+        .expect("no answer to the upgrade")
+        .expect("read");
+    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert!(head.starts_with("HTTP/1.1 101"), "got: {head}");
+
+    // Handshake in, nothing read afterwards. `wait_connections` gives up after five seconds, which
+    // is a sixteenth of the read deadline: a session still parked at that point stayed parked.
+    let started = std::time::Instant::now();
+    let metrics = wait_connections(&server, 0).await;
+    let waited = started.elapsed();
+    let res = server.layer.resources();
+    assert_eq!(
+        res.registered_memory_bytes, 0,
+        "a stalled peer still holds the session buffers after {waited:?}: {}",
+        res.registered_memory_bytes
+    );
+    assert_eq!(
+        res.active_connections, 0,
+        "the parked session never left its slot: {res:?}"
+    );
+
+    // The release has to be observable on the wire too. The peer is owed whatever the socket had
+    // room for before it stalled, so the assertion is about the end of the stream, not its start:
+    // draining must reach a close rather than sit on a socket nobody is going to feed again.
+    let mut drained = 0usize;
+    let finished = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut after = [0u8; 4096];
+        loop {
+            match stream.read(&mut after).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => drained += n,
+            }
+        }
+    })
+    .await;
+    assert!(
+        finished.is_ok(),
+        "the stalled session's socket never reached its end: {waited:?}"
+    );
+    assert!(
+        drained > 0,
+        "nothing was ever pushed, so this never tested a stalled write"
+    );
+    assert!(
+        waited < Duration::from_secs(5),
+        "the write bound did not end the session promptly: {waited:?}"
+    );
+    assert!(
+        metrics.completed >= 1,
+        "sessions ended on their own terms: {metrics:?}"
+    );
+    let _ = server.stop().await;
+}
+
 /// A panicking WS handler used to be tallied as a clean completion: the select arm threw
 /// away the JoinHandle result and called `complete()` either way, which both hides crashes
 /// and feeds a crashed session into the adaptive baselines. The HTTP path already maps

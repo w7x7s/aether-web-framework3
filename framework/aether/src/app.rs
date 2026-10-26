@@ -1155,8 +1155,8 @@ impl AetherApp {
         self
     }
 
-    /// Set resource limits for accepted WebSocket connections, including the inactivity
-    /// policy (`WebSocketLimits::read_timeout`, 120s by default). Applies to every route.
+    /// Set resource limits for every accepted WebSocket session, including both inactivity
+    /// policies: `WebSocketLimits::read_timeout` (120s) and `WebSocketLimits::write_timeout` (10s).
     #[must_use]
     pub fn with_websocket_limits(mut self, limits: aether_websocket::WebSocketLimits) -> Self {
         self.websocket_limits = limits;
