@@ -2353,3 +2353,84 @@ item on the list whose evidence status was still only "read from the code".
   and after — this track fixed the *sibling-same-method* case only. The `Path<T>`/`Query<T>`
   extractor docs needed no change: the defect was in which key a capture arrived under, not in how a
   key is read.
+
+## Track 72 — PROB-0030 closed: the write side of a WebSocket session gets a deadline (2026-10-26)
+
+The owner's mandate for this track was «اتخذ قرار» under the standing decision-independence policy:
+take the next registered problem and close it on the evidence. PROB-0030 was chosen because it was the
+only open problem whose close was a contained code change — PROB-0016/0027/0028 are pricing decisions,
+PROB-0011/0005/0009's remaining halves are API breaks that need the owner's release decision, and
+PROB-0012 needs a machine this project does not have.
+
+- **It was reproduced at two levels before the tree was touched.** Deterministic: `WebSocket` over
+  `tokio::io::duplex(8)` with a peer that never reads — `send_text` parks, and the read deadline cannot
+  fire because a task sitting in a write never reaches `recv`. Wire: a live TCP client that reads the
+  `101` and nothing else, against `read_timeout: Some(300ms)`, handler sending 1 MiB frames; six seconds
+  in the scheduler still reported `active=1 registered=33603584` (`C:/tmp/t72/probe_b.log`, scratch).
+  That number is the consequence stated in bytes: the 33,570,816 B buffer pair plus the 32,768 B
+  connection base, held for as long as the peer liked, by a session that could be one line of handler.
+- **The shape came from inside this repo.** `WebSocketLimits::write_timeout` (default 10 s — the value
+  `ServerLimits::write_timeout` already uses for an HTTP/1 response and for the `101` write, so this
+  closes an asymmetry rather than inventing a policy), `WsError::WriteTimeout`, and a `WriteBudget`
+  renewed only after `MIN_PROGRESS_FOR_RENEWAL` = 1024 B has left, which is the earned-renewal rule
+  track 67 settled for HTTP/2 (`http2.rs:521`). **Rejected: a total cap per frame.** It is the weaker
+  option and it fails a peer that consumes normally but slowly — exactly the peer a bounded *interval*
+  is supposed to keep alive; D1 refused the same shape for HTTP/2 responses, and `http2.rs:529-531`
+  records why HTTP/1 differs (one socket, one response) and why a session, which is neither, follows
+  the interval rule.
+- **The API break was checked on this host, not argued.** `WebSocketLimits` is not
+  `#[non_exhaustive]`, so a new public field breaks out-of-tree struct-literal construction; a private
+  field or builder breaks it *more* (E0451 plus functional-update-expression rules), so the public
+  field is the least-breaking shape available. Host-wide search found no source-level consumer of
+  `WebSocketLimits` or `WsError` in `my_cool_site`/`threekway` (the path-dep consumer), `aether-probe`,
+  `aether-bench-compare` or `benchmarks/rust_aether` — only build artifacts. So the honest statement is
+  "verified against the consumers on this host", not "cannot break anyone".
+- **Four tests, three mutants, no overlap** (`C:/tmp/t72/mutants_m1m3.log`, scratch): M1 (remove the
+  bound) is killed by the stall test, the trickle test and the wire test; M2 (absolute per-frame cap)
+  only by `a_peer_that_reads_slowly_gets_the_whole_frame`; M3 (renew on any progress) only by
+  `a_peer_that_trickles_one_byte_per_interval_is_shed`. Each test therefore owns a distinct failure
+  mode and none is a restatement of another.
+- **Both of the test-shape lessons this track learned came from running the mutants.** M2 *hung* the
+  suite first: the paced reader's drain loop had no EOF exit, so a writer that gave up left the test
+  spinning — a detector that hangs reports nothing, so the loop now breaks on `Ok(0)` and the test
+  fails instead. M3 *survived* first: the trickle completed its 20 drains before the assertion ran, so
+  a parked writer was being judged after it had already been abandoned; the test now races the live
+  trickle against the send future with `tokio::select!`, and M3 dies. A mutant that passes is a hole in
+  the test, not a free pass for the code.
+- **Gates, as measured on the final tree.** `cargo test --workspace` exit 0 at **513 / 0 / 1**, 50
+  `test result:` lines = 295 unit + 213 integration + 5 doc (`aether-websocket` 25 → 28, `scheduling`
+  17 → 18). `cargo fmt --all --check` exit 1 at the standing **570 hunks / 65 files** — it first read
+  574, the four extra hunks all inside this track's new test, corrected by hand; the pre-existing drift
+  in `scheduling.rs` (43 → 39 hunks in that file alone) was deliberately *not* reformatted. `cargo
+  clippy -p aether-websocket --all-targets` is clean, 0 warnings, and neither of the `scheduling`
+  target's 2 warnings falls in a track-72 range (they are at `scheduling.rs:52` and `:197-198`).
+  `validate` exit 1 with the same three `[RECYCLED ID]` rows and `[OPEN VS HISTORY] REQ-0001`;
+  `status` recount: Problems 9 → **8**. `fmt`, `clippy` and `validate` stay red for the recorded
+  reasons, so the project is not green overall.
+- **Count and coordinate sweep this track owed the live docs** (every figure re-derived from the run
+  above or from the file it describes): `README.md`, `framework/README.md` (total, split, `scheduling`
+  18), `framework/docs/BASELINE_MEASUREMENTS.md` (provenance chain, `aether-websocket` row,
+  integration row, total row, and the Unit-Tests snapshot note, which read **268** while the table
+  beside it read 292 — a self-contradiction in one sentence, now both 295),
+  `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` (evidence header, its dated chain and its "35 tests
+  added since" figure, which is 39, per-target list, `http2_e2e` 36 → 37 re-confirmed by `grep -c
+  tokio::test`, the WebSocket driver row, Unit + Integration rows),
+  `framework/docs/PRODUCTION_READINESS_REPORT.md` (a ninth dated reading, the eighth superseded in
+  place), `framework/docs/ACTIX_FAIR_COMPARISON.md` (F7 rewritten: its coordinates were dead —
+  `connection.rs:30-42`/`146-149`/`604`/`617` and `app.rs:1148-1152`/`1940-1944` — and the row claimed
+  F7 was closed when only the *read* half ever was), and `.project-governance/WORKING_CONTEXT.md`
+  (counts paragraph + this track's entry).
+- **Left as found, stated rather than implied.** A peer that pays 1024 B per interval keeps a session
+  for an unbounded total time — that is the definition of an interval bound, not an oversight, and the
+  test that proves it also proves the frame arrives whole. A write that times out can leave a partial
+  frame on the wire; `write_frame`'s doc says so, and no close frame is promised afterwards. Nothing
+  was measured over a real slow link or behind TLS (PROB-0012 still open). The scheduling-layer release
+  is asserted on the wire; the task abort itself is the existing handover path, unchanged here.
+- **Also delivered this track, at the owner's request** («اعمل خطط لاصللح مشاكل وتحسين اطر العمل»):
+  `.project-governance/notes/2026-10-26-remediation-roadmap.md` — tracks 73–79 sequenced by what is
+  blocked on evidence versus what is blocked on an owner decision or a machine, with the current gate
+  table. Tracks 73 (the standing `fmt`/`clippy`/`validate` debt), 74 (PROB-0016/0027 pricing), 75
+  (PROB-0028) and 79 (evidence durability — this track's own probe logs are in `C:/tmp` and will be
+  deleted, which is why the durable figures are in the table and the tests) proceed without asking;
+  76 (the breaking halves), 77 (Linux/macOS parity) and 78 (perf, which is the owner's machine and the
+  owner's measurements) do not.

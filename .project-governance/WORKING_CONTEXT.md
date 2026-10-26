@@ -4,7 +4,9 @@
 Execute REQ-0001: full Aether re-engineering mission (10 phases per vision doc attached 2026-10-18).
 
 ## Active Track
-Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verified:
+Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verified
+(the per-target counts in the bullets below are that delivery's reading, not the current tree's — the
+current per-target table is `framework/docs/BASELINE_MEASUREMENTS.md`, re-measured 2026-10-26):
 - `aether-scheduler` crate: protocol-independent engine (admission, bounded queues,
   three-class tree, baseline from measurements excluding large jobs, quota slicing,
   starvation guard, adaptive per-kind capacity; FIFO/RR/Deficit/AdaptiveTree policies)
@@ -20,17 +22,19 @@ Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verifi
   while HTTP traffic kept flowing)
 
 Workspace at the time of that delivery: 328 tests, 0 failures, 1 ignored (46 suites; was 258).
-Release build clean. (Current tree, 2026-10-26, after track 71: **509 tests, 0 failures, 1 ignored**
-— 292 unit + 212 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
+Release build clean. (Current tree, 2026-10-26, after track 72: **513 tests, 0 failures, 1 ignored**
+— 295 unit + 213 integration + 5 doc, 50 result lines; track 60 measured 488 and track 61 added no
 tests, track 62's three `app.rs` worker-count tests took it to 491, track 65's one `app.rs`
 bind-advice test took it to 492, track 67's one `http2_e2e` wire test (the paced-reader pair to
 the trickle test) took it to 493, track 68's four `http2.rs` unit tests — three body shapes for
 `price_response_body` and one refused-upload registration case — took it to 497, track 69's six —
 three `transport.rs` classifier tests, two `trie.rs` catch-all tests, one `http_e2e` HTTP/1.0-upgrade
 wire test — took it to 503, track 70's three `http_e2e`/`scheduling` wire tests for delivering a
-buffer-limit 413 took it to 506, and track 71's three — two `trie.rs` unit tests and one `extractors`
+buffer-limit 413 took it to 506, track 71's three — two `trie.rs` unit tests and one `extractors`
 wire test pinning that a shared radix `Param` level reports each sibling route's own capture name —
-took it to 509.
+took it to 509, and track 72's four — three `aether-websocket` unit tests and one `scheduling` wire
+test holding a session whose peer stops consuming, which is what releases its slot and its 33,570,816 B
+buffer registration — took it to 513.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -729,6 +733,73 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 72 — **PROB-0030 closed: a WebSocket session whose peer stops consuming is now
+failed by a write deadline, and the buffers it was priced against are released. The defect track 69
+registered as "read from the code, not reproduced" was reproduced at two levels first**):
+Continuing the owner's standing mandate («اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق الكود»), this track
+took the registered exposure whose consequence is a budget the scheduler can never reclaim. No
+performance claim is made anywhere on it.
+- **Reproduced before anything was changed.** Deterministic level: a `tokio::io::duplex(8)` peer that
+  never reads leaves `send_text` parked forever — the session task, its slot and its registration all
+  stay. Wire level: a real TCP client that reads only the `101` and nothing after it, against a server
+  with `read_timeout: Some(300ms)` and a handler pushing 1 MiB frames; six seconds in, the scheduler
+  still reported `active=1 registered=33603584` (`C:/tmp/t72/probe_b.log`, scratch — the number that
+  outlives this note is the assertion in the wire test, not the log). The 33,603,584 B is
+  `max_message_bytes + max_frame_bytes + CONN_BASE_MEMORY`; the 33,570,816 B the docs quote is the
+  buffer pair alone. Nothing in `recv`'s deadline could ever fire, because a task sitting in a write
+  never reaches a read.
+- **Shape chosen from in-repo precedent, not invented.** `WebSocketLimits::write_timeout`
+  (`connection.rs:35-39`, `Some(10s)` default at `:54` — the same figure `ServerLimits::write_timeout`
+  already uses for the HTTP/1 response and for the `101` handshake write, so the asymmetry inside one
+  framework closes rather than moves) + `WsError::WriteTimeout` + a `WriteBudget` (`:453`) that
+  `write_bounded`/`flush_bounded` (`:481`/`:502`) hold against `timeout_at`. It bounds **an interval,
+  not a frame**, and renews only once `MIN_PROGRESS_FOR_RENEWAL` = 1024 B (`:449`) has actually left —
+  the earned-renewal rule track 67 settled for HTTP/2 at `http2.rs:521`. An absolute per-frame cap was
+  the weaker option and is refused: it would fail a normally-consuming peer mid-message on a slow link.
+  `None` disables the direction, matching `read_timeout`.
+- **API shape, checked rather than assumed.** `WebSocketLimits` is not `#[non_exhaustive]`, so any new
+  field breaks out-of-tree struct-literal construction. A private field with a builder breaks it
+  harder (E0451 plus functional-update rules), so the public field is the least-breaking shape. The
+  blast radius on this host is empty: no source-level reference to `WebSocketLimits` or `WsError` in
+  `my_cool_site`/`threekway` (the path-dep consumer), `aether-probe`, `aether-bench-compare` or
+  `benchmarks/rust_aether` — only build artifacts matched.
+- **Four tests, and each of the three mutants is caught by a different one** (logs in
+  `C:/tmp/t72/mutants*.log`, scratch): M1 (drop the bound entirely) fails the stall test, the trickle
+  test and the wire test; M2 (renew on any wake, i.e. an absolute cap per frame) fails
+  `a_peer_that_reads_slowly_gets_the_whole_frame` — the only test that proves a slow-but-consuming peer
+  still gets its message; M3 (renew on *any* progress, however small) fails
+  `a_peer_that_trickles_one_byte_per_interval_is_shed`. Coverage is non-overlapping, so no test is a
+  duplicate of another.
+- **Two test-shape defects found by running the mutants, not by writing them.** M2 first **hung** the
+  suite: the paced reader's drain loop had no EOF exit, so a writer that gave up left the test spinning
+  — a detector that hangs is worth nothing, it now breaks on `Ok(0)` and fails. M3 first **survived**:
+  the trickle finished its 20 drains before the assertion looked, so the parked writer was judged after
+  it had already been given up on; the test now races the ongoing trickle against the send future with
+  `tokio::select!` and M3 dies. A mutant that passes is a hole in the test.
+- **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **513 passed / 0 failed
+  / 1 ignored**, 50 result lines = 295 unit + 213 integration + 5 doc (from track 71's 509:
+  `aether-websocket` lib 25 → 28, `scheduling` 17 → 18); the timing tests were repeated 5/5 green
+  before the recount, and the two changed binaries re-ran green after the hand-formatting below.
+  `cargo fmt --all --check` exit 1 at the standing **570 hunks / 65 files** — the first run read 574,
+  all four inside this track's new `scheduling.rs` test (one `let server = …` split, three long
+  assertions), hand-corrected to rustfmt's shape rather than reformatting 65 files. `cargo clippy -p
+  aether-websocket --all-targets` is **clean (0 warnings)**; `-p aether --all-targets` stays at its
+  recorded 13 lib + 16 lib-test and the `scheduling` target's 2 warnings pre-date this track — none in
+  a track-72 range. `validate` exit 1 with the same three `[RECYCLED ID]` rows plus
+  `[OPEN VS HISTORY] REQ-0001`, no new violation. `status` recount: Problems 9 → **8**.
+  `fmt`, `clippy` and `validate` **stay red** for those recorded reasons — the project is not green
+  overall.
+- **Left as found, stated rather than implied.** The bound prices an interval of non-consumption, so a
+  peer that pays 1024 B per interval keeps an arbitrarily long session by design — that is what an
+  interval bound must leave open; the total frame time is not capped. Nothing was measured over a real
+  slow network or behind TLS (PROB-0012), and a partial frame written before the deadline is still a
+  partial frame on the wire (`write_frame`'s doc records it). The registration release is asserted on
+  the wire, the *task* abort itself is the existing handover path's, unchanged by this track.
+- **Still open after this track**: PROB-0027 (owner-backed heap the budget cannot name), PROB-0012
+  (first Linux run), PROB-0016 and PROB-0028 (pricing decisions), PROB-0011/0005/0009's breaking half,
+  the pinned same-session worker-count sweep (task #69), and the unattributed p50 gap. The sequencing
+  of all of them is in `.project-governance/notes/2026-10-26-remediation-roadmap.md`.
+
 2026-10-26 (track 71 — **PROB-0031 closed: a radix `Param` level shared by sibling routes no longer
 answers both handlers with the first-registered capture name. The defect track 69 registered as
 "read from the code, no wire test yet" now has a first-hand reproduction and a fix**):

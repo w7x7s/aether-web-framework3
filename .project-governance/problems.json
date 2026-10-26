@@ -62,13 +62,5 @@
     "created_at": "2026-10-25T22:29:47Z",
     "status": "open",
     "type": "problem"
-  },
-  {
-    "id": "PROB-0030",
-    "title": "WebSocket frames are written with no timeout, so a peer that stops reading parks a session and its buffer charge",
-    "description": "Recorded 2026-10-26 (track 69) from a first-hand read of framework/websocket/src/connection.rs. WebSocketLimits (:22-32) carries max_message_bytes, max_frame_bytes and read_timeout (:32, default 120 s, :42), and the only bounded I/O is the read at :146. write_frame at :376-378 awaits io.write_all(header), io.write_all(payload) and io.flush() with no deadline, and it is reachable from paths the peer controls: the ping reply (:172), the close echo (:180) and fail() -> close() (:392). A peer that upgrades, sends a ping and then never reads can leave the session task blocked in write_all indefinitely - TCP zero-window makes it block rather than fail - and the session keeps the scheduler registration its buffers were priced at (about max_message_bytes + max_frame_bytes, 33,570,816 bytes with defaults, asserted by live_websocket_session_holds_its_buffer_registration in framework/tests/tests/scheduling.rs), so N such peers hold N x 32 MB of budget with no server-side timeout to release it. The HTTP/1 frontend already bounds its own writes with limits.write_timeout (framework/aether/src/app.rs:1918-1943), so the asymmetry is inside one framework, not a protocol choice. The close is a code change plus a decision: add a write_timeout field to WebSocketLimits (the struct is not #[non_exhaustive], so adding a field breaks any out-of-tree literal construction - check first) or wrap each write at the call sites in a deadline that fails the session, reusing the existing WsError shape. Status of the evidence: read from the code, not reproduced - no test in this tree yet has a session blocked in a write, and the exposure depends on whether a handler sends without the peer reading.",
-    "created_at": "2026-10-25T22:30:05Z",
-    "status": "open",
-    "type": "problem"
   }
 ]

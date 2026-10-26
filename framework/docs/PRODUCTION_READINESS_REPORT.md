@@ -405,6 +405,14 @@ seventh-reading count), doc **5**, 50 `test result:` lines, total **509 passed /
 1 ignored** (`C:/tmp/t71/ws_full.log`). This describes the tree in the repository now; the seventh
 superseded the sixth in the same way.
 
+Re-measured a ninth time 2026-10-26, same method, on the tree that carries track 72's WebSocket
+write bound: unit **295** (the eighth reading had 292 — `aether-websocket` lib 25 → 28, the three
+write-bound tests), integration **213** (`scheduling` 17 → 18, the wire test that a stalled peer's
+session releases its 33,570,816 B registration; every other target held its eighth-reading count),
+doc **5**, 50 `test result:` lines, total **513 passed / 0 failed / 1 ignored**. The run's own log
+lived in `C:/tmp`, which the owner clears; the durable per-target split is the table in
+`framework/docs/BASELINE_MEASUREMENTS.md`. The eighth superseded the seventh in the same way.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket

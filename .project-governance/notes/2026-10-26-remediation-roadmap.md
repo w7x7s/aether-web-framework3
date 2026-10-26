@@ -1,0 +1,145 @@
+# Remediation & improvement roadmap — drafted 2026-10-26
+
+Derived from the live ledger (`problems.json`, `requirements.json`, `proposals.json` — 8 open problems,
+1 requirement, 1 proposal, 0 criticisms, after track 72 closed PROB-0030), the improvement register's
+D/E sections, and the standing gate readings. Each track keeps the house definition of done: reproduce
+first, fix, mutate the fix and show a named test rejects it, recount the suite mechanically, record,
+commit locally (no push).
+
+## 0. The frame: three gates are red and stay red until they are not
+
+| gate | exact command | reading on the track-72 tree |
+| --- | --- | --- |
+| format | `cargo fmt --all -- --check` | 570 hunks / 65 files, exit 1 |
+| lints | `cargo clippy -p aether --all-targets` | 13 lib + 16 lib-test |
+| lints | `cargo clippy -p aether-router --all-targets` | 3 lib + 3 lib-test |
+| lints | `cargo clippy -p aether-websocket --all-targets` | 0 warnings, exit 0 |
+| ledger | `python .project-governance/tools/project_governance_bootstrap.py validate` | exit 1: 3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001` |
+| suite | `cargo test --workspace`, per-target `test result:` lines | 513 / 0 / 1 (50 lines) |
+
+No track below may add a hunk or a warning of its own, and the project is not described as green while
+these read red. The numbers are gate identities, not targets to be quietly redefined.
+
+## 1. Track 72 (closed, committed with this note) — PROB-0030: a stalled WS peer costs one interval
+
+Reproduced before fixed, at both levels. Driver level: `send_text` on a transport whose peer never
+reads stays pending while `read_timeout` is 40 ms (`C:/tmp/t72/probe_a.log`). Wire level: with
+`read_timeout` at 300 ms, a session parked in a write still held `active_connections=1` and
+`registered_memory_bytes=33,603,584` six seconds later (`C:/tmp/t72/probe_b.log`) — the registration's
+"read from the code, not reproduced" clause is now a measurement.
+
+Fix: `WebSocketLimits::write_timeout` (`connection.rs:39`, default 10 s at `:54`, matching
+`ServerLimits::write_timeout`), and `write_frame` (`:380`, routed at `:406`) hands the frame over in
+pieces under `timeout_at` (`write_bounded` `:481`, `flush_bounded` `:502`) with renewal **earned** by
+`MIN_PROGRESS_FOR_RENEWAL = 1024` bytes per interval (`:449`) — the PROB-0022/track-67 rule, applied
+to the socket that had no bound at all. `WsError::WriteTimeout` names it.
+
+Three tests, one per shape, and each mutant is caught by a different one:
+
+| mutant | what it is | test that rejects it |
+| --- | --- | --- |
+| M1 | behaviour reverted (no deadline) | `a_peer_that_stops_consuming_costs_the_session_one_write_interval`, `a_peer_that_trickles_one_byte_per_interval_is_shed`, and the wire test (fails holding 33,603,584 B) |
+| M2 | absolute per-frame cap (deadline never renews) | `a_peer_that_reads_slowly_gets_the_whole_frame` |
+| M3 | renewal on any progress (no floor) | `a_peer_that_trickles_one_byte_per_interval_is_shed` |
+
+Logs: `C:/tmp/t72/mutants.log`, `mutants_m23.log`, `mutants_m1m3.log`. Two lessons kept in the record:
+a detector that **hangs** instead of failing is worthless (M2 hung until the drain loop learned to exit
+on EOF), and a trickle test that stops trickling before it asserts lets M3 survive (it did, once).
+
+## 2. Track 73 — make the red gates honest rather than permanent
+
+Order matters: ledger → lints → format.
+- `validate` first: 3 recycled-ID rows and one history row are a few lines of ledger repair, and every
+  other track re-runs this command, so its noise currently hides real ledger defects.
+- clippy second, in file-locus batches (13+16 in `aether`, 3+3 in `aether-router`), one commit per
+  batch with the tree tested — `trie.rs:103/104/261/288` (the 8-arg `search`) is a signature decision
+  and should not be buried in lint noise.
+- format last and **bounded**: 570 hunks across 65 files is unreviewable as one commit, and repo-wide
+  reformatting is forbidden. Split into ~8 groups along crate boundaries, each its own commit. If the
+  owner prefers to keep the debt, say so in `PRODUCTION_READINESS_REPORT` in one sentence instead of
+  leaving a number that reads as almost-fixed.
+
+## 3. Track 74 — the two memory-pricing holes that are still open (PROB-0016, PROB-0027)
+
+- **PROB-0016** — extension payloads ride `RequestContext` and are never reported to the budget, which
+  prices connections, streams, socket buffers and bodies. Shape exists already: an absolute re-price on
+  change (`AdmissionGuard::buffer_set`), charged on insert, released with the request. The hard part is
+  sizing an arbitrary `TypeId` value, so the two honest options are an opt-in `ExtensionSized` trait
+  (additive) or charging the map's own capacity and documenting that the values inside it are unpriced.
+  Pick with a measurement of what a real payload costs, not by arguing.
+- **PROB-0027** — `bytes` 1.12.1 answers `owned_is_unique` false even for the allocation's sole handle,
+  so a `Bytes::from_owner` body's heap cannot be named zero-copy. No client can reach it today
+  (compression, `static_dir`, embedded assets all yield uniquely-owned VEC blocks). Every close costs an
+  API break, a copy on the hot path, or a rule. Recommendation: the rule — a documented "h2 response
+  bodies must not wrap foreign owners" plus a test that the three real producers stay priceable. A
+  per-response copy to buy an unreachable case is the wrong trade.
+
+## 4. Track 75 — stop advertising one quantity and enforcing another (PROB-0028)
+
+Measured: chunked bodies cost ~6 wire bytes per payload byte at 1-byte chunks, so the reachable decoded
+body is far under the advertised `max_body_bytes`. Track 70 settled that the *wire* bound is correct
+memory pricing — the enforced number is right, the label is wrong. Close in two parts: (a) name the
+enforced quantity everywhere it is advertised (`ServerLimits`, `DEPLOYMENT.md`, the `AETHER_*` key), and
+state the decoded ceiling the wire bound actually permits; (b) then decide whether a framing-overhead
+cap belongs in the API at all. Do not move the bound from wire to decoded bytes — that is a memory
+regression dressed as a correctness fix.
+
+## 5. Track 76 — API coherence: four items whose cost is user-visible churn
+
+Grouped deliberately, because three are breaking and should ship as one documented pass, not three
+surprises:
+- **PROB-0011** — `&mut self` route registration versus by-value builders means `AetherApp::new().get(..).tls_from_files(..)`
+  cannot compile (E0507). Unifying is breaking.
+- **PROB-0005** — `RequestContext` owns header lines twice (public `HashMap` + private multi store).
+  True single ownership means replacing the public field with an accessor: breaking for readers. Note
+  this also settles register item E2, whose performance argument is weaker than the ownership one.
+- **PROB-0009** (remaining half) — a handler `Err` answers 400 even for internal failures; actix/hyper
+  answer 500. Status-semantics change, user-visible.
+- **PROP-0001** — `aether-security` (JWT, constant-time compare) is not reachable from the facade.
+  Additive; no owner decision needed, and it can land before the other three.
+Decision the owner owns: the release shape (one 0.2 API pass with a migration note, or leave the API
+frozen). Everything after that is mine to implement.
+
+## 6. Track 77 — verification breadth (PROB-0012) without waiting for a Linux box
+
+Every green number here is Windows 10.0.26200 x64 MSVC; there is no WSL or container runtime on this
+host. Achievable without a second machine: `cargo check --target x86_64-unknown-linux-gnu` and
+`--target aarch64-apple-darwin` (type-level parity, catches `cfg` and dependency breakage), plus a
+`cfg(unix)`/`cfg(windows)` audit of `transport.rs`/`tls.rs` where the platform assumptions would live.
+Real runtime parity needs either a hosted CI runner or the owner's Linux machine — that is the ask.
+Until one of those exists, every doc claim stays worded as "verified on Windows".
+
+## 7. Track 78 — performance: blocked on measurement, not on ideas
+
+Still open: the p50 gap vs Actix remains unattributed (the topology claim was withdrawn after it died
+against a compiled client), no rps ceiling has been measured, and the `num_cpus` default has never been
+swept with the workers pinned. Register items E1–E9 stay registered-but-unauthorized until a profile
+names the stage; E5 (sharding the scheduler mutex) is already refuted and must not be re-proposed.
+The protocol does not change: the owner measures, release-vs-release, same session, repeated, rotated
+order, with a null arm that prices the harness's own zero. Track 61's in-repo load generator and track
+62's worker knob exist for exactly this. No improvement is published before that.
+
+## 8. Track 79 — make the evidence outlive the scratch directory
+
+Docs and governance notes cite measurements by path (`C:/tmp/t70_suite_final.log`,
+`C:/tmp/t72/probe_b.log`). That directory gets deleted — by the owner, routinely, and it is not
+malice. Fix is structural, not clerical: every probe that a claim rests on becomes a committed,
+re-runnable artifact (a `framework/tests/probes/` binary, or the test itself with the number written
+into its doc comment the way track 70 wrote a 3-of-4 flake rate into one). Where a probe cannot be
+committed, the doc must carry the reading, the exact command, and the date it was taken.
+
+## 9. Sequencing
+
+| track | items | owner decision needed? | first evidence step |
+| --- | --- | --- | --- |
+| 72 | PROB-0030 | no | done — reproduced, fixed, three mutants caught |
+| 73 | fmt / clippy / validate | one: repair vs accepted-debt | run `validate`, read the three recycled rows |
+| 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | price an extension payload on a live server |
+| 75 | PROB-0028 | small: label or new cap | re-measure the reachable decoded ceiling |
+| 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
+| 77 | PROB-0012 | **yes** (CI runner or a Linux host) | `cargo check --target x86_64-unknown-linux-gnu` |
+| 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
+| 79 | evidence durability | no | move the track-72 probes into a committed probe |
+
+I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 76, 77 and 78 are
+stopped on the owner's decisions and machine, not on analysis.
