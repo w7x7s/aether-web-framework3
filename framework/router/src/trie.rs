@@ -91,6 +91,11 @@ impl RadixRouter {
             .collect();
         let segments_len = segments.len();
 
+        // The dynamic names this one registration declares, in path order. They are attached to
+        // the leaf this route lands on, because a match ends there and only there does the router
+        // know which of the sibling routes sharing a radix level answered.
+        let mut declared: Vec<String> = Vec::new();
+
         for (idx, seg) in segments.into_iter().enumerate() {
             let (node_type, is_catchall) = if seg.starts_with('{') && seg.ends_with('}') {
                 let name = &seg[1..seg.len() - 1];
@@ -108,12 +113,15 @@ impl RadixRouter {
             // they compete for the exact same request segments, so the second was
             // silently shadowed and `reject_duplicate` never fired. Matching by kind
             // collapses them onto the first-registered node, turning a duplicate method
-            // into a startup panic instead of an unreachable handler. Each method still
-            // extracts under the name it declared — see `RouteNode::param_names`.
+            // into a startup panic instead of an unreachable handler. A route still extracts
+            // under the names it declared — see `RouteNode::param_names`.
             let dyn_name = match &node_type {
                 NodeType::Param(n) | NodeType::CatchAll(n) => Some(n.as_str()),
                 NodeType::Static => None,
             };
+            if let Some(name) = dyn_name {
+                declared.push(name.to_string());
+            }
             let child_idx = curr.children.iter().position(|c| match (&c.node_type, &node_type) {
                 (NodeType::Static, NodeType::Static) => c.prefix == seg,
                 (NodeType::Param(_), NodeType::Param(_)) => true,
@@ -123,18 +131,6 @@ impl RadixRouter {
 
             if let Some(idx) = child_idx {
                 curr = &mut curr.children[idx];
-                // Same dynamic level, different declared name (e.g. `{id}` for GET and
-                // `{user}` for POST): keep both visible to extraction by binding the name
-                // to this method rather than letting the first registration win.
-                if let Some(name) = dyn_name {
-                    let stored_is_same = match &curr.node_type {
-                        NodeType::Param(n) | NodeType::CatchAll(n) => n == name,
-                        NodeType::Static => false,
-                    };
-                    if !stored_is_same {
-                        curr.set_param_name(method, name);
-                    }
-                }
             } else {
                 let new_node = RouteNode::new(seg.to_string(), node_type);
                 curr.children.push(new_node);
@@ -169,6 +165,9 @@ impl RadixRouter {
 
         Self::reject_duplicate(curr, method, path);
         curr.add_handler(method, handler);
+        if !declared.is_empty() {
+            curr.set_param_names(method, declared);
+        }
     }
 
     /// Duplicate `method + path` registration is a programming error. Silently ignoring the
@@ -245,6 +244,20 @@ impl RadixRouter {
         }
     }
 
+    /// Restamp the captured values with the names the route that answered declared.
+    ///
+    /// A radix level is shared: `/users/{id}` and `/users/{user}/edit` for the same method both
+    /// descend through one `Param` child of `/users`, so the key pushed while descending belongs
+    /// to the node, not to the route. Only the leaf knows which route matched, and it holds that
+    /// route's names in path order — the same order the captures were pushed in.
+    fn resolve_keys<'a>(node: &'a RouteNode, method: Method, params: &mut PathParams<'a>) {
+        if let Some(names) = node.param_names_for(method) {
+            for (param, name) in params.iter_mut().zip(names) {
+                param.key = name.as_str();
+            }
+        }
+    }
+
     fn search<'a>(
         &'a self,
         curr: &'a RouteNode,
@@ -257,9 +270,11 @@ impl RadixRouter {
     ) -> Search<'a> {
         if index == segments.len() {
             if let Some(handler_id) = curr.get_handler(method) {
+                let mut found = params.clone();
+                Self::resolve_keys(curr, method, &mut found);
                 return Search::Found {
                     handler_id,
-                    params: params.clone(),
+                    params: found,
                 };
             }
             *allowed_bitmask |= curr.allowed_methods;
@@ -281,11 +296,13 @@ impl RadixRouter {
             }
         }
 
-        // 2. Single-segment parameters.
+        // 2. Single-segment parameters. The key pushed here is the node's own first-declared
+        // name and is only a placeholder: `resolve_keys` restamps every capture from the names
+        // of the route that actually answered, because a radix level is shared by siblings.
         for child in &curr.children {
             if let NodeType::Param(key) = &child.node_type {
                 params.push(Param {
-                    key: child.param_name_for(method).unwrap_or(key.as_str()),
+                    key: key.as_str(),
                     value: seg,
                 });
                 let res =
@@ -306,13 +323,15 @@ impl RadixRouter {
                 let rest = &path[start..];
 
                 params.push(Param {
-                    key: child.param_name_for(method).unwrap_or(key.as_str()),
+                    key: key.as_str(),
                     value: rest,
                 });
                 if let Some(handler_id) = child.get_handler(method) {
+                    let mut found = params.clone();
+                    Self::resolve_keys(child, method, &mut found);
                     return Search::Found {
                         handler_id,
-                        params: params.clone(),
+                        params: found,
                     };
                 }
                 if child.allowed_methods != 0 {
@@ -489,6 +508,71 @@ mod tests {
                 assert_eq!(get(&params, "path"), Some("x/y"));
             }
             other => panic!("expected catch-all match, got {other:?}"),
+        }
+    }
+
+    /// One dynamic node can be reached by two sibling routes that name the same segment
+    /// differently: `/users/{user}/edit` and `/users/{id}` both descend into the one `Param`
+    /// child of `/users`, and `RouteNode::param_names` keys the declared name by *method* alone,
+    /// so the node holds one GET name and answers it for both routes. Each handler must see the
+    /// key its own path declared.
+    #[test]
+    fn sibling_routes_on_one_param_node_capture_under_their_own_names() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/users/{user}/edit", 10);
+        router.add_route(Method::Get, "/users/{id}", 20);
+
+        match router.find(Method::Get, "/users/42") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 20);
+                assert_eq!(params.len(), 1);
+                assert_eq!(get(&params, "id"), Some("42"));
+            }
+            other => panic!("expected the leaf param route to match, got {other:?}"),
+        }
+
+        match router.find(Method::Get, "/users/42/edit") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 10);
+                assert_eq!(params.len(), 1);
+                assert_eq!(get(&params, "user"), Some("42"));
+            }
+            other => panic!("expected the sibling route with a static tail to match, got {other:?}"),
+        }
+    }
+
+    /// Restamping is positional, so the names must be paired with the captures in declaration
+    /// order: a route with two dynamic segments would still pass every single-parameter test if
+    /// the two lists were zipped backwards. `/a/{x}/{y}` and `/a/{one}/{two}/z` also share both
+    /// `Param` levels, so they exercise the same shared-node naming rule at two depths.
+    #[test]
+    fn multi_param_siblings_restamp_captures_in_declaration_order() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/a/{one}/{two}/z", 1);
+        router.add_route(Method::Get, "/a/{x}/{y}", 2);
+
+        match router.find(Method::Get, "/a/1/2") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 2);
+                assert_eq!(params.len(), 2);
+                assert_eq!(get(&params, "x"), Some("1"));
+                assert_eq!(get(&params, "y"), Some("2"));
+                assert_eq!(get(&params, "one"), None);
+                assert_eq!(get(&params, "two"), None);
+            }
+            other => panic!("expected the two-param route to match, got {other:?}"),
+        }
+
+        match router.find(Method::Get, "/a/1/2/z") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 1);
+                assert_eq!(params.len(), 2);
+                assert_eq!(get(&params, "one"), Some("1"));
+                assert_eq!(get(&params, "two"), Some("2"));
+                assert_eq!(get(&params, "x"), None);
+                assert_eq!(get(&params, "y"), None);
+            }
+            other => panic!("expected the two-param route with a static tail to match, got {other:?}"),
         }
     }
 

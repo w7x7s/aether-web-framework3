@@ -120,6 +120,48 @@ async fn cross_name_params_extract_under_each_methods_name() {
     client.shutdown().await;
 }
 
+/// Two *sibling* routes on one method can share one radix `Param` level while naming the same
+/// captured segment differently (`/users/{user}/edit` and `/users/{id}`), so the shared node
+/// historically answered the first-registered name for both handlers. Restamping must reach the
+/// handler-visible key through the `serve.rs` param copy, not just the router's own return.
+#[tokio::test]
+async fn sibling_same_method_param_routes_keep_their_own_capture_names() {
+    let mut app = AetherApp::new();
+    app.get_async("/users/{user}/edit", |req: RequestContext| async move {
+        format!(
+            "edit user={} id={:?}",
+            req.param("user").unwrap_or("?"),
+            req.param("id")
+        )
+    });
+    app.get_async("/users/{id}", |req: RequestContext| async move {
+        format!(
+            "view id={} user={:?}",
+            req.param("id").unwrap_or("?"),
+            req.param("user")
+        )
+    });
+
+    let client = TestClient::start(app).await;
+
+    let res = client.get("/users/42").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(
+        res.text(),
+        "view id=42 user=None",
+        "leaf route must see 'id', not 'user'"
+    );
+
+    let res = client.get("/users/42/edit").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(
+        res.text(),
+        "edit user=42 id=None",
+        "sibling route must see 'user', not 'id'"
+    );
+    client.shutdown().await;
+}
+
 #[tokio::test]
 async fn path_rejects_non_numeric_primitive() {    let client = TestClient::start(extractor_app()).await;
     let res = client.get("/users/notanumber").send().await;

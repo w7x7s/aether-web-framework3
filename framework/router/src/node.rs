@@ -17,11 +17,12 @@ pub struct RouteNode {
     pub node_type: NodeType,
     pub allowed_methods: u64,
     pub handlers: Vec<(Method, HandlerId)>,
-    /// Per-method name for this node's dynamic segment. A level may be declared as
-    /// `/users/{id}` for one method and `/users/{user}` for another; the radix level is
-    /// shared (both compete for the same request segment), so the name each route used at
-    /// registration is recorded here instead of collapsing to the first one registered.
-    pub param_names: Vec<(Method, String)>,
+    /// The dynamic names of the route `method` registered at this node, in path order. A radix
+    /// level is shared by every route that competes for the same request segment, and a route's
+    /// handler lives on its own leaf — `/users/{id}` on the `Param` node, `/users/{user}/edit` on
+    /// its `edit` child — so the names a capture gets are read from the node that answered, not
+    /// from the node that happened to be created first.
+    pub param_names: Vec<(Method, Vec<String>)>,
     pub children: Vec<RouteNode>,
 }
 
@@ -54,21 +55,18 @@ impl RouteNode {
         self.handlers.push((method, handler));
     }
 
-    /// Remember that `method` registered this dynamic segment under `name`. Re-registering
-    /// the same method is already rejected as a duplicate route, so no entry is replaced.
-    pub fn set_param_name(&mut self, method: Method, name: &str) {
-        if !self.param_names.iter().any(|(m, n)| *m == method && n == name) {
-            self.param_names.push((method, name.to_string()));
-        }
+    /// Record the ordered dynamic names of the route `method` registered at this node.
+    /// `reject_duplicate` guarantees at most one route per method per node, so this only appends.
+    pub fn set_param_names(&mut self, method: Method, names: Vec<String>) {
+        self.param_names.push((method, names));
     }
 
-    /// The name `method` gave this segment, or `None` when it registered under the name
-    /// already carried by [`NodeType`].
-    pub fn param_name_for(&self, method: Method) -> Option<&str> {
+    /// The names `method`'s route on this node declared, in path order — the same order the
+    /// matcher pushes captures while descending toward this node.
+    pub fn param_names_for(&self, method: Method) -> Option<&[String]> {
         self.param_names
             .iter()
             .find(|(m, _)| *m == method)
-            .map(|(_, n)| n.as_str())
+            .map(|(_, n)| n.as_slice())
     }
 }
-
