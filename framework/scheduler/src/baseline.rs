@@ -105,7 +105,10 @@ mod tests {
     fn zero_min_samples_falls_back_instead_of_indexing_an_empty_set() {
         let b = Baseline::from_cfg(&cfg_with(0));
         assert_eq!(b.sample_count(), 0);
-        assert_eq!(b.value(), SchedulingConfig::default().default_baseline.max(1));
+        assert_eq!(
+            b.value(),
+            SchedulingConfig::default().default_baseline.max(1)
+        );
     }
 
     #[test]

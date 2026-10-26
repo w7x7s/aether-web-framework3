@@ -58,7 +58,9 @@ pub enum BlockedReason {
 impl Resources {
     #[must_use]
     pub fn new(cfg: ResourceConfig) -> Self {
-        let cores = std::thread::available_parallelism().map(|v| v.get()).unwrap_or(1);
+        let cores = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(1);
         let handler_ceiling = cfg.max_active_handlers.unwrap_or(4 * cores).max(1);
         let cpu_ceiling = cfg.max_cpu_heavy.unwrap_or(cores).max(1);
         let divisible_slots = cfg.max_active_divisible.unwrap_or(4).max(1);
@@ -166,7 +168,12 @@ impl Resources {
     ///
     /// Note: shrinking is multiplicative (×0.5) and growth additive (+1) by design —
     /// recover slowly, shed quickly.
-    pub fn refresh(&mut self, now: Duration, queue_ratio: f64, rejected_in_window: usize) -> Option<usize> {
+    pub fn refresh(
+        &mut self,
+        now: Duration,
+        queue_ratio: f64,
+        rejected_in_window: usize,
+    ) -> Option<usize> {
         let q = queue_ratio.clamp(0.0, 1.0);
         let r = (rejected_in_window.min(100)) as f64 / 100.0;
         let pressure = (q + r).clamp(0.0, 2.0);
@@ -182,7 +189,9 @@ impl Resources {
             self.low_streak = 0;
         }
 
-        let cooled = self.last_adjust.is_none_or(|t| now.saturating_sub(t) >= self.cfg.adapt_interval);
+        let cooled = self
+            .last_adjust
+            .is_none_or(|t| now.saturating_sub(t) >= self.cfg.adapt_interval);
         if !cooled {
             return None;
         }

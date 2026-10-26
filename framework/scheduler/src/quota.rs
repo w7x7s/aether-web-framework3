@@ -33,11 +33,17 @@ impl QuotaModel {
         let q_time = (rate * target_ms).round().max(0.0) as Work;
 
         let mut q = q_time.clamp(floor, cap);
-        q = (q as f64 * job.adapt_multiplier.max(0.0)).round().clamp(floor as f64, cap as f64) as Work;
+        q = (q as f64 * job.adapt_multiplier.max(0.0))
+            .round()
+            .clamp(floor as f64, cap as f64) as Work;
 
         let guard_ms = cfg.starvation_guard.as_millis().max(1) as f64;
         let boost = 1.0 + cfg.wait_boost * (wait.as_millis() as f64 / guard_ms).min(1.0);
-        q = ((q as f64 * boost).round().min((cap as f64 * 2.0).round()).max(floor as f64).round()) as Work;
+        q = ((q as f64 * boost)
+            .round()
+            .min((cap as f64 * 2.0).round())
+            .max(floor as f64)
+            .round()) as Work;
 
         if let Some(remaining) = job.grantable_remaining() {
             q = q.min(remaining);
@@ -48,7 +54,12 @@ impl QuotaModel {
     /// Fold one measured slice into the job's learned rate and adaptation
     /// multiplier. Fast decrease (slice > 2× target ⇒ ×0.5), slow ramp
     /// (slice < 0.5× target with work left ⇒ ×1.25), one step per report.
-    pub fn observe_slice(cfg: &SchedulingConfig, job: &mut JobRecord, work: Work, elapsed: Duration) {
+    pub fn observe_slice(
+        cfg: &SchedulingConfig,
+        job: &mut JobRecord,
+        work: Work,
+        elapsed: Duration,
+    ) {
         let t_ms = elapsed.as_millis() as f64;
         let t_ms = if t_ms < 1.0 { 1.0 } else { t_ms };
         let rate_now = work as f64 / t_ms;

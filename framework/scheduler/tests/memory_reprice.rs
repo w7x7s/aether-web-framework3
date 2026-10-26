@@ -14,7 +14,9 @@
 
 use std::time::Duration;
 
-use aether_scheduler::{JobState, NewJob, PolicyKind, ResourceConfig, SchedulingConfig, SchedulerEngine};
+use aether_scheduler::{
+    JobState, NewJob, PolicyKind, ResourceConfig, SchedulerEngine, SchedulingConfig,
+};
 
 fn ms(v: u64) -> Duration {
     Duration::from_millis(v)
@@ -28,14 +30,21 @@ fn engine(budget: u64, handler_slots: usize) -> SchedulerEngine {
         ..ResourceConfig::default()
     };
     SchedulerEngine::new(
-        SchedulingConfig { policy: PolicyKind::AdaptiveTree, ..SchedulingConfig::default() },
+        SchedulingConfig {
+            policy: PolicyKind::AdaptiveTree,
+            ..SchedulingConfig::default()
+        },
         rcfg,
     )
 }
 
 fn activate(e: &mut SchedulerEngine, id: aether_scheduler::JobId) {
     e.pump(ms(0));
-    assert_eq!(e.job_state(id), Some(JobState::Active), "job must be running to be re-priced");
+    assert_eq!(
+        e.job_state(id),
+        Some(JobState::Active),
+        "job must be running to be re-priced"
+    );
 }
 
 #[test]
@@ -46,16 +55,26 @@ fn growth_beyond_the_budget_is_refused_and_changes_nothing() {
 
     let before = e.resources();
     let metrics_before = e.metrics().clone();
-    assert!(!e.adjust_memory(c, 1_500), "a growth the budget cannot cover must be refused");
+    assert!(
+        !e.adjust_memory(c, 1_500),
+        "a growth the budget cannot cover must be refused"
+    );
 
     let after = e.resources();
     assert_eq!(
-        after.registered_memory_bytes,
-        before.registered_memory_bytes,
+        after.registered_memory_bytes, before.registered_memory_bytes,
         "a refused growth still charged"
     );
-    assert_eq!(e.metrics().memory_shed, metrics_before.memory_shed + 1, "the shed must be counted");
-    assert_eq!(e.job_state(c), Some(JobState::Active), "a refused growth must not disturb the job");
+    assert_eq!(
+        e.metrics().memory_shed,
+        metrics_before.memory_shed + 1,
+        "the shed must be counted"
+    );
+    assert_eq!(
+        e.job_state(c),
+        Some(JobState::Active),
+        "a refused growth must not disturb the job"
+    );
 }
 
 #[test]
@@ -66,12 +85,27 @@ fn shrinking_returns_bytes_to_work_that_was_blocked_on_them() {
     // Queued behind it: 1_500 does not fit while the connection holds 1_000 of 2_000.
     let h = e.admit(NewJob::handler(1_500), ms(0)).unwrap();
     e.pump(ms(0));
-    assert_eq!(e.job_state(h), Some(JobState::Queued), "the test needs the handler blocked on memory");
+    assert_eq!(
+        e.job_state(h),
+        Some(JobState::Queued),
+        "the test needs the handler blocked on memory"
+    );
 
-    assert!(e.adjust_memory(c, -700), "giving bytes back is always allowed");
+    assert!(
+        e.adjust_memory(c, -700),
+        "giving bytes back is always allowed"
+    );
     e.pump(ms(0));
-    assert_eq!(e.job_state(h), Some(JobState::Active), "the freed bytes must be offered to the queue");
-    assert_eq!(e.resources().registered_memory_bytes, 300 + 1_500, "registration must be the re-priced total");
+    assert_eq!(
+        e.job_state(h),
+        Some(JobState::Active),
+        "the freed bytes must be offered to the queue"
+    );
+    assert_eq!(
+        e.resources().registered_memory_bytes,
+        300 + 1_500,
+        "registration must be the re-priced total"
+    );
 }
 
 #[test]
@@ -85,10 +119,23 @@ fn only_a_running_job_can_be_repriced() {
 
     let before = e.resources();
     let metrics_before = e.metrics().clone();
-    assert!(!e.adjust_memory(queued, 100), "a queued job holds nothing to re-price");
-    assert!(!e.adjust_memory(aether_scheduler::JobId(9_999), 100), "an unknown job is refused");
-    assert_eq!(e.resources().registered_memory_bytes, before.registered_memory_bytes);
-    assert_eq!(e.metrics().memory_shed, metrics_before.memory_shed, "refusing a non-live job is not a shed");
+    assert!(
+        !e.adjust_memory(queued, 100),
+        "a queued job holds nothing to re-price"
+    );
+    assert!(
+        !e.adjust_memory(aether_scheduler::JobId(9_999), 100),
+        "an unknown job is refused"
+    );
+    assert_eq!(
+        e.resources().registered_memory_bytes,
+        before.registered_memory_bytes
+    );
+    assert_eq!(
+        e.metrics().memory_shed,
+        metrics_before.memory_shed,
+        "refusing a non-live job is not a shed"
+    );
 }
 
 #[test]
@@ -106,5 +153,9 @@ fn release_returns_the_repriced_amount_not_the_original_one() {
         0,
         "release must give back exactly what the re-priced job held"
     );
-    assert_eq!(4_000 - e.resources().registered_memory_bytes, 4_000, "budget must be whole again");
+    assert_eq!(
+        4_000 - e.resources().registered_memory_bytes,
+        4_000,
+        "budget must be whole again"
+    );
 }

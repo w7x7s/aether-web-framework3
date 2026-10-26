@@ -21,7 +21,9 @@
 
 use std::time::Duration;
 
-use aether_scheduler::{JobState, NewJob, PolicyKind, ResourceConfig, SchedulingConfig, SchedulerEngine};
+use aether_scheduler::{
+    JobState, NewJob, PolicyKind, ResourceConfig, SchedulerEngine, SchedulingConfig,
+};
 
 fn ms(v: u64) -> Duration {
     Duration::from_millis(v)
@@ -43,7 +45,10 @@ fn engine(cfg: SchedulingConfig, budget: u64, handler_slots: usize) -> Scheduler
 }
 
 fn tree() -> SchedulingConfig {
-    SchedulingConfig { policy: PolicyKind::AdaptiveTree, ..SchedulingConfig::default() }
+    SchedulingConfig {
+        policy: PolicyKind::AdaptiveTree,
+        ..SchedulingConfig::default()
+    }
 }
 
 fn state(e: &SchedulerEngine, id: aether_scheduler::JobId) -> JobState {
@@ -61,8 +66,16 @@ fn handler_behind_unfittable_connection_is_admitted() {
     let h = e.admit(NewJob::handler(HAND_MEM), ms(0)).unwrap();
     e.pump(ms(0));
 
-    assert_eq!(state(&e, c1), JobState::Active, "first connection fits the budget");
-    assert_eq!(state(&e, c2), JobState::Queued, "second connection cannot fit while the first lives");
+    assert_eq!(
+        state(&e, c1),
+        JobState::Active,
+        "first connection fits the budget"
+    );
+    assert_eq!(
+        state(&e, c2),
+        JobState::Queued,
+        "second connection cannot fit while the first lives"
+    );
     assert_eq!(
         state(&e, h),
         JobState::Active,
@@ -89,8 +102,16 @@ fn interleaved_unfittable_and_fitting_jobs_all_progress() {
 
     assert_eq!(state(&e, big1), JobState::Queued);
     assert_eq!(state(&e, big2), JobState::Queued);
-    assert_eq!(state(&e, s1), JobState::Active, "small job behind a big unfit job must run");
-    assert_eq!(state(&e, s2), JobState::Active, "both small jobs must run, not just the first");
+    assert_eq!(
+        state(&e, s1),
+        JobState::Active,
+        "small job behind a big unfit job must run"
+    );
+    assert_eq!(
+        state(&e, s2),
+        JobState::Active,
+        "both small jobs must run, not just the first"
+    );
     assert_eq!(e.resources().active_handlers, 3, "hog + s1 + s2");
 }
 
@@ -110,12 +131,21 @@ fn pump_with_nothing_admissible_changes_nothing() {
     let out2 = e.pump(ms(2));
     let after = e.resources();
 
-    assert!(out2.admitted.is_empty(), "no job may be admitted when none fits");
-    assert!(out2.grants.is_empty(), "no divisible rotation is invented while blocked");
+    assert!(
+        out2.admitted.is_empty(),
+        "no job may be admitted when none fits"
+    );
+    assert!(
+        out2.grants.is_empty(),
+        "no divisible rotation is invented while blocked"
+    );
     assert_eq!(e.queued_len(), q_before);
     assert_eq!(state(&e, blocked), JobState::Queued);
     assert_eq!(state(&e, hog), JobState::Active);
-    assert_eq!(after.registered_memory_bytes, before.registered_memory_bytes);
+    assert_eq!(
+        after.registered_memory_bytes,
+        before.registered_memory_bytes
+    );
     assert_eq!(after.active_handlers, before.active_handlers);
 }
 
@@ -137,25 +167,40 @@ fn pump_with_nothing_admissible_changes_nothing() {
 /// it, which is the argument for shedding unfittable connections (next item) rather than parking them.
 #[test]
 fn starved_job_is_served_first_out_of_freed_capacity() {
-    let cfg = SchedulingConfig { starvation_guard: ms(100), ..tree() };
+    let cfg = SchedulingConfig {
+        starvation_guard: ms(100),
+        ..tree()
+    };
     let mut e = engine(cfg, 1_000, 8);
     let holder = e.admit(NewJob::handler(400), ms(0)).unwrap();
     e.pump(ms(0));
     let big = e.admit(NewJob::handler(650), ms(0)).unwrap();
     e.pump(ms(0));
-    assert_eq!(state(&e, big), JobState::Queued, "650 does not fit in the 600 left after 400");
+    assert_eq!(
+        state(&e, big),
+        JobState::Queued,
+        "650 does not fit in the 600 left after 400"
+    );
 
     // A later arrival that fits in the residue right now: it is admitted, and the freed capacity
     // still cannot serve `big`, so `big` is offered it before this newcomer ever is.
     let young = e.admit(NewJob::handler(200), ms(140)).unwrap();
     e.pump(ms(150));
     assert_eq!(state(&e, big), JobState::Queued, "650 still needs 600");
-    assert_eq!(state(&e, young), JobState::Active, "a fitting newcomer is not blocked by it");
+    assert_eq!(
+        state(&e, young),
+        JobState::Active,
+        "a fitting newcomer is not blocked by it"
+    );
 
     // Holder releases: room for exactly one of {big, young-follow-up}. The protected job leads.
     assert!(e.complete(holder, ms(160)));
     let out = e.pump(ms(160));
-    assert_eq!(out.admitted, vec![big], "freed capacity goes to the starved job first");
+    assert_eq!(
+        out.admitted,
+        vec![big],
+        "freed capacity goes to the starved job first"
+    );
     assert!(e.metrics().starvation_promotions >= 1);
     assert_eq!(state(&e, young), JobState::Active);
 
@@ -164,7 +209,11 @@ fn starved_job_is_served_first_out_of_freed_capacity() {
     assert!(e.complete(young, ms(170)));
     let late = e.admit(NewJob::handler(500), ms(180)).unwrap();
     e.pump(ms(180));
-    assert_eq!(state(&e, late), JobState::Active, "capacity is no longer reserved by the guard");
+    assert_eq!(
+        state(&e, late),
+        JobState::Active,
+        "capacity is no longer reserved by the guard"
+    );
 }
 
 /// T4b — the no-veto rule has a floor: skipping must never push a protected job behind the *end* of
@@ -172,7 +221,10 @@ fn starved_job_is_served_first_out_of_freed_capacity() {
 /// it, so it is re-offered capacity every revolution.
 #[test]
 fn starved_job_leads_the_order() {
-    let cfg = SchedulingConfig { starvation_guard: ms(100), ..tree() };
+    let cfg = SchedulingConfig {
+        starvation_guard: ms(100),
+        ..tree()
+    };
     let mut e = engine(cfg, 1_000, 8);
     let hog = e.admit(NewJob::handler(900), ms(0)).unwrap();
     e.pump(ms(0));
@@ -182,20 +234,40 @@ fn starved_job_leads_the_order() {
     // Both waited past the guard, so precedence inside the protected group is still arrival order:
     // 700 takes the freed budget first and leaves 300, which is not enough for 400.
     let out = e.pump(ms(150));
-    assert_eq!(out.admitted, vec![big], "protected jobs lead, oldest protected first");
+    assert_eq!(
+        out.admitted,
+        vec![big],
+        "protected jobs lead, oldest protected first"
+    );
     assert_eq!(state(&e, second), JobState::Queued);
 }
-
 
 /// T5 — precedence regression guard: when everything fits, admission order is still arrival order,
 /// for every policy. The skip rule must not turn into a "greedy smallest job" scheduler.
 #[test]
 fn arrival_precedence_survives_when_everything_fits() {
-    for policy in [PolicyKind::Fifo, PolicyKind::RoundRobin, PolicyKind::Deficit, PolicyKind::AdaptiveTree] {
-        let mut e = engine(SchedulingConfig { policy, ..SchedulingConfig::default() }, 1_000_000, 4);
-        let ids: Vec<_> = (0..4).map(|i| e.admit(NewJob::handler(10 * i), ms(0)).unwrap()).collect();
+    for policy in [
+        PolicyKind::Fifo,
+        PolicyKind::RoundRobin,
+        PolicyKind::Deficit,
+        PolicyKind::AdaptiveTree,
+    ] {
+        let mut e = engine(
+            SchedulingConfig {
+                policy,
+                ..SchedulingConfig::default()
+            },
+            1_000_000,
+            4,
+        );
+        let ids: Vec<_> = (0..4)
+            .map(|i| e.admit(NewJob::handler(10 * i), ms(0)).unwrap())
+            .collect();
         let out = e.pump(ms(1));
-        assert_eq!(out.admitted, ids, "{policy:?} must admit in arrival order when all fit");
+        assert_eq!(
+            out.admitted, ids,
+            "{policy:?} must admit in arrival order when all fit"
+        );
     }
 }
 
@@ -222,18 +294,32 @@ fn skip_walk_is_bounded_and_rotates() {
     let mut pumps = 0;
     while state(&e, tail) != JobState::Active {
         pumps += 1;
-        assert!(pumps <= revolution, "tail not reached within one revolution of the window");
+        assert!(
+            pumps <= revolution,
+            "tail not reached within one revolution of the window"
+        );
         e.pump(ms(1));
     }
     assert_eq!(pumps, revolution, "the tail sits one full revolution away");
-    assert_eq!(e.metrics().scan_window_halts, pumps as u64, "every walk stopped at the window bound");
-    assert!(e.metrics().skipped_unfit >= 64, "every unfittable job was passed over, not blocked on");
+    assert_eq!(
+        e.metrics().scan_window_halts,
+        pumps as u64,
+        "every walk stopped at the window bound"
+    );
+    assert!(
+        e.metrics().skipped_unfit >= 64,
+        "every unfittable job was passed over, not blocked on"
+    );
     assert_eq!(e.resources().registered_memory_bytes, 800, "hog + tail");
     assert!(
         e.resources().registered_memory_bytes <= 1_000,
         "the budget must never be oversubscribed by a skip walk"
     );
-    assert_eq!(e.metrics().admitted, 2, "only the hog and the tail ever fit");
+    assert_eq!(
+        e.metrics().admitted,
+        2,
+        "only the hog and the tail ever fit"
+    );
 }
 
 /// T6b — the diagnostic path the fix must expose: a queued job reports *why* it is waiting, and the
@@ -249,8 +335,16 @@ fn blocked_reason_is_reported_without_changing_state() {
     e.pump(ms(1));
 
     assert_eq!(e.memory_available(), 300, "1000 budget minus the hog");
-    assert_eq!(e.blocked_reason(big), Some(BlockedReason::MemoryBudget), "900 > 300 available");
-    assert_eq!(e.blocked_reason(slot_starved), Some(BlockedReason::SlotsFull), "1 slot, hog holds it");
+    assert_eq!(
+        e.blocked_reason(big),
+        Some(BlockedReason::MemoryBudget),
+        "900 > 300 available"
+    );
+    assert_eq!(
+        e.blocked_reason(slot_starved),
+        Some(BlockedReason::SlotsFull),
+        "1 slot, hog holds it"
+    );
     assert_eq!(e.blocked_reason(hog), None, "an active job is not blocked");
 
     let before = (e.resources(), e.queued_len(), e.metrics().clone());
@@ -260,4 +354,3 @@ fn blocked_reason_is_reported_without_changing_state() {
     assert_eq!(before.1, after.1, "a diagnostic must not mutate the queue");
     assert_eq!(before.2, after.2, "a diagnostic must not mutate metrics");
 }
-

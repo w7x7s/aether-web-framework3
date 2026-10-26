@@ -3,18 +3,27 @@
 
 use std::time::Duration;
 
-use aether_scheduler::{JobClass, JobKind, NewJob, PolicyKind, ResourceConfig, SchedulingConfig, SchedulerEngine};
+use aether_scheduler::{
+    JobClass, JobKind, NewJob, PolicyKind, ResourceConfig, SchedulerEngine, SchedulingConfig,
+};
 
 fn ms(v: u64) -> Duration {
     Duration::from_millis(v)
 }
 
 fn cfg_with(policy: PolicyKind) -> SchedulingConfig {
-    SchedulingConfig { policy, ..SchedulingConfig::default() }
+    SchedulingConfig {
+        policy,
+        ..SchedulingConfig::default()
+    }
 }
 
 fn res_with(handlers: usize) -> ResourceConfig {
-    ResourceConfig { max_active_handlers: Some(handlers), min_slots: 1, ..ResourceConfig::default() }
+    ResourceConfig {
+        max_active_handlers: Some(handlers),
+        min_slots: 1,
+        ..ResourceConfig::default()
+    }
 }
 
 fn engine(policy: PolicyKind, handlers: usize) -> SchedulerEngine {
@@ -25,22 +34,44 @@ fn engine(policy: PolicyKind, handlers: usize) -> SchedulerEngine {
 fn admission_respects_slot_bounds() {
     let mut e = engine(PolicyKind::Fifo, 2);
     let ids: Vec<_> = (0..5)
-        .map(|_| e.admit(NewJob { kind: JobKind::Handler, work_hint: None, memory_bytes: 0 }, ms(0)).unwrap())
+        .map(|_| {
+            e.admit(
+                NewJob {
+                    kind: JobKind::Handler,
+                    work_hint: None,
+                    memory_bytes: 0,
+                },
+                ms(0),
+            )
+            .unwrap()
+        })
         .collect();
     let out = e.pump(ms(1));
-    assert_eq!(out.admitted, vec![ids[0], ids[1]], "two slots admit exactly the two oldest");
+    assert_eq!(
+        out.admitted,
+        vec![ids[0], ids[1]],
+        "two slots admit exactly the two oldest"
+    );
     assert_eq!(e.queued_len(), 3);
 
     assert!(e.complete(ids[0], ms(2)));
     let out = e.pump(ms(2));
-    assert_eq!(out.admitted, vec![ids[2]], "freed capacity admits the OLDEST queued job");
+    assert_eq!(
+        out.admitted,
+        vec![ids[2]],
+        "freed capacity admits the OLDEST queued job"
+    );
     assert_eq!(e.job_state(ids[0]), None, "terminal jobs are purged");
 }
 
 #[test]
 fn queue_overflow_rejects_oldest_arrival_policy() {
     let mut e = SchedulerEngine::new(
-        SchedulingConfig { policy: PolicyKind::AdaptiveTree, max_queue: 2, ..SchedulingConfig::default() },
+        SchedulingConfig {
+            policy: PolicyKind::AdaptiveTree,
+            max_queue: 2,
+            ..SchedulingConfig::default()
+        },
         res_with(8),
     );
     e.admit(NewJob::handler(0), ms(0)).unwrap();
@@ -49,12 +80,19 @@ fn queue_overflow_rejects_oldest_arrival_policy() {
     assert!(e.metrics().rejected_queue_full == 1);
     use aether_scheduler::RejectReason;
     assert_eq!(err, RejectReason::QueueFull);
-    assert_eq!(e.queued_len(), 2, "rejected work is reported, never silently dropped");
+    assert_eq!(
+        e.queued_len(),
+        2,
+        "rejected work is reported, never silently dropped"
+    );
 }
 
 #[test]
 fn memory_budget_backpressures_without_rejecting() {
-    let rcfg = ResourceConfig { memory_budget_bytes: 1_000, ..ResourceConfig::default() };
+    let rcfg = ResourceConfig {
+        memory_budget_bytes: 1_000,
+        ..ResourceConfig::default()
+    };
     let mut e = SchedulerEngine::new(cfg_with(PolicyKind::AdaptiveTree), rcfg);
     let a = e.admit(NewJob::handler(600), ms(0)).unwrap();
     let b = e.admit(NewJob::handler(600), ms(0)).unwrap();
@@ -65,7 +103,10 @@ fn memory_budget_backpressures_without_rejecting() {
     let out = e.pump(ms(1));
     assert_eq!(out.admitted, vec![b]);
     // A job larger than the whole budget can never fit.
-    assert_eq!(e.admit(NewJob::handler(2_000), ms(2)), Err(aether_scheduler::RejectReason::MemoryBudget));
+    assert_eq!(
+        e.admit(NewJob::handler(2_000), ms(2)),
+        Err(aether_scheduler::RejectReason::MemoryBudget)
+    );
     assert_eq!(e.metrics().rejected_memory, 1);
 }
 
@@ -99,7 +140,11 @@ fn cancel_a_queued_job_never_releases_unheld_capacity() {
     e.pump(ms(0)); // a active, b queued
     assert!(e.cancel(b, ms(1))); // cancelling a QUEUED job
     assert_eq!(e.queued_len(), 0);
-    assert_eq!(e.resources().active_handlers, 1, "b never held a slot, so nothing was released twice");
+    assert_eq!(
+        e.resources().active_handlers,
+        1,
+        "b never held a slot, so nothing was released twice"
+    );
     assert!(e.complete(a, ms(2)));
     assert_eq!(e.resources().active_handlers, 0);
 }
@@ -113,7 +158,10 @@ fn indivisible_jobs_are_never_granted_slices() {
     e.admit(NewJob::connection(0), ms(0)).unwrap();
     let out = e.pump(ms(0));
     assert_eq!(out.admitted.len(), 2);
-    assert!(out.grants.is_empty(), "no slice rotation for non-divisible work");
+    assert!(
+        out.grants.is_empty(),
+        "no slice rotation for non-divisible work"
+    );
 }
 
 #[test]
@@ -135,7 +183,10 @@ fn quota_shrinks_fast_after_an_overrun_slice() {
     // Slice took 3× the 10 ms target → fast decrease (×0.5) and a low measured rate.
     assert!(e.report_slice(big, g1, ms(30), ms(30)));
     let g2 = e.pump(ms(30)).grants[0].quota;
-    assert!(g2 < g1, "overrun slices must reduce the next quota: {g2} !< {g1}");
+    assert!(
+        g2 < g1,
+        "overrun slices must reduce the next quota: {g2} !< {g1}"
+    );
     assert!(g2 >= 25, "quota never drops below quota_min × q0 = 25");
 }
 
@@ -143,15 +194,24 @@ fn quota_shrinks_fast_after_an_overrun_slice() {
 fn round_budget_caps_total_grants_per_round() {
     let mut e = engine(PolicyKind::AdaptiveTree, 4);
     let ids: Vec<_> = (0..6)
-        .map(|i| e.admit(NewJob::divisible(Some(10_000 + i), 0), ms(i)).unwrap())
+        .map(|i| {
+            e.admit(NewJob::divisible(Some(10_000 + i), 0), ms(i))
+                .unwrap()
+        })
         .collect();
     let out = e.pump(ms(10));
     // slots(4) × baseline(100) × round_factor(4) = 1600
     let total: u64 = out.grants.iter().map(|g| g.quota).sum();
     assert!(total <= 4 * 100 * 4, "round budget exceeded: {total}");
     assert!(!out.grants.is_empty());
-    let per_job: Vec<_> = ids.iter().map(|i| out.grants.iter().filter(|g| &g.job == i).count()).collect();
-    assert!(per_job.iter().all(|c| *c <= 1), "no job gets two slices in one round");
+    let per_job: Vec<_> = ids
+        .iter()
+        .map(|i| out.grants.iter().filter(|g| &g.job == i).count())
+        .collect();
+    assert!(
+        per_job.iter().all(|c| *c <= 1),
+        "no job gets two slices in one round"
+    );
 }
 
 #[test]
@@ -227,7 +287,10 @@ fn round_robin_rotates_one_grant_per_job_per_round() {
             assert!(e.report_slice(g.job, g.quota.min(1_000), ms(1), ms(t)));
         }
     }
-    assert_eq!(seen[0], seen[3], "rotation must wrap after one full cycle over 3 jobs");
+    assert_eq!(
+        seen[0], seen[3],
+        "rotation must wrap after one full cycle over 3 jobs"
+    );
     assert_ne!(seen[0], seen[1]);
 }
 
@@ -291,13 +354,33 @@ fn resources_shrink_slowly_and_recover_additively() {
     let mut r = Resources::new(rcfg);
     assert_eq!(r.handler_slots(), 8);
     // High pressure: halve once sustained, then cooldown blocks further change.
-    assert_eq!(r.refresh(ms(0), 1.0, 10), None, "one interval is not sustain");
-    assert_eq!(r.refresh(ms(20), 1.0, 10), Some(4), "halve after 2 sustained ticks");
-    assert_eq!(r.refresh(ms(25), 1.0, 10), None, "cooldown blocks oscillation");
+    assert_eq!(
+        r.refresh(ms(0), 1.0, 10),
+        None,
+        "one interval is not sustain"
+    );
+    assert_eq!(
+        r.refresh(ms(20), 1.0, 10),
+        Some(4),
+        "halve after 2 sustained ticks"
+    );
+    assert_eq!(
+        r.refresh(ms(25), 1.0, 10),
+        None,
+        "cooldown blocks oscillation"
+    );
     // Low pressure: +1 only after a full sustain streak, one change per window.
-    assert_eq!(r.refresh(ms(40), 0.0, 0), None, "first low tick is not sustain");
+    assert_eq!(
+        r.refresh(ms(40), 0.0, 0),
+        None,
+        "first low tick is not sustain"
+    );
     assert_eq!(r.refresh(ms(50), 0.0, 0), Some(5));
-    assert_eq!(r.refresh(ms(60), 0.0, 0), None, "streak restarted after the change");
+    assert_eq!(
+        r.refresh(ms(60), 0.0, 0),
+        None,
+        "streak restarted after the change"
+    );
     assert_eq!(r.refresh(ms(70), 0.0, 0), Some(6));
     assert_eq!(r.snapshot().capacity_changes, 3);
 }
@@ -313,7 +396,11 @@ fn zero_work_http_jobs_never_degrade_the_work_baseline() {
         e.pump(ms(i));
         assert!(e.complete(id, ms(i + 1)));
     }
-    assert_eq!(e.baseline(), 100, "zero-work jobs must not sample the work baseline");
+    assert_eq!(
+        e.baseline(),
+        100,
+        "zero-work jobs must not sample the work baseline"
+    );
     assert_eq!(e.metrics().completed, 40);
 
     // Genuine ordinary divisible completions still feed the estimator.
@@ -322,7 +409,11 @@ fn zero_work_http_jobs_never_degrade_the_work_baseline() {
         e.pump(ms(50 + i));
         e.complete(id, ms(51 + i));
     }
-    assert_eq!(e.baseline(), 30, "non-large reported work must move the baseline");
+    assert_eq!(
+        e.baseline(),
+        30,
+        "non-large reported work must move the baseline"
+    );
 }
 
 /// A driver that overshoots its declared hint must keep receiving grants (all
@@ -358,10 +449,25 @@ fn wait_boost_rewards_staleness_not_age() {
     let big = e.admit(NewJob::divisible(Some(10_000), 0), ms(0)).unwrap();
     e.pump(ms(0));
     assert!(e.report_slice(big, 100, ms(10), ms(2500)));
-    let g = e.pump(ms(2500)).grants.iter().find(|x| x.job == big).unwrap().quota;
+    let g = e
+        .pump(ms(2500))
+        .grants
+        .iter()
+        .find(|x| x.job == big)
+        .unwrap()
+        .quota;
     assert_eq!(g, 100, "a freshly-executed slice resets the boost");
-    let g = e.pump(ms(4500)).grants.iter().find(|x| x.job == big).unwrap().quota;
-    assert_eq!(g, 150, "2 s without progress earns the full 1 + wait_boost share");
+    let g = e
+        .pump(ms(4500))
+        .grants
+        .iter()
+        .find(|x| x.job == big)
+        .unwrap()
+        .quota;
+    assert_eq!(
+        g, 150,
+        "2 s without progress earns the full 1 + wait_boost share"
+    );
 }
 
 /// Completing a divisible job accounts its whole declared total: reported
@@ -373,6 +479,10 @@ fn completion_accounts_the_whole_declared_total() {
     e.pump(ms(0));
     assert!(e.report_slice(j, 200, ms(1), ms(1)));
     assert!(e.complete(j, ms(2)));
-    assert_eq!(e.metrics().work_executed, 500, "200 reported + 300 implicit remainder");
+    assert_eq!(
+        e.metrics().work_executed,
+        500,
+        "200 reported + 300 implicit remainder"
+    );
     assert_eq!(e.metrics().completed, 1);
 }

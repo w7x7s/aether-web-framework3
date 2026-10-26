@@ -77,22 +77,38 @@ pub struct NewJob {
 impl NewJob {
     #[must_use]
     pub fn connection(memory_bytes: u64) -> Self {
-        Self { kind: JobKind::Connection, work_hint: None, memory_bytes }
+        Self {
+            kind: JobKind::Connection,
+            work_hint: None,
+            memory_bytes,
+        }
     }
 
     #[must_use]
     pub fn handler(memory_bytes: u64) -> Self {
-        Self { kind: JobKind::Handler, work_hint: None, memory_bytes }
+        Self {
+            kind: JobKind::Handler,
+            work_hint: None,
+            memory_bytes,
+        }
     }
 
     #[must_use]
     pub fn cpu_heavy(memory_bytes: u64) -> Self {
-        Self { kind: JobKind::CpuHeavy, work_hint: None, memory_bytes }
+        Self {
+            kind: JobKind::CpuHeavy,
+            work_hint: None,
+            memory_bytes,
+        }
     }
 
     #[must_use]
     pub fn divisible(work_hint: Option<Work>, memory_bytes: u64) -> Self {
-        Self { kind: JobKind::Divisible, work_hint, memory_bytes }
+        Self {
+            kind: JobKind::Divisible,
+            work_hint,
+            memory_bytes,
+        }
     }
 }
 
@@ -183,7 +199,9 @@ impl JobRecord {
     /// raw age — is what the starvation wait boost must reward.
     #[must_use]
     pub fn grant_wait(&self, now: Duration) -> Duration {
-        let since = self.last_executed_at.unwrap_or(self.admitted_at.unwrap_or(self.arrival));
+        let since = self
+            .last_executed_at
+            .unwrap_or(self.admitted_at.unwrap_or(self.arrival));
         now.saturating_sub(since)
     }
 

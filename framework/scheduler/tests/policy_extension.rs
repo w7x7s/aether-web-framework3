@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aether_scheduler::{
-    JobId, NewJob, ResourceConfig, SchedulingConfig, SchedulingPolicy, SchedulerEngine,
-    SchedulerState, Work,
+    JobId, NewJob, ResourceConfig, SchedulerEngine, SchedulerState, SchedulingConfig,
+    SchedulingPolicy, Work,
 };
 
 fn ms(v: u64) -> Duration {
@@ -19,7 +19,11 @@ fn ms(v: u64) -> Duration {
 }
 
 fn slots(n: usize) -> ResourceConfig {
-    ResourceConfig { max_active_handlers: Some(n), min_slots: n, ..ResourceConfig::default() }
+    ResourceConfig {
+        max_active_handlers: Some(n),
+        min_slots: n,
+        ..ResourceConfig::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +43,12 @@ struct ExternalPolicy {
 impl ExternalPolicy {
     fn new() -> (Self, Arc<Mutex<Counts>>) {
         let counts = Arc::new(Mutex::new(Counts::default()));
-        (Self { counts: Arc::clone(&counts) }, counts)
+        (
+            Self {
+                counts: Arc::clone(&counts),
+            },
+            counts,
+        )
     }
 
     fn bump(&self, field: impl FnOnce(&mut Counts)) {
@@ -58,7 +67,13 @@ impl SchedulingPolicy for ExternalPolicy {
         st.first_active_divisible()
     }
 
-    fn quota(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration, _budget: Work) -> Work {
+    fn quota(
+        &mut self,
+        _st: &mut SchedulerState,
+        _id: JobId,
+        _now: Duration,
+        _budget: Work,
+    ) -> Work {
         100
     }
 
@@ -82,14 +97,18 @@ impl SchedulingPolicy for ExternalPolicy {
 #[test]
 fn an_external_policy_drives_the_engine_and_sees_every_hook() {
     let (policy, counts) = ExternalPolicy::new();
-    let mut e = SchedulerEngine::with_policy(SchedulingConfig::default(), slots(1), Box::new(policy));
+    let mut e =
+        SchedulerEngine::with_policy(SchedulingConfig::default(), slots(1), Box::new(policy));
 
     let a = e
         .admit(NewJob::divisible(Some(250), 0), ms(0))
         .expect("first job must be admitted");
     let granted = e.pump(ms(1)).grants.iter().any(|g| g.job == a);
     assert!(granted, "the external policy's quota must produce a grant");
-    assert!(e.report_slice(a, 100, ms(1), ms(2)), "job {a:?} must still be running");
+    assert!(
+        e.report_slice(a, 100, ms(1), ms(2)),
+        "job {a:?} must still be running"
+    );
     assert!(e.complete(a, ms(3)), "job {a:?} must complete");
 
     let b = e
@@ -100,7 +119,12 @@ fn an_external_policy_drives_the_engine_and_sees_every_hook() {
 
     assert_eq!(
         *counts.lock().unwrap(),
-        Counts { arrives: 2, slices: 1, completes: 1, cancels: 1 },
+        Counts {
+            arrives: 2,
+            slices: 1,
+            completes: 1,
+            cancels: 1
+        },
         "each hook must reach the third-party policy exactly once per event"
     );
     assert_eq!(e.metrics().completed, 1);
@@ -124,7 +148,13 @@ fn an_external_policy_can_override_admission_order_and_round_budget() {
         fn pick_execution(&mut self, st: &mut SchedulerState, _now: Duration) -> Option<JobId> {
             st.rotate_active_divisible()
         }
-        fn quota(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration, budget: Work) -> Work {
+        fn quota(
+            &mut self,
+            _st: &mut SchedulerState,
+            _id: JobId,
+            _now: Duration,
+            budget: Work,
+        ) -> Work {
             budget.min(10)
         }
         fn round_budget(&self, _st: &SchedulerState, _slots: usize, _baseline: Work) -> Work {
@@ -132,7 +162,8 @@ fn an_external_policy_can_override_admission_order_and_round_budget() {
         }
     }
 
-    let mut e = SchedulerEngine::with_policy(SchedulingConfig::default(), slots(4), Box::new(Reverse));
+    let mut e =
+        SchedulerEngine::with_policy(SchedulingConfig::default(), slots(4), Box::new(Reverse));
     let first = e.admit(NewJob::divisible(Some(100), 0), ms(0)).unwrap();
     let second = e.admit(NewJob::divisible(Some(100), 0), ms(1)).unwrap();
 
@@ -144,6 +175,12 @@ fn an_external_policy_can_override_admission_order_and_round_budget() {
         promoted += outcome.grants.len();
     }
     assert!(promoted > 0, "the round budget must still hand out work");
-    assert!(e.job_state(first).is_some() && e.job_state(second).is_some(), "both jobs must still be tracked");
-    assert!(e.metrics().work_executed == 0, "grants alone execute no work until reported");
+    assert!(
+        e.job_state(first).is_some() && e.job_state(second).is_some(),
+        "both jobs must still be tracked"
+    );
+    assert!(
+        e.metrics().work_executed == 0,
+        "grants alone execute no work until reported"
+    );
 }

@@ -187,7 +187,11 @@ impl SchedulerState {
 
     pub(crate) fn log(&mut self, job: JobId, kind: DecisionKind) {
         let cap = self.cfg.decision_log_capacity.max(8);
-        self.decisions.push_back(Decision { now: self.now, job, kind });
+        self.decisions.push_back(Decision {
+            now: self.now,
+            job,
+            kind,
+        });
         while self.decisions.len() > cap {
             self.decisions.pop_front();
         }
@@ -212,12 +216,24 @@ impl SchedulerEngine {
     #[must_use]
     pub fn new(cfg: SchedulingConfig, rcfg: ResourceConfig) -> Self {
         let policy = build_policy(&cfg);
-        Self { st: SchedulerState::new(cfg, rcfg), policy, rejected_in_window: 0 }
+        Self {
+            st: SchedulerState::new(cfg, rcfg),
+            policy,
+            rejected_in_window: 0,
+        }
     }
 
     #[must_use]
-    pub fn with_policy(cfg: SchedulingConfig, rcfg: ResourceConfig, policy: Box<dyn SchedulingPolicy>) -> Self {
-        Self { st: SchedulerState::new(cfg, rcfg), policy, rejected_in_window: 0 }
+    pub fn with_policy(
+        cfg: SchedulingConfig,
+        rcfg: ResourceConfig,
+        policy: Box<dyn SchedulingPolicy>,
+    ) -> Self {
+        Self {
+            st: SchedulerState::new(cfg, rcfg),
+            policy,
+            rejected_in_window: 0,
+        }
     }
 
     #[must_use]
@@ -315,7 +331,9 @@ impl SchedulerEngine {
             }
             true
         } else {
-            let free = delta.unsigned_abs().min(self.st.job(id).map(|j| j.memory_bytes).unwrap_or(0));
+            let free = delta
+                .unsigned_abs()
+                .min(self.st.job(id).map(|j| j.memory_bytes).unwrap_or(0));
             self.st.resources.shrink_memory(free);
             if let Some(job) = self.st.job_mut(id) {
                 job.memory_bytes = job.memory_bytes.saturating_sub(free);
@@ -326,7 +344,9 @@ impl SchedulerEngine {
 
     #[must_use]
     pub fn baseline(&self) -> Work {
-        self.policy.baseline().unwrap_or(self.st.cfg.default_baseline)
+        self.policy
+            .baseline()
+            .unwrap_or(self.st.cfg.default_baseline)
     }
     #[must_use]
     pub fn decisions(&self) -> &VecDeque<Decision> {
@@ -371,7 +391,8 @@ impl SchedulerEngine {
         let queue_ratio = self.st.tree.queued_count() as f64 / max_queue as f64;
         let rejected = std::mem::take(&mut self.rejected_in_window);
         if let Some(slots) = self.st.resources.refresh(now, queue_ratio, rejected) {
-            self.st.log(JobId(u64::MAX), DecisionKind::CapacityChanged { slots });
+            self.st
+                .log(JobId(u64::MAX), DecisionKind::CapacityChanged { slots });
             out.capacity_changed = Some(slots);
         }
 
@@ -394,7 +415,11 @@ impl SchedulerEngine {
                 let id = order[(start + examined) % n];
                 examined += 1;
                 let (kind, mem, starved) = match self.st.job(id) {
-                    Some(j) => (j.kind, j.memory_bytes, j.queue_wait(now) >= self.st.cfg.starvation_guard),
+                    Some(j) => (
+                        j.kind,
+                        j.memory_bytes,
+                        j.queue_wait(now) >= self.st.cfg.starvation_guard,
+                    ),
                     None => continue,
                 };
                 if !self.st.resources.try_admit(kind, mem) {
@@ -440,7 +465,11 @@ impl SchedulerEngine {
                 j.granted_this_round = false;
             }
         }
-        let baseline_v = self.policy.baseline().unwrap_or(self.st.cfg.default_baseline).max(1);
+        let baseline_v = self
+            .policy
+            .baseline()
+            .unwrap_or(self.st.cfg.default_baseline)
+            .max(1);
         let slots = self.st.resources.handler_slots();
         let mut budget = self.policy.round_budget(&self.st, slots, baseline_v);
         while let Some(id) = self.policy.pick_execution(&mut self.st, now) {
@@ -469,9 +498,18 @@ impl SchedulerEngine {
     /// Driver reports one completed slice of a `Divisible` job. Returns false for
     /// unknown, terminal, or indivisible jobs (work can only be reported for work
     /// that was actually granted a slice).
-    pub fn report_slice(&mut self, id: JobId, work: Work, elapsed: Duration, now: Duration) -> bool {
+    pub fn report_slice(
+        &mut self,
+        id: JobId,
+        work: Work,
+        elapsed: Duration,
+        now: Duration,
+    ) -> bool {
         self.st.now = now;
-        let accepted = self.st.job(id).is_some_and(|j| j.state == JobState::Active && j.kind.is_divisible());
+        let accepted = self
+            .st
+            .job(id)
+            .is_some_and(|j| j.state == JobState::Active && j.kind.is_divisible());
         if !accepted {
             return false;
         }
@@ -536,7 +574,11 @@ impl SchedulerEngine {
             self.st.tree.unqueue(id, class);
         }
         if let Some(j) = self.st.job_mut(id) {
-            j.state = if completed { JobState::Completed } else { JobState::Cancelled };
+            j.state = if completed {
+                JobState::Completed
+            } else {
+                JobState::Cancelled
+            };
             j.executed_work = j.executed_work.saturating_add(implicit_work);
             j.remaining_work = j.remaining_work.map(|r| r.saturating_sub(implicit_work));
         }
@@ -590,13 +632,25 @@ mod tests {
         );
         // All four are live, so the index is not simply a subset of admission.
         let r = e.resources();
-        assert_eq!((r.active_connections, r.active_handlers, r.active_cpu, r.active_divisible), (1, 1, 1, 1));
+        assert_eq!(
+            (
+                r.active_connections,
+                r.active_handlers,
+                r.active_cpu,
+                r.active_divisible
+            ),
+            (1, 1, 1, 1)
+        );
 
         // Closing the non-divisible jobs must leave the one divisible job alone.
         for id in [conn, hnd, cpu] {
             e.cancel(id, t);
         }
-        assert_eq!(e.st.tree.divisible_ids(), &[div], "closing a connection shifted or dropped a rotation entry");
+        assert_eq!(
+            e.st.tree.divisible_ids(),
+            &[div],
+            "closing a connection shifted or dropped a rotation entry"
+        );
     }
 
     /// No orphaned entry may survive a divisible job, and removal must take exactly the
@@ -613,11 +667,19 @@ mod tests {
 
         // Through the real lifecycle, so the resource counter and the index must agree.
         e.cancel(b, t);
-        assert_eq!(e.st.tree.divisible_ids(), &[a, c], "removal took the wrong element");
+        assert_eq!(
+            e.st.tree.divisible_ids(),
+            &[a, c],
+            "removal took the wrong element"
+        );
 
         e.complete(a, t);
         e.complete(c, t);
-        assert_eq!(e.st.tree.divisible_len(), 0, "a finished job left an orphan in the index");
+        assert_eq!(
+            e.st.tree.divisible_len(),
+            0,
+            "a finished job left an orphan in the index"
+        );
         assert_eq!(e.resources().active_divisible, 0);
 
         // An id that is not in the index must be refused, never shift a neighbour.
@@ -641,10 +703,20 @@ mod tests {
             fn name(&self) -> &'static str {
                 "hooks"
             }
-            fn pick_execution(&mut self, _st: &mut SchedulerState, _now: Duration) -> Option<JobId> {
+            fn pick_execution(
+                &mut self,
+                _st: &mut SchedulerState,
+                _now: Duration,
+            ) -> Option<JobId> {
                 None
             }
-            fn quota(&mut self, _st: &mut SchedulerState, _id: JobId, _now: Duration, _budget: Work) -> Work {
+            fn quota(
+                &mut self,
+                _st: &mut SchedulerState,
+                _id: JobId,
+                _now: Duration,
+                _budget: Work,
+            ) -> Work {
                 0
             }
             fn on_cancel(&mut self, _st: &mut SchedulerState, _id: JobId) {
@@ -659,8 +731,15 @@ mod tests {
         let completions = Arc::new(AtomicUsize::new(0));
         let mut e = SchedulerEngine::with_policy(
             SchedulingConfig::default(),
-            ResourceConfig { max_active_handlers: Some(1), min_slots: 1, ..ResourceConfig::default() },
-            Box::new(Hooks { cancels: Arc::clone(&cancels), completions: Arc::clone(&completions) }),
+            ResourceConfig {
+                max_active_handlers: Some(1),
+                min_slots: 1,
+                ..ResourceConfig::default()
+            },
+            Box::new(Hooks {
+                cancels: Arc::clone(&cancels),
+                completions: Arc::clone(&completions),
+            }),
         );
         let t = Duration::from_millis(1);
         let active = e.admit(NewJob::handler(0), t).unwrap();
@@ -680,7 +759,13 @@ mod tests {
         // Terminal states are sticky, so a repeated call must not double-release.
         assert!(!e.cancel(queued, t));
         assert!(!e.complete(active, t));
-        assert_eq!((cancels.load(Ordering::SeqCst), completions.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(
+            (
+                cancels.load(Ordering::SeqCst),
+                completions.load(Ordering::SeqCst)
+            ),
+            (1, 1)
+        );
     }
 
     /// `complete()` is public and takes no driver proof: a caller may finish a job the
@@ -694,7 +779,11 @@ mod tests {
         let never_started = e.admit(NewJob::divisible(Some(500), 0), t).unwrap();
         assert_eq!(e.job_state(never_started), Some(JobState::Queued));
         assert!(e.complete(never_started, t));
-        assert_eq!(e.metrics().work_executed, 0, "a job that never ran executed nothing");
+        assert_eq!(
+            e.metrics().work_executed,
+            0,
+            "a job that never ran executed nothing"
+        );
         assert_eq!(e.metrics().completed, 1);
 
         // The intended path is untouched: an admitted job with a declared total that
@@ -703,11 +792,19 @@ mod tests {
         e.pump(t);
         assert_eq!(e.job_state(ran), Some(JobState::Active));
         assert!(e.complete(ran, t));
-        assert_eq!(e.metrics().work_executed, 500, "the declared remainder of a finished job still counts");
+        assert_eq!(
+            e.metrics().work_executed,
+            500,
+            "the declared remainder of a finished job still counts"
+        );
     }
 
     fn memory_tight() -> ResourceConfig {
-        ResourceConfig { memory_budget_bytes: 1_000, max_active_handlers: Some(8), ..ResourceConfig::default() }
+        ResourceConfig {
+            memory_budget_bytes: 1_000,
+            max_active_handlers: Some(8),
+            ..ResourceConfig::default()
+        }
     }
 
     /// Handler slots only shrink through `rejected_in_window`, and memory rejections
@@ -716,7 +813,10 @@ mod tests {
     #[test]
     fn sustained_memory_rejection_shrinks_adaptive_slots() {
         let mut e = SchedulerEngine::new(
-            SchedulingConfig { max_queue: 256, ..SchedulingConfig::default() },
+            SchedulingConfig {
+                max_queue: 256,
+                ..SchedulingConfig::default()
+            },
             memory_tight(),
         );
         // Real queued work, so the queue term alone cannot explain the pressure.
@@ -728,12 +828,19 @@ mod tests {
             let t = Duration::from_millis(1_500 * round + 1);
             for _ in 0..150 {
                 // Each arrival asks for more than the entire registered budget.
-                assert_eq!(e.admit(NewJob::handler(5_000), t), Err(RejectReason::MemoryBudget));
+                assert_eq!(
+                    e.admit(NewJob::handler(5_000), t),
+                    Err(RejectReason::MemoryBudget)
+                );
             }
             e.pump(t);
         }
         assert_eq!(e.metrics().rejected_memory, 300);
-        assert_eq!(e.handler_slots(), before / 2, "memory shedding must reach the pressure signal");
+        assert_eq!(
+            e.handler_slots(),
+            before / 2,
+            "memory shedding must reach the pressure signal"
+        );
     }
 
     /// Same signal, other path: a running job re-priced beyond what the budget has left
@@ -743,7 +850,10 @@ mod tests {
     fn refused_memory_growth_shrinks_adaptive_slots() {
         let mut e = SchedulerEngine::new(
             SchedulingConfig::default(),
-            ResourceConfig { high_pressure: 0.5, ..memory_tight() },
+            ResourceConfig {
+                high_pressure: 0.5,
+                ..memory_tight()
+            },
         );
         let t = Duration::from_millis(1);
         let conn = e.admit(NewJob::connection(100), t).unwrap();
@@ -753,11 +863,18 @@ mod tests {
         for round in 0..2u64 {
             let t = Duration::from_millis(1_500 * round + 1);
             for _ in 0..150 {
-                assert!(!e.adjust_memory(conn, 2_000), "900 bytes left cannot cover a 2000-byte grow");
+                assert!(
+                    !e.adjust_memory(conn, 2_000),
+                    "900 bytes left cannot cover a 2000-byte grow"
+                );
             }
             e.pump(t);
         }
         assert_eq!(e.metrics().memory_shed, 300);
-        assert_eq!(e.handler_slots(), before / 2, "shedding real work is pressure, whatever its cause");
+        assert_eq!(
+            e.handler_slots(),
+            before / 2,
+            "shedding real work is pressure, whatever its cause"
+        );
     }
 }

@@ -23,13 +23,23 @@ fn request_cycle(e: &mut SchedulerEngine, now: Duration) {
     e.pump(now);
 }
 
-fn bench(name: &str, active: usize, reps: usize, mut f: impl FnMut(&mut SchedulerEngine, Duration)) -> f64 {
+fn bench(
+    name: &str,
+    active: usize,
+    reps: usize,
+    mut f: impl FnMut(&mut SchedulerEngine, Duration),
+) -> f64 {
     let mut e = SchedulerEngine::new(SchedulingConfig::default(), ResourceConfig::default());
     // Load the engine with `active` live connection jobs, promoted the same way the
     // server promotes them, so the state under test is the state production has.
     let mut keep = Vec::new();
     for i in 0..active {
-        let id = e.admit(NewJob::connection(32 * 1024), Duration::from_micros(i as u64)).unwrap();
+        let id = e
+            .admit(
+                NewJob::connection(32 * 1024),
+                Duration::from_micros(i as u64),
+            )
+            .unwrap();
         e.pump(Duration::from_micros(i as u64));
         keep.push(id);
     }
@@ -46,7 +56,10 @@ fn bench(name: &str, active: usize, reps: usize, mut f: impl FnMut(&mut Schedule
     }
     let total = started.elapsed();
     let per = total.as_nanos() as f64 / n as f64;
-    println!("{name:>34} active={active:<5} {per:>9.2} ns/op  ({:.2} us)", per / 1000.0);
+    println!(
+        "{name:>34} active={active:<5} {per:>9.2} ns/op  ({:.2} us)",
+        per / 1000.0
+    );
     for id in keep {
         let _ = e.cancel(id, Duration::from_micros(active as u64));
     }
@@ -68,11 +81,21 @@ fn main() {
     let mut e = SchedulerEngine::new(SchedulingConfig::default(), ResourceConfig::default());
     let mut keep = Vec::new();
     for i in 0..a {
-        let id = e.admit(NewJob::connection(32 * 1024), Duration::from_micros(i as u64)).unwrap();
+        let id = e
+            .admit(
+                NewJob::connection(32 * 1024),
+                Duration::from_micros(i as u64),
+            )
+            .unwrap();
         e.pump(Duration::from_micros(i as u64));
         keep.push(id);
     }
-    fn measure(e: &mut SchedulerEngine, label: &str, reps: usize, run: &mut dyn FnMut(&mut SchedulerEngine, Duration)) {
+    fn measure(
+        e: &mut SchedulerEngine,
+        label: &str,
+        reps: usize,
+        run: &mut dyn FnMut(&mut SchedulerEngine, Duration),
+    ) {
         for i in 0..(reps / 10) {
             run(e, Duration::from_micros((256 + i) as u64));
         }
@@ -97,8 +120,16 @@ fn main() {
     });
 
     println!("\n--- verdict ---");
-    let base = slope.iter().find(|(c, _)| *c == 32).map(|(_, u)| *u).unwrap_or(f64::NAN);
-    let hi = slope.iter().find(|(c, _)| *c == 256).map(|(_, u)| *u).unwrap_or(f64::NAN);
+    let base = slope
+        .iter()
+        .find(|(c, _)| *c == 32)
+        .map(|(_, u)| *u)
+        .unwrap_or(f64::NAN);
+    let hi = slope
+        .iter()
+        .find(|(c, _)| *c == 256)
+        .map(|(_, u)| *u)
+        .unwrap_or(f64::NAN);
     println!("256 vs 32 live connections: {:.2}x", hi / base);
     for (c, u) in &slope {
         println!("active={c:<5} {u:.2} us/request");

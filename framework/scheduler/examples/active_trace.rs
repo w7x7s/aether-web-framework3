@@ -26,7 +26,10 @@ fn dump(e: &SchedulerEngine, label: &str, out: &aether_scheduler::RoundOutcome) 
     println!("   admitted = {:?}", out.admitted);
     println!(
         "   grants   = {:?}",
-        out.grants.iter().map(|g| (g.job.0, g.quota)).collect::<Vec<_>>()
+        out.grants
+            .iter()
+            .map(|g| (g.job.0, g.quota))
+            .collect::<Vec<_>>()
     );
     println!("   capacity = {:?}", out.capacity_changed);
     let m = e.metrics();
@@ -60,7 +63,10 @@ fn dump(e: &SchedulerEngine, label: &str, out: &aether_scheduler::RoundOutcome) 
         r.registered_memory_bytes,
         e.memory_available()
     );
-    println!("   queued   = {:?}", e.queued_ids().iter().map(|i| i.0).collect::<Vec<_>>());
+    println!(
+        "   queued   = {:?}",
+        e.queued_ids().iter().map(|i| i.0).collect::<Vec<_>>()
+    );
     println!("   baseline = {}", e.baseline());
     for d in e.decisions() {
         println!("   decision t={:?} job={} {:?}", d.now, d.job.0, d.kind);
@@ -85,7 +91,10 @@ fn scene_rotation() {
         max_active_handlers: Some(1),
         ..ResourceConfig::default()
     };
-    let cfg = SchedulingConfig { round_factor: 1, ..SchedulingConfig::default() };
+    let cfg = SchedulingConfig {
+        round_factor: 1,
+        ..SchedulingConfig::default()
+    };
     let mut e = SchedulerEngine::new(cfg, rcfg);
     let mut t: u64 = 0;
 
@@ -94,9 +103,16 @@ fn scene_rotation() {
     for i in 0..3 {
         t += 1_000;
         let now = ns(t);
-        divs.push(e.admit(NewJob::divisible(Some(10_000 + i * 1_000), 4 * 1024), now).unwrap());
+        divs.push(
+            e.admit(NewJob::divisible(Some(10_000 + i * 1_000), 4 * 1024), now)
+                .unwrap(),
+        );
         let out = e.pump(now);
-        dump(&e, &format!("divisible {i} id={}", divs[i as usize].0), &out);
+        dump(
+            &e,
+            &format!("divisible {i} id={}", divs[i as usize].0),
+            &out,
+        );
     }
 
     // Connections interleaved between the divisible jobs in the index, arriving and
@@ -108,13 +124,16 @@ fn scene_rotation() {
         let c = e.admit(NewJob::connection(4 * 1024), now).unwrap();
         conns.push(c);
         let out = e.pump(now);
-        println!("-- round {round}: live connection {} granted {}", c.0, out.admitted.len());
+        println!(
+            "-- round {round}: live connection {} granted {}",
+            c.0,
+            out.admitted.len()
+        );
         for g in &out.grants {
             println!("   grant job={} quota={}", g.job.0, g.quota);
         }
         // Each running divisible job executes its grant.
-        let grants: Vec<(u64, Work)> =
-            out.grants.iter().map(|g| (g.job.0, g.quota)).collect();
+        let grants: Vec<(u64, Work)> = out.grants.iter().map(|g| (g.job.0, g.quota)).collect();
         for (job, quota) in grants {
             if quota > 0 {
                 e.report_slice(
@@ -130,7 +149,11 @@ fn scene_rotation() {
             let old = conns[round / 2 % conns.len()];
             e.complete(old, now);
             let out = e.pump(now);
-            println!("   closed connection {}, re-admitted {}", old.0, out.admitted.len());
+            println!(
+                "   closed connection {}, re-admitted {}",
+                old.0,
+                out.admitted.len()
+            );
             for g in &out.grants {
                 println!("   grant-after-close job={} quota={}", g.job.0, g.quota);
             }
@@ -194,18 +217,28 @@ fn main() {
     //    re-classifies as its measured work grows.
     t += 1_000;
     let div_now = ns(t);
-    let div = e.admit(NewJob::divisible(Some(100_000), 8 * 1024), div_now).unwrap();
+    let div = e
+        .admit(NewJob::divisible(Some(100_000), 8 * 1024), div_now)
+        .unwrap();
     let out = e.pump(div_now);
     dump(&e, &format!("divisible id={}", div.0), &out);
     for s in 0..6 {
         t += 5_000;
         let now = ns(t);
         let outcome = e.pump(now);
-        let grant = outcome.grants.iter().find(|g| g.job == div).map(|g| g.quota);
+        let grant = outcome
+            .grants
+            .iter()
+            .find(|g| g.job == div)
+            .map(|g| g.quota);
         let w: Work = grant.unwrap_or(100);
         e.report_slice(div, w, Duration::from_micros(250), now);
         println!("-- slice {s} report {w} at t={now:?}");
-        dump(&e, &format!("divisible slice {s} grant={grant:?}"), &outcome);
+        dump(
+            &e,
+            &format!("divisible slice {s} grant={grant:?}"),
+            &outcome,
+        );
     }
     t += 1_000;
     let done = ns(t);
@@ -220,7 +253,11 @@ fn main() {
     let h2 = e.admit(NewJob::handler(16 * 1024), hn).unwrap();
     let c1 = e.admit(NewJob::cpu_heavy(16 * 1024), hn).unwrap();
     let out = e.pump(hn);
-    dump(&e, &format!("handler+cpu admitted h={} {} {}", h1.0, h2.0, c1.0), &out);
+    dump(
+        &e,
+        &format!("handler+cpu admitted h={} {} {}", h1.0, h2.0, c1.0),
+        &out,
+    );
     t += 2_000;
     let hn2 = ns(t);
     e.cancel(h1, hn2);
@@ -272,6 +309,9 @@ fn main() {
     }
     let out = e.pump(ns(t));
     dump(&e, "final", &out);
-    println!("== end live_connections={}", e.resources().active_connections);
+    println!(
+        "== end live_connections={}",
+        e.resources().active_connections
+    );
     scene_rotation();
 }

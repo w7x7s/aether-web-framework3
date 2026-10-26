@@ -72,7 +72,10 @@ impl SchedulingPolicy for Fifo {
 
     fn quota(&mut self, st: &mut SchedulerState, id: JobId, _now: Duration, budget: Work) -> Work {
         // Run to completion: the whole remainder in one grant, bounded by budget.
-        st.job(id).and_then(|j| j.grantable_remaining()).unwrap_or(budget).min(budget)
+        st.job(id)
+            .and_then(|j| j.grantable_remaining())
+            .unwrap_or(budget)
+            .min(budget)
     }
 }
 
@@ -91,7 +94,10 @@ impl SchedulingPolicy for RoundRobin {
 
     fn quota(&mut self, st: &mut SchedulerState, id: JobId, _now: Duration, budget: Work) -> Work {
         let q = st.cfg.default_baseline.max(1);
-        st.job(id).map(|j| j.grantable_remaining().unwrap_or(q).min(q)).unwrap_or(q).min(budget)
+        st.job(id)
+            .map(|j| j.grantable_remaining().unwrap_or(q).min(q))
+            .unwrap_or(q)
+            .min(budget)
     }
 }
 
@@ -116,7 +122,10 @@ impl SchedulingPolicy for DeficitRoundRobin {
         let quantum = st.cfg.default_baseline.max(1);
         let owed = self.deficit.get(&id).copied().unwrap_or(0);
         let q = quantum.saturating_add(owed);
-        st.job(id).map(|j| j.grantable_remaining().unwrap_or(q).min(q)).unwrap_or(q).min(budget)
+        st.job(id)
+            .map(|j| j.grantable_remaining().unwrap_or(q).min(q))
+            .unwrap_or(q)
+            .min(budget)
     }
 
     fn on_slice(&mut self, st: &mut SchedulerState, id: JobId, work: Work, _elapsed: Duration) {
@@ -155,7 +164,9 @@ pub struct AdaptiveTree {
 impl AdaptiveTree {
     #[must_use]
     pub fn from_cfg(cfg: &SchedulingConfig) -> Self {
-        Self { baseline: Baseline::from_cfg(cfg) }
+        Self {
+            baseline: Baseline::from_cfg(cfg),
+        }
     }
 }
 
@@ -203,16 +214,23 @@ impl SchedulingPolicy for AdaptiveTree {
         let q = match class {
             JobClass::Small => {
                 // Small divisible work runs to completion; no fake preemption.
-                st.job(id).and_then(|j| j.grantable_remaining()).unwrap_or(baseline.max(1))
+                st.job(id)
+                    .and_then(|j| j.grantable_remaining())
+                    .unwrap_or(baseline.max(1))
             }
             JobClass::Unknown => {
                 // Unknown-size jobs get at most one baseline share per round and
                 // re-classify from executed work after every slice.
                 let capped = baseline.max(1);
-                st.job(id).and_then(|j| j.grantable_remaining()).map_or(capped, |r| r.min(capped))
+                st.job(id)
+                    .and_then(|j| j.grantable_remaining())
+                    .map_or(capped, |r| r.min(capped))
             }
             JobClass::Large => {
-                let wait = st.job(id).map(|j| j.grant_wait(now)).unwrap_or(Duration::ZERO);
+                let wait = st
+                    .job(id)
+                    .map(|j| j.grant_wait(now))
+                    .unwrap_or(Duration::ZERO);
                 let cfg = st.cfg.clone();
                 let Some(job) = st.job_mut(id) else {
                     return 0;
@@ -276,7 +294,8 @@ mod tests {
         let mut st = SchedulerState::new(SchedulingConfig::default(), ResourceConfig::default());
         let id = JobId(0);
         let req = NewJob::divisible(Some(total), 0);
-        st.jobs.insert(id, JobRecord::new(id, 0, &req, Duration::ZERO));
+        st.jobs
+            .insert(id, JobRecord::new(id, 0, &req, Duration::ZERO));
         (st, id)
     }
 
@@ -297,13 +316,25 @@ mod tests {
 
         assert_eq!(round(&mut p, &mut st, id, quantum), quantum, "no debt yet");
         // Use 20 of 100: the 80 it could not spend is owed back once.
-        assert_eq!(round(&mut p, &mut st, id, 20), quantum, "the previous grant was fully used, so nothing is owed");
-        assert_eq!(round(&mut p, &mut st, id, quantum + 80), quantum + 80, "quantum + deficit");
+        assert_eq!(
+            round(&mut p, &mut st, id, 20),
+            quantum,
+            "the previous grant was fully used, so nothing is owed"
+        );
+        assert_eq!(
+            round(&mut p, &mut st, id, quantum + 80),
+            quantum + 80,
+            "quantum + deficit"
+        );
         // The round above spent the whole credit, so the debt is settled: a job that
         // fully uses its enlarged grant must fall back to one plain quantum, not
         // accumulate `quantum + owed` forever (which made this policy behave exactly
         // like plain round robin).
-        assert_eq!(round(&mut p, &mut st, id, quantum), quantum, "settled debt is not re-billed");
+        assert_eq!(
+            round(&mut p, &mut st, id, quantum),
+            quantum,
+            "settled debt is not re-billed"
+        );
         assert!(p.deficit.is_empty(), "a fully served grant banks nothing");
     }
 
@@ -314,6 +345,9 @@ mod tests {
         round(&mut p, &mut st, id, 20);
         assert_eq!(p.deficit.len(), 1, "the under-used grant banked a deficit");
         p.on_cancel(&mut st, id);
-        assert!(p.deficit.is_empty(), "cancelled jobs never complete, so their debt must be dropped");
+        assert!(
+            p.deficit.is_empty(),
+            "cancelled jobs never complete, so their debt must be dropped"
+        );
     }
 }

@@ -6,13 +6,18 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use aether_scheduler::{JobId, JobState, NewJob, PolicyKind, ResourceConfig, SchedulingConfig, SchedulerEngine, Work};
+use aether_scheduler::{
+    JobId, JobState, NewJob, PolicyKind, ResourceConfig, SchedulerEngine, SchedulingConfig, Work,
+};
 
 /// Small deterministic LCG — tests must not depend on wall-clock randomness.
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.0 >> 33
     }
     fn below(&mut self, n: u64) -> u64 {
@@ -29,7 +34,11 @@ struct Local {
 }
 
 fn engine() -> SchedulerEngine {
-    let scfg = SchedulingConfig { policy: PolicyKind::AdaptiveTree, max_queue: 1_024, ..Default::default() };
+    let scfg = SchedulingConfig {
+        policy: PolicyKind::AdaptiveTree,
+        max_queue: 1_024,
+        ..Default::default()
+    };
     let rcfg = ResourceConfig {
         max_connections: 256,
         max_active_handlers: Some(8),
@@ -62,18 +71,44 @@ fn stress_mixed_kinds_5000_jobs_no_leaks() {
             let roll = rng.below(10);
             let mem = rng.below(40_000) * 64; // 0..2.5 MB per job
             let (req, local) = match roll {
-                0..=3 => {
-                    (NewJob::connection(mem), Local { divisible: false, work_left: 0, rate: 0, finish_at_ms: now_ms + 3 + rng.below(25) })
-                }
-                4..=6 => {
-                    (NewJob::handler(mem), Local { divisible: false, work_left: 0, rate: 0, finish_at_ms: now_ms + 3 + rng.below(25) })
-                }
-                7 => {
-                    (NewJob::cpu_heavy(mem), Local { divisible: false, work_left: 0, rate: 0, finish_at_ms: now_ms + 3 + rng.below(25) })
-                }
+                0..=3 => (
+                    NewJob::connection(mem),
+                    Local {
+                        divisible: false,
+                        work_left: 0,
+                        rate: 0,
+                        finish_at_ms: now_ms + 3 + rng.below(25),
+                    },
+                ),
+                4..=6 => (
+                    NewJob::handler(mem),
+                    Local {
+                        divisible: false,
+                        work_left: 0,
+                        rate: 0,
+                        finish_at_ms: now_ms + 3 + rng.below(25),
+                    },
+                ),
+                7 => (
+                    NewJob::cpu_heavy(mem),
+                    Local {
+                        divisible: false,
+                        work_left: 0,
+                        rate: 0,
+                        finish_at_ms: now_ms + 3 + rng.below(25),
+                    },
+                ),
                 _ => {
                     let work = 50 + rng.below(2_000);
-                    (NewJob::divisible(Some(work), mem), Local { divisible: true, work_left: work, rate: 10 + rng.below(20), finish_at_ms: u64::MAX })
+                    (
+                        NewJob::divisible(Some(work), mem),
+                        Local {
+                            divisible: true,
+                            work_left: work,
+                            rate: 10 + rng.below(20),
+                            finish_at_ms: u64::MAX,
+                        },
+                    )
                 }
             };
             if let Ok(id) = e.admit(req, now) {
@@ -90,7 +125,9 @@ fn stress_mixed_kinds_5000_jobs_no_leaks() {
 
         let out = e.pump(now);
         for g in &out.grants {
-            let Some(st) = states.get_mut(&g.job) else { continue };
+            let Some(st) = states.get_mut(&g.job) else {
+                continue;
+            };
             if !st.divisible || st.work_left == 0 || st.rate == 0 {
                 continue;
             }
@@ -109,7 +146,11 @@ fn stress_mixed_kinds_5000_jobs_no_leaks() {
         // Complete indivisible jobs whose simulated runtime elapsed, if admitted.
         let to_complete: Vec<JobId> = states
             .iter()
-            .filter(|(id, st)| !st.divisible && st.finish_at_ms <= now_ms && e.job_state(**id) == Some(JobState::Active))
+            .filter(|(id, st)| {
+                !st.divisible
+                    && st.finish_at_ms <= now_ms
+                    && e.job_state(**id) == Some(JobState::Active)
+            })
             .map(|(id, _)| *id)
             .collect();
         for id in to_complete {
@@ -120,19 +161,33 @@ fn stress_mixed_kinds_5000_jobs_no_leaks() {
         if to_arrive == 0 && states.is_empty() {
             break;
         }
-        assert!(now_ms < 200_000, "engine livelocked with {} jobs pending", states.len());
+        assert!(
+            now_ms < 200_000,
+            "engine livelocked with {} jobs pending",
+            states.len()
+        );
     }
 
     let m = e.metrics();
     let res = e.resources();
-    assert_eq!(m.admitted, m.completed + m.cancelled, "every admitted job reached a terminal state");
-    assert_eq!(m.admitted + m.rejected_queue_full + m.rejected_memory, 5_000);
+    assert_eq!(
+        m.admitted,
+        m.completed + m.cancelled,
+        "every admitted job reached a terminal state"
+    );
+    assert_eq!(
+        m.admitted + m.rejected_queue_full + m.rejected_memory,
+        5_000
+    );
     assert_eq!(m.rejected_queue_full + m.rejected_memory, rejected);
     assert_eq!(res.active_connections, 0);
     assert_eq!(res.active_handlers, 0);
     assert_eq!(res.active_cpu, 0);
     assert_eq!(res.active_divisible, 0);
-    assert_eq!(res.registered_memory_bytes, 0, "memory registrations leaked");
+    assert_eq!(
+        res.registered_memory_bytes, 0,
+        "memory registrations leaked"
+    );
     assert_eq!(e.queued_len(), 0);
     assert!(m.grants_issued > 0 && m.slice_reports > 0);
     assert!(m.work_executed > 0);
@@ -180,12 +235,21 @@ fn stress_cancel_storm_returns_capacity_to_baseline() {
     assert_eq!(after.active_handlers, 0);
     assert_eq!(after.active_divisible, 0);
     assert_eq!(after.registered_memory_bytes, 0);
-    assert!(before.active_handlers + before.active_divisible > 0, "storm must start with live work");
+    assert!(
+        before.active_handlers + before.active_divisible > 0,
+        "storm must start with live work"
+    );
     let m = e.metrics();
     // `admitted` counts Active promotions only; every accepted job — queued or
     // active — ends in exactly one terminal transition.
-    assert_eq!(m.completed, 0, "no job was driven to completion in this storm");
+    assert_eq!(
+        m.completed, 0,
+        "no job was driven to completion in this storm"
+    );
     assert_eq!(m.cancelled, live.len() as u64);
-    assert!(m.admitted <= m.cancelled, "only cancelled-after-admission jobs were live");
+    assert!(
+        m.admitted <= m.cancelled,
+        "only cancelled-after-admission jobs were live"
+    );
     assert_eq!(e.queued_len(), 0);
 }

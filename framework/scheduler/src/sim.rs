@@ -7,8 +7,8 @@
 //! deliberately NOT simulated here — the scheduler cannot rotate it by design,
 //! so policy differences in the serve path are covered by the wire tests instead.
 
-use std::collections::{BinaryHeap, HashMap};
 use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::time::Duration;
 
 use crate::config::{PolicyKind, ResourceConfig, SchedulingConfig};
@@ -106,7 +106,12 @@ pub fn workload(seed: u64, scenario: Scenario, count: usize) -> Vec<JobSpec> {
         };
         let rate = 8.0 + rng.f64() * 22.0;
         let known = rng.f64() >= unknown_share;
-        jobs.push(JobSpec { arrival_ms: t, work, rate, known });
+        jobs.push(JobSpec {
+            arrival_ms: t,
+            work,
+            rate,
+            known,
+        });
     }
     jobs
 }
@@ -203,14 +208,17 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec], scenario: Scenario) -> SimResul
             next_arrival += 1;
             let hint = if spec.known { Some(spec.work) } else { None };
             if let Ok(id) = e.admit(NewJob::divisible(hint, 0), now) {
-                states.insert(id, SimJobState {
-                    rate: spec.rate,
-                    work_total: spec.work,
-                    executed: 0,
-                    arrival_ms: spec.arrival_ms,
-                    busy_until: None,
-                    slices: 0,
-                });
+                states.insert(
+                    id,
+                    SimJobState {
+                        rate: spec.rate,
+                        work_total: spec.work,
+                        executed: 0,
+                        arrival_ms: spec.arrival_ms,
+                        busy_until: None,
+                        slices: 0,
+                    },
+                );
             } else {
                 rejected += 1;
             }
@@ -222,7 +230,9 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec], scenario: Scenario) -> SimResul
             }
             heap.pop();
             let id = JobId(raw_id);
-            let Some(st) = states.get_mut(&id) else { continue };
+            let Some(st) = states.get_mut(&id) else {
+                continue;
+            };
             if st.busy_until != Some(finish) {
                 continue; // stale bookkeeping entry
             }
@@ -256,7 +266,9 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec], scenario: Scenario) -> SimResul
             }
         }
         for g in &out.grants {
-            let Some(st) = states.get_mut(&g.job) else { continue };
+            let Some(st) = states.get_mut(&g.job) else {
+                continue;
+            };
             if st.busy_until.is_some() {
                 continue; // a slice is already in flight
             }
@@ -277,10 +289,22 @@ pub fn run(policy: PolicyKind, jobs: &[JobSpec], scenario: Scenario) -> SimResul
 
     let mut t: Vec<u64> = tats.iter().map(|(x, _)| *x).collect();
     t.sort_unstable();
-    let mean = if t.is_empty() { 0.0 } else { t.iter().sum::<u64>() as f64 / t.len() as f64 };
-    let mut small: Vec<u64> = tats.iter().filter(|(_, w)| *w < LARGE_WORK).map(|(x, _)| *x).collect();
+    let mean = if t.is_empty() {
+        0.0
+    } else {
+        t.iter().sum::<u64>() as f64 / t.len() as f64
+    };
+    let mut small: Vec<u64> = tats
+        .iter()
+        .filter(|(_, w)| *w < LARGE_WORK)
+        .map(|(x, _)| *x)
+        .collect();
     small.sort_unstable();
-    let mut large: Vec<u64> = tats.iter().filter(|(_, w)| *w >= LARGE_WORK).map(|(x, _)| *x).collect();
+    let mut large: Vec<u64> = tats
+        .iter()
+        .filter(|(_, w)| *w >= LARGE_WORK)
+        .map(|(x, _)| *x)
+        .collect();
     large.sort_unstable();
     let m = e.metrics();
     let served_work = m.work_executed;
