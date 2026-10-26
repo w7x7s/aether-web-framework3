@@ -19,7 +19,7 @@
 | **شجرة الـ Radix Trie مع أقنعة البتات** | الاستبدال بـ Regex أو Dynamic Dispatch | استخدام `SmallVec` وأقنعة البتات 64-bit | **محمية 100%** |
 | **كتلة التحكم بالاتصال (`CCB`)** | زيادة حجم الذاكرة وتشتت الكاش | محاذاة 64-byte على خط الكاش | **محمية 100%** |
 | **حقن التبعيات بالـ DAG** | التحويل للانعكاس الديناميكي وقت التشغيل | التحقق الطوبولوجي أثناء الإقلاع (Kahn's Sort) | **محمية 100%** |
-| **تشفير JWT في زمن ثابت** | استخدام مقارنة نصوص غير آمنة | `ring::hmac::verify` (`security/src/jwt.rs:82`) ومساعد المشروع `constant_time_eq` (`security/src/constant_time.rs:6`) لمنع Timing Attacks؛ لا اعتماد على crate اسمه `subtle` | **محمية 100%** |
+| **تشفير JWT في زمن ثابت** | استخدام مقارنة نصوص غير آمنة | `ring::hmac::verify` (`security/src/jwt.rs:84`) ومساعد المشروع `constant_time_eq` (`security/src/constant_time.rs:6`) لمنع Timing Attacks؛ لا اعتماد على crate اسمه `subtle` | **محمية 100%** |
 | **انعدام تسريب الذاكرة (Zero-Leak)** | استخدام `Box::leak` | دورات حياة منضبطة بنمط RAII | **محمية 100%** |
 
 ---

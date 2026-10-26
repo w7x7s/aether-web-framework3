@@ -20,9 +20,9 @@
 
 ## 2. بنية الـ `RequestContext`
 
-الكتلة أدناه هي `framework/aether/src/app.rs:285-322` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
-من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:239`
-و`lines_for` دالة خاصة عند `app.rs:535`):
+الكتلة أدناه هي `framework/aether/src/app.rs:296-333` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
+من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:250`
+و`lines_for` دالة خاصة عند `app.rs:580`):
 
 ```rust
 pub struct RequestContext {
@@ -78,8 +78,8 @@ impl RequestContext {
 
 ## 3. تحسين تسلسل الاستجابة (Direct Buffer Serialization)
 
-عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس. الواجهة العامة ثلاث دوال (`framework/http/src/response.rs:206-236`)
-كلها يتفويض إلى جسم واحد `write_http1_response` عند `response.rs:238`:
+عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس. الواجهة العامة ثلاث دوال (`framework/http/src/response.rs:225-255`)
+كلها يتفويض إلى جسم واحد `write_http1_response` عند `response.rs:257`:
 
 ```rust
 pub fn write_http1_to(&self, out: &mut BytesMut) {
@@ -124,11 +124,11 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 **الفائدة:** صفر Heap Allocations وسيطة لكتابة ترويسات الاستجابة.
 
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
-  `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:227-235`
-  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:1769` و`app.rs:1857`).
-  أما مخارج أخطاء التأطير والرفض قبل القبول (`app.rs:1540` و`1986` و`2036` و`2090` و`2120`)
+  `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:246-255`
+  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:1915` و`app.rs:2008`).
+  أما مخارج الأخطاء والرفض (`app.rs:1680` و`:2142` و`:2192` و`:2576`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.
-- كل قيمة ترويسة تمرّ عبر `write_sanitized_field_value` (`response.rs:287`)، لأن RFC 9110 §5.5
+- كل قيمة ترويسة تمرّ عبر `write_sanitized_field_value` (`response.rs:310`)، لأن RFC 9110 §5.5
   يمنع CR وLF وNUL داخل قيمة الحقل — قيمة تحويها تسمح بحشو ترويسات كاملة في الرد.
