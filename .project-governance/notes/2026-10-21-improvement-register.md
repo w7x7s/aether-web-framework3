@@ -2487,3 +2487,78 @@ first step (ledger → lints → format).
 - **Next in this track.** clippy batches, in the inventory order recorded in roadmap §2; `trie.rs:261`
   (`too_many_arguments`, the 8-parameter `search`) stays out of lint noise because changing it is a
   signature decision, not a lint.
+
+## Track 73, slice 2 — the clippy debt closed, by a gate stricter than the debt it removed (2026-10-26)
+
+Continued under the same mandate, in the roadmap's order (ledger → lints → format). Three commits, one
+per file locus: `ffa19f5` (`aether/src/{app,extract,http2,serve,transport}.rs`, `router/src/trie.rs`),
+`1ca4fd4` (`http/src/{parser,static_files,response,multipart,url}.rs`, `middleware/src/{cors,compression,logger,host_validation}.rs`,
+`scheduler/src/{engine,quota}.rs`, `scheduler/tests/pump_head_of_line.rs`, `scheduler/examples/active_trace.rs`),
+`819fdef` (`security/src/jwt.rs`, `validation/src/simd.rs`, `tests/src/lib.rs`, six `tests/tests/*` files,
+`tests/examples/openloop_loadgen.rs`). 28 files, 292 insertions / 223 deletions, no new test and no
+removed one.
+
+- **The gate that replaces the debt is stronger than the reading the debt was measured with.** Slice 1
+  and every earlier track cited per-crate rows (`aether` 13 lib + 16 lib-test, `aether-router` 3 + 3).
+  The closing reading is `cargo clippy --workspace --all-targets -- -D warnings` → **exit 0**, 0 warning
+  or error lines in the log. Running the strictest form is what *found* the `security` (8), `validation`
+  (2) and `aether-tests` (23) records no per-crate row had ever listed, plus two
+  `field_reassign_with_default` sites at `tests/tests/http_e2e.rs:1417-1418` and `:1931-1932` that the
+  truncated loci list (`… | head -60`) had hidden. Those were taken in this slice rather than left as a
+  second debt; a debt only counts as closed when the gate standing in its place would catch it reopening.
+- **Five warnings refused, each annotated with its cost** as `#[expect(lint, reason = …)]`: `router/src/trie.rs:264`
+  `too_many_arguments` (recursive trie walk — a context struct adds a per-call aggregate and removes no
+  state), `aether/src/serve.rs:87` `large_enum_variant` on `ServeOutcome` (boxing the upgrade context
+  costs an allocation per upgrade), `aether/src/transport.rs:23` the same on `pub enum Stream` (boxing
+  TLS costs an allocation per connection, which that type's own doc rule refuses), `aether/src/serve.rs:229`
+  `collapsible_if` on the CORS preflight (a 30-line commented block re-indented for style reads worse in
+  review), and `http/src/static_files.rs:63` `result_unit_err` on the public `safe_resolve_path`. An
+  `#[expect]` that stops firing is itself a warning, so the exit-0 `-D warnings` run proves all five are
+  still earned — which is the difference between `expect` and `allow` and the reason none of these is a
+  silencing.
+- **One refusal has a user-visible alternative, so it is routed rather than parked.** `safe_resolve_path`
+  returning `Result<PathBuf, ()>` is a public-API wart; a named error type breaks every caller, so it
+  belongs on track 76's breaking list with PROB-0011/0005/0009, not in a lint-cleanup commit.
+- **API surface: additive or trait-shape, checked by compiling rather than by arguing.**
+  `http::parser::ParsedRequest<'req>` is a new documented `pub` type alias for the
+  `(RequestView, Option<Vec<u8>>, usize)` tuple two public signatures used to spell out (the alias is
+  what `type_complexity` asked for; naming it beats hiding it). `CompressionMiddleware` lost its
+  inherent `default()` and gained `impl Default`; all 14 `::default()` call sites — `aether/src/app.rs:738`
+  plus the 13 in `middleware/src/compression.rs`'s own tests — still compile, because `T::default()`
+  resolves through the trait. `LoggerMiddleware`
+  replaced a manual `impl Default` with `#[derive(Debug, Clone, Default)]`, its rationale moved into the
+  `enabled` field doc rather than deleted with the impl. No signature lost a parameter or changed a type.
+- **Behaviour asserted, not assumed.** The six test-file edits change shape only: `ServerLimits`/`AetherConfig`
+  fixtures became one literal with `..Default::default()` so a field can no longer be defaulted then
+  forgotten, `enable_host_validation` takes an array, `tests/src/lib.rs` asserts `.is_none()` directly,
+  `scheduling.rs`'s helper lost a `map_err(|e| e)` that mapped an error onto itself. In
+  `scheduler/tests/pump_head_of_line.rs`, `65usize.div_ceil(WINDOW)` at :221 keeps all four assertions at
+  :225-:228 and the binary still runs 8 tests. The suite stays **513 / 0 / 1**, so no assertion was
+  traded for a green run.
+- **`fmt` debt returned by hand, never by a sweep**: 570 → 561 (batch 1) → **560 hunks over the same 65
+  files**; each touched file's HEAD copy and working copy were run through `rustfmt --edition 2024 --check`
+  and the `Diff in` counts compared (`C:/tmp/t73/hunkcmp.py`), so no file is worse than it was and the
+  drift in the untouched files stays untouched. Shape rule derived empirically, not eyeballed: rustfmt
+  2024 splits a let-chain whose *first* term is `let` one operand per line, while a chain starting with a
+  bool expression may stay inline — three hand-collapsed sites had to be re-broken for that reason.
+- **Two measurement hazards, both killed by cross-checking against a fail-on-anything gate.**
+  (a) `rustfmt --config-path . … 2>/dev/null` printed nothing because rustfmt was erroring on the
+  argument and stderr was discarded, and `grep -c` reported **0** hunks — an aborted gate is vacuously
+  clean; the real reading was 14 → 13. (b) the JSON attribution filter kept only codes starting with
+  `clippy::`, so it dropped the `E0277` that `bytes.as_chunks::<8>()` introduced in `validation/src/simd.rs`
+  (`&[u8; 8]` does not `TryInto<[u8; 8]>`) and printed `TOTAL 0` on a tree that did not compile;
+  `-D warnings` exit 101 caught it, the fix is `u64::from_ne_bytes(*chunk)`, and the only figure
+  published from this slice is the one that fails on any warning *or* error.
+- **Gates, all re-executed on the final tree** (what follows is outside `framework/`, so it cannot move a
+  Rust reading): clippy `-D warnings` exit **0**; `cargo test --workspace` exit 0 at **513 / 0 / 1** over
+  50 `test result:` lines; `cargo build --workspace --examples` exit 0 with 0 warning/error lines
+  (the suite alone never has to compile `active_trace.rs`); `cargo fmt --all -- --check` exit 1 at **560
+  hunks / 65 files**; `validate` exit 1 with the same four standing lines — three `[RECYCLED ID]` and
+  `[OPEN VS HISTORY] REQ-0001` — which is now a pinned baseline rather than noise, because of slice 1;
+  governance Python suite `Ran 42 tests` / **OK**, exit 0. **Nothing pushed.** `fmt` and `validate` stay
+  red for the recorded reasons, so the project is not green overall; `clippy` no longer is.
+- **Next in this track.** Slice 3, the `fmt` decision: 560 hunks over 65 files, unreviewable as one
+  commit and forbidden as a repo-wide sweep, so it is either ~8 per-crate commits or one dated sentence
+  in `PRODUCTION_READINESS_REPORT` accepting the debt. Tracks 74 (PROB-0016 pricing, PROB-0027 as a
+  documented rule), 75 (PROB-0028's label) and 79 (evidence durability) proceed without asking; 76, 77
+  and 78 stay blocked on the owner.

@@ -733,6 +733,85 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 73, second slice — **the clippy debt is closed, and the gate it replaces was weaker
+than the one now standing: `cargo clippy --workspace --all-targets -- -D warnings` exits 0**):
+Continued under the same mandate («كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع») and the
+same order the roadmap set (ledger → lints → format). Three commits, one per file-locus batch:
+`ffa19f5` (`aether` + `aether-router`), `1ca4fd4` (`aether-http` + `aether-middleware` +
+`aether-scheduler`), `819fdef` (`aether-security` + `aether-validation` + the `aether-tests` package).
+- **The reading before.** The inventory slice 1 measured and recorded: `aether` 13 lib + 16 lib-test,
+  `aether-router` 3 + 3, and the dependency crates it had listed but not yet touched — 9 `http/src`,
+  7 `middleware/src`, 2 `scheduler/src`. What no per-crate row had ever listed was `security` (8
+  records), `validation` (2) and the e2e/test package (23), all of which `--all-targets` over the whole
+  workspace does see; they were taken in the same slice rather than left as a second debt.
+- **Fixed where the lint describes a real improvement.** Nested `if`/`if let` pairs became let-chains
+  (cookie lookup, host parsing, the h2 body charge, the CORS preflight gates, the JWT `exp`/`nbf`/`iat`
+  claims, the TLS test's head scan, the load generator's body comparison); `limits_for` builds
+  `ServerLimits` as one literal and 20-odd test fixtures build `AetherConfig`/`SchedulingResourceConfig`
+  the same way, so a field can no longer be defaulted then forgotten; a catch-all segment is stripped
+  with `strip_prefix('*')`; `map_or(false, …)`/`map_or(true, …)` became `is_ok_and`/`is_none_or`; the
+  ASCII scan uses `as_chunks::<8>()` instead of `chunks_exact` + `try_into().unwrap()`; the h2 test
+  drivers spawn the connection future directly; the scheduling test helper's `stop` lost a
+  `map_err(|e| e)` that mapped an error onto itself.
+- **Refused where the lint asks for a change the code's own rule rejects — and the refusal is annotated
+  with its cost, not silenced.** Five `#[expect(clippy::… , reason = …)]` sites: `Stream`'s TLS variant
+  and `ServeOutcome`'s upgrade context (boxing either costs an allocation per connection / per upgrade,
+  and `Stream`'s own doc explains why it is an enum), the CORS preflight `if` (a 30-line commented block
+  re-indented to satisfy a style lint reads worse in review), the router's 8-argument `search` (a
+  per-call aggregate would add a struct without removing state), and `safe_resolve_path`'s
+  `Result<PathBuf, ()>`. That last one is the only refusal with a user-visible alternative: giving it a
+  named error type is a break for every caller, so it belongs on track 76's breaking list, not in a
+  lint-cleanup commit. All five are earned — an `#[expect]` that never fires is itself a warning, which
+  is how the `-D` run proves each one still applies.
+- **API surface: additive only, checked not assumed.** `parser::ParsedRequest<'req>` is a new `pub` type
+  alias for the `(RequestView, Option<Vec<u8>>, usize)` tuple that two public signatures spelled out
+  (the alias is what `type_complexity` asked for; naming it beats hiding it). `CompressionMiddleware`
+  loses its inherent `default()` and gains the `Default` impl — every call site
+  (`app.rs:738` plus 13 in-crate tests) still compiles unchanged because `T::default()` resolves through
+  the trait, which is why this is a lint fix and not the rename it could have been. `LoggerMiddleware`
+  derives `Default` (both fields were already `false`), with the reason kept as a field comment instead
+  of being deleted with the manual impl.
+- **`fmt` returned by hand, and the measurement method was itself corrected.** Per file, the HEAD copy
+  and the working copy are run through `rustfmt --edition 2024 --check` and the `Diff in` counts
+  compared; no touched file ended above its HEAD count except where a fix genuinely removed a hunk, and
+  the workspace total moved 570 → **560 hunks over the same 65 files**. Two hazards died on the way:
+  an earlier `rustfmt --config-path . … 2>/dev/null` reading reported **0** hunks for `trie.rs` because
+  rustfmt was erroring on the argument and its stderr was thrown away — the same abort-early-and-call-it
+  clean shape the memory note warns about — and the shape rule for a collapsed chain was derived, not
+  eyeballed: rustfmt 2024 splits a chain whose first term is `let` one operand per line, while a chain
+  that starts with a bool expression may stay on the line, which is why three hand-collapsed sites had
+  to be re-broken and one left inline.
+- **One claim of this slice was wrong when it was made, and the gate caught it.** After the last batch
+  the JSON-message attribution printed `TOTAL 0` clippy warnings and was about to be recorded as the
+  workspace reading. It was filtered to codes starting with `clippy::`, so it silently dropped the
+  `E0277` the `as_chunks::<8>()` edit had introduced (`&[u8; 8]` does not `TryInto<[u8; 8]>`): a
+  warning inventory is not a compile gate. The `-- -D warnings` run failed on it (exit 101,
+  `aether-validation` did not compile), the slice was fixed to `u64::from_ne_bytes(*chunk)`, and the
+  only reading now published is the one that fails on any warning *or* error.
+- **Gates, all re-executed on this tree.** `cargo clippy --workspace --all-targets -- -D warnings` exit
+  0. `cargo fmt --all -- --check` 560 hunks / 65 files / exit 1 — recorded red. `cargo test --workspace`
+  **513 passed / 0 failed / 1 ignored** across 50 `test result:` lines, exit 0, and
+  `cargo build --workspace --examples` exit 0 (the scheduler `active_trace.rs` edit is in the batch, and
+  the suite alone would not have had to compile it). `validate` is untouched by this slice and still
+  prints its four standing lines with exit 1; the governance Python suite is still 42 / 0, exit 0.
+  **Nothing pushed.**
+- **Two live docs were making claims this slice made false, and both are corrected in place with their
+  dated figures kept.** `FEATURE_COMPLETENESS_MATRIX.md` item 16 led with "the build is not warning-gated"
+  and closed with "there is no `-D warnings` gate"; both are retired there, with the 2026-10-21/22/23
+  readings (39 / 46 / 41-for-34, the `unused_io_amount` failure and its `git show 907dfcd^` pin, the
+  574→560 format chain) kept as history, and with the item's own invariant-not-a-coordinate rule turned
+  back on it: the re-runnable check `cargo clippy -p aether 2>&1 | grep "serve.rs"` now prints *nothing*
+  because the crate is warning-free. `PRODUCTION_READINESS_REPORT.md` §5 keeps its 2026-10-21/23 rows and
+  gains a dated 2026-10-26 block (the `-D warnings` exit 0, 513 / 0 / 1, the examples build, `fmt` still
+  red at 560/65), because its 2026-10-22 conclusion that "lib-scope clippy is the gate that can actually
+  be used" is now the weakest of the three. The dated per-track gate blocks in this register and the
+  2026-10-22 addenda in report §14/§15 are left exactly as written — they record what those trees
+  measured.
+- **Next in track 73, and the only owner-shaped question left in it.** The `fmt` half: 560 hunks over 65
+  files, unreviewable as one commit and forbidden as a repo-wide sweep, so it is either ~8 per-crate
+  commits or one sentence in `PRODUCTION_READINESS_REPORT` accepting the debt. Then tracks 74
+  (PROB-0016 extension pricing, PROB-0027 as a documented rule), 75 (PROB-0028's label) and 79 (evidence
+  durability), none of which need the owner.
 2026-10-26 (track 73, first slice — **the `validate` gate's remaining defect is that it can no longer
 detect anything, and it is closed with a ratchet rather than by renumbering or by softening the
 detector**):

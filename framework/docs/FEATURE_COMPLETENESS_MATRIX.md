@@ -474,47 +474,48 @@ still 134 — no row was added or removed by that change.
     drain bound fires. Bounded, not a hang, and it is why `streams_over_the_advertised_concurrency_cap_…`
     ends its own connection before stopping the server. A per-peer connection bound does not exist
     either: `max_connections` is global, and no code counts connections per address.
-16. **The build is not warning-gated.** `cargo clippy --workspace` (lib targets, 2026-10-21) reports
-    39 style warnings — 13 in `aether`, 9 in `aether-http`, 7 in `aether-middleware`, 4 in
-    `aether-security`, 3 in `aether-router`, 2 in `aether-scheduler`, 1 in `aether-validation` — none
-    correctness-class. The count is the sum of the per-target `generated N warnings` summaries;
-    counting `warning:` lines instead over-counts, because each of those 7 summaries is itself a
-    `warning:` line (`--workspace` prints 46, `cargo clippy -p aether --all-targets` prints 41 for its
-    34 unique warnings plus lib/lib-test duplication). That is the whole of the earlier "41 could not
-    be reproduced" note — both figures were real, of differently scoped runs. **Scope mattered in the
-    other direction too, and the earlier wording was too generous:** until 2026-10-22,
-    `cargo clippy --workspace --all-targets` did not merely warn, it **failed** on
-    `clippy::unused_io_amount` at `framework/tests/tests/tls_e2e.rs:452` — a deny-by-default
-    *correctness* lint, because the single-byte TLS read loop discarded the returned count. It was
-    pre-existing at the `HEAD` of 2026-10-21 — pinned as `git show 907dfcd^:framework/tests/tests/tls_e2e.rs`,
-    whose line 452 reads `tls.read(&mut byte)`; the bare `git show HEAD:` form of that citation stopped
-    reproducing once `907dfcd` landed the fix, and was replaced on 2026-10-23 —, it was
-    test code only, and `cargo test`/`cargo check --all-targets` passed regardless since rustc does not
-    run the lint. **That is now fixed** (track 23): the line reads `tls.read_exact(&mut byte)`, the
-    idiom the same file already used four times at 402–414, and the EOF case that used to spin the
-    read loop forever now fails. Measured after: `cargo clippy --workspace --all-targets` exits **0**
-    with no `error` lines, lib scope is still **39** warnings. So the current statements are:
-    **lib-scope clippy is free of correctness lints (39 warnings, none correctness-class) and
-    whole-tree clippy is green — `--all-targets` is usable as a gate.** The earlier sentence of this
-    item, “`--all-targets` cannot be used as a gate until that test is fixed”, is the claim retired
-    here. The WebSocket-middleware round and its remediation added
-    none. The stable form of that claim is an **invariant, not a coordinate**: re-run
-    `cargo clippy -p aether 2>&1 | grep "serve.rs"` and check that no reported location falls in the
-    WebSocket upgrade branch (locate it by its `ws_handlers.get(&handler_id)` match arm, not by a
-    line number). Line numbers have moved on every round — 429/445, then 428/444, then 432/448 after
-    a comment landed in that same file, then 442/458 after the `101` refusal arm, then 445/461 after
-    the two-layer note that records each guard's responsibility replaced the shorter comment above the
-    method gate (re-measured 2026-10-22: the whole `serve.rs` set is 87/192/445/461 — one
-    `large_enum_variant`, three `collapsible_if` — and none falls inside the upgrade branch, which
-    now spans lines 239–346). None of those
-    shifts changed the answer, which is exactly
-    why the matrix no longer treats a coordinate as evidence. There is
-    no `-D warnings` gate, so "clippy clean" is not a claim this matrix makes. Formatting is not
-    gated either: `cargo fmt --all --check` on this tree reports 574 diff blocks across 66 files
-    (re-measured 2026-10-23; 567 on 2026-10-22, 558 before the behaviour-test and `101` slices — the
-    file set is the same 66 throughout), so running it would rewrite files far outside any
-    feature slice — it has
-    deliberately not been run, and slices here land with locally-consistent formatting instead.
+16. **Lints are gated as of 2026-10-26; format is not, and that is a decision.**
+    The two sentences this item used to lead and close with — "the build is not warning-gated" and
+    "there is no `-D warnings` gate, so 'clippy clean' is not a claim this matrix makes" — are retired.
+    `cargo clippy --workspace --all-targets -- -D warnings` exits **0** on the 2026-10-26 tree
+    (track 73 slice 2, three commits, 28 files). Five lints were refused rather than fixed, each as
+    `#[expect(lint, reason = …)]` naming its cost: `ServeOutcome`'s and `Stream`'s
+    `large_enum_variant` (boxing costs an allocation per upgrade / per connection), the CORS preflight
+    `collapsible_if` (a 30-line commented block re-indented for style), the router's 8-argument
+    `search`, and `safe_resolve_path`'s `Result<_, ()>` — the last one is the only refusal whose
+    alternative is user-visible, so it is on the breaking-changes list, not in a lint commit. Because an
+    unfulfilled `#[expect]` is itself a warning, the green run proves all five are still earned; the
+    gate is green *with* its exceptions named, not silenced.
+    History, kept because the method is the point: the 2026-10-21 lib-scope reading was 39 warnings
+    (13 `aether`, 9 `aether-http`, 7 `aether-middleware`, 4 `aether-security`, 3 `aether-router`,
+    2 `aether-scheduler`, 1 `aether-validation`), counted from the per-target `generated N warnings`
+    summaries — counting `warning:` lines over-counts (46) because each summary is itself a `warning:`
+    line, and `cargo clippy -p aether --all-targets` printed 41 for 34 unique warnings because lib and
+    lib-test duplicate sites. Those two figures were both real, of differently scoped runs; that was
+    the whole of the earlier "41 could not be reproduced" note. Scope cut both ways: until 2026-10-22
+    `--all-targets` did not merely warn, it **failed** on
+    `clippy::unused_io_amount` at [`framework/tests/tests/tls_e2e.rs`](../tests/tests/tls_e2e.rs) — a
+    deny-by-default *correctness* lint, because a single-byte TLS read loop discarded the returned count.
+    Pinned as `git show 907dfcd^:framework/tests/tests/tls_e2e.rs`, whose line 452 reads
+    `tls.read(&mut byte)` (the bare `git show HEAD:` form stopped reproducing once `907dfcd` landed the
+    `read_exact` fix; replaced 2026-10-23), it was test code only and `cargo test` passed regardless
+    because rustc does not run the lint. And every per-crate row above was scoped to one crate or one
+    target, which is why none of them listed the `security` (8), `validation` (2) or `aether-tests` (23)
+    records that the workspace `-D warnings` run found and closed.
+    The invariant-not-a-coordinate rule still holds, and here it bit: `cargo clippy -p aether 2>&1 |
+    grep "serve.rs"` was the re-runnable check that no lint fell in the WebSocket upgrade branch. On the
+    2026-10-26 tree it prints nothing, because the crate has no warnings left — the answer that claim
+    kept converging on, reached by removing the warnings rather than by re-checking their coordinates.
+    The line numbers cited for it (87/192/445/461, branch spanning 239–346) are dated readings of a tree
+    that no longer exists; none of the shifts they tracked ever changed the answer, which is exactly why
+    this matrix does not treat a coordinate as evidence.
+    Format remains ungated, deliberately. `cargo fmt --all -- --check` exits 1 at **560 hunks over 65
+    files** (re-measured 2026-10-26; 574 across 66 files on 2026-10-23, 567 on 2026-10-22, 558 before
+    the behaviour-test and `101` slices; track 72 took 574 → 570 / 65, track 73 slice 2 returned the
+    10 hunks its own batches introduced, file by file, never with a repo-wide run). Running the sweep
+    would rewrite files far outside any feature slice, so it has deliberately not been run and slices
+    land with locally-consistent formatting. The remaining 560 are an open question with two honest
+    shapes: ~8 per-crate commits, or one dated sentence here accepting the debt.
 17. **Extension payloads are not priced by the memory budget.** The scheduler accounts for a
     connection, its streams, socket buffers, request bodies and the block a response reserves on
     the way out; a value a middleware inserts with

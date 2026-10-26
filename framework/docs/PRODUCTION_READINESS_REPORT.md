@@ -320,6 +320,22 @@ are left as written):
 | `cargo clippy --workspace` | exit 0, **0 errors and no lint from the `correctness` group** (re-measured cold on 2026-10-23 on the tree this slice ships: 46 lines beginning `warning` — `grep -cE '^warning'` — across 16 distinct style/pedantic lints such as `large_enum_variant`, `type_complexity`, `result_unit_err`, and 39 warnings in the seven per-crate `generated N warnings` summaries. **Read the caveat below: this number only reproduces from a cold cache.** The earlier "39 lint mentions" was a count on the 2026-10-21 tree, not this method, and is kept here only as history) |
 | `cargo clippy --workspace --all-targets` | exit 0, **0 errors** (re-measured 2026-10-23 on the shipped tree from a cold cache: 97 top-level `warning` lines, 114 by the 22 per-target `generated N warnings` summaries; still no `correctness` lint, and `aether-websocket` contributes none). The one correctness error it carried was fixed 2026-10-22, see the note below |
 
+**Re-measured on the final tree, 2026-10-26** (track 73 slice 2 — the four rows above are the
+2026-10-21/23 readings and are left as written; both clippy rows are superseded, since the warnings they
+counted are gone):
+
+| Command | Result |
+|---|---|
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit **0**, zero lines beginning `warning` or `error` — the first time this workspace has passed a fail-on-anything lint gate. Five lints are refused in-source as `#[expect(lint, reason = …)]` and named in `FEATURE_COMPLETENESS_MATRIX.md` item 16; an `#[expect]` that stops firing is itself a warning, so this exit code is also the proof that all five refusals are still earned |
+| `cargo test --workspace` | **513 passed / 0 failed / 1 ignored**, exit 0, 50 per-target `test result:` lines |
+| `cargo build --workspace --examples` | exit 0, zero `warning`/`error` lines (one lint batch edited `scheduler/examples/active_trace.rs`, and `cargo test` never compiles an example) |
+| `cargo fmt --all -- --check` | exit **1**, 560 diff blocks over 65 files — recorded as red, see item 16 of `FEATURE_COMPLETENESS_MATRIX.md` |
+
+The cache-sensitivity note below does not reach the 2026-10-26 lint row, because that row is an exit code
+and not a count: a cached replay that had warnings to report would still hand them to `-D warnings` and
+exit non-zero, and the run above was made on a warm cache (0.78 s) with nothing to replay. Counting
+`warning` lines is what the note warns about, and this tree no longer has any to count.
+
 **The clippy rows are cache-sensitive.** `cargo clippy` replays cached results per crate and does
 not reprint the individual warnings, so the same command on a warm cache reported **9** `^warning`
 lines and 2 distinct lints where the cold run reports 46 and 16 — the summaries (`generated N
@@ -347,7 +363,10 @@ whole-tree clippy are free of correctness lints, and `--all-targets` is usable a
 exact warning count is not recorded here on purpose — it moves with the tree and with
 how the summary is counted, and the invariant that matters is the one sentence above. The fix is
 `read_exact(&mut byte)` in that test, tracked as a separate decision, and this is why
-`cargo check --all-targets` and lib-scope clippy are the gates that can actually be used.
+`cargo check --all-targets` and lib-scope clippy are the gates that can actually be used. That last
+clause is the 2026-10-22 reading and is now the weakest of the three: since 2026-10-26 the
+whole-workspace run with `-- -D warnings` exits 0, so the strictest lint gate is usable and is what the
+table above records.
 
 Test breakdown (2026-10-18 snapshot): `aether-http` 68, `aether-middleware` 35, `aether-websocket`
 22, `aether-router` 16, `aether-tests` E2E 13, integration 12, `aether-core` 8, `aether-security`

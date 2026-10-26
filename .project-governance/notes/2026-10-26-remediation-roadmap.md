@@ -6,21 +6,28 @@ D/E sections, and the standing gate readings. Each track keeps the house definit
 first, fix, mutate the fix and show a named test rejects it, recount the suite mechanically, record,
 commit locally (no push).
 
-## 0. The frame: three gates are red and stay red until they are not
+## 0. The frame: the gates that are red, and stay red until they are not
 
-| gate | exact command | reading on the track-73 slice-1 tree |
+At drafting: format, lints and the ledger. After track 73 slice 2 the lints row is green, so two remain
+red — format and the permanent, now-ratcheted ledger line.
+
+| gate | exact command | reading on the track-73 slice-2 tree |
 | --- | --- | --- |
-| format | `cargo fmt --all -- --check` | 570 hunks / 65 files, exit 1 |
-| lints | `cargo clippy -p aether --all-targets` | 13 lib + 16 lib-test |
-| lints | `cargo clippy -p aether-router --all-targets` | 3 lib + 3 lib-test |
-| lints | `cargo clippy -p aether-websocket --all-targets` | 0 warnings, exit 0 |
+| format | `cargo fmt --all -- --check` | 560 hunks / 65 files, exit 1 (570 / 65 before track 73 slice 2) |
+| lints | `cargo clippy --workspace --all-targets -- -D warnings` | 0 warnings, exit 0 (track 73 slice 2; replaces the scoped per-crate readings listed below the table) |
 | ledger | `python .project-governance/tools/project_governance_bootstrap.py validate` | exit 1: 3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001` — permanent, and now ratcheted (track 73 slice 1) |
 | ledger tests | `python -B -m unittest discover -s .project-governance/tools/tests` | 42 / 0, exit 0 (track 73 slice 1; was 37) |
 | suite | `cargo test --workspace`, per-target `test result:` lines | 513 / 0 / 1 (50 lines) |
 
-The four Rust rows carry the track-72 measurement: slice 1 of track 73 touched governance tooling only
-and `git diff --stat HEAD -- framework` is empty on this tree, so no Rust file differs from the tree
-that was measured; the `aether` clippy run was re-executed here and still reports 13 lib + 16 lib-test.
+The format and lints rows were re-executed on this slice's tree; the ledger, ledger-test and suite rows
+were too (`cargo build --workspace --examples` exits 0, which is what makes the scheduler example edit
+in the lint batch a checked change rather than an uncompiled one).
+
+The readings the workspace `-D warnings` row replaces, kept so the replacement is checkable: 13 lib + 16
+lib-test for `-p aether --all-targets`, 3 + 3 for `-p aether-router`, 9 for `http/src`, 7 for
+`middleware/src`, 2 for `scheduler/src`, 0 for `-p aether-websocket --all-targets`. Every one of them was
+scoped to one crate or one target, which is why none of them listed the `security` (8), `validation` (2)
+or `aether-tests` (23) records that closing the workspace run found and fixed.
 
 No track below may add a hunk or a warning of its own, and the project is not described as green while
 these read red. The numbers are gate identities, not targets to be quietly redefined.
@@ -65,18 +72,25 @@ Order matters: ledger → lints → format.
   equality, recomputes them from the ledger rather than trusting the printed line, fires on two forged
   new reuses, and shows that pruning history is the only way to green the command. Track 73's first
   slice; full record in `WORKING_CONTEXT.md`'s Last Update.
-- **clippy second, in file-locus batches.** Measured inventory, from
-  `cargo clippy -p aether --lib --message-format=json` attributed by source path (that run also prints
-  the path-dependency crates, 34 records = 13 `aether/src` + 9 `http/src` + 7 `middleware/src` +
-  3 `router/src` + 2 `scheduler/src`): `aether` lib's 13 are 9× `collapsible_if`
-  (`app.rs:558,1991,2638`; `http2.rs:448,493,603`; `serve.rs:222,483,499`), 2× `large_enum_variant`
-  (`serve.rs:87`, `transport.rs:23`), `empty_line_after_doc_comments` (`extract.rs:107`) and
-  `field_reassign_with_default` (`app.rs:1356`); the lib-test 16 is those plus 3 more
-  `field_reassign_with_default` (`app.rs:2739,2746`, `http2.rs:899`). `aether-router`'s 3 are
-  `collapsible_if` (`trie.rs:288`), `manual_strip` (`trie.rs:104`) and `too_many_arguments`
-  (`trie.rs:261`) — the 8-argument `search` is a signature decision and must not be buried in lint
-  noise, so it lands last or not at all. One commit per batch, tree tested, `fmt` delta returned by hand.
-- **format last, and bounded**: 570 hunks across 65 files is unreviewable as one commit, and repo-wide
+- **clippy — done, in three file-locus batches, and the gate is now stricter than the debt list it
+  removed.** The inventory this note started from (13 lib + 16 lib-test `aether`, 3+3 `aether-router`,
+  9 `http`, 7 `middleware`, 2 `scheduler` — every one of those rows lib-or-target-scoped, so none of them
+  was the workspace total) is closed: `cargo clippy --workspace --all-targets
+  -- -D warnings` exits 0, which also covers the `security`, `validation` and `aether-tests` warnings
+  that no per-crate row had ever listed. Where the lint asks for a change the code refuses, the refusal
+  is annotated with the cost rather than silenced: `Stream`'s and `ServeOutcome`'s
+  `large_enum_variant` (boxing costs an allocation per connection / per upgrade), `safe_resolve_path`'s
+  `Result<_, ()>` (a named error type is a break for every caller — a track-76-shaped decision, not a
+  lint one), and the router's 8-argument `search` (a per-call aggregate would not remove any state).
+  The rest is fixed: let-chains, `strip_prefix`, struct literals instead of default-then-reassign, one
+  `is_ok_and`/two `is_none_or`, `as_chunks::<8>`, `div_ceil`, `impl Default` in place of an inherent
+  `default()` (every existing `::default()` call site keeps compiling), and a named
+  `parser::ParsedRequest` alias for the `(RequestView, Option<Vec<u8>>, usize)` tuple repeated in two
+  public signatures — additive, no caller changed. `fmt` came back by hand: 570 → 560 hunks, still the
+  same 65 files, and rustfmt's 2024 shape for a let-chain was derived by checking each collapsed site
+  against `rustfmt --edition 2024 --check` rather than by eye — a chain that *starts* with a `let` is
+  split one term per line, a chain that starts with a bool expression may stay inline.
+- **format last, and bounded**: 560 hunks across 65 files is unreviewable as one commit, and repo-wide
   reformatting is forbidden. Split into ~8 groups along crate boundaries, each its own commit. If the
   owner prefers to keep the debt, say so in `PRODUCTION_READINESS_REPORT` in one sentence instead of
   leaving a number that reads as almost-fixed.
@@ -155,7 +169,7 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | track | items | owner decision needed? | first evidence step |
 | --- | --- | --- | --- |
 | 72 | PROB-0030 | no | done — reproduced, fixed, three mutants caught |
-| 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half done — ratcheted in-repo, exit 1 kept and now explained; clippy batches next |
+| 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half ratcheted (slice 1); clippy half closed — `--workspace --all-targets -- -D warnings` exits 0 (slice 2); only the `fmt` decision is left |
 | 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | price an extension payload on a live server |
 | 75 | PROB-0028 | small: label or new cap | re-measure the reachable decoded ceiling |
 | 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
