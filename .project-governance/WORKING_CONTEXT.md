@@ -791,6 +791,10 @@ committed instead of on the tree its own readings came from, and that run return
   `python -B -m unittest discover -s .project-governance/tools/tests` exit 0 (`Ran 42 tests`, OK,
   re-run after PROB-0033 was allocated and after it was closed); `validate` **exit 1** on the same four
   standing findings (3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001`). **Nothing pushed.**
+- **Re-verified on the committed tree, which is the reading track 75 taught this project to insist on.**
+  After `73a1e58`: `cargo fmt --all -- --check` 0 bytes, `cargo test --workspace` exit 0 at
+  **527 / 0 / 1** over 50 `test result:` lines, governance `Ran 42 tests` / OK exit 0, `validate`
+  exit 1 printing the same four standing lines. No new target, no count moved.
 - **Residual of the same class, named not fixed.** `http2_e2e.rs:1531` waits a fixed
   `Duration::from_millis(150)` "for the admitted stream to be holding its charges inside the handler" —
   a fixed pause is a bet on the scheduler, which is what this track just lost. It was not observed
