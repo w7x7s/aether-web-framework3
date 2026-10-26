@@ -762,7 +762,10 @@ performance claim is made anywhere on it.
   harder (E0451 plus functional-update rules), so the public field is the least-breaking shape. The
   blast radius on this host is empty: no source-level reference to `WebSocketLimits` or `WsError` in
   `my_cool_site`/`threekway` (the path-dep consumer), `aether-probe`, `aether-bench-compare` or
-  `benchmarks/rust_aether` — only build artifacts matched.
+  `benchmarks/rust_aether` — only build artifacts matched. Compiled on the post-fix tree: `my_cool_site` and
+  `aether-bench-compare` both `cargo check` → exit 0 (each with warnings of its own); `aether-probe` and
+  `benchmarks/rust_aether` fail `cargo check` for the pre-existing unannotated-`get_async` inference reason
+  recorded since the Developer-Experience round, not for a symbol this track touched.
 - **Four tests, and each of the three mutants is caught by a different one** (logs in
   `C:/tmp/t72/mutants*.log`, scratch): M1 (drop the bound entirely) fails the stall test, the trickle
   test and the wire test; M2 (renew on any wake, i.e. an absolute cap per frame) fails
@@ -779,7 +782,8 @@ performance claim is made anywhere on it.
 - **Gates, re-measured on the final tree.** `cargo test --workspace` exit 0 at **513 passed / 0 failed
   / 1 ignored**, 50 result lines = 295 unit + 213 integration + 5 doc (from track 71's 509:
   `aether-websocket` lib 25 → 28, `scheduling` 17 → 18); the timing tests were repeated 5/5 green
-  before the recount, and the two changed binaries re-ran green after the hand-formatting below.
+  before the recount, and the two changed binaries re-ran green after the hand-formatting below. Re-run once
+  more on the committed tree (`e9ed605`): 50 `test result:` lines, **513 / 0 / 1** again.
   `cargo fmt --all --check` exit 1 at the standing **570 hunks / 65 files** — the first run read 574,
   all four inside this track's new `scheduling.rs` test (one `let server = …` split, three long
   assertions), hand-corrected to rustfmt's shape rather than reformatting 65 files. `cargo clippy -p

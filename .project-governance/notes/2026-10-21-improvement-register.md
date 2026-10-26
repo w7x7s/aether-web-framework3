@@ -2383,7 +2383,11 @@ PROB-0012 needs a machine this project does not have.
   field or builder breaks it *more* (E0451 plus functional-update-expression rules), so the public
   field is the least-breaking shape available. Host-wide search found no source-level consumer of
   `WebSocketLimits` or `WsError` in `my_cool_site`/`threekway` (the path-dep consumer), `aether-probe`,
-  `aether-bench-compare` or `benchmarks/rust_aether` — only build artifacts. So the honest statement is
+  `aether-bench-compare` or `benchmarks/rust_aether` — only build artifacts. Compiled on the post-fix tree:
+  `my_cool_site`/`threekway` and `aether-bench-compare` both `cargo check` → exit 0 (each with warnings of its
+  own); `aether-probe` and `benchmarks/rust_aether` fail `cargo check` today for the pre-existing
+  unannotated-`get_async` inference reason recorded in the track-45 entry above, not for anything this track
+  touched. So the honest statement is
   "verified against the consumers on this host", not "cannot break anyone".
 - **Four tests, three mutants, no overlap** (`C:/tmp/t72/mutants_m1m3.log`, scratch): M1 (remove the
   bound) is killed by the stall test, the trickle test and the wire test; M2 (absolute per-frame cap)
