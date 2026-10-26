@@ -8,14 +8,19 @@ commit locally (no push).
 
 ## 0. The frame: three gates are red and stay red until they are not
 
-| gate | exact command | reading on the track-72 tree |
+| gate | exact command | reading on the track-73 slice-1 tree |
 | --- | --- | --- |
 | format | `cargo fmt --all -- --check` | 570 hunks / 65 files, exit 1 |
 | lints | `cargo clippy -p aether --all-targets` | 13 lib + 16 lib-test |
 | lints | `cargo clippy -p aether-router --all-targets` | 3 lib + 3 lib-test |
 | lints | `cargo clippy -p aether-websocket --all-targets` | 0 warnings, exit 0 |
-| ledger | `python .project-governance/tools/project_governance_bootstrap.py validate` | exit 1: 3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001` |
+| ledger | `python .project-governance/tools/project_governance_bootstrap.py validate` | exit 1: 3 `[RECYCLED ID]` + `[OPEN VS HISTORY] REQ-0001` — permanent, and now ratcheted (track 73 slice 1) |
+| ledger tests | `python -B -m unittest discover -s .project-governance/tools/tests` | 42 / 0, exit 0 (track 73 slice 1; was 37) |
 | suite | `cargo test --workspace`, per-target `test result:` lines | 513 / 0 / 1 (50 lines) |
+
+The four Rust rows carry the track-72 measurement: slice 1 of track 73 touched governance tooling only
+and `git diff --stat HEAD -- framework` is empty on this tree, so no Rust file differs from the tree
+that was measured; the `aether` clippy run was re-executed here and still reports 13 lib + 16 lib-test.
 
 No track below may add a hunk or a warning of its own, and the project is not described as green while
 these read red. The numbers are gate identities, not targets to be quietly redefined.
@@ -49,12 +54,29 @@ on EOF), and a trickle test that stops trickling before it asserts lets M3 survi
 ## 2. Track 73 — make the red gates honest rather than permanent
 
 Order matters: ledger → lints → format.
-- `validate` first: 3 recycled-ID rows and one history row are a few lines of ledger repair, and every
-  other track re-runs this command, so its noise currently hides real ledger defects.
-- clippy second, in file-locus batches (13+16 in `aether`, 3+3 in `aether-router`), one commit per
-  batch with the tree tested — `trie.rs:103/104/261/288` (the 8-arg `search`) is a signature decision
-  and should not be buried in lint noise.
-- format last and **bounded**: 570 hunks across 65 files is unreviewable as one commit, and repo-wide
+- **`validate` — done, and not by ledger repair.** The draft of this note said the recycled rows were
+  "a few lines of ledger repair"; that was wrong and the ledger says so. The three recycles live in the
+  append-only `event_log.jsonl` and can only disappear by rewriting history, which the rules refuse;
+  renumbering the one open item (`REQ-0001` → the genuinely free `REQ-0003`, since `REQ-0002` is a real
+  closed allocation) would clear 1 of 4 lines and still leave exit 1, at the cost of falsifying 20+
+  dated citations in the notes. What was actually broken is that a permanently-red check reports the
+  same four lines whether nothing happened or a new ID was recycled. Closed with a ratchet instead:
+  `.project-governance/tools/tests/test_recycling_ratchet.py` (5 cases) pins the standing sets by exact
+  equality, recomputes them from the ledger rather than trusting the printed line, fires on two forged
+  new reuses, and shows that pruning history is the only way to green the command. Track 73's first
+  slice; full record in `WORKING_CONTEXT.md`'s Last Update.
+- **clippy second, in file-locus batches.** Measured inventory, from
+  `cargo clippy -p aether --lib --message-format=json` attributed by source path (that run also prints
+  the path-dependency crates, 34 records = 13 `aether/src` + 9 `http/src` + 7 `middleware/src` +
+  3 `router/src` + 2 `scheduler/src`): `aether` lib's 13 are 9× `collapsible_if`
+  (`app.rs:558,1991,2638`; `http2.rs:448,493,603`; `serve.rs:222,483,499`), 2× `large_enum_variant`
+  (`serve.rs:87`, `transport.rs:23`), `empty_line_after_doc_comments` (`extract.rs:107`) and
+  `field_reassign_with_default` (`app.rs:1356`); the lib-test 16 is those plus 3 more
+  `field_reassign_with_default` (`app.rs:2739,2746`, `http2.rs:899`). `aether-router`'s 3 are
+  `collapsible_if` (`trie.rs:288`), `manual_strip` (`trie.rs:104`) and `too_many_arguments`
+  (`trie.rs:261`) — the 8-argument `search` is a signature decision and must not be buried in lint
+  noise, so it lands last or not at all. One commit per batch, tree tested, `fmt` delta returned by hand.
+- **format last, and bounded**: 570 hunks across 65 files is unreviewable as one commit, and repo-wide
   reformatting is forbidden. Split into ~8 groups along crate boundaries, each its own commit. If the
   owner prefers to keep the debt, say so in `PRODUCTION_READINESS_REPORT` in one sentence instead of
   leaving a number that reads as almost-fixed.
@@ -133,7 +155,7 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | track | items | owner decision needed? | first evidence step |
 | --- | --- | --- | --- |
 | 72 | PROB-0030 | no | done — reproduced, fixed, three mutants caught |
-| 73 | fmt / clippy / validate | one: repair vs accepted-debt | run `validate`, read the three recycled rows |
+| 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half done — ratcheted in-repo, exit 1 kept and now explained; clippy batches next |
 | 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | price an extension payload on a live server |
 | 75 | PROB-0028 | small: label or new cap | re-measure the reachable decoded ceiling |
 | 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |

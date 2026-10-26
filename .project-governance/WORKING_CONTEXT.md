@@ -733,6 +733,74 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-26 (track 73, first slice — **the `validate` gate's remaining defect is that it can no longer
+detect anything, and it is closed with a ratchet rather than by renumbering or by softening the
+detector**):
+Taken from the roadmap drafted this session (`notes/2026-10-26-remediation-roadmap.md`, track 73: gate
+debt — validate, then clippy batches, then the `fmt` question), under the standing mandate
+«كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع». Governance tooling only: no Rust file
+changed, so the Rust gate identities are untouched by construction (verified, not assumed —
+`git diff --stat HEAD -- framework` is empty and the `aether` clippy run on this tree still reports
+13 lib + 16 lib-test warnings).
+- **The reading before the change, verbatim.** `python .project-governance/tools/project_governance_bootstrap.py validate`
+  exits 1 with four lines: `[RECYCLED ID] PROB-0007 was allocated 2 times`, `[RECYCLED ID] PROB-0017
+  was allocated 2 times`, `[RECYCLED ID] REQ-0001 was allocated 3 times`, and `[OPEN VS HISTORY]
+  REQ-0001 is open now under an ID that earlier items already used`. The three recycles are facts in
+  the append-only `event_log.jsonl` (log lines 1/4/9 for REQ-0001) produced by the allocator that
+  track 53 fixed; erasing them means rewriting history, which the project rules refuse.
+- **The option that looked like the fix, and why it was rejected.** Renumbering the *live* requirement
+  is technically open — `REQ-0002` turns out to be a genuine closed allocation (log lines 5 and 7), so
+  `REQ-0003` is a truly never-used number, and `next_id()` already proves it. It was rejected on
+  evidence: it clears one of the four lines while `validate` still exits 1, and it does so by editing
+  the 20+ dated citations of `REQ-0001` across `WORKING_CONTEXT.md`, the improvement register and the
+  roadmap — every one of those is a record of what a past track measured, and rewriting them to say a
+  number that did not exist then falsifies the record to make a gate line disappear. Tracks 53/54
+  reached the same conclusion in-repo ("No shipped doc is renumbered", `WORKING_CONTEXT.md:1976-1977`),
+  and this slice honours it. The live ambiguity is already disambiguated at the point of use: the
+  `validate` run itself prints all three REQ-0001 allocations with their timestamps and titles.
+- **What the gate actually lacks.** A permanently-red check has zero marginal information: a *fourth*
+  recycle, or a second open item on a reused ID, hides inside the same exit 1 and the same four lines,
+  so nobody could tell "nothing happened" from "a new integrity break happened". That — not the red
+  itself — is the remaining defect. Closed by pinning the standing set, leaving `validate`'s code,
+  output and exit semantics untouched: no acknowledgement list, no void entry, no severity split, so
+  nothing here can excuse a future reuse.
+- **The ratchet.** `.project-governance/tools/tests/test_recycling_ratchet.py`, 5 cases. It pins
+  `STANDING_RECYCLED = {PROB-0007, PROB-0017, REQ-0001}` and `STANDING_OPEN_ON_RECYCLED = {REQ-0001}`
+  against the repository's own ledger by *set equality*, cross-checks the printed line against the
+  data by recomputing the recycled set from `ledger_allocations()` independently of the printer, pins
+  that no `[UNLOGGED ID]`/`[DUPLICATE ID]`/`[DUPLICATE TITLE]` flag is standing, proves the detector
+  fires on new data (a copy of the real ledger with two forged second allocations — a closed ID, which
+  only the ledger can see, and an open one, which must join both flags — must report exactly
+  `STANDING ∪ {PROB-0030, PROB-0028}` recycled and `STANDING ∪ {PROB-0028}` open), and states the
+  refusal in the last case: keep one allocation per ID and the same validator goes `[VALID]` / exit 0,
+  i.e. pruning history is the only way to silence the gate, which is precisely why history stays.
+- **Seven mutants, each killed by a named test** (`C:/tmp/t73/mutants.py`, scratch; every run restores
+  the file byte-identically and asserts the mutation landed before believing the result): M1 drops
+  REQ-0001 from the baseline → 3 failures; M2 adds a phantom to the open baseline → 2; M3 asserts the
+  real ledger is green → 1; M4 omits the reused-and-open forgery from the recycled union → 1; M5 omits
+  it from the open union → 1; M6 adds a phantom recycled member (PROB-0012, open and single-allocated)
+  → 2; M7 asserts the pruned copy stays red → 1. M4/M5 are the second version of this slice: the first
+  fourth-reuse check asserted membership plus a subset relation and **survived** being weakened, which
+  is how the exact-union form on both flags was arrived at rather than assumed.
+- **Suite and gates.** The tool's own suite goes 37 → **42** green under the documented command
+  `python -B -m unittest discover -s .project-governance/tools/tests` (26 `test_id_allocation` +
+  11 `test_ledger_location` + the 5 new), exit 0. `validate` on the repository is unchanged and still
+  **red**: exit 1, the same four lines — recorded as red, not described as green. Rust gates hold at
+  their standing readings: `cargo fmt --all -- --check` 570 hunks / 65 files, clippy `aether` 13+16,
+  `aether-router` 3+3, `aether-websocket --all-targets` 0, suite 513 / 0 / 1 (50 result lines).
+  **Nothing pushed.**
+- **Next in this track, already measured.** The clippy half of the debt, enumerated from
+  `cargo clippy -p aether --lib --message-format=json` and attributed by source path (a `--lib` run
+  prints the path-dependency crates' warnings too, so the 34 records it emits are 13 `aether/src/*`
+  + 9 `http/src/*` + 7 `middleware/src/*` + 3 `router/src/*` + 2 `scheduler/src/*`; the `aether/src/*`
+  set is exactly the gate's 13). `aether` lib: 9× `collapsible_if` (`app.rs:558,1991,2638`,
+  `http2.rs:448,493,603`, `serve.rs:222,483,499`), 2× `large_enum_variant` (`serve.rs:87`,
+  `transport.rs:23`), 1× `empty_line_after_doc_comments` (`extract.rs:107`), 1×
+  `field_reassign_with_default` (`app.rs:1356`). The 16 lib-test figure is those 13 plus 3 more
+  `field_reassign_with_default` (`app.rs:2739,2746`, `http2.rs:899`). `aether-router` lib's 3 are
+  `collapsible_if` `trie.rs:288`, `manual_strip` `trie.rs:104`, `too_many_arguments` `trie.rs:261`.
+  No Rust test count moves from any of it, and a fix that changes a line must return the `fmt` hunk
+  delta by hand as track 71 did.
 2026-10-26 (track 72 — **PROB-0030 closed: a WebSocket session whose peer stops consuming is now
 failed by a write deadline, and the buffers it was priced against are released. The defect track 69
 registered as "read from the code, not reproduced" was reproduced at two levels first**):

@@ -2438,3 +2438,52 @@ PROB-0012 needs a machine this project does not have.
   deleted, which is why the durable figures are in the table and the tests) proceed without asking;
   76 (the breaking halves), 77 (Linux/macOS parity) and 78 (perf, which is the owner's machine and the
   owner's measurements) do not.
+
+## Track 73, slice 1 — the `validate` gate cannot detect anything any more, and the ratchet that fixes it (2026-10-26)
+
+Started under «كمل الشغل لحالك واتخذ قرار بنفسك بما يتوافق مع رؤية المشروع», taking the roadmap's own
+first step (ledger → lints → format).
+
+- **The roadmap's own premise was wrong and is corrected in place.** §2 said the recycled rows were "a
+  few lines of ledger repair". They are not repairable: the recycles are records in the append-only
+  `event_log.jsonl` (`REQ-0001` on lines 1, 4 and 9 with three different titles), so the only repair is
+  rewriting history, which the project rules refuse. The plan text was written from the flag's wording
+  rather than from the file behind it — the same mistake class the register has named before.
+- **Renumbering the live requirement was evaluated and refused on evidence.** `REQ-0002` is a real
+  closed allocation (log lines 5 and 7), so `REQ-0003` is genuinely never-used and `next_id()` proves
+  it; one `renumber` action plus 20+ citation edits across `WORKING_CONTEXT.md`, this register, the
+  roadmap and `ADAPTIVE_TREE_SCHEDULING_DESIGN.md` would clear `[OPEN VS HISTORY]` — and `validate`
+  would still exit 1 on the three historical rows. The edit would also rewrite dated records of what
+  earlier tracks measured, so those records would name a number that did not exist when they were
+  written. Tracks 53/54 already reached the same conclusion in-repo ("No shipped doc is renumbered").
+- **The defect that is real: a permanently-red check has no marginal information.** Before: four lines,
+  exit 1. After any *new* violation: still four-plus lines that read identically to anyone comparing
+  exit codes, which is what every other track does. Closed by pinning, not by softening:
+  `.project-governance/tools/tests/test_recycling_ratchet.py`, 5 cases, `validate`'s code, output and
+  exit semantics untouched — no acknowledgement list, no void entry, no severity tier, so nothing here
+  can excuse a future reuse. Exact-equality baselines for `[RECYCLED ID]` and `[OPEN VS HISTORY]`, the
+  recycled set recomputed independently from `ledger_allocations()` so the baseline is checked against
+  the data and not against the report of the data, a "no other flag class is standing" case, a
+  sensitivity case that copies the real ledger and forges two second allocations (a closed ID, visible
+  only to the ledger, and an open one that must join both flags), and a refusal case showing that
+  keeping one allocation per ID makes the same validator print `[VALID]` / exit 0.
+- **Seven mutants, every one killed by a named test** (`C:/tmp/t73/mutants.py`, scratch; byte-identical
+  restore asserted, mutation-landed asserted before each result): omit a real member from the baseline
+  (3 failures), add a phantom to the open baseline (2), assert the real ledger green (1), drop the
+  reused-and-open forgery from the expected recycled union (1), from the expected open union (1), add a
+  phantom recycled member (2), assert the pruned copy stays red (1). The first version of the
+  sensitivity case asserted membership plus a subset relation and **survived** being weakened — that
+  survival is why the exact-union form on both flags is what ships, and it is also this register's
+  standing rule applied to governance tooling rather than only to Rust.
+- **Counts.** Governance suite 37 → **42** green (`python -B -m unittest discover -s
+  .project-governance/tools/tests`; 26 `test_id_allocation` + 11 `test_ledger_location` + 5 new).
+  `validate` on the repository: unchanged and still **red**, exit 1, the same four lines. Rust gates
+  unchanged by construction and verified as such — `git diff --stat HEAD -- framework` is empty, and
+  the `aether` clippy run re-executed on this tree still reports 13 lib + 16 lib-test. Suite stays
+  513 / 0 / 1, `fmt` stays 570 hunks / 65 files.
+- **Partial track 79, by shape rather than by plan.** This slice's evidence is a committed re-runnable
+  test, not a `C:/tmp` log: the log holds only the mutant transcripts, and the durable claim is the
+  ratchet file itself — which is exactly the fix track 79 describes.
+- **Next in this track.** clippy batches, in the inventory order recorded in roadmap §2; `trie.rs:261`
+  (`too_many_arguments`, the 8-parameter `search`) stays out of lint noise because changing it is a
+  signature decision, not a lint.
