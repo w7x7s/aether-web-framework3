@@ -468,6 +468,14 @@ tenth-reading count), doc **5**, 50 `test result:` lines, total **527 passed / 0
 The count is reproducible by the same rule: 526 plus the one `#[tokio::test]` attribute this slice
 added. This describes the tree in the repository now; the tenth superseded the ninth in the same way.
 
+Re-measured a twelfth time 2026-10-27, same method, on the tree that carries track 83's error
+reporter: unit **305** (held — the slice added no unit test), integration **218** (217 → 218: the
+new `error_reporting` target's one wire test), doc **6** (5 → 6: the runnable example in
+`diagnostics.rs`), 51 `test result:` lines, total **529 passed / 0 failed / 1 ignored**. The count is
+reproducible by the same rule: 527 plus the one `#[tokio::test]` attribute and the one doctest this
+slice added. This describes the tree in the repository now; the eleventh superseded the tenth in the
+same way.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
@@ -634,8 +642,10 @@ build took 44.26 s.
 5. **~~Generic handler errors map to 400, not 500~~ — closed 2026-10-24.** The blanket bound is now
    `E: IntoResponseError`, so the error type declares its status: `AetherError::Io` answers 500 and
    `Timeout` 504 with the internal message redacted, while `&'static str`/`String` keep the 400 they
-   documented. What remains of PROB-0009 is that a redacted 5xx detail is dropped rather than
-   logged, because `into_response` has no request context.
+   documented. **~~What remains: a redacted 5xx detail is dropped rather than logged~~ — closed
+   2026-10-27.** The detail now reaches an optional process-wide reporter
+   (`aether::set_error_reporter`, receiving `ErrorReport { request_id, status, code, detail }`)
+   under the same `X-Request-ID` the response carries; PROB-0009 is closed.
 6. **Graceful shutdown aborts WebSocket sessions** rather than sending a close frame; HTTP
    connections drain properly, and `SIGTERM`/programmatic shutdown now exist.
 7. **Cookies are parsed but not signed/encrypted.**

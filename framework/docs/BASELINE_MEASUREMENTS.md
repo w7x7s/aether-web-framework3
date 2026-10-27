@@ -86,8 +86,8 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-10-26 on the track-75 tree by parsing the `test result:`
-lines of `cargo test --workspace` — 50 result lines, 527 passed / 0 failed / 1 ignored; track 60's read of the
+Current, per test target (re-measured 2026-10-27 on the track-83 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 51 result lines, 529 passed / 0 failed / 1 ignored; track 60's read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
 493, track 68's four `http2.rs` pricing-and-refusal unit tests took it to 497, track 69's six —
@@ -103,7 +103,10 @@ track 74's thirteen — nine `extensions.rs` unit tests for the priced map, one 
 calls every body producer, two `extensions_e2e` wire tests that park a live request and read its
 registration back, one `http2_e2e` wire test for the same over h2c — took it to 526, and track 75's
 one — a `http_e2e` wire test that pins both sides of the connection budget a 1-byte-chunk upload
-meets before the parser's decoded body limit does — took it to 527. The
+meets before the parser's decoded body limit does — took it to 527, and track 83's two — one
+`error_reporting` wire test that proves a redacted 5xx detail reaches the installed reporter under
+the response's own `X-Request-ID`, plus one `diagnostics.rs` doctest that installs a reporter —
+took it to 529. The
 2026-10-23
 version of this table read 474 and the `2026-10-21` one pre-dated the WebSocket behaviour tests. The
 performance numbers above it remain the superseded 2026-10-18 snapshot; only this table is kept
@@ -121,10 +124,10 @@ current):
 | `aether-core` (lib) | 8 |
 | `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
 | `aether-dependency` (lib) | 4 |
-| doc tests (`aether`) | 5 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 52, `http2_e2e` 38, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 8, `memory_reprice` 4, `stress` 2, `policy_extension` 2 | 217 |
+| doc tests (`aether`) | 6 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 52, `http2_e2e` 38, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 8, `memory_reprice` 4, `stress` 2, `policy_extension` 2, `error_reporting` 1 | 218 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
-| **total** | **527 passed / 0 failed / 1 ignored** (305 unit + 217 integration + 5 doc) |
+| **total** | **529 passed / 0 failed / 1 ignored** (305 unit + 218 integration + 6 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

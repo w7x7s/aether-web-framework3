@@ -34,9 +34,9 @@
 | **`E3002`** | `PayloadLimitExceeded` | حجم الترويسات أو جسم الطلب تجاوز الحد المسموح | زيادة `max_body_bytes` في `AetherConfig` |
 | **`E4001`** | `DeserializationFailed` | حقول الـ JSON لا تتطابق مع بنية الـ Struct في Rust | مطابقة أسماء وأنواع الحقول في الـ Struct مع الـ Payload |
 | **`E4002`** | `ValidationFailed` | فشل في قيود التحقق من صحة المدخلات (SIMD Validator) | تصحيح البيانات المدخلة لتوافق الشروط المطلوبة |
-| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:110-213`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
+| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:110-203`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
 | **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph؛ وإن أرجعه الـ Handler كخطأ فهو **500** مع `E5001` ورسالة مخفّاة |
-| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:160-186`، والرموز في `core/src/error.rs:33,37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ وإن كنت بحاجة إلى التفصيل فسجّله بنفسك في الـ logger قبل `return Err(..)` لأن `into_response` يعمل بلا سياق الطلب |
+| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:170-184`، والرموز في `core/src/error.rs:33,37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ ومنذ 2026-10-27 لا تُهمَل الرسالة المخفية: تُسلَّم إلى مراسل الأخطاء إن ثُبِّت عبر `aether::set_error_reporter`، مقترنة بمعرّف `X-Request-ID` نفسه (انظر §أ) |
 
 ---
 
@@ -44,8 +44,8 @@
 
 التطبيق العام الذي كان `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>`
 يخمّن: كل `Err` بلا استثناء كان يجيب **400**. الآن الطلب صار `E: IntoResponseError`
-(`aether/src/app.rs:110-138`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
-كما ينفّذه `app.rs:140-213`:
+(`aether/src/app.rs:110-148`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
+كما ينفّذه `app.rs:150-238`:
 
 | نوع الخطأ | الحالة | `code` في الجسم | `error` في الجسم |
 | :--- | :--- | :--- | :--- |
@@ -62,9 +62,23 @@
 | `AetherError::Io(_)` | 500 | `E5002` | `"Internal Server Error"` |
 | `AetherError::Timeout` | 504 | `E5002` | `"Gateway Timeout"` |
 
-لسمةٍ واحدة مطلوب تطبيقها (`error_status`) وقيمتان اختياريّتان: `error_code` التي تُشتقّ افتراضيًا
+لسمةٍ واحدة مطلوب تطبيقها (`error_status`) وثلاث قيم اختيارية: `error_code` التي تُشتقّ افتراضيًا
 من صنف الحالة فلا تحمل استجابة 5xx رمزا 4xx ولا العكس، و`error_detail` الذي يُخفي الرسالة عندما
-يكون نصّها تفصيلا داخليا. الحذف في حالات 5xx مقصود: رسالة `Io` قد تسمّي جدولا أو مسارا أو منفذا.
+يكون نصّها تفصيلا داخليا، و`redacted_detail` التي تُسلّم الرسالة المخفية إلى مراسل الأخطاء. الحذف
+في حالات 5xx مقصود: رسالة `Io` قد تسمّي جدولا أو مسارا أو منفذا؛ لكنها لا تُهمَل، بل تخرج من السلك
+وتدخل قناة تشخيص:
+
+```rust
+aether::set_error_reporter(|r: &aether::ErrorReport| {
+    // r.request_id هو نفس X-Request-ID في الاستجابة، r.status و r.code و r.detail
+    eprintln!("{} {} {} {}", r.request_id.unwrap_or("-"), r.status, r.code, r.detail);
+}).expect("reporter installed once");
+```
+
+المراسل يُثبَّت مرة واحدة على مستوى العملية ويعيد `Err(ReporterAlreadySet)` في الثانية. الحجب
+يبقى السلوك الافتراضي: نوع خطأ يطبّق `error_detail` = `None` ولا يطبّق `redacted_detail` لا يُبلَّغ
+عنه، حتى يُفعِّل نوعه بنفسه. ولا يُبلَّغ عن 4xx — تفصيلها في الجسم أصلا. يثبّت ذلك
+`a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_id`.
 
 مثال — خطأ معروف الصنف يختار حالته ورمزه بنفسه:
 
