@@ -193,8 +193,13 @@ surprises:
   `Timeout` — and the ledger entry was deleted on 2026-10-27 (`event_log.jsonl`), so it is not part
   of any future breaking pass. What remains 400 is a `&'static str`/`String`, by design: those are
   the handler's own words, not an internal failure.
-- **PROP-0001** — `aether-security` (JWT, constant-time compare, desync audit) is not reachable from
-  the facade. Additive; no owner decision needed, and it can land before the other two (track 91).
+- ~~**PROP-0001** — `aether-security` (JWT, constant-time compare, desync audit) is not reachable
+  from the facade.~~ **Delivered 2026-10-28 (track 91).** `aether` depends on `aether-security`
+  and re-exports `JwtValidator`, `JwtValidationOptions`, `VerifiedJwt`, `constant_time_eq` and
+  `audit_request_desync`, with `aether::security` and `aether::header` module paths; the ledger
+  entry was closed on 2026-10-28. The proposal's 2026-10-20 caveat that `-openapi` "stays out" is
+  superseded by F-02 in this roadmap: `aether-openapi` is re-exported too, and the additive wire
+  is what the owner's 2026-10-26 plan authorized.
 Decision the owner owns: the release shape (one 0.2 API pass with a migration note, or leave the API
 frozen). Everything after that is mine to implement.
 
@@ -498,6 +503,7 @@ annotated when a reading here turns out wrong.
 | D-16 | The *README / docs accuracy* row is a standing "partial" with no measurement | "legacy reports still contain stale claims" | measure it: name the remaining stale documents and why they stay, or flip the row | 88 |
 | D-17 | `aether-security`'s desync audit is absent from the matrix | the crate exports `smuggling::audit_request_desync`, and only JWT + constant-time had rows | add the row with `UNWIRED_IMPLEMENTATION` until track 91 | 88 |
 | D-18 | `AetherConfig::x_request_id` is declared, documented and never read | `grep` found the field only in `framework/aether/src/config.rs`: setting it `false` changed nothing, while its doc claimed the header was under the app's control | carry the flag into `ServiceCore` and gate the header in `post_process`; correct the doc — disabling drops the field, not the id | 89 |
+| D-19 | The OpenAPI generator emits keys no consumer reads | `Operation::operation_id` serialised as `"operation_id"`, but the OpenAPI 3.1 field is `operationId`; nothing had ever inspected the output because no shipped crate depended on the builder | rename the serde key, pin the document's field names in the crate, and let the facade test read the generated JSON | 91 |
 
 **Status 2026-10-27:** track 89 closed D-07, D-08, D-09, D-10 and D-18, each behind a
 failing-first wire test (the 413 phrase also has an `http2` unit test). D-18 was not in the
@@ -510,6 +516,14 @@ produced one answer, a split request produced none — and the loop now accumula
 complete request in the buffer, advances by `consumed`, and answers a framing error instead of
 dropping the socket. The crate is repaired but still uncalled: whether `aether` should depend on
 it is D6, which stays an owner decision about the publish payload.
+
+**Track 91, 2026-10-28:** F-01 and F-02 are delivered and D-19 is closed. A `facade_wiring` test
+that imports only `aether::` did not compile against the old facade — six unresolved paths — and
+compiling it against the new one read the generator's own JSON, where `operationId` came out as
+`operation_id`. D-19 was not in the inventory; the wiring is what made the output observable, and
+the defect is recorded rather than quietly fixed. The four `UNWIRED_IMPLEMENTATION` matrix rows are
+now three `VERIFIED_IMPLEMENTED` and one `PARTIALLY_IMPLEMENTED` (OpenAPI is reachable, still a
+manual builder). PROP-0001 is closed in the ledger.
 
 ### 19.4 Parity gaps — sequenced, with the dependency that forces the order
 
@@ -568,7 +582,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88�
 | 88 | D-01…D-06, D-14…D-17 (docs honesty) | no | count, then correct each row against the source |
 | 89 | D-07…D-10, D-18 (response-exit hygiene) | no | write the four failing cases first |
 | 90 | D-11 (`aether-runtime` loop) | no | split a request across two reads and watch it fail |
-| 91 | F-01, F-02 (facade wiring) | no | re-export, compile a downstream-style test |
+| 91 | F-01, F-02 (facade wiring), D-19 | no | re-export, compile a downstream-style test |
 | 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 21 citations |
 | 93 | D-13 (`scheduling` serial guard) | no | run the binary under a concurrent load twice |
 | 94 | F-03 (per-route middleware) | no | empty-prefix group is the behaviour to preserve |

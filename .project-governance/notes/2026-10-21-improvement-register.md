@@ -3426,3 +3426,58 @@ this track failed **cite and govtests together** — the citation gate caught bo
 moved (`docs/02` → `worker.rs:23` became `:24`, `lib.rs:3-9` became `:3-11`), which is the gate
 doing its job rather than a defect shipped; both were re-derived and the pins moved before the run
 above. Nothing pushed.
+
+## Track 91 — the facade learns to carry security and OpenAPI (2026-10-28)
+
+Roadmap §19.7 row 91 (F-01, F-02), plus D-19, which the track itself exposed.
+
+The test came first: `framework/tests/tests/facade_wiring.rs` imports only `aether::…`, and
+against the old facade it did not compile. Every path the row promised was unresolved —
+`aether::header`, `aether::JwtValidator`, `aether::JwtValidationOptions`, `aether::security`,
+`aether::openapi`, `aether::constant_time_eq`, `aether::audit_request_desync` (E0432 / E0433 /
+E0425). That is the failing-first evidence for a wiring change: the downstream-style import *is*
+the behaviour under test, so "it compiles and passes" is the fix.
+
+The wiring is two manifest lines and one block of re-exports. `aether` now depends on
+`aether-security` and `aether-openapi`; the root exports `JwtValidator`,
+`JwtValidationOptions`, `VerifiedJwt`, `constant_time_eq`, `audit_request_desync`, and the modules
+`security`, `openapi` and `header`. `security/src/lib.rs` also exports the options and
+verified-token types at its own root — until now `verify` could not be called without naming
+`jwt::…`, so a facade re-export alone would still not have made JWT validation usable. The prelude
+is unchanged: authentication is not request-path vocabulary.
+
+Then the OpenAPI test read the generated document and failed: `operation_id` where OpenAPI 3.1
+says `operationId`. D-19, and it had survived because no shipped crate had ever inspected the
+builder's output. Fixed with a serde rename and pinned in the crate by
+`the_document_uses_the_specs_field_names`, which asserts the spec key and the absence of the Rust
+one.
+
+Four facade claims, one per integration test:
+
+- `a_jwt_verifies_through_the_facade` — a precomputed HS256 token (the test is not its own
+  signer) verifies, its claims read back, and the same header/payload under another key is
+  rejected;
+- `constant_time_comparison_is_reachable_through_the_facade` — the root name and the
+  `aether::security` module path both answer;
+- `the_desync_audit_rejects_conflicting_framing_through_the_facade` — CL+TE and dual CL are
+  `MalformedRequest`, an unambiguous head is accepted;
+- `an_openapi_document_is_generated_through_the_facade` — a path and operation built by hand
+  serialise as `openapi` 3.1.0 with the title and `operationId`.
+
+Docs were corrected rather than left to drift: the matrix's four rows and its status table
+(**105 / 9 / 19 / 0 / 0 / 0 / 2 = 135**, mechanically recounted), the header headline (540 → 554,
+so the chain ends where the recount does), `AETHER_CORE_CAPABILITIES.md`'s wiring note, the
+Arabic full documentation's crate table, wiring note and two examples, and the readiness report's
+dated banner (its body stays frozen). The zero-dependent crates that remain are
+`aether-observability` and `aether-serialization`. PROP-0001 is closed in the ledger with `done`,
+and the proposal's 2026-10-20 caveat that `-openapi` stays out is superseded by F-02, which the
+owner's plan authorized.
+
+Recount: **554 passed / 0 failed / 1 ignored** over 54 `test result:` lines = 310 unit across 20
+binaries + 238 integration across 19 targets + 6 doc. The five new tests are the four facade tests
+and one `aether-openapi` unit test.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **554 / 0 / 1** over 54 `test result:`
+lines; govtests 77 / 0; cite 66 citations in 10 documents over 45 spans, 0 findings; evidence 33
+documents, 0 findings; validate exit 1 with exactly the four pinned findings. Nothing pushed.
