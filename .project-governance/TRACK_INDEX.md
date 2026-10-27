@@ -8,9 +8,9 @@ section. The index below names, for every track, the file and section that actua
 
 0. `bash gates.sh` — one command runs all seven gates and exits with the truth; run it before
    believing anything below.
-1. `problems.json` — the five open items, each with the evidence that keeps it open. Two are owner
+1. `problems.json` — the four open items, each with the evidence that keeps it open. Two are owner
    decisions (PROB-0005, PROB-0011), one needs the paused comparison sweep (PROB-0004), one is the
-   unverified platform (PROB-0012), one is a residual (PROB-0009).
+   unverified platform (PROB-0012). PROB-0009's residual was closed by track 83.
 2. `notes/2026-10-26-remediation-roadmap.md` — the sequenced plan and the gate table (§0).
 3. `notes/2026-10-21-improvement-register.md` — the per-track record (`## Track N`) and the
    concern register (A–G).
@@ -29,6 +29,7 @@ section. The index below names, for every track, the file and section that actua
 | 76–78 | not executed | roadmap §5–§7 |
 | 79–81 | register headings | `## Track 81` (line 2692), `## Track 80` (line 2726), `## Track 79` (line 2810); roadmap §10–§12 mirrors them |
 | 82 | register heading | `## Track 82` (line 2885); roadmap §13 mirrors it |
+| 83 | register heading | `## Track 83` (line 2917); roadmap §14 mirrors it |
 
 ## Rule from 2026-10-27
 

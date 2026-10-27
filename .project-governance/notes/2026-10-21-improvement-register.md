@@ -2913,3 +2913,45 @@ changed` and exited 1. The first live run also failed for real: fmt, clippy and 
   (527 / 0 / 1 over 50 `test result:` lines), govtests PASS (77), cite 66 / 45 / 0, evidence 33 / 0,
   validate PASS with the four findings printed. `target/` at the root is now ignored for the logs.
   **Nothing pushed.**
+
+## Track 83 — the redacted 5xx detail reaches a reporter under the response's own request id (2026-10-27)
+
+PROB-0009's last residual: a 5xx body redacted an internal message and the message then went
+nowhere, because `into_response` ran with no request in scope. Closed by an opt-in diagnostics
+channel, not by a wire change and not by a log the framework writes on its own.
+
+- **The opt-in.** `IntoResponseError` gains `redacted_detail() -> Option<String>`, default `None`;
+  `AetherError` returns its message for 5xx only. The blanket asks for it only when the status is
+  5xx **and** `error_detail()` returned `None`, so a 4xx (detail already in the body) and a 5xx
+  that publishes its detail are never reported twice. A user type that redacts stays silent until
+  it implements the method — the framework does not decide to log a user's internal text.
+- **The hook.** `aether/src/diagnostics.rs` holds `ErrorReport<'a> { request_id, status, code,
+  detail }` and `set_error_reporter`, which stores one `Fn(&ErrorReport<'_>) + Send + Sync` in a
+  `OnceLock` and returns `Err(ReporterAlreadySet)` on the second install. No reporter installed is
+  the old drop. The doctest in the module is the sixth doc test.
+- **The id half costs nothing on the success path.** `next_request_id()` returns
+  `(u64, String)`; the serial rides in `RequestParts` and `RequestContext`, and `serve::dispatch`
+  scopes it with `within_request` **inside** the spawned task, because a task-local does not cross
+  `tokio::spawn`. The `req_{serial:012x}` string is formatted only on the failure path and equals
+  the response's `X-Request-ID` (HTTP/1 and HTTP/2 both feed the same counter).
+- **Pins.** `framework/tests/tests/error_reporting.rs` (new target, one test) drives four handlers
+  over a live socket: `AetherError::Io` is reported with the client's id and absent from the body;
+  a 4xx is not reported; an opt-in user type is reported with its own id; a 5xx that publishes its
+  detail is not reported. Sensitivity measured in both directions: removing the report call fails
+  the test, and reporting `serial + 1` fails the id-equality assertion; restored, green.
+- **Docs.** docs/09 (trait span 110-148 and the reporter API), `ERROR_HANDLING_GUIDE_AR.md` (E5002
+  row, three optional methods, the reporter example), the matrix (item 1 closed; counts), the PRR
+  (item 5 closed and a twelfth reading instead of a rewrite), `BASELINE_MEASUREMENTS.md` (counts and
+  ladder), `FULL_FRAMEWORK_DOCUMENTATION_AR.md` (blanket span 205-238), both READMEs (counts).
+- **What the docs sweep exposed.** The code insertion moved every `docs/*.md` coordinate below it;
+  30 citations over 22 pins were remapped mechanically from a HEAD-to-tree line map, and
+  `cite_check.py` is the record. Removing the pins one at a time also exposed a generic pin the tool
+  was designed to fear: two identical `let _ = conn_buf.split_to(consumed);` lines exist, and the
+  pin without indentation silently followed the nested one into the main loop's slot. It now pins
+  the 32-space form, so a shift cannot swap them again. Measured at the code-only commit
+  (`a0c1b94`): 31 findings, exit 1 — the documents there name the pre-change lines by construction.
+- **Readings on the committing tree:** `bash gates.sh` exit 0 — fmt PASS, clippy PASS, tests PASS
+  (529 / 0 / 1 over 51 `test result:` lines; 305 unit + 218 integration + 6 doc), govtests PASS
+  (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
+  PROB-0009 removed with `done` (`event_log.jsonl`, 2026-10-27T13:52:46Z); the four remaining open
+  items are PROB-0004, PROB-0005, PROB-0011 and PROB-0012. **Nothing pushed.**

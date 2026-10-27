@@ -350,3 +350,16 @@ same set the recycling ratchet test guards, so a fifth finding fails the run and
 it too. Register: `2026-10-21-improvement-register.md`, `## Track 82`. The four earlier hygiene
 commits of the same pass (map, PROB-0009 retitle, track index) are recorded there as well. Nothing in
 this track changes what any gate checks; it changes who has to remember to run them.
+
+## 14. Track 83 (executed 2026-10-27, framework) — the dropped 5xx detail now has somewhere to go
+
+PROB-0009's residual is closed: a 5xx still redacts its message from the body, but the message is
+handed to an optional process-wide reporter (`aether::set_error_reporter`, `ErrorReport { request_id,
+status, code, detail }`) under the same `X-Request-ID` the client receives. The request serial is a
+task-local inside the spawned handler task, so the success path allocates no id string. A user error
+type opts in through `redacted_detail`; a 4xx is never reported, and a 5xx that publishes its detail
+is not reported twice. One new integration target (`tests/tests/error_reporting.rs`) and one
+doctest take the suite to 529 / 0 / 1 over 51 `test result:` lines. Register:
+`2026-10-21-improvement-register.md`, `## Track 83`. Commits `a0c1b94` (framework) and `1f01275`
+(docs, which also re-derived 30 citations after the code moved lines). Nothing in this track changes
+a protocol or adds a wire field; it changes where an operator can look when a 500 has no body.
