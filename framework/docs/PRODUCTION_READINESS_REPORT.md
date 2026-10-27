@@ -753,7 +753,17 @@ lockfile. No dependency was removed.
 
 ## 9. Remaining work (priority order)
 
-1. Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).
+1. ~~Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).~~
+   **Delivered 2026-10-24 (D9), in the framework's own shape.** The bound is a local trait,
+   `E: IntoResponseError` (`aether/src/app.rs:121-159`), not `IntoResponse for AetherError`:
+   re-bounding the blanket to `E: IntoResponse` was measured to answer an `Err` with **200**,
+   because the same blanket serves `&'static str`, whose response is a successful plain-text one.
+   The error type declares its status — `&'static str`/`String` at `:161-179`, `AetherError` at
+   `:181-214` (`Io`/`DependencyCycleDetected` 500, `Timeout` 504) — the blanket impl at `:216-249`
+   builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
+   message while handing it to the reporter (PROB-0009). Pinned by
+   `a_handler_error_answers_400_and_says_so_in_the_body` and
+   `typed_handler_errors_answer_their_own_class`.
 2. ~~Separate receive/upload timeout from the handler timeout; client-disconnect cancellation.~~
    **Delivered in two halves.** The receive deadline became its own setting on 2026-10-27
    (`max_receive_time`, track 84); a running handler is cancelled when its client is observably
@@ -1455,7 +1465,7 @@ the mismatch and the reason for it, and located the two enforcements:
   the cumulative chunked decode at `:647` and `:664`, and HTTP/2's DATA payloads at
   [framework/aether/src/http2.rs:432](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/http2.rs#L432);
 - the connection bounds the **wire** at
-  [framework/aether/src/app.rs:2285](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2285):
+  [framework/aether/src/app.rs:2330](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2330):
   `conn_buf.len() + n > max_header_bytes + max_body_bytes`, which on the defaults is a
   2,105,344-byte budget, answered 413 with `Connection: close`.
 

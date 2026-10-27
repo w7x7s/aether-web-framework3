@@ -349,8 +349,8 @@ app.get("/check", |_req| -> Result<&'static str, &'static str> {
 > السابقة كان `(u16, &'static str)` أي `Result<&'static str, (u16, &'static str)>`، وهو مرفوض
 > بـ `E0277` — أعيد قياس الرفض بعد التغيير وسببه أن `(u16, &'static str)` لا يطبّق
 > `IntoResponseError` (قبل التغيير كان الرفض لأن الـ tuple لا يطبّق `Display`). والسلوك الحالي:
-> التطبيق العام (`aether/src/app.rs:205-238`) يسأل الخطأ عن حالته عبر `IntoResponseError`
-> (`app.rs:110-148`)، فـ `&'static str` و`String` تجيب **400** مع جسم JSON
+> التطبيق العام (`aether/src/app.rs:216-249`) يسأل الخطأ عن حالته عبر `IntoResponseError`
+> (`app.rs:121-159`)، فـ `&'static str` و`String` تجيب **400** مع جسم JSON
 > `{"error":"<الرسالة>","code":"E4003"}`، و`AetherError` تجيب 400 أو 404 أو 405 أو 413 أو 431 أو
 > 500 أو 504 بحسب الحالة (الجدول كامل في `ERROR_HANDLING_GUIDE_AR.md` قسم 1أ). قبل 2026-10-24 كان
 > الطلب `E: Display + Send` فيُجبر كل `Err` على 400. لحالة خاصة لخطأك طبّق عليه
