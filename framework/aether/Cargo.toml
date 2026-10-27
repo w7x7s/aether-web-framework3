@@ -13,7 +13,9 @@ aether-runtime = { path = "../runtime" }
 aether-middleware = { path = "../middleware" }
 aether-dependency = { path = "../dependency" }
 aether-scheduler = { path = "../scheduler" }
+aether-security = { path = "../security" }
 aether-websocket = { path = "../websocket" }
+aether-openapi = { path = "../openapi" }
 bytes.workspace = true
 tokio.workspace = true
 serde.workspace = true

@@ -34,6 +34,8 @@ pub struct PathItem {
 #[derive(Serialize, Debug, Clone, Default)]
 pub struct Operation {
     pub summary: String,
+    /// OpenAPI spells this key `operationId`; a snake_case key is not the document it claims to be.
+    #[serde(rename = "operationId")]
     pub operation_id: String,
     pub responses: BTreeMap<String, ResponseSpec>,
 }
@@ -58,5 +60,39 @@ impl OpenApiSpec {
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_document_uses_the_specs_field_names() {
+        let mut spec = OpenApiSpec::new("Aether", "1.0.0");
+        spec.paths.insert(
+            "/health".to_string(),
+            PathItem {
+                get: Some(Operation {
+                    summary: "Health check".to_string(),
+                    operation_id: "health".to_string(),
+                    responses: BTreeMap::from([(
+                        "200".to_string(),
+                        ResponseSpec {
+                            description: "healthy".to_string(),
+                        },
+                    )]),
+                }),
+                post: None,
+            },
+        );
+
+        let json = spec.to_json().expect("a populated spec serialises");
+        assert!(json.contains("\"openapi\": \"3.1.0\""), "{json}");
+        assert!(json.contains("\"operationId\": \"health\""), "{json}");
+        assert!(
+            !json.contains("operation_id"),
+            "the Rust field name is not an OpenAPI key: {json}"
+        );
     }
 }

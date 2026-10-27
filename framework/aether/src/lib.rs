@@ -33,6 +33,7 @@ pub mod transport;
 
 pub use aether_core::diagnostic::{Diagnostic, ErrorCode, ServerBanner};
 pub use aether_core::error::AetherError;
+pub use aether_http::header;
 pub use aether_http::method::Method;
 pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
 pub use aether_http::response::Response;
@@ -41,9 +42,14 @@ pub use aether_middleware::{
     CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware,
     SecurityHeadersMiddleware,
 };
+pub use aether_openapi as openapi;
 pub use aether_scheduler::{
     NewJob, PolicyKind, ResourceConfig as SchedulingResourceConfig,
     SchedulerMetrics as SchedulingMetrics, SchedulingConfig, Work as SchedWork,
+};
+pub use aether_security as security;
+pub use aether_security::{
+    JwtValidationOptions, JwtValidator, VerifiedJwt, audit_request_desync, constant_time_eq,
 };
 pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
