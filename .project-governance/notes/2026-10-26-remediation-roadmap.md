@@ -505,6 +505,12 @@ inventory; it surfaced while fixing D-08 and is recorded rather than quietly fix
 documented setting that does nothing is the same class of defect as the rows above. Every other
 D-row is still open.
 
+**Track 90, same day:** D-11 is closed. Two tests failed on the old loop first — a pipelined pair
+produced one answer, a split request produced none — and the loop now accumulates, serves every
+complete request in the buffer, advances by `consumed`, and answers a framing error instead of
+dropping the socket. The crate is repaired but still uncalled: whether `aether` should depend on
+it is D6, which stays an owner decision about the publish payload.
+
 ### 19.4 Parity gaps — sequenced, with the dependency that forces the order
 
 | id | gap | matrix / PRR | depends on | track |

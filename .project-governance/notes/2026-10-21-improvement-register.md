@@ -2186,6 +2186,13 @@ making param names per-registration.
   re-export in `runtime/src/lib.rs`, and the crate has 0 tests) — yet the `aether-runtime` dependency
   in `framework/aether/Cargo.toml` is still declared. Either finish it or drop the dependency; today
   an embedder can wire it without seeing that it cannot answer a split request.
+  **Finished 2026-10-27 (track 90):** the loop accumulates into `conn_buf`, serves every complete
+  request the buffer holds before reading again, advances by the parser's `consumed`, and answers
+  a framing error with `400`/`413`/`431` plus `Connection: close` instead of letting `?` drop the
+  socket with no answer. The crate has its first tests (`framework/runtime/tests/connection.rs`,
+  3): one for the split read, one for two pipelined requests, one for the framing error. The
+  dependency itself is untouched — that is register D6, still an owner decision about the publish
+  payload — so the crate is repaired, not adopted.
 
 ### Gates on the final tree (all re-measured after the last edit, Windows 10.0.26200 MSVC)
 
@@ -3377,3 +3384,45 @@ over 0 files; clippy `--workspace --all-targets -- -D warnings` exit 0 with 0 wa
 tests **546 / 0 / 1** over 52 `test result:` lines; govtests 77 / 0 (`Ran 77 tests … OK`);
 cite 66 citations in 10 documents over 45 distinct spans, 0 findings; evidence 33 documents,
 0 findings; validate exit 1 with exactly the four pinned findings and no fifth. Nothing pushed.
+
+## Track 90 — the prototype loop learns what a byte stream is (2026-10-27)
+
+Roadmap §19.7 row 90 (D-11). Two tests were written against the unmodified loop and both failed
+for the reason the row names, before any production line changed:
+
+- two pipelined requests in one read produced **one** answer — `matches("HTTP/1.1 ").count()`
+  was `1` where the test required `2`, because the parser's `consumed` was discarded and the bytes
+  of the second request went with it;
+- one request split across two reads produced **`""`** — the second read began mid-request, the
+  parser returned an error, and `?` ended the connection without writing a byte.
+
+The loop now owns a `conn_buf`: it serves every complete request already buffered, then reads more
+into the same buffer, and advances with `split_to(consumed)` after a response is written. A framing
+error is answered — `431` for `HeaderTooLarge`, `413` for `BodyLimitExceeded`, `400` for anything
+else, each with `Connection: close` — because the rest of the stream is undecidable once framing
+breaks; previously the error path wrote nothing at all.
+
+One shape constraint is worth recording: a `RequestView` borrows `conn_buf`, and the tuple holding
+it has a destructor, so `split_to` cannot follow a still-live parse result. The router match moved
+into `fn respond(&RadixRouter, &RequestView) -> Response`, which ends the borrow before the buffer
+is advanced. The alternative — `unsafe` or an index arithmetic dance — buys nothing here.
+
+A third test covers the new error path: a request line with no target must be one `400`, carry
+`Connection: close`, and not be silence. `lib.rs` was also wrong about the crate it documents —
+it said split requests are "silently dropped" — and now states what the loop does and what it
+still does not (demo router, no `Host` enforcement, no I/O timeouts). The crate is repaired, not
+adopted: `aether` still depends on it without calling it (register D6, an owner decision about the
+publish payload), and `AetherApp` is still the supported path.
+
+Recount: **549 passed / 0 failed / 1 ignored** over 53 `test result:` lines = 309 unit + 234
+integration across 18 targets + 6 doc. The three new tests are the `aether-runtime` crate's first,
+which also removes it from the zero-test column of the baseline reports (those stay dated snapshots).
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **549 / 0 / 1** over 53 `test result:`
+lines; govtests 77 / 0; cite 66 citations in 10 documents over 45 spans, 0 findings; evidence 33
+documents, 0 findings; validate exit 1 with exactly the four pinned findings. The first gate run on
+this track failed **cite and govtests together** — the citation gate caught both spans this change
+moved (`docs/02` → `worker.rs:23` became `:24`, `lib.rs:3-9` became `:3-11`), which is the gate
+doing its job rather than a defect shipped; both were re-derived and the pins moved before the run
+above. Nothing pushed.
