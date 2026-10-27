@@ -18,12 +18,13 @@ behavior against Axum and Actix Web and lists every missing feature; do not rely
 reports that predate the current audit.
 
 Verified in the current tree (2026-10-27, `cargo test --workspace`):
-**536 workspace tests pass, 0 fail, 1 ignored**, including
-53 checked-in raw-socket end-to-end tests, 40 HTTP/2 wire tests and 18 scheduling wire tests. Chunked request framing,
+**540 workspace tests pass, 0 fail, 1 ignored**, including
+54 checked-in raw-socket end-to-end tests, 40 HTTP/2 wire tests and 18 scheduling wire tests. Chunked request framing,
 pipelining, smuggling defenses, 405
 `Allow` generation, panic isolation, CORS, compression, duplicate header retention, multipart
 uploads, dynamic static files with conditional and range requests, JWT validation, graceful
-shutdown, RFC 6455 WebSocket upgrade/echo/close, typed extractors (`Path`/`Query`/`Json`/
+shutdown (now ending a live WebSocket session with a `1001` going-away frame), RFC 6455
+WebSocket upgrade/echo/close, typed extractors (`Path`/`Query`/`Json`/
 `Form`/`State`/`Extension`), request-scoped extensions (`Extensions`, per stream on HTTP/2),
 user-defined and group-scoped middleware, the `TestClient` integration
 harness, and opt-in adaptive scheduling (bounded admission queues, 503 load shedding,

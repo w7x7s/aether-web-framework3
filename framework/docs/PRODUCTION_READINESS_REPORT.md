@@ -238,7 +238,20 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 - Added `AetherApp::ws(path, handler)` and `RouteGroup::ws`; the server writes the 101
   response, passes any pipelined bytes into the driver, and maps failures to 400/426/405 with
   `Sec-WebSocket-Version: 13` or `Allow: GET` where applicable.
-- 22 crate tests (8 parser, 4 handshake, 10 driver) plus two raw-socket E2E tests.
+- 22 crate tests (8 parser, 4 handshake, 10 driver) plus two raw-socket E2E tests — the
+  2026-10-18 snapshot. The crate now holds 31 (8 parser, 4 handshake, 19 driver); the driver's
+  later nine are the read and write deadlines of PROB-0030 (2026-10-26) and, on 2026-10-27, the
+  going-away tests below.
+- **Graceful close on shutdown (2026-10-27).** A session whose server starts shutting down is no
+  longer aborted: the socket holds a clone of the same `watch` the serve loop watches, so a
+  handler in `recv` sends one close frame with status `1001` and the reason
+  `server shutting down`, shuts its write half down so the frame cannot be lost to an RST, and
+  returns `Ok(None)` — the handler's loop ends on its own terms. The connection task waits
+  `WS_SHUTDOWN_GRACE` (1 s) for that return and aborts only a handler that never comes back to
+  `recv`, so shutdown stays bounded. Pinned at the driver by the three crate tests named in §3's
+  fifteenth reading and on the wire by
+  `shutdown_sends_a_going_away_close_frame_and_ends_the_session` and
+  `a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown`.
 
 ### 4.7 JWT (`security/src/jwt.rs`)
 
@@ -496,12 +509,25 @@ client-disconnect cancellation: unit **305** (held — the slice added no unit t
 `a_tls_client_that_leaves_cancels_the_running_handler` and
 `a_tls_client_that_half_closes_still_gets_its_response`; every other target held), doc **6**
 (held), 51 `test result:` lines, total **536 passed / 0 failed / 1 ignored**. The count is
-reproducible by the same rule: 530 plus the six `#[tokio::test]` attributes this slice added. This
-describes the tree in the repository now; the thirteenth superseded the twelfth in the same way.
+reproducible by the same rule: 530 plus the six `#[tokio::test]` attributes this slice added.
+
+Re-measured a fifteenth time 2026-10-27, same method, on the tree that carries track 86's
+going-away close frame: unit **308** (305 → 308: `aether-websocket` 31, three tests —
+`a_server_shutdown_closes_a_waiting_session_with_going_away`,
+`a_shutdown_that_started_before_the_upgrade_still_closes_the_session` and
+`a_session_closed_by_shutdown_refuses_further_sends`), integration **226** (225 → 226:
+`http_e2e` 53 → 54, `a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown` added
+alongside the rewritten `shutdown_sends_a_going_away_close_frame_and_ends_the_session`, which
+replaced `shutdown_aborts_a_live_websocket_session_without_a_close_frame` one for one; every other
+target held), doc **6** (held), 51 `test result:` lines, total **540 passed / 0 failed / 1
+ignored**. The count is reproducible by the same rule: 536 plus the four `#[tokio::test]`
+attributes this slice added net. This describes the tree in the repository now; the fourteenth
+superseded the thirteenth in the same way.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
-scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
+scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown (including a
+`1001` going-away frame to a live WebSocket session), WebSocket
 handshake/echo/fragmentation/ping/close, handshake/unmasked-frame rejection, and the scheduler's
 memory budget pricing both the block a request body reserves and the block an answer
 reserves, on both emitters (since 2026-10-24 the h2 write path registers the allocation behind the
@@ -669,8 +695,10 @@ build took 44.26 s.
    2026-10-27.** The detail now reaches an optional process-wide reporter
    (`aether::set_error_reporter`, receiving `ErrorReport { request_id, status, code, detail }`)
    under the same `X-Request-ID` the response carries; PROB-0009 is closed.
-6. **Graceful shutdown aborts WebSocket sessions** rather than sending a close frame; HTTP
-   connections drain properly, and `SIGTERM`/programmatic shutdown now exist.
+6. **~~Graceful shutdown aborts WebSocket sessions rather than sending a close frame~~ —
+   closed 2026-10-27.** A session gets one `1001` going-away frame and ends on it; only a handler
+   that never returns to `recv` is aborted, after a 1 s grace. HTTP connections drain properly,
+   and `SIGTERM`/programmatic shutdown already existed.
 7. **Cookies are parsed but not signed/encrypted.**
 8. **CSP is an opt-in static header**, with no nonce/hash support.
 9. **The receive deadline covers body upload**, so a legitimately slow large upload can be
@@ -757,7 +785,8 @@ lockfile. No dependency was removed.
 6. ~~HTTP/2~~ **Delivered 2026-10-20/21** (over TLS by ALPN, over cleartext by opt-in
    `enable_h2c`, one serving core behind both frontends — see §11). **HTTP/3** is what remains: a
    QUIC connection engine, not a patch on this one.
-7. WebSocket permessage-deflate, subprotocol negotiation, and graceful close on shutdown.
+7. WebSocket permessage-deflate (owner-deferred) and subprotocol negotiation. The graceful
+   close on shutdown was delivered 2026-10-27 (see §4.6).
 8. CSRF and authentication middleware. TLS termination landed on 2026-10-20 (`aether::tls`,
    rustls, same-port SNI, live reload); OCSP/CRL enforcement and a signed forwarded-client
    identity (so rate limiting works behind a proxy) are still open. (Host validation and rate
@@ -1225,7 +1254,8 @@ gate is documented as defence in depth, and the owner ruled on 2026-10-22 to **k
 owning its stated responsibility (§15). Shutdown still aborts without a close frame — tested, not
 improved: a conformant client sees a TCP
 FIN where RFC 6455 §7.1.2 would prefer a `/close`, and changing that is a protocol-behaviour
-decision of its own.
+decision of its own. **Closed 2026-10-27 (track 86):** that decision was taken and implemented — a
+session now sends `1001` and ends on it (§4.6, known gap 6).
 
 ## 15. Addendum — the hand-built `101` is refused: the protocol-correctness fix, 2026-10-22
 
@@ -1321,8 +1351,9 @@ counter is a test-local `Arc<AtomicUsize>`.
 **Limits of this section.** Windows only — `PROB-0012` (Linux/macOS) stays open, and nothing here was
 measured for performance; the change replaces a response object on a path no benchmark reaches, which
 is a code-reading statement, not a measurement. Still open by decision, not oversight: a
-middleware-authored `101` on a **non**-WebSocket route (register item A6), and whether graceful
-shutdown should send a WS close frame instead of aborting the session task.
+middleware-authored `101` on a **non**-WebSocket route (register item A6), and ~~whether graceful
+shutdown should send a WS close frame instead of aborting the session task~~ — **decided
+2026-10-27 (track 86)**: it does, and only a handler that never returns to `recv` is aborted (§4.6).
 
 **Independent agents:** none were used for this change; the falsifications were run in this
 worktree, reverted here, and verified by grep plus a full workspace re-run.
