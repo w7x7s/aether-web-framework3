@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-20 -->
 # BASELINE 2026-10-20 — scheduler rotation index fix (`tree.active` → `tree.divisible`)
 
 Purpose: this is the **revert anchor** for the one production code change landed in this

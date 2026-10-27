@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-20 -->
 # Engine Mutex: WAIT vs HOLD, measured separately (2026-10-20)
 
 Instrument: `src/bin/sched_lock_split.rs` (bench-only; **no production code changed**).

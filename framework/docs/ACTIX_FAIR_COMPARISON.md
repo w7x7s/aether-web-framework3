@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-18 -->
 # Aether vs Actix Web — fair-comparison re-benchmark and robustness audit (2026-10-18)
 
 This document supersedes the earlier snapshot-based comparison. It re-runs everything

@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-18 -->
 # Aether Web Framework - Production Readiness Final Report
 
 > **SUPERSEDED — 2026-10-18.** This report predates the final audit and contains stale

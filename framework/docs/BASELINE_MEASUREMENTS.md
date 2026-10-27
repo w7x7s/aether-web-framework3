@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-18 -->
 # Aether Baseline Measurements
 
 > **SUPERSEDED — 2026-10-18.** Recorded on a different machine/profile (and with an incorrect

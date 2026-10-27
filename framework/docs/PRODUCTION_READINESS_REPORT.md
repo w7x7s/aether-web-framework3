@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-18 -->
 # Aether Production-Readiness Report
 
 **Date:** 2026-10-18

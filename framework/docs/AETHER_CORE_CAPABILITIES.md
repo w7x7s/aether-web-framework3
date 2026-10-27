@@ -20,7 +20,7 @@ This document specifies the core engineering assets, non-negotiable architectura
 - **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:338`), which returns
   the borrowed `RequestView` plus the decoded body and the consumed-byte count. `RequestView::parse`
   (`parser.rs:44`) is the `Content-Length`-only variant and is called only by the unused
-  `framework/runtime/src/worker.rs:34`.
+  `framework/runtime/src/worker.rs:32`.
 - **Invariant:** Direct slice borrowing (`&'req [u8]`, `&'req str`) from incoming TCP bytes.
 - **Why It Matters:** Eliminates intermediate string and header heap allocations during the critical parsing phase.
 - **RFC 9112 Protections:**
@@ -33,7 +33,7 @@ This document specifies the core engineering assets, non-negotiable architectura
 - **Invariant:** 
   - Segment sorting (`Static > Param > CatchAll`) ensuring deterministic path matching.
   - Stack allocation of path traversal using `SmallVec<[&str; 8]>`.
-  - Single-instruction method bitmask validation (`allowed_methods & method.bitmask()`, `router/src/node.rs:41-43`).
+  - Single-instruction method bitmask validation (`allowed_methods & method.bitmask()`, `router/src/node.rs:43`).
 - **Why It Matters:** Zero heap allocation during route resolution regardless of routing table size.
 
 ### 1.3 Memory Alignment & Cache-Conscious CCB (`ConnectionControlBlock`)

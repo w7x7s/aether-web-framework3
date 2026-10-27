@@ -1,3 +1,4 @@
+<!-- cite-check: snapshot 2026-10-18 -->
 # Aether Benchmark Methodology & Empirical Verification
 
 > **NOT VERIFIED — 2026-10-18.** The throughput table below (for example "1,420,000 req/s"

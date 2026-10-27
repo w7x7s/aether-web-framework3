@@ -1,4 +1,5 @@
-﻿# Aether Web Framework - Consolidated Final Report
+﻿<!-- cite-check: snapshot 2026-10-18 -->
+# Aether Web Framework - Consolidated Final Report
 
 > **SUPERSEDED — 2026-10-18.** This report predates the final audit and contains stale
 > claims. Use [PRODUCTION_READINESS_REPORT.md](PRODUCTION_READINESS_REPORT.md) and
