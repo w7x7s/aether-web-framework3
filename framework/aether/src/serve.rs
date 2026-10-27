@@ -52,6 +52,9 @@ pub(crate) struct ServiceCore {
     pub host_validation: Option<Arc<HostValidation>>,
     pub rate_limit: Option<Arc<RateLimiter>>,
     pub logger: Arc<LoggerMiddleware>,
+    /// Whether the response carries the framework's `X-Request-ID` (the config's
+    /// `x_request_id`).
+    pub request_id: bool,
     pub scheduling: Option<Arc<crate::scheduling::SchedulingLayer>>,
     pub websocket_limits: WebSocketLimits,
 }
@@ -211,9 +214,9 @@ impl ServiceCore {
             allows_upgrade,
         } = head;
 
-        // Both are clones, not moves, because the same value has to reach the handler: the
-        // core keeps a copy for the access log and the `X-Request-ID` field, and `parts`
-        // carries the original into the `RequestContext`.
+        // Both are clones, not moves, because the same value has to reach the handler: `parts`
+        // carries the original into the `RequestContext` and the error reporter, and the core
+        // keeps the copy that becomes the response's `X-Request-ID`.
         let path_str = parts.path.clone();
         let method_enum = parts.method;
         let req_id_str = parts.request_id.clone();
@@ -526,7 +529,12 @@ impl ServiceCore {
         // resets the stream with a protocol error, so the peer gets no answer at all. The answer
         // is the one the WebSocket branch above already gives a guard's `101`, applied here so it
         // holds for both protocols and for every author of the claim.
-        if response.status == 101 {
+        //
+        // The refusal covers every informational status, not just `101`. The only `1xx` this
+        // server writes by itself — `100 Continue` — goes straight to the stream in the HTTP/1
+        // read loop before a response exists, so no `1xx` arriving here marks a transition this
+        // server performed.
+        if (100..200).contains(&response.status) {
             response = Response::status(500, "Internal Server Error");
         }
 
@@ -631,7 +639,15 @@ impl ServiceCore {
         close_after_response: &mut bool,
         fix: PostFix<'_>,
     ) {
-        response.headers.push(("X-Request-ID", fix.req_id));
+        // One request has one identifier: the value here is the one the error reporter names,
+        // so a handler or middleware that published its own must not leave a second value
+        // beside it.
+        if self.request_id {
+            response
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("x-request-id"));
+            response.headers.push(("X-Request-ID", fix.req_id));
+        }
 
         if !fix.is_preflight
             && let Some(ref c) = self.cors

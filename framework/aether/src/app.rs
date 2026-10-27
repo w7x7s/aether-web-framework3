@@ -120,6 +120,10 @@ impl IntoResponse for (u16, String) {
 ///   silently wrong status.
 pub trait IntoResponseError: Send {
     /// The status the response carries.
+    ///
+    /// The blanket [`IntoResponse`] impl for `Result<T, E>` accepts only `400..=599`. A value
+    /// outside that range answers `500` — with code `E5002`, the canonical phrase and no
+    /// detail — rather than publishing a success or a status line a client cannot place.
     fn error_status(&self) -> u16;
 
     /// The `code` field of the JSON body. Defaults to the class of [`error_status`](Self::error_status)
@@ -226,10 +230,18 @@ where
                 // rejected field, an unknown id). Writing it straight into a JSON template
                 // produced malformed bodies for any message containing `"` or a newline, and
                 // let the error text break out of the value. serde_json escapes it properly.
-                let status = err.error_status();
-                let code = err.error_code();
+                let declared = err.error_status();
+                let in_range = (400..=599).contains(&declared);
+                let status = if in_range { declared } else { 500 };
+                // A type that named a non-error status wrote its message for that status, so
+                // neither the message nor its code class survives into the replacing 500.
+                let code = if in_range {
+                    err.error_code()
+                } else {
+                    ErrorCode::E5002InternalServerError
+                };
                 let reason = aether_http::response::canonical_reason(status);
-                let detail = err.error_detail();
+                let detail = if in_range { err.error_detail() } else { None };
                 if status >= 500
                     && detail.is_none()
                     && let Some(diagnostic) = err.redacted_detail()
@@ -1104,10 +1116,13 @@ impl AetherApp {
     /// refusal is one fresh response line, so the headers and body the guard attached to the claim
     /// are dropped with it; it is scoped to this status, not to this path — the core's ordinary
     /// response exit applies the same refusal to any `101` it did not synthesize for a handoff, so a
-    /// handler's claim takes the same answer, while a `1xx` that is not `101` and every other status
-    /// still travel the ordinary path untouched
+    /// handler's claim takes the same answer. The refusal covers every informational status: the
+    /// request loop writes `100 Continue` straight to the stream before a response exists, so no
+    /// `1xx` reaching the exit came from a transition this server performed, and a `103` or an
+    /// invented code is answered with `500` instead of framing the client did not ask for
     /// (`a_hand_built_101_from_a_middleware_is_refused_with_500`,
-    /// `a_101_without_a_handoff_is_never_served`). `101` is what the framework
+    /// `a_101_without_a_handoff_is_never_served`,
+    /// `every_1xx_from_a_handler_is_refused_not_only_101`). `101` is what the framework
     /// synthesizes when it hands a socket over, not a value a middleware can claim. Once the socket
     /// is handed over, the session is not wrapped by anything.
     ///
@@ -1623,6 +1638,7 @@ impl AetherServer {
             host_validation: app.host_validation.map(Arc::new),
             rate_limit: app.rate_limit.clone(),
             logger: Arc::clone(&logger),
+            request_id: app.config.x_request_id,
             scheduling: app.scheduling.clone(),
             websocket_limits: ws_limits,
         });
@@ -2267,7 +2283,7 @@ impl AetherServer {
                             Err(err) => {
                                 let mut err_res = match err {
                                     AetherError::HeaderTooLarge => Response::status(431, "Request Header Fields Too Large"),
-                                    AetherError::BodyLimitExceeded => Response::status(413, "Payload Too Large"),
+                                    AetherError::BodyLimitExceeded => Response::status(413, aether_http::response::canonical_reason(413)),
                                     _ => Response::status(400, "Bad Request"),
                                 };
                                 err_res.headers.push(("Connection", "close".to_string()));
@@ -2653,7 +2669,7 @@ async fn refuse_over_budget(
     temp_buf: &mut [u8],
     limits: &ServerLimits,
 ) {
-    let mut err_res = Response::status(413, "Payload Too Large");
+    let mut err_res = Response::status(413, aether_http::response::canonical_reason(413));
     err_res.headers.push(("Connection", "close".to_string()));
     write_buf.clear();
     err_res.write_http1_to(write_buf);

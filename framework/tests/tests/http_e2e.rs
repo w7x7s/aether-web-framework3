@@ -1653,8 +1653,8 @@ async fn an_over_budget_chunked_upload_is_still_answered_with_413() {
             let text = String::from_utf8_lossy(&buf);
             let head = &text[..text.len().min(64)];
             assert!(
-                text.starts_with("HTTP/1.1 413"),
-                "expected a 413 status line, got {head:?}"
+                text.starts_with("HTTP/1.1 413 Content Too Large"),
+                "expected RFC 9110's 413 phrase, got {head:?}"
             );
             assert!(
                 text.contains("connection: close") || text.contains("Connection: close"),
@@ -2753,10 +2753,12 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
     server.stop().await;
 }
 
-/// `101` is what the framework emits when it hands a socket over, so a `101` it did not produce is
-/// refused wherever it appears — a guard's claim or a handler's, on a route that is not a WebSocket
-/// route. Pinned so the refusal cannot widen into the informational class: a `1xx` that is not
-/// `101` on a WebSocket route, and every other status, still travel the ordinary path untouched.
+/// `101` is what the framework emits when it hands a socket over, so an informational status it did
+/// not produce is refused wherever it appears — a guard's claim or a handler's, on a WebSocket route
+/// or an ordinary one. The class is the rule, not the one status (track 89): `100 Continue` is
+/// written straight to the stream by the request loop, so no `1xx` reaches the response exit from a
+/// transition this server performed, and a `103` is refused exactly like a `101`. Everything outside
+/// `1xx` still travels the ordinary path untouched: a `418` is served as written.
 #[tokio::test]
 async fn a_101_without_a_handoff_is_never_served() {
     let mut app = AetherApp::new();
@@ -2825,7 +2827,9 @@ async fn a_101_without_a_handoff_is_never_served() {
         "a handler-authored 101 is refused exactly like a guard's"
     );
 
-    // A `1xx` that is not `101` on a WebSocket route: the refusal is one status, not the class.
+    // A `1xx` that is not `101` on a WebSocket route: the refusal covers the class. The only
+    // informational status this server writes itself is `100 Continue`, straight to the stream,
+    // so a guard's `103` has no transition behind it either.
     let mut hints = Client::connect(server.addr).await;
     hints
         .send(
@@ -2837,8 +2841,8 @@ async fn a_101_without_a_handoff_is_never_served() {
         .unwrap();
     let early = hints.response(true).await;
     assert_eq!(
-        early.status, 103,
-        "an informational answer the guard really returns stays itself: {:?}",
+        early.status, 500,
+        "an informational answer with no transition behind it is refused: {:?}",
         early.headers
     );
 

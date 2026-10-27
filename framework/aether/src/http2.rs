@@ -36,7 +36,9 @@ use http::{HeaderName, HeaderValue, StatusCode};
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::response::Response as AetherResponse;
-use aether_http::response::{http_date_now, sanitize_field_value, status_forbids_body};
+use aether_http::response::{
+    canonical_reason, http_date_now, sanitize_field_value, status_forbids_body,
+};
 use aether_scheduler::JobId;
 
 use crate::app::{HeaderLines, RequestParts};
@@ -408,7 +410,7 @@ enum Refusal {
 impl Refusal {
     fn into_response(self) -> AetherResponse {
         match self {
-            Refusal::TooLarge => AetherResponse::status(413, "Payload Too Large"),
+            Refusal::TooLarge => AetherResponse::status(413, canonical_reason(413)),
             Refusal::Stalled => AetherResponse::status(408, "Request Timeout"),
         }
     }
@@ -1084,6 +1086,7 @@ mod tests {
             host_validation: None,
             rate_limit: None,
             logger: Arc::new(LoggerMiddleware::default()),
+            request_id: true,
             scheduling: None,
             websocket_limits: WebSocketLimits::default(),
         });
@@ -1284,6 +1287,7 @@ mod tests {
             host_validation: None,
             rate_limit: None,
             logger: Arc::new(LoggerMiddleware::default()),
+            request_id: true,
             scheduling: Some(Arc::clone(layer)),
             websocket_limits: WebSocketLimits::default(),
         })
@@ -1972,5 +1976,15 @@ mod tests {
         assert_eq!(layer.resources().registered_memory_bytes, CONN_BASE_MEMORY);
         drop(conn_guard);
         assert_eq!(layer.resources().registered_memory_bytes, 0);
+    }
+
+    /// HTTP/2 sends `:status` and no reason phrase, so this string is not on an h2 wire. It is
+    /// still the value an HTTP/1 caller of the same refusal would see, and it must be the one
+    /// phrase the framework names for 413 (RFC 9110 §15.5.14).
+    #[test]
+    fn a_body_refusal_names_the_canonical_413_phrase() {
+        let response = Refusal::TooLarge.into_response();
+        assert_eq!(response.status, 413);
+        assert_eq!(response.status_text, canonical_reason(413));
     }
 }

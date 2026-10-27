@@ -45,8 +45,10 @@ pub struct AetherConfig {
     /// Maximum idle time a keep-alive connection may wait between requests
     /// before the server closes it.
     pub keep_alive_timeout: std::time::Duration,
-    /// Emit `X-Request-ID` header on every response. Disabling avoids a
-    /// `format!` allocation per request on the hot path.
+    /// Emit the framework's `X-Request-ID` header on every response. Disabling drops the
+    /// header; the id itself is still generated, because a handler can read it from the
+    /// request context and the error reporter names it, so disabling saves the field, not
+    /// the allocation.
     pub x_request_id: bool,
 }
 
