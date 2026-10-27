@@ -246,7 +246,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | HEAD via GET fallback | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Live HEAD checks; body suppressed while length preserved |
 | Route groups (prefix) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `RouteGroup` in `aether/src/app.rs` |
 | Duplicate-route detection | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Registration panics with a diagnostic instead of silently shadowing |
-| Nested routers / independent sub-apps | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Prefix grouping only; no nested state or middleware |
+| Nested routers / independent sub-apps | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Prefix grouping (`RouteGroup`) plus group-scoped middleware; no nested state and no mountable sub-app, so a group cannot carry its own state container or its own router. This row said "no nested state or middleware" while the next row delivered the group middleware — corrected 2026-10-27 (track 88) |
 | Per-route middleware/guards | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | App-wide middleware plus group-scoped middleware (`AetherApp::use_middleware`, `RouteGroup::use_middleware`); a single route uses an empty-prefix group; no dedicated per-route API |
 | Automatic OPTIONS / CORS preflight | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Automatic only when CORS is enabled; arbitrary OPTIONS can be registered manually; no generic OPTIONS responder |
 
@@ -287,7 +287,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Panic isolation → 500 | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Spawned handler + `JoinError`; `panic = "unwind"`; live panic check, server survives |
 | Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` — a local trait at `aether/src/app.rs:121-159`, answering the handler's `Result` from the impl at `:216-249` — so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:161-179`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:181-214`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` |
 | Request diagnostics | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | `Diagnostic` with hint/suggestions; startup banner |
-| Access logging | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `LoggerMiddleware` exists and is wired, but defaults to disabled and `AetherApp` exposes no enable method |
+| Access logging | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in `AetherApp::enable_request_logging(show_timing)` installs the wired `LoggerMiddleware`; it is disabled by default so benchmarks and hot paths stay silent, and `show_timing` appends the handler latency. This row said "`AetherApp` exposes no enable method" while the method and its read site (the `logger.enabled` gate in the response post-process) both existed — corrected 2026-10-27 (track 88). Stated limit: no test captures the logger's stdout; the gate and its formatting are read from code, not asserted on the wire |
 
 ## Middleware
 
@@ -296,7 +296,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | CORS allow-list + preflight | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Origin allow-list, credentials, `Vary: Origin`, preflight validation; live checks |
 | Security headers | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in; HSTS, `X-Frame-Options`, `nosniff`, Referrer-Policy, `X-XSS-Protection: 0` |
 | Compression (gzip/brotli) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in; q-value negotiation, MIME skip, `Vary: Accept-Encoding`; live checks |
-| Request logging | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | See above |
+| Request logging | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Same feature as the "Access logging" row: opt-in `AetherApp::enable_request_logging(show_timing)`, off by default. This row's "see above" pointed at a finding that was itself stale — corrected 2026-10-27 (track 88) |
 | Deterministic pipeline order | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Fixed order: security → CORS → compression → log |
 | User-defined middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherApp::use_middleware` / `RouteGroup::use_middleware`: `Fn(RequestContext, Next) -> Future<Response>`; registration-order execution, short-circuit support; 8 wire tests in `tests/tests/user_middleware.rs`. Chain composes at registration time, so it wraps routes added afterwards only if they are added afterwards. Since PROB-0017 it also wraps a WebSocket route's **upgrade request** (see the WebSocket section) |
 | Per-route middleware | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Group-scoped only; no dedicated single-route API (empty-prefix group is the workaround) |
@@ -324,6 +324,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | `Host` header validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Same feature as the middleware table row: opt-in `AetherApp::enable_host_validation`, applied after the head parses and before routing, static-file work or upgrade; 400 whose body never echoes the refused host. This row was stale (it still said "no host allow-list") while the feature and its wire test existed |
 | JWT validation (HS256) | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether-security` (standalone crate, zero dependents; `aether` does not depend on it): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check; 7 tests in that crate only |
 | Constant-time comparison | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `constant_time_eq` in `aether-security` + `ring::hmac::verify` in its JWT path; not exported through `aether` |
+| Request desync audit | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether_security::smuggling::audit_request_desync` rejects a parsed `HeaderMap` that carries both `Content-Length` and `Transfer-Encoding`, or a repeated `Content-Length`. Nothing in `aether` calls it: the parser has its own rejection rules (the request-smuggling rows in this matrix), so this is a second, unwired check rather than the enforcement point. Added to the matrix 2026-10-27 (track 88) — the capability existed in the crate and was not listed anywhere |
 | Secret management | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Environment variables only |
 
 ## Timeouts, resources, lifecycle
@@ -395,7 +396,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Startup banner / diagnostics | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Banner now states actual runtime/allocator |
 | Compiling examples | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `basic_api`, `full_async_api` compile in the workspace |
 | Hot reload | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | — |
-| README / docs accuracy | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Root README was an unrelated AI Studio template; corrected during this audit. Legacy reports still contain stale claims |
+| README / docs accuracy | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Root README was an unrelated AI Studio template; corrected during this audit. The live set is now checked mechanically — `cite_check.py` pins 66 citations over 45 spans in root `docs/`, and `evidence_check.py` fails a document that cites a path outside the repository — but the teaching set under `framework/docs/` (21 citations in 5 documents) is not yet pinned (track 92), and the two pre-audit reports (`CONSOLIDATED_FINAL_REPORT.md`, `BASELINE_MEASUREMENTS.md`) carry wrong numbers behind an explicit `SUPERSEDED — 2026-10-18` banner rather than being rewritten. Their dates are the reason they stay: rewriting a historical report makes it a different report. Measured and re-worded 2026-10-27 (track 88) — the row said "legacy reports still contain stale claims" without naming one |
 
 ## Performance features
 
@@ -413,24 +414,26 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 99 |
-| PARTIALLY_IMPLEMENTED | 10 |
-| NOT_IMPLEMENTED | 17 |
+| VERIFIED_IMPLEMENTED | 102 |
+| PARTIALLY_IMPLEMENTED | 8 |
+| NOT_IMPLEMENTED | 19 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
-| UNWIRED_IMPLEMENTATION | 3 |
+| UNWIRED_IMPLEMENTATION | 4 |
 | NOT_APPLICABLE | 2 |
 
-Total: 131 rows.
+Total: 135 rows.
 
-The totals are the literal row counts in the tables above — every row of every five-column
-`| Feature | Aether | … |` table, taking `cells[1]` up to its first parenthesis — recounted
-2026-10-27 from the file rather than maintained beside it. **That recount corrected the table
-that stood here:** it said 98 / 11 / 20 / 3 / 2 = 134, and the same count over the commit that
-first wrote those numbers (`aca3df7`) reproduces 97 / 11 / 18 / 3 / 2 = 131, so the "recounted
-mechanically 2026-10-24" claim was already wrong when it was made — one `VERIFIED_IMPLEMENTED` row
-and two `NOT_IMPLEMENTED` rows too many. Track 86's flip of *Graceful close on server shutdown*
-(`NOT_IMPLEMENTED` → `VERIFIED_IMPLEMENTED`) is the one change on top of that: 98→99 and 18→17.
+The totals are the literal row counts in the table above — every five-column `| Feature | Aether | … |`
+row, with `cells[1]` taken as the status word before its first parenthesis. Recounted 2026-10-27 by
+stripping only the outer pipes and requiring exactly five cells; the same pass over each of the six
+commits before this one returns 134 rows every time, so the row set did not change until track 88
+added the desync-audit row. **The "recounted mechanically 2026-10-27" table that stood here was
+itself three rows low** (it read 99 / 10 / 17 = 131 against the 100 / 10 / 19 = 129 that the same
+method reads on the same commit): it missed one `VERIFIED_IMPLEMENTED` row and two
+`NOT_IMPLEMENTED` rows. Track 88's changes are the two logging rows (`PARTIALLY_IMPLEMENTED` →
+`VERIFIED_IMPLEMENTED`), one new `UNWIRED_IMPLEMENTATION` row for the desync audit, and the evidence
+corrections, so the arithmetic from 134 is −2 partial, +2 verified, +1 unwired = 135.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
