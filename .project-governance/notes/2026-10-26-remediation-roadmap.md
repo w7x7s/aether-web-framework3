@@ -418,3 +418,24 @@ moved 22 pinned `app.rs` coordinates; all 28 inline citations in six root `docs/
 re-derived, so `cite_check.py` reads 66 citations over 45 spans and 0 findings. Register:
 `2026-10-21-improvement-register.md`, `## Track 86`. The suite reads 540 / 0 / 1 over 51
 `test result:` lines (308 unit + 226 integration + 6 doc). Nothing pushed.
+
+## 18. Track 87 (executed 2026-10-27, docs) — the error contract exists; the papers said it did not
+
+The readiness report's §9 item 1 and register row E9 both still presented "typed error mapping"
+(`IntoResponse for AetherError`, 500 for internal errors) as open, six days after D9 delivered the
+contract as a local `IntoResponseError` trait with a blanket `Result` impl and two wire tests. Both
+now say delivered and name the shape the code actually has: the trait at `app.rs:121-159`, the
+message impls at `:161-179`, `AetherError`'s statuses at `:181-214`, the response at `:216-249`,
+and the reason the bound is a local trait rather than `IntoResponse` — the latter was measured to
+answer an `Err` with 200, because the same blanket serves `&'static str`.
+
+Verifying the claim against the source also found 15 dead coordinates in the documents that teach
+the error contract: 8 in `ERROR_HANDLING_GUIDE_AR.md` (six `app.rs` spans and the two `http_e2e`
+test lines, which had been dead since before track 86), 2 in `FULL_FRAMEWORK_DOCUMENTATION_AR.md`,
+4 in the matrix's two error rows, and 1 in the readiness report's wire-budget link. All are
+re-derived from the code; historical documents that declare themselves snapshots are untouched, and
+the measured coverage boundary of `cite_check.py` (root `docs/` only: 66 citations / 45 spans
+against 67 citations in `framework/docs/`, 21 of which sit in unpinned teaching documents) is
+recorded with the follow-up to extend the glob to that teaching subset. Register:
+`2026-10-21-improvement-register.md`, `## Track 87`. No code or test changed, so the suite still
+reads 540 / 0 / 1. Nothing pushed.

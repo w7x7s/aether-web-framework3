@@ -1791,7 +1791,7 @@ below may be described as an improvement.
 | E6 | WS frame path: copy-free reassembly, bounded pooling/arena for message buffers | 16 MiB + 16 MiB re-pricing per session is a large nominal charge | live CPU/req on an echo workload; peak RSS with N sessions; bounded pool vs unbounded | no WS benchmark exists at all |
 | E7 | Sort/index by search key vs memory layout (AoS vs SoA) | Ordering data by the lookup key is not the same as ordering it in memory; relevant to the route table and header lines only if a profile shows cache misses | cache-level measurement this laptop cannot produce reliably | not actionable on this host |
 | E8 | Response-body streaming / `sendfile` | Listed as missing parity, not as an optimization | n/a — it is a feature gap, so parity-first says do it before tuning | parity gap, not perf work |
-| E9 | Separate receive vs upload timeout; client-disconnect cancellation; typed error mapping | Named repeatedly as next parity candidates | error mapping is coherence-blocked in Rust; cancellation now has wire tests in all three protocols | two of three delivered on 2026-10-27 — the receive deadline (track 84) and disconnect cancellation (track 85); typed error mapping remains open |
+| E9 | Separate receive vs upload timeout; client-disconnect cancellation; typed error mapping | Named repeatedly as next parity candidates | error mapping is coherence-blocked in Rust; cancellation now has wire tests in all three protocols | all three delivered — typed error mapping on 2026-10-24 (D9, the local `IntoResponseError` trait), the receive deadline (track 84) and disconnect cancellation (track 85) on 2026-10-27. The "remains open" this row carried after D9 was stale; corrected 2026-10-27 (track 87) |
 
 Standing guardrails to respect when any E item is picked up: closed-loop p50 against concurrency is
 Little's law, not a server property; client shape flips results on this 8-core box (a withdrawn
@@ -3142,3 +3142,64 @@ and could not tell a restart from a crash. RFC 6455 §7.4.1.1 exists for this ca
   while eighteen four-worker runtimes share eight cores — a premise a workspace-wide run with an
   ambient load on the box can starve. Making the bounds looser would hide the next real regression,
   so the follow-up is a serial guard for that binary, not a bigger timeout. **Nothing pushed.**
+
+## Track 87 — the error contract is delivered, and the documents that teach it said otherwise (2026-10-27)
+
+`PRODUCTION_READINESS_REPORT.md` §9 item 1 still opened with "Typed error mapping (`IntoResponse
+for AetherError`, 500 for internal errors)" as remaining work, and concern-register row **E9** ended
+with "typed error mapping remains open". Both were false on 2026-10-24: D9 shipped the contract as
+the local `IntoResponseError` trait, with a blanket `impl<T, E> IntoResponse for Result<T, E>` and
+two wire tests. A reader following either sentence would rebuild something that exists.
+
+- **What exists, measured on this tree.** The trait `pub trait IntoResponseError: Send` at
+  `framework/aether/src/app.rs:121-159` (`error_status` required; `error_code`, `error_detail`,
+  `redacted_detail` defaulted); the two message-carrying impls at `:161-179` (`&'static str` and
+  `String`, both 400); `AetherError`'s impl at `:181-214` (404/405/413/431/504, `Io` and
+  `DependencyCycleDetected` 500, the four 400 variants); the blanket response at `:216-249`, whose
+  body takes its `code` from the status class and redacts a 5xx message. Pinned by
+  `a_handler_error_answers_400_and_says_so_in_the_body` (`http_e2e.rs:3012`) and
+  `typed_handler_errors_answer_their_own_class` (`:3048`).
+- **Why it is not `IntoResponse for AetherError`.** Re-bounding the blanket to `E: IntoResponse`
+  was measured on 2026-10-24 to answer an `Err` with **200**, because the same blanket serves
+  `&'static str`, whose `IntoResponse` is a successful plain-text response. The local trait keeps
+  the 200 door shut and still lets the framework implement it for `aether_core`'s `AetherError`
+  under the orphan rule. The report now says that, so the item cannot be re-opened as written.
+- **Both claims corrected where they stood.** §9 item 1 is struck through with the delivery, the
+  shape and the pins, following the convention item 2 already used; E9 now reads "all three
+  delivered" and names the date each one landed. §12's sentence about "the coherence constraint
+  that decides the framework's version of typed error mapping" was already right and is unchanged.
+- **The sweep the correction forced.** Checking the error contract against the source exposed 15
+  coordinates in the documents that teach it, all now re-derived from the code:
+  `ERROR_HANDLING_GUIDE_AR.md` 8 (six `app.rs` spans — the trait, the impl block, the
+  `AetherError` status match, the two `IntoResponse` impls — and the two `http_e2e` test lines),
+  `FULL_FRAMEWORK_DOCUMENTATION_AR.md` 2, the matrix's two error rows 4 (`:121-159`, `:161-179`,
+  `:181-214`, `:233-238`), and the readiness report's wire-budget link 1 (`:2285` → `:2330`).
+  Three of the fifteen were already dead before track 86: the guide's test citations pointed at a
+  hint list and at the WebSocket shutdown doc comment rather than at the two tests (which sat at
+  `:2936`/`:2972` on the pre-track-86 tree and at `:3012`/`:3048` now), and the report's link
+  sat 20 lines above the budget check it quotes. Two matrix spans (`:140-158`, `:160-186`) named
+  the wrong construct even after the +11 shift — one started inside the trait, the other stopped
+  inside the `String` impl while the sentence was about `AetherError` — which is the same
+  "endpoints are part of the citation" defect track 80 measured, one document further out.
+- **What was deliberately not re-derived.** `WORKING_CONTEXT.md` is frozen history by the track
+  index's own rule; `ACTIX_FAIR_COMPARISON.md` (27 citations) says its coordinates were "re-read on
+  the track-74 tree"; `ADAPTIVE_TREE_SCHEDULING_DESIGN.md` (3) opens by saying its four coordinates
+  are the 2026-10-18 problem statement and "no longer point at those constructs"; the register's and
+  roadmap's own track sections are dated records. Rewriting those would trade a dated reading for a
+  false claim of currency.
+- **The coverage boundary, measured rather than assumed.** `cite_check.py` reads `docs/*.md` at the
+  repository root — 10 of its 14 files carry citations, 66 citations over 45 pinned spans.
+  `framework/docs/` holds 15 files, 8 of which carry 67 citations; two of those eight (ACTIX 27,
+  ADAPTIVE 3) declare themselves snapshots, the readiness report's 16 are mixed, and the remaining
+  21 in five documents teach the current tree without a pin behind them. That is how this track's
+  fifteen dead coordinates survived a gate that was green throughout track 86.
+- **Follow-up registered, not done here.** Extend the checker's glob to the teaching subset —
+  `ERROR_HANDLING_GUIDE_AR.md` (8), `FULL_FRAMEWORK_DOCUMENTATION_AR.md` (3),
+  `FEATURE_COMPLETENESS_MATRIX.md` (5), `AETHER_CORE_CAPABILITIES.md` (4), `GETTING_STARTED_AR.md`
+  (1) — and give a document a way to declare itself a snapshot instead of pinning history. That is
+  a pin-table and tooling change of its own; doing it inside a docs correction would have hidden a
+  large mechanical diff behind a small one.
+- **Readings on the committing tree:** `bash gates.sh` exit 0 — fmt PASS, clippy PASS, tests PASS
+  (540 / 0 / 1 over 51 `test result:` lines; unchanged because no code or test moved), govtests PASS
+  (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
+  **Nothing pushed.**
