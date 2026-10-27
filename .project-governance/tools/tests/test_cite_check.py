@@ -232,6 +232,51 @@ class CiteCheckTest(unittest.TestCase):
         self.assertIn("0 finding(s)", out.getvalue())
 
 
+class SnapshotTest(unittest.TestCase):
+    """Track 92: a dated record is exempt only by a reviewed, visible two-part declaration."""
+
+    MARKER = "<!-- cite-check: snapshot 2026-10-18 -->\n"
+    LISTED = {"docs/note.md": "2026-10-18"}
+
+    def audit(self, doc, snapshots, pins=None, source=SOURCE):
+        tree = Tree(doc, source=source)
+        self.addCleanup(tree.close)
+        docs = [tree.root / "docs" / "note.md"]
+        with mock.patch.object(cc, "SNAPSHOTS", snapshots):
+            return cc.check(tree.root, docs=docs, pins=pins or {})
+
+    def messages(self, findings):
+        return "\n".join(f"{f.where}: {f.message} :: {f.detail}" for f in findings)
+
+    def test_a_listed_snapshot_is_exempt_from_coordinate_checks(self):
+        # The citation is outside the file and unpinned; a live document would fail twice.
+        citations, findings = self.audit(self.MARKER + "See `src/deep/app.rs:99`.\n", self.LISTED)
+        self.assertEqual(findings, [])
+        self.assertEqual(citations, [])
+
+    def test_a_listed_snapshot_without_its_marker_is_refused(self):
+        _, findings = self.audit("See `src/deep/app.rs:8`.\n", self.LISTED)
+        self.assertIn("carries no cite-check marker", self.messages(findings))
+
+    def test_a_snapshot_marker_whose_date_disagrees_is_refused(self):
+        doc = self.MARKER.replace("2026-10-18", "2026-10-17") + "See `src/deep/app.rs:8`.\n"
+        _, findings = self.audit(doc, self.LISTED)
+        self.assertIn("disagrees with SNAPSHOTS", self.messages(findings))
+
+    def test_an_unlisted_document_cannot_exempt_itself(self):
+        # The marker is reported, and the citations are still checked: a document may not opt out.
+        _, findings = self.audit(self.MARKER + "See `src/deep/app.rs:99`.\n", {})
+        text = self.messages(findings)
+        self.assertIn("may not declare itself a snapshot", text)
+        self.assertIn("is outside the file", text)
+
+    def test_a_bom_before_the_marker_still_marks_the_snapshot(self):
+        # `CONSOLIDATED_FINAL_REPORT.md` starts with a BOM; the marker sits after it.
+        citations, findings = self.audit("\ufeff" + self.MARKER + "See `src/deep/app.rs:99`.\n", self.LISTED)
+        self.assertEqual(findings, [])
+        self.assertEqual(citations, [])
+
+
 class RepositoryTest(unittest.TestCase):
     """The gate's own subject: this repository's docs against this repository's code."""
 
@@ -250,6 +295,20 @@ class RepositoryTest(unittest.TestCase):
                 used.add((src.relative_to(REPO).as_posix(), c.start, c.end))
         unused = sorted(p for p in cc.PINS if p not in used)
         self.assertEqual(unused, [], f"pins no citation points at: {unused}")
+
+    def test_the_glob_covers_the_teaching_set(self):
+        # Track 92's whole point: the teaching documents are inside the gate, not beside it.
+        names = {p.relative_to(REPO).as_posix() for p in cc.documents(REPO)}
+        self.assertIn("docs/00_framework_specification_ar.md", names)
+        self.assertIn("framework/docs/ERROR_HANDLING_GUIDE_AR.md", names)
+
+    def test_every_listed_snapshot_is_present_and_marked(self):
+        self.assertGreaterEqual(len(cc.SNAPSHOTS), 9, "the snapshot list shrank")
+        for rel, date in cc.SNAPSHOTS.items():
+            path = REPO / rel
+            self.assertTrue(path.is_file(), rel)
+            first = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()[0]
+            self.assertEqual(first, f"<!-- cite-check: snapshot {date} -->", rel)
 
 
 if __name__ == "__main__":

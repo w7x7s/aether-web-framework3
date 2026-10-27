@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Do the `path:line` citations in `docs/` still hold the code they name?
+"""Do the `path:line` citations in the docs still hold the code they name?
 
 Track 80 measured this repository's human-facing documents against its own source tree: 61 citations
 in 10 of the 14 files under `docs/` pointed at 40 distinct spans of Rust, and roughly a quarter of them
@@ -9,13 +9,30 @@ that is a different branch of the same loop, a `parser.rs:262` inside `parse_hea
 prose names `parse_request_incremental`. A reader with the file open cannot tell those from correct
 ones, and nothing in the gate ladder noticed.
 
-This file is the check that notices. It reads every citation in `docs/*.md`, resolves the file,
-requires the span to be inside the file, and then requires the span's first line - and, when the span
-is a range, its last line too - to match a regular expression pinned to that exact span, holding
-something the surrounding prose names. A citation that resolves to an unpinned span fails too, so a
-coordinate may not be edited in the docs without a human deciding what the span is supposed to
-contain - the pin table is the review record. After the sweep: 66 citations over 45 spans, and 36 of
-the original coordinates replaced with the span their sentence describes (8 of the 14 documents).
+This file is the check that notices. It reads every citation in `docs/*.md` and
+`framework/docs/**/*.md`, resolves the file, requires the span to be inside the file, and then
+requires the span's first line - and, when the span is a range, its last line too - to match a
+regular expression pinned to that exact span, holding something the surrounding prose names. A
+citation that resolves to an unpinned span fails too, so a coordinate may not be edited in the docs
+without a human deciding what the span is supposed to contain - the pin table is the review record.
+After track 80's sweep of the root set: 66 citations over 45 spans, and 36 of the original
+coordinates replaced with the span their sentence describes (8 of the 14 documents).
+
+Track 92 extended the sweep to the teaching set under `framework/docs/`: 27 citations over 24
+spans, 21 of them spans the root set never cited; 10 coordinates were corrected, and a
+comma-separated pair (`error.rs:33,37`) rewritten as two citations the parser can read. The full
+census after both sweeps is 93 citations over 66 distinct spans in 15 live documents.
+
+A dated record is the one legitimate exception. It states the tree as it stood on its date, so its
+coordinates cannot be re-checked against today's source, and "fixing" them would falsify the
+record. Such a document must be named in `SNAPSHOTS` *and* carry
+
+    <!-- cite-check: snapshot 2026-10-18 -->
+
+as its first line (after any BOM). Both halves are required so that exemption is a reviewed edit:
+a listed document without its marker fails, a marker whose date disagrees with the list fails, and
+a document that is not listed may not carry the marker at all. The nine current snapshots hold 61
+further citations, reported separately and never validated.
 
 Two citation forms exist and both are read:
 
@@ -25,7 +42,8 @@ Two citation forms exist and both are read:
 
 Bare coordinates are inherited per line only. A bare `:NNN` on a line that names no file is a
 finding rather than a guess, because guessing is how a citation silently comes to point at the
-wrong file.
+wrong file. Write the file explicitly when the line also names a different one - the inheritance
+follows the *last* file token on the line, not the one the sentence is about.
 
 The pin table is keyed by the *resolved* path plus the span, so a doc may write the short form
 (`app.rs:1771`) or the full one and both are checked against the same pin. A multi-line pin states
@@ -38,7 +56,8 @@ Run it from anywhere:
     python -B .project-governance/tools/cite_check.py
     python -B .project-governance/tools/cite_check.py --list      # print the whole census
 
-Exit status is 0 only when every citation resolves in bounds, is pinned, and matches its anchor.
+Exit status is 0 only when every live citation resolves in bounds, is pinned, and matches its
+anchor.
 """
 from __future__ import annotations
 
@@ -51,7 +70,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOC_GLOB = "docs/*.md"
+DOC_GLOBS = ("docs/*.md", "framework/docs/**/*.md")
 
 # `target/` and `.git/` make a basename index slow and can hold generated duplicates of a source
 # file, which would turn every short citation into an ambiguity.
@@ -60,6 +79,26 @@ SKIP_DIRS = {".git", ".hg", ".svn", "target", "node_modules", "__pycache__", ".v
 FILE_TOKEN = r"[A-Za-z0-9_./-]+\.(?:rs|toml|md|json|jsonl|py)"
 ATTACHED = re.compile(rf"`({FILE_TOKEN}):(\d+)(?:[-–](\d+))?`")
 BARE = re.compile(r"`(?::(\d+)(?:[-–](\d+))?)`")
+
+# A dated record states the tree as it stood on its date, so its coordinates cannot be re-checked
+# against today's source: the code moved on precisely because the record is history. Exempting such
+# a document requires naming it here *and* carrying the marker below, because the alternative - a
+# document declaring itself exempt - is how a live document would quietly stop being checked.
+SNAPSHOT_MARKER = re.compile(
+    r"^<!--\s*cite-check:\s*snapshot\s+(\d{4}-\d{2}-\d{2})\s*-->\s*$", re.M
+)
+
+SNAPSHOTS: dict[str, str] = {
+    "framework/docs/ACTIX_FAIR_COMPARISON.md": "2026-10-18",
+    "framework/docs/BASELINE_MEASUREMENTS.md": "2026-10-18",
+    "framework/docs/BENCHMARKS.md": "2026-10-18",
+    "framework/docs/CONSOLIDATED_FINAL_REPORT.md": "2026-10-18",
+    "framework/docs/FINAL_REPORT.md": "2026-10-18",
+    "framework/docs/PRODUCTION_READINESS_REPORT.md": "2026-10-18",
+    "framework/docs/perf-baseline/BASELINE-2026-10-19.md": "2026-10-19",
+    "framework/docs/perf-baseline/BASELINE-2026-10-20-SCHED-ROTATION.md": "2026-10-20",
+    "framework/docs/perf-baseline/lock-split-2026-10-20/SUMMARY.md": "2026-10-20",
+}
 
 # (resolved path, first line, last line) -> what those two lines must still say.
 #
@@ -205,6 +244,74 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/09 - the error-to-response contract, including the three deliberate omissions and the
     # diagnostics opt-in (`redacted_detail`) that closed PROB-0009's residual.
     ("framework/aether/src/app.rs", 121, 163): (r"pub trait IntoResponseError: Send \{", r"^\}$"),
+    # framework/docs - the teaching set (track 92). Same rules, same pins: every live coordinate
+    # under `framework/docs/` is held to its span here, and the dated records are exempted in
+    # SNAPSHOTS instead. ERROR_HANDLING_GUIDE_AR's contract table cites overlapping sub-spans of
+    # app.rs, so each shape the prose names gets its own pin rather than one broad anchor.
+    # ERROR_HANDLING_GUIDE_AR - the whole handler-error contract, declaration through impls.
+    ("framework/aether/src/app.rs", 121, 218): (
+        r"pub trait IntoResponseError: Send \{",
+        r"^\}$",
+    ),
+    # ERROR_HANDLING_GUIDE_AR - `AetherError`'s own status choice (Io/Timeout 500/504).
+    ("framework/aether/src/app.rs", 185, 199): (
+        r"impl IntoResponseError for AetherError \{",
+        r"^ {4}\}$",
+    ),
+    # ERROR_HANDLING_GUIDE_AR - the impls that execute the table, through the blanket response.
+    ("framework/aether/src/app.rs", 165, 261): (
+        r"impl IntoResponseError for &'static str \{",
+        r"^\}$",
+    ),
+    # ERROR_HANDLING_GUIDE_AR - the two `IntoResponse` impls that make `Err` a 200 if confused.
+    ("framework/aether/src/app.rs", 74, 78): (r"impl IntoResponse for &'static str \{", r"^\}$"),
+    ("framework/aether/src/app.rs", 80, 85): (r"impl IntoResponse for String \{", r"^\}$"),
+    # ERROR_HANDLING_GUIDE_AR - the wire tests that pin the table on TCP.
+    ("framework/tests/tests/http_e2e.rs", 3016, 3016): r"async fn a_handler_error_answers_400_and_says_so_in_the_body\(\)",
+    ("framework/tests/tests/http_e2e.rs", 3052, 3052): r"async fn typed_handler_errors_answer_their_own_class\(\)",
+    # ERROR_HANDLING_GUIDE_AR - the two 5xx codes in the enum's table.
+    ("framework/core/src/error.rs", 33, 33): r"AetherError::Timeout => ErrorCode::E5002InternalServerError,",
+    ("framework/core/src/error.rs", 37, 37): r"AetherError::Io\(_\) => ErrorCode::E5002InternalServerError,",
+    # AETHER_CORE_CAPABILITIES - the two parser entry points and the only call to the non-incremental
+    # one; the bitmask line the O(1) method test compiles to.
+    ("framework/runtime/src/worker.rs", 32, 32): r"RequestView::parse\(&conn_buf, &limits\)",
+    ("framework/router/src/node.rs", 43, 43): r"allowed_methods & method\.bitmask\(\)",
+    # FEATURE_COMPLETENESS_MATRIX - the four shapes of the typed-error mapping, and the 5xx
+    # `error_detail` the reporter path depends on.
+    ("framework/aether/src/app.rs", 165, 183): (
+        r"impl IntoResponseError for &'static str \{",
+        r"^\}$",
+    ),
+    ("framework/aether/src/app.rs", 185, 218): (
+        r"impl IntoResponseError for AetherError \{",
+        r"^\}$",
+    ),
+    ("framework/aether/src/app.rs", 220, 261): (
+        r"impl<T, E> IntoResponse for Result<T, E>",
+        r"^\}$",
+    ),
+    ("framework/aether/src/app.rs", 233, 244): (
+        r"let declared = err\.error_status\(\);",
+        r"let detail = if in_range \{ err\.error_detail\(\) \} else \{ None \};$",
+    ),
+    ("framework/aether/src/app.rs", 205, 210): (
+        r"fn error_detail\(&self\) -> Option<String> \{",
+        r"^ {4}\}$",
+    ),
+    # FEATURE_COMPLETENESS_MATRIX - the request serial crossing `tokio::spawn` as a task-local.
+    ("framework/aether/src/serve.rs", 596, 603): (
+        r"let request_serial = ctx\.request_serial\(\);",
+        r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
+    ),
+    # FEATURE_COMPLETENESS_MATRIX - the h2 response block charge, and the trickle floor's constant.
+    ("framework/aether/src/http2.rs", 659, 659): r"price_response_body\(out\.body, charge\)",
+    ("framework/aether/src/http2.rs", 566, 566): r"const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;",
+    # FULL_FRAMEWORK_DOCUMENTATION_AR - the 64-byte arena alignment it names.
+    ("framework/core/src/arena.rs", 15, 15): r"const ARENA_ALIGN: usize = 64;",
+    # GETTING_STARTED_AR - the literal log line it quotes.
+    ("framework/middleware/src/logger.rs", 44, 44): (
+        r'println!\(".*\[Aether\] \{\} \{\} -> \{\}", method, path, status\)'
+    ),
 }
 
 
@@ -331,21 +438,77 @@ def line_finding(
     return Finding(where, message, detail)
 
 
+def documents(root: Path) -> list[Path]:
+    """Every document the gate reads, in a stable order and once each."""
+    seen: set[Path] = set()
+    found: list[Path] = []
+    for pattern in DOC_GLOBS:
+        for path in sorted(root.glob(pattern)):
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                found.append(path)
+    return found
+
+
+def snapshot_findings(doc: Path, root: Path, text: str) -> tuple[bool, list[Finding]]:
+    """Whether this document is an allow-listed snapshot, plus any marker disagreement."""
+    rel = doc.relative_to(root).as_posix()
+    markers = SNAPSHOT_MARKER.findall(text.removeprefix("\ufeff"))
+    listed = SNAPSHOTS.get(rel)
+    if listed is None:
+        if markers:
+            return False, [
+                Finding(
+                    rel,
+                    "this document may not declare itself a snapshot",
+                    "the marker exempts a document from citation checks; only the dated records "
+                    "in SNAPSHOTS may carry it, and a document cannot exempt itself",
+                )
+            ]
+        return False, []
+    if not markers:
+        return True, [
+            Finding(
+                rel,
+                "a listed snapshot carries no cite-check marker",
+                f"add '<!-- cite-check: snapshot {listed} -->' as the document's first line, "
+                "or remove the document from SNAPSHOTS",
+            )
+        ]
+    if len(markers) > 1 or markers[0] != listed:
+        return True, [
+            Finding(
+                rel,
+                "the snapshot marker disagrees with SNAPSHOTS",
+                f"the document says {', '.join(markers)}; the list says {listed}",
+            )
+        ]
+    return True, []
+
+
 def check(
     root: Path = REPO_ROOT,
     docs: list[Path] | None = None,
     pins: dict[tuple[str, int, int], str | tuple[str, str]] | None = None,
 ) -> tuple[list[Citation], list[Finding]]:
-    """Audit the docs against the tree; returns the census and the findings."""
+    """Audit the live documents against the tree; returns their citations and every finding."""
     pins = PINS if pins is None else pins
     if docs is None:
-        docs = [Path(p) for p in sorted(root.glob(DOC_GLOB))]
+        docs = documents(root)
     index = basename_index(root)
     all_citations: list[Citation] = []
     findings: list[Finding] = []
     used_pins: set[tuple[str, int, int]] = set()
 
     for doc in docs:
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        is_snapshot, marker_findings = snapshot_findings(doc, root, text)
+        findings.extend(marker_findings)
+        if is_snapshot:
+            # Its coordinates describe the tree at its date. Checking them against today's source
+            # would demand that history be rewritten; fixing them would falsify the record.
+            continue
         citations, broken = citations_in(doc)
         findings.extend(broken)
         for c in citations:
@@ -430,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
 
     citations, findings = check(root)
     index = basename_index(root)
+    snapshot_docs = [d for d in documents(root) if d.relative_to(root).as_posix() in SNAPSHOTS]
     if args.list:
         by_doc: dict[str, list[Citation]] = defaultdict(list)
         for c in citations:
@@ -457,9 +621,15 @@ def main(argv: list[str] | None = None) -> int:
             spans.add((src.relative_to(root).as_posix(), c.start, c.end))
     docs = len({c.doc for c in citations})
     print(
-        f"{len(citations)} citations in {docs} documents, {len(spans)} distinct spans, "
+        f"{len(citations)} citations in {docs} live documents, {len(spans)} distinct spans, "
         f"{len(findings)} finding(s)"
     )
+    if snapshot_docs:
+        historical = sum(len(citations_in(d)[0]) for d in snapshot_docs)
+        print(
+            f"{historical} citations in {len(snapshot_docs)} dated snapshots "
+            "(marked, not validated)"
+        )
     return 1 if findings else 0
 
 
