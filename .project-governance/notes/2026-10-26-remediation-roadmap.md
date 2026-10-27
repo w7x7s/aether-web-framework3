@@ -202,6 +202,11 @@ host. Achievable without a second machine: `cargo check --target x86_64-unknown-
 Real runtime parity needs either a hosted CI runner or the owner's Linux machine — that is the ask.
 Until one of those exists, every doc claim stays worded as "verified on Windows".
 
+2026-10-27 reading: eleven of the thirteen library crates type-check for `x86_64-unknown-linux-gnu`;
+`security` and `websocket` stop inside `ring`'s build script for want of `x86_64-linux-gnu-gcc`, the
+same with `--no-default-features`, and this host still has no docker, podman or WSL (PROB-0012 carries
+the command and the crate list). Nothing executed on Linux, so the wording above does not change.
+
 ## 7. Track 78 — performance: blocked on measurement, not on ideas
 
 Still open: the p50 gap vs Actix remains unattributed (the topology claim was withdrawn after it died
