@@ -2806,3 +2806,60 @@ removed one.
   -- -D warnings` exit 0 / 0 warnings; governance `Ran 61 tests` / **OK** (42 before this track, 19
   new); `cite_check.py` **66 citations / 45 spans / 0 findings**, exit 0; `validate` **exit 1** on the
   same four standing lines. **Nothing pushed.**
+
+## Track 79 — the numbers now point at something a reader can open (2026-10-27)
+
+Roadmap §8's rule, executed: every probe a claim rests on becomes a committed artifact, and where a
+probe cannot be committed the document carries the reading, the exact command and the date.
+
+- **The measurement.** Every machine-absolute path in the committed tree, by owner: the two
+  user-facing globs 5 mentions in 2 files; the four governance notes 118 mentions / 71 distinct paths
+  (each line states its reading, which is why they survive); `AGENTS.md` 1 (the `C:/tmp` isolation
+  rule, outside by design); `framework/tests/tests/scheduling.rs` 1. Every failure was a
+  `PRODUCTION_READINESS_REPORT.md` scratch pointer; the four `file:///c/Users/...` links resolve
+  inside the repository and stay.
+- **A committed archive that was only half indexed.** `perf-baseline/lock-split-2026-10-20/SUMMARY.md`
+  names six raw logs and four of them existed only in the owner's scratch directory — including
+  `run4_pacer_control.txt`, the record of the withdrawn first paced run. `cmp` proved the tree's
+  `run5`/`run6` are byte-identical to the copies beside them, so the four missing logs were copied in:
+  the archive goes 11 -> 16 files, `SUMMARY.md`'s index is whole, and the external path is gone from
+  `BASELINE-2026-10-20-SCHED-ROTATION.md` along with its 11 -> 16 count.
+- **The report states method, not location.** `:431`/`:441` now give `cargo test --workspace` and the
+  date instead of scratch logs; `:449` says the log is not preserved and what the number stands on;
+  `:765-767` uses portable notation for the temp directory; `:781` says `aether-probe` is a sibling
+  directory. A reader without this machine can repeat the first two and cannot be misled by the rest.
+- **The gate is committed.** `.project-governance/tools/evidence_check.py` enforces one rule — a
+  machine-absolute path in a user-facing document must resolve inside the repository — over
+  `docs/**/*.md` and `framework/docs/**/*.md`. Portable notation (`~`, `$TMPDIR`, `%TEMP%`) is exempt
+  because it resolves per reader. It fails closed: an external path that is legitimate is a finding
+  whose fix is portable notation or a reasoned exemption, because a gate that lists only today's
+  defects is green for tomorrow's.
+- **15 unittests, and three false-positive shapes fixed rather than excused.** `http://` read as drive
+  `p:` (the letter must now stand alone, and a slash may not follow the separator); a prose `C:` with
+  no separator; and `file:///etc/x` read as the relative path `etc/x`, which excused every
+  POSIX-spelled link as inside the repository. The repository test asserts zero findings with floors
+  of 30 documents and 1 token, because an emptied corpus and a clean one print the same line.
+- **Falsified on the tree it was written for.** The gate run against `3c838e3`'s
+  `PRODUCTION_READINESS_REPORT.md` returns 6 findings at `:431`, `:441`, `:449`, `:766` (twice) and
+  `:781` — every scratch pointer, none missed.
+- **Two outside the globs, found by hand.** `scheduling.rs`'s doc comment cited
+  `C:/tmp/t72/probe_b.log`; the path is gone and the reading stays (`active=1 registered=33603584`,
+  six seconds into a 300 ms deadline). `code-hashes-2026-10-19.txt` listed `response.rs` twice with
+  two different hashes and one absolute spelling; no committed blob of any named file carries any of
+  the six (nor its CRLF variant) because the tree was untracked that day, so the file gained a dated
+  header that says which pair disagrees and that `sha256sum -c` reports six FAILED by design.
+- **Linux typing, the cheap half of PROB-0012.** The target installs; `cargo check --workspace
+  --target x86_64-unknown-linux-gnu` fails only in `ring v0.17.14`'s build script
+  (`ToolNotFound: x86_64-linux-gnu-gcc`), and there is no gcc/clang/zig and no WSL on this box. Two
+  readings obtained anyway: `-p aether-http -p aether-router -p aether-core` exit 0 for the Linux
+  target, and the `#[cfg(unix)]` `signal::ctrl_c` shutdown block compiles as a tokio fragment crate.
+  A shadowing suspicion about `use tokio::signal::unix::signal` was refuted by compiling and was not
+  reported as a defect.
+- **Left open, named.** The notes are not gated (118 mentions, each with its reading); a `.rs` doc
+  comment and a `.txt` transcript are outside the globs; a POSIX absolute path without a `file://`
+  prefix is not matched because a leading `/` in these documents is nearly always a route. PROB-0012
+  still needs a Linux host or a cross C toolchain for the whole workspace.
+- **Gates.** `cargo test --workspace` **527 / 0 / 1** over 50 `test result:` lines; fmt 0 bytes;
+  clippy exit 0 / 0 warnings; governance **76 tests** (61 + 15) exit 0; `cite_check.py` 66 / 45 / 0;
+  `evidence_check.py` 33 documents / 0 findings; `validate` exit 1 on the same four standing lines.
+  **Nothing pushed.**

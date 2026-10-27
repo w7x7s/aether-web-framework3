@@ -230,14 +230,14 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | done — priced on a live server, both on HTTP/1.1 and h2c; 513 -> 526 |
 | 75 | PROB-0028 | no — the label was the defect, and the cap was refused on evidence | done — ceiling re-measured (350,879 served / 350,880 refused, 16.7 %), both quantities named at every advertised site, one wire test added; 526 -> 527 |
 | 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
-| 77 | PROB-0012 | **yes** (CI runner or a Linux host) | `cargo check --target x86_64-unknown-linux-gnu` |
+| 77 | PROB-0012 | **yes** (CI runner or a Linux host) | first step taken 2026-10-27 — the target installs and `cargo check --workspace --target x86_64-unknown-linux-gnu` fails only in `ring`'s build script (`x86_64-linux-gnu-gcc` missing; no gcc/clang/zig and no WSL here); `aether-http`, `aether-router`, `aether-core` and the `#[cfg(unix)]` shutdown block check clean for Linux; the whole workspace still needs the owner's host or cross compiler |
 | 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
-| 79 | evidence durability | no | move the track-72 probes into a committed probe |
+| 79 | evidence durability | no | done 2026-10-27 — six scratch pointers in the readiness report now state method instead of a directory, the four raw logs `SUMMARY.md` already indexed are committed (11 -> 16 files), and `evidence_check.py` fails on the next absolute path that leaves the repository; see §12 |
 | 80 | PROB-0032 | no | done 2026-10-27 — 36 of the 61 citations in the `docs/` human set named a span that did not hold the prose; all re-derived, and `cite_check.py` now fails on the next one; see §11 |
 | 81 | PROB-0033 | no | done 2026-10-27 — baselines taken with `wait_for_registration`; three full-suite runs 527 / 0 / 1; a leaked handler guard caught by both fixed tests; see §10 |
 
-I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 80 is done (§11); 76,
-77 and 78 are stopped on the owner's decisions and machine, not on analysis.
+I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 80 is done (§11);
+79 is done (§12); 76, 77 and 78 are stopped on the owner's decisions and machine, not on analysis.
 
 ## 10. Track 81 (executed 2026-10-27, unplanned) — a test baseline that measured the harness's own scheduling
 
@@ -283,3 +283,46 @@ The notes corpus was measured too: 268 citations, 32 unresolvable (external crat
 sentence-local short forms), so it is not mechanically gate-able at a prize worth paying. The seven
 coordinates PROB-0032 named were re-derived by hand and are recorded in the register; the residual is
 said to be unverified rather than implied to be clean.
+
+## 12. Track 79 (executed 2026-10-27) — evidence that survives the directory it was taken in
+
+§8 asked for one thing: every probe a claim rests on becomes a committed, re-runnable artifact, and
+where a probe cannot be committed the document carries the reading, the command and the date. Measured
+first, across the whole committed tree: the two user-facing globs held 5 machine-absolute paths in 2
+files; the four governance notes hold 118 mentions over 71 distinct paths and survive their own
+subject because each line states its reading; `AGENTS.md` holds the `C:/tmp` isolation rule (outside
+the repository by design) and `framework/tests/tests/scheduling.rs` held one doc comment pointing at a
+deleted probe log. Every failing user-facing path was a `PRODUCTION_READINESS_REPORT.md` scratch
+pointer — and the archive those sections rest on was itself half missing: `SUMMARY.md` indexes six raw
+lock-split logs and four of them existed only in the owner's scratch directory, including
+`run4_pacer_control.txt`, the record of the withdrawn first paced run. `cmp` showed the tree's `run5`
+and `run6` are byte-identical to the copies beside them, so the four logs were committed (11 -> 16
+files), the index became whole, and the external path left `BASELINE-2026-10-20-SCHED-ROTATION.md`
+with its count corrected 11 -> 16.
+
+The report now states method where it used to state a directory: `cargo test --workspace` and a date
+at `:431`/`:441`, an explicit "the log is not preserved, here is what the number stands on" at `:449`,
+portable notation for the temp directory at `:765-767`, and `aether-probe` named as a sibling
+directory at `:781`. The four `file:///c/Users/...` links stay because they resolve inside the
+repository, which is the only test that matters.
+
+`.project-governance/tools/evidence_check.py` enforces that test: a machine-absolute path in a
+user-facing document must resolve inside the repository, over `docs/**/*.md` and
+`framework/docs/**/*.md`; `~`, `$TMPDIR` and `%TEMP%` are exempt because they resolve per reader, and
+the rule fails closed — a legitimately external path is a finding whose fix is portable notation or a
+reasoned exemption here. 15 unittests pin the refusals; the first version read every `http://` as
+drive `p:`, missed that `file:///etc/x` was being read as the *relative* path `etc/x` (so every
+POSIX-spelled link passed as inside), and is falsified against the tree it was written for: on
+`3c838e3`'s readiness report it returns 6 findings at `:431`, `:441`, `:449`, `:766` (twice) and
+`:781`, none missed. Two lines outside the globs were fixed by hand — the `scheduling.rs` doc comment
+that cited a deleted probe log, and `code-hashes-2026-10-19.txt`, which listed `response.rs` twice
+with two hashes and one absolute spelling; no committed blob carries any of its six hashes (nor the
+CRLF variant) because the tree was untracked that day, so the file carries a dated header saying so.
+
+The same pass took the cheap half of PROB-0012: the Linux target installs and
+`cargo check --workspace --target x86_64-unknown-linux-gnu` fails only in `ring`'s build script
+(`x86_64-linux-gnu-gcc` absent; no gcc/clang/zig and no WSL on this box), while `aether-http`,
+`aether-router`, `aether-core` and the one `#[cfg(unix)]` shutdown block check clean for Linux. A
+suspected shadowing defect in `use tokio::signal::unix::signal` was refuted by compiling, so it is not
+in the record as a defect. The full workspace still waits on the owner's Linux host or cross C
+toolchain.

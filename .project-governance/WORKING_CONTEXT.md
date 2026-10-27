@@ -44,7 +44,9 @@ h2c — took it to 526, and track 75's one — a `http_e2e` wire test that uploa
 to one payload byte below the connection's wire budget and one byte past it, pinning 350,879 served
 and 350,880 refused — took it to 527; track 81 added none (it repaired two racing baselines in
 `http2_e2e`, so the count is unchanged while the tree changed), and track 80 added none (markdown, one
-Python checker and its unittests, none of which `cargo test --workspace` builds), so 527 stood.
+Python checker and its unittests, none of which `cargo test --workspace` builds), and track 79 added
+none either (markdown, four raw logs, a `.txt` header and one Python checker with its unittests, none
+of which the Rust suite builds), so 527 stood.
 The per-track history that follows is a
 reading of each day's tree, not a running sum: the 2026-10-21 tree measured 455, §14's behaviour
 tests took it to 458, track 23's two HTTP/2 configuration tests plus one derivation unit test took
@@ -747,6 +749,80 @@ HEAD — and track 23's own commits change that only by adding source, doc and g
 build output, so the 670.8 MiB figure below still describes what a push would transfer.
 
 ## Last Update
+2026-10-27 (track 79 — **the evidence now outlives the scratch directory, and a committed gate keeps
+it that way**):
+Taken from `notes/2026-10-26-remediation-roadmap.md` §9 row 79, under the decision-independence
+policy. The rule is §8's: every probe a claim rests on becomes a committed, re-runnable artifact, and
+where a probe cannot be committed the document carries the reading, the exact command and the date.
+- **Measured before touching anything.** Every machine-absolute path in the committed tree, by file:
+  the two user-facing globs (`docs/**`, `framework/docs/**`) held **5 mentions in 2 files**; the four
+  governance note files hold **118 mentions / 71 distinct paths**, and they survive their own subject
+  because each line states the reading it was taken from; `AGENTS.md` 1 (the `C:/tmp` isolation rule,
+  deliberately outside the repository), and `framework/tests/tests/scheduling.rs` 1 (a doc comment
+  pointing at a deleted probe log). Four of the five user-facing mentions were in-repository
+  `file:///c/Users/...` links and one was a duplicate hash line; all six of the failures were
+  `PRODUCTION_READINESS_REPORT.md` scratch pointers.
+- **The archive that `SUMMARY.md` indexed was half missing.** `lock-split-2026-10-20/SUMMARY.md` names
+  six raw logs; only `run5_paced_fixed.txt` and `run6_repeats.txt` were in the repository, and the
+  four that hold the withdrawn first paced run (`run4_pacer_control.txt`) and the per-site table
+  (`run1.txt`, `run2_controls.txt`, `run3_sites.txt`) existed only in the owner's scratch directory.
+  They are committed now (11 → **16 files**) after `cmp` showed `run5`/`run6` already in the tree are
+  byte-identical to the copies beside them, so the archive holds every log `SUMMARY.md` names and the
+  external path it used to point at is gone. `BASELINE-2026-10-20-SCHED-ROTATION.md`'s archive count
+  moved 11 → 16 with it.
+- **The five report sites now carry what a reader needs.** `:431` and `:441` name the command and the
+  date instead of scratch logs; `:449` says the run's log is not preserved and what the number
+  therefore stands on; `:765-767` writes the temp directory in portable notation; `:781` says
+  `aether-probe` is a sibling directory beside this repository. The four `file:///c/` links stay: they
+  resolve inside the repository, which is the whole test.
+- **The gate.** `.project-governance/tools/evidence_check.py`: **a machine-absolute path named in a
+  user-facing document must resolve inside the repository.** `~`, `$TMPDIR` and `%TEMP%` are exempt by
+  construction because they resolve per reader; a drive path, a `file://` URL and a UNC path are
+  checked. It fails closed — a document that legitimately wants `C:/Program Files` produces a finding
+  whose fix is portable notation or a reasoned exemption in the tool — because a gate that looks only
+  for the paths this track happened to find is the gate that stays green on the next one. **15
+  unittests** pin the refusals, and the repository test asserts a floor of 30 documents and at least
+  one token, since zero documents and zero findings print the same thing.
+- **Three false-positive shapes the first version had, each fixed rather than excused.** `http://` and
+  `https://` were read as drives (`p:\`, `s:\`) because any letter before `:` qualified — the letter
+  must now stand alone and a following slash is refused; a prose `C:` with no separator is not a path;
+  and `file:///etc/x` had its remainder read as the *relative* path `etc/x`, so every POSIX-spelled
+  link was silently excused as inside the repository — the POSIX spelling now reads as rooted.
+- **Falsified against the tree it was written for, not a fixture.** Running the gate on
+  `3c838e3:framework/docs/PRODUCTION_READINESS_REPORT.md` returns 10 tokens and **6 findings** at
+  `:431`, `:441`, `:449`, `:766` (twice) and `:781` — every scratch pointer, no misses; the four
+  in-repo links flag only because that fixture root is not the repository.
+- **Two lines outside the globs, found by hand.** `scheduling.rs`'s doc comment dropped
+  `C:/tmp/t72/probe_b.log` and keeps the reading it was taken from (`active=1 registered=33603584`
+  six seconds into a 300 ms read deadline). `code-hashes-2026-10-19.txt` carried `response.rs`
+  **twice** — line 1 relative, line 6 with the author's absolute path — with **different hashes**, so
+  the revert anchor for that file was ambiguous and unreadable off this machine. None of the six
+  hashes matches any committed blob of the file it names, nor the CRLF variant of one (every revision
+  read), because the 2026-10-19 tree was not git-tracked — its own baseline says so. The file now
+  carries a dated header stating that, naming which pair disagrees with itself, and recording that
+  `sha256sum -c` parses the comments and reports six FAILED, which is what a pre-optimization anchor
+  should do.
+- **Linux typing, the cheap half of PROB-0012.** `rustup target add x86_64-unknown-linux-gnu` works;
+  `cargo check --workspace --target` fails in exactly one place — `ring v0.17.14`'s build script wants
+  `x86_64-linux-gnu-gcc` (`ToolNotFound`) — with no gcc/clang/zig on PATH and no WSL (`wsl -l -v`
+  reports no distribution). Two readings were obtained without a cross compiler: `-p aether-http -p
+  aether-router -p aether-core` checks exit 0 for the Linux target, and the one `#[cfg(unix)]` server
+  block (the `signal::ctrl_c` shutdown arm) compiles as a tokio fragment crate. A suspicion that
+  `use tokio::signal::unix::{signal, ...}` shadows the `signal` module and would break `ctrl_c()` was
+  **refuted by compiling** and is not recorded as a defect. PROB-0012 stays open: it still needs a
+  Linux host or a cross C toolchain for the full workspace, which is the owner's decision.
+- **Residual, named rather than implied clean.** The gate reads the two document globs only: the notes
+  corpus (118 mentions) stays ungated by design because each line states its reading; a `.rs` doc
+  comment and a `.txt` transcript are outside it (two existed, both fixed above); and a POSIX absolute
+  path without a `file://` prefix is not matched, because a leading `/` in these documents is almost
+  always a route.
+- **Gates on this tree.** `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
+  -- -D warnings` exit 0 / 0 warnings; `cargo test --workspace` **527 / 0 / 1** over 50
+  `test result:` lines (the only Rust edit is a doc comment); governance `python -B -m unittest
+  discover -s .project-governance/tools/tests` exit 0 at **76 tests** (61 before, 15 new);
+  `cite_check.py` 66 citations / 45 spans / 0 findings; `evidence_check.py` **33 documents / 0
+  findings**; `validate` **exit 1** on the same four standing findings. **Nothing pushed.**
+
 2026-10-27 (track 80 — **PROB-0032 closed: every `path:line` in `docs/` is now checked against the
 code it names, and 36 of them named something else**):
 Taken from `notes/2026-10-26-remediation-roadmap.md` §9 under the standing mandate, at the owner's
