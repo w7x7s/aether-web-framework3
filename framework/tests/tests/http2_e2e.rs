@@ -595,7 +595,7 @@ async fn a_body_larger_than_the_receive_window_arrives_whole() {
     // h2 credits the peer for received data only when the application releases the capacity, and
     // 256 KiB is four receive windows. Before that release existed, this is the request that never
     // finished: the server read one window, waited for a second that flow control no longer
-    // allowed the client to send, and answered 408 at the request deadline.
+    // allowed the client to send, and answered 408 at the receive deadline.
     let pki = pki("aether-h2.test");
     let server = TestServer::start(tls_app(&pki)).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
@@ -662,7 +662,7 @@ async fn a_body_over_the_limit_is_413_when_the_limit_is_crossed_mid_stream() {
 async fn a_stalled_body_gets_a_response_instead_of_a_hang() {
     let pki = pki("aether-h2.test");
     let config = AetherConfig {
-        max_request_time: Duration::from_millis(300),
+        max_receive_time: Duration::from_millis(300),
         ..AetherConfig::default()
     };
     let server = TestServer::start(build_app(Some(config)).tls(acceptor(&pki))).await;

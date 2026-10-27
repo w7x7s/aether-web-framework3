@@ -37,6 +37,10 @@ pub struct AetherConfig {
     pub max_concurrent_streams: u32,
     pub workers: usize,
     pub max_request_time: std::time::Duration,
+    /// The total budget for receiving one request, head and body together, on both frontends.
+    /// Independent of [`AetherConfig::max_request_time`], which bounds handler execution: a slow
+    /// upload is admitted or refused by this number alone. Over-budget requests receive `408`.
+    pub max_receive_time: std::time::Duration,
     pub max_response_time: std::time::Duration,
     /// Maximum idle time a keep-alive connection may wait between requests
     /// before the server closes it.
@@ -62,6 +66,7 @@ impl Default for AetherConfig {
             max_concurrent_streams: limits.max_concurrent_streams,
             workers: num_cpus::get().max(1),
             max_request_time: Duration::from_secs(30),
+            max_receive_time: Duration::from_secs(30),
             max_response_time: Duration::from_secs(10),
             keep_alive_timeout: Duration::from_secs(60),
             x_request_id: true,
@@ -116,6 +121,19 @@ impl AetherConfig {
                 .parse::<u64>()
                 .map_err(|_| format!("Invalid AETHER_MAX_REQUEST_TIME_SECS: '{}'", secs_str))?;
             cfg.max_request_time = Duration::from_secs(secs);
+        }
+
+        if let Ok(secs_str) = env::var("AETHER_MAX_RECEIVE_TIME_SECS") {
+            let secs = secs_str
+                .parse::<u64>()
+                .map_err(|_| format!("Invalid AETHER_MAX_RECEIVE_TIME_SECS: '{}'", secs_str))?;
+            if secs == 0 {
+                return Err(
+                    "Invalid AETHER_MAX_RECEIVE_TIME_SECS: '0' (no request could finish arriving)"
+                        .to_string(),
+                );
+            }
+            cfg.max_receive_time = Duration::from_secs(secs);
         }
 
         if let Ok(secs_str) = env::var("AETHER_MAX_RESPONSE_TIME_SECS") {

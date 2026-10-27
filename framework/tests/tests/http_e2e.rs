@@ -1046,10 +1046,12 @@ async fn handler_panics_are_isolated_to_one_response() {
     server.stop().await;
 }
 
+/// The total receive deadline is its own setting: a trickle is refused by `max_receive_time`
+/// while the handler budget stays at its default, so the two numbers cannot be confused again.
 #[tokio::test]
-async fn slow_trickle_receives_408_within_the_total_deadline() {
+async fn slow_trickle_receives_408_within_the_total_receive_deadline() {
     let config = AetherConfig {
-        max_request_time: Duration::from_millis(300),
+        max_receive_time: Duration::from_millis(300),
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
@@ -1075,6 +1077,45 @@ async fn slow_trickle_receives_408_within_the_total_deadline() {
     };
     assert_eq!(response.status, 408);
     assert_eq!(response.header("Connection"), Some("close"));
+
+    server.stop().await;
+}
+
+/// The other direction: a legitimately slow upload is judged by the receive budget alone. With a
+/// 100 ms handler timeout and a 5 s receive deadline, a body trickled over ~0.6 s must be served —
+/// while these shared one number, the receive phase hit the 100 ms handler budget and answered 408.
+#[tokio::test]
+async fn a_slow_upload_is_not_bounded_by_the_handler_timeout() {
+    let config = AetherConfig {
+        max_request_time: Duration::from_millis(100),
+        max_receive_time: Duration::from_secs(5),
+        ..AetherConfig::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app.post("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\n")
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    for byte in *b"abcd" {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        client.send(&[byte]).await.unwrap();
+    }
+    let response = client.response(true).await;
+    assert_eq!(
+        response.status, 200,
+        "an upload slower than the handler budget must still be served"
+    );
+    assert_eq!(response.body, b"got:4");
+    assert!(
+        started.elapsed() >= Duration::from_millis(500),
+        "the body really was trickled past the handler timeout"
+    );
 
     server.stop().await;
 }

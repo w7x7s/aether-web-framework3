@@ -264,8 +264,8 @@ async fn serve_request(
     };
 
     // A stream whose body never finishes is the h2 form of a trickling upload: bounded by the
-    // same request timeout that bounds the HTTP/1 receive phase.
-    let deadline = Instant::now() + limits.request_timeout;
+    // same receive timeout that bounds the HTTP/1 receive phase.
+    let deadline = Instant::now() + limits.receive_timeout;
     let mut stream_charge = match charge {
         Charge::Held(c) => Some(c),
         _ => None,
@@ -364,7 +364,7 @@ async fn serve_request(
 enum Refusal {
     /// More body than `max_body_bytes`, or more than the memory budget would cover.
     TooLarge,
-    /// The body stopped arriving inside `request_timeout`, or the peer reset the stream.
+    /// The body stopped arriving inside `receive_timeout`, or the peer reset the stream.
     Stalled,
 }
 
@@ -441,7 +441,7 @@ async fn read_body_buffer(
         // buffer, it does not credit the peer. A server that never calls this reads exactly one
         // receive window (64 KiB by default) and then waits forever for bytes the client is no
         // longer allowed to send — which is why an upload larger than the window used to arrive as
-        // a 408 at `request_timeout` instead of being served or refused on its size.
+        // a 408 at `receive_timeout` instead of being served or refused on its size.
         if body.flow_control().release_capacity(taken).is_err() {
             return Err(Refusal::Stalled);
         }

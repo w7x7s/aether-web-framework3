@@ -38,6 +38,14 @@ pub struct ServerLimits {
     pub write_timeout: Duration,
     pub keep_alive_timeout: Duration,
     pub request_timeout: Duration,
+    /// The total budget for receiving one request — head and body together — on both frontends.
+    ///
+    /// Separate from [`ServerLimits::request_timeout`], which bounds handler execution. One
+    /// number used to serve both roles, so a legitimately slow large upload shared its budget
+    /// with the handler and could only be admitted by granting every handler the same extension.
+    /// Exceeding this budget answers `408` on HTTP/1 and on a stalled HTTP/2 body; the handler
+    /// deadline is counted only after the request has arrived.
+    pub receive_timeout: Duration,
     /// How long a TLS client may take to finish the handshake before the connection is
     /// dropped. A handshake is the same slowloris class as a header: the task and its
     /// buffers exist long before any request does, so it needs its own bound.
@@ -65,6 +73,7 @@ impl Default for ServerLimits {
             write_timeout: Duration::from_secs(10),
             keep_alive_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(30),
+            receive_timeout: Duration::from_secs(30),
             tls_handshake_timeout: Duration::from_secs(10),
         }
     }

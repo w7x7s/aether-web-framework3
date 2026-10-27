@@ -1471,6 +1471,7 @@ impl AetherApp {
             max_headers_count: config.max_headers_count,
             max_concurrent_streams: config.max_concurrent_streams,
             request_timeout: config.max_request_time,
+            receive_timeout: config.max_receive_time,
             write_timeout: config.max_response_time,
             keep_alive_timeout: config.keep_alive_timeout,
             ..ServerLimits::default()
@@ -1786,7 +1787,7 @@ impl AetherServer {
                 let mut write_buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
                 // Wall-clock start of the request currently being received. The per-read
                 // timeout alone lets a client trickle one byte per interval forever; this
-                // bounds the whole receive phase with the configured request timeout.
+                // bounds the whole receive phase with the configured receive timeout.
                 let mut recv_started: Option<Instant> = None;
                 let mut served_any = false;
                 // Whether the `HTTP/1.1 100 Continue` interim response has been emitted for
@@ -2169,7 +2170,7 @@ impl AetherServer {
                             }
                             Ok(None) => {
                                 // Need more data from the network
-                                if recv_started.is_some_and(|t| t.elapsed() > limits_clone.request_timeout) {
+                                if recv_started.is_some_and(|t| t.elapsed() > limits_clone.receive_timeout) {
                                     let mut err_res = Response::status(408, "Request Timeout");
                                     err_res.headers.push(("Connection", "close".to_string()));
                                     // `Response::status` carries no body, so this write cannot
@@ -2926,6 +2927,7 @@ mod tests {
             "the default configuration must not restate a bound the server already carries"
         );
         assert_eq!(from_default.request_timeout, server_default.request_timeout);
+        assert_eq!(from_default.receive_timeout, server_default.receive_timeout);
         assert_eq!(from_default.write_timeout, server_default.write_timeout);
         assert_eq!(
             from_default.keep_alive_timeout,
@@ -2942,6 +2944,7 @@ mod tests {
         let configured = AetherConfig {
             max_headers_count: 7,
             max_concurrent_streams: 3,
+            max_receive_time: Duration::from_secs(2),
             ..AetherConfig::default()
         };
         let from_configured = AetherApp::limits_for(&configured);
@@ -2951,6 +2954,14 @@ mod tests {
                 from_configured.max_concurrent_streams
             ),
             (7, 3)
+        );
+        assert_eq!(
+            (
+                from_configured.receive_timeout,
+                from_configured.request_timeout
+            ),
+            (Duration::from_secs(2), server_default.request_timeout),
+            "the receive budget is its own field, and the handler budget is untouched"
         );
         assert_eq!(
             from_configured.max_body_bytes,
