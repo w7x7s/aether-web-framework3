@@ -153,10 +153,9 @@ Code hashes (sha256, first 16): `framework/docs/perf-baseline/code-hashes-2026-1
 **Landed as `f909c78`** (source + examples + this archive only; the ~58 staged
 `framework/target/` build-artifact paths were deliberately left out of the commit).
 
-Raw artifact archive: `framework/docs/perf-baseline/lock-split-2026-10-20/` (11 files).
+Raw artifact archive: `framework/docs/perf-baseline/lock-split-2026-10-20/` (16 files).
 The withdrawn contaminated numbers and the pacer-aliasing bug that produced them are recorded in
-that directory's `SUMMARY.md` and kept as `run4_pacer_control.txt` in
-`C:\Users\hamza\Desktop\nwfm\aether-bench-compare\results\lock_split\`.
+that directory's `SUMMARY.md`, with the raw `run4_pacer_control.txt` beside it.
 
 ## 10. Revert
 

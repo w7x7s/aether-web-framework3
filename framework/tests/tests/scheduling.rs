@@ -705,8 +705,8 @@ async fn live_websocket_session_holds_its_buffer_registration() {
 /// slot and its 32 MiB buffer registration for as long as the peer liked, because `read_timeout`
 /// bounds only a wait inside `recv` and a task sitting in a write never reaches one: the probe run
 /// before this bound landed reported `active=1 registered=33603584` six seconds into a 300 ms read
-/// deadline (`C:/tmp/t72/probe_b.log`). Here the read deadline is 150x the write deadline, so only
-/// the write bound can be what releases the budget.
+/// deadline. Here the read deadline is 150x the write deadline, so only the write bound can be what
+/// releases the budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_websocket_peer_that_stops_reading_loses_its_buffer_registration() {
     let mut app = AetherApp::new();

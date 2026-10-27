@@ -428,7 +428,8 @@ integration **211** (`http_e2e` 46 → 51, `http2_e2e` 30 → 37, `scheduling` 1
 `extractors` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8,
 `handler_exec_semantics` 7, `extensions_e2e` 6, `memory_reprice` 4, `policy_extension` 2, `stress` 2),
 doc **5**, 50 `test result:` lines, total **506 passed / 0 failed / 1 ignored**
-(`C:/tmp/t70_suite_final.log`). These arrows are the drift over every track since the sixth reading,
+(`cargo test --workspace`, 2026-10-26, every `test result:` line parsed). These arrows are the drift
+over every track since the sixth reading,
 not one track's; the per-track splits are in `.project-governance/WORKING_CONTEXT.md`. The line above
 that says the sixth describes the tree in the repository was true until those tracks landed; the
 seventh held until track 71 landed.
@@ -438,15 +439,16 @@ Re-measured an eighth time 2026-10-26, same method (parsing every `test result:`
 reading had 290 — `aether-router` lib 22 → 24, the two new `trie.rs` naming tests), integration
 **212** (`extractors` 18 → 19, the one new sibling-route wire test; every other target held its
 seventh-reading count), doc **5**, 50 `test result:` lines, total **509 passed / 0 failed /
-1 ignored** (`C:/tmp/t71/ws_full.log`). This describes the tree in the repository now; the seventh
-superseded the sixth in the same way.
+1 ignored** (`cargo test --workspace`, 2026-10-26, same parser). This describes the tree in the
+repository now; the seventh superseded the sixth in the same way.
 
 Re-measured a ninth time 2026-10-26, same method, on the tree that carries track 72's WebSocket
 write bound: unit **295** (the eighth reading had 292 — `aether-websocket` lib 25 → 28, the three
 write-bound tests), integration **213** (`scheduling` 17 → 18, the wire test that a stalled peer's
 session releases its 33,570,816 B registration; every other target held its eighth-reading count),
-doc **5**, 50 `test result:` lines, total **513 passed / 0 failed / 1 ignored**. The run's own log
-lived in `C:/tmp`, which the owner clears; the durable per-target split is the table in
+doc **5**, 50 `test result:` lines, total **513 passed / 0 failed / 1 ignored**. That run's log is
+not preserved — it lived in a scratch directory the owner clears — so the number stands on the method
+above, and the durable per-target split is the table in
 `framework/docs/BASELINE_MEASUREMENTS.md`. The eighth superseded the seventh in the same way.
 
 Re-measured a tenth time 2026-10-26, same method, on the tree that carries track 74's extension
@@ -763,9 +765,9 @@ cleanup of scratch files:
   this slice's six).
 
 **What is scratch, and how to remake it.** Every probe/client script lives *outside* the repository,
-under `C:\tmp\` (current round) and `C:\Users\hamza\AppData\Local\Temp\` (earlier rounds), and is
-disposable — the numbers they produced are transcribed into §11 and the feature matrix, so deleting
-the scripts loses no finding. To reproduce an external run after deletion:
+in a temporary directory the owner clears (`%TEMP%` on Windows; the current and earlier rounds used
+two different ones), and is disposable — the numbers they produced are transcribed into §11 and the
+feature matrix, so deleting the scripts loses no finding. To reproduce an external run after deletion:
 
 ```bash
 cargo build --release -p aether-tests --example h2_interop_server
@@ -778,7 +780,8 @@ cargo build --release -p aether-tests --example h2_interop_server
 
 - The `Upgrade`-style clients used were Node.js 24 `http2` (nghttp2 stack) and python-h2 + hyperframe
   + hpack; neither is vendored here, both are ordinary `npm`/`pip` installs.
-- Probe project kept outside the repo as a downstream compile check: `C:\Users\hamza\Desktop\nwfm\aether-probe`.
+- Probe project kept outside the repo as a downstream compile check: a sibling directory named
+  `aether-probe` beside this repository.
 - All probe servers were stopped after measurement.
 
 The probe project and temporary harnesses are outside the repository and are not part of the
