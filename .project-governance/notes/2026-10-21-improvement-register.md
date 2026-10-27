@@ -1791,7 +1791,7 @@ below may be described as an improvement.
 | E6 | WS frame path: copy-free reassembly, bounded pooling/arena for message buffers | 16 MiB + 16 MiB re-pricing per session is a large nominal charge | live CPU/req on an echo workload; peak RSS with N sessions; bounded pool vs unbounded | no WS benchmark exists at all |
 | E7 | Sort/index by search key vs memory layout (AoS vs SoA) | Ordering data by the lookup key is not the same as ordering it in memory; relevant to the route table and header lines only if a profile shows cache misses | cache-level measurement this laptop cannot produce reliably | not actionable on this host |
 | E8 | Response-body streaming / `sendfile` | Listed as missing parity, not as an optimization | n/a — it is a feature gap, so parity-first says do it before tuning | parity gap, not perf work |
-| E9 | Separate receive vs upload timeout; client-disconnect cancellation; typed error mapping | Named repeatedly as next parity candidates | error mapping is coherence-blocked in Rust; cancellation needs a wire test to mean anything | parity work, then measure |
+| E9 | Separate receive vs upload timeout; client-disconnect cancellation; typed error mapping | Named repeatedly as next parity candidates | error mapping is coherence-blocked in Rust; cancellation now has wire tests in all three protocols | two of three delivered on 2026-10-27 — the receive deadline (track 84) and disconnect cancellation (track 85); typed error mapping remains open |
 
 Standing guardrails to respect when any E item is picked up: closed-loop p50 against concurrency is
 Little's law, not a server property; client shape flips results on this 8-core box (a withdrawn
@@ -2990,3 +2990,61 @@ execution, and the only way to admit it was to grant every handler the same exte
   `byte_char_slices` finding in the new test, fixed rather than allowed), tests PASS (530 / 0 / 1
   over 51 `test result:` lines; 305 unit + 219 integration + 6 doc), govtests PASS (77), cite
   66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings. **Nothing pushed.**
+
+## Track 85 — a handler stops when its client is gone (2026-10-27)
+
+The matrix's remaining-work item 3: "A handler is not cancelled when its client goes away."
+`dispatch` parked the connection task inside `timeout(request_timeout, join_handle)`, so the only
+place a departed peer surfaced was the response write — after the handler had already spent its
+whole budget producing bytes for a socket nobody was reading.
+
+- **The watch arm.** `serve.rs` gains `PeerWatch` (one `poll_gone`), `ServeOutcome::ClientGone`,
+  and a `biased` `select!` in `dispatch` that races the watch against the handler deadline. When
+  the watch fires, the handler task is aborted through the same `abort_handle` the timeout uses,
+  `dispatch` returns `None` (turned into `ClientGone` at the two call sites), and both frontends
+  close without writing a byte. Panic and 503 admission paths are unchanged.
+- **HTTP/1: read through the transport, and only an error is departure.** `ReadAheadWatch` polls
+  `transport::Stream` into a 1024-byte scratch and appends whatever arrives to `conn_buf`. Peeking
+  the socket cannot answer for TLS — an abrupt end surfaces inside rustls as EOF where a record is
+  expected, and `close_notify` is an encrypted record — so the read goes through the transport.
+  Only `Poll::Ready(Err(_))` is `Ready(())`: an RST on plaintext, or rustls finding the stream
+  ended without `close_notify`. `Ok(0)` is **not** departure: a client may shut its write half and
+  still wait for the answer (RFC 8446's relaxed `close_notify`), and the repo's own
+  `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes` is that contract. EOF settles
+  the watch to `Pending`, keeping any bytes it carried for the next parse, and a clean close is
+  still detected at write time as before. `app.rs` arms the watch only when no request bytes
+  already follow the parsed head (`ReadAheadWatch::disarmed()` otherwise), so a pipelined request
+  is never mistaken for a departure.
+- **HTTP/2: `RST_STREAM` is the departure.** `ResetWatch` wraps `SendResponse::poll_reset`, which
+  is valid exactly in the window a handler runs (before the head is sent). A reset, or the error
+  h2 reports for every stream once the connection dies, aborts the handler while other streams
+  keep being served.
+- **Rejected on evidence, not preference.** Aborting the connection's stream tasks is not
+  cancellation: `JoinSet::shutdown()` aborts the *stream* task, while the handler lives in an
+  inner `tokio::spawn` whose `JoinHandle` simply detaches on drop — measured by removing the
+  per-stream watch and re-running the dropped-connection test, which stayed green only because
+  h2 fails every stream when the connection ends and `ResetWatch` then fires. A test-earned RST
+  was also needed on the plaintext side: `set_linger(0)` is deprecated (`SO_LINGER` blocks the
+  thread) and fails clippy `-D warnings`, so the test pipelines `/unread` before `/slow` and
+  closes with unread response data, which the kernel turns into an RST portably.
+- **Pins.** `client_disconnect_cancels_the_running_handler` (rewritten from
+  `client_disconnect_does_not_cancel_running_handler`), `a_pipelined_request_does_not_look_like_a_disconnect`
+  and `a_client_that_stays_connected_is_not_cancelled` (`handler_exec_semantics`);
+  `a_stream_reset_cancels_the_running_handler_and_keeps_the_session` and
+  `a_dropped_h2_connection_cancels_its_running_handlers` (`http2_e2e`);
+  `a_tls_client_that_leaves_cancels_the_running_handler` and
+  `a_tls_client_that_half_closes_still_gets_its_response` (`tls_e2e`). Six new tests; the
+  rewritten test replaces its opposite.
+- **Sensitivity, measured in both directions.** Mutation A — make `ReadAheadWatch::poll_gone`
+  never resolve — fails both HTTP/1 cancellation tests (plaintext and TLS). Mutation B — treat
+  EOF as `Ready(())` — fails the TLS half-close test and the pre-existing chunked
+  half-close upload. Mutation D — make `ResetWatch` never resolve — fails both HTTP/2 tests.
+  Every mutation was reverted and the tree re-verified green.
+- **Docs.** The matrix (the client-disconnect row now `VERIFIED_IMPLEMENTED` with the half-close
+  contract named, counts, item 3 closed), the PRR (§9 item 2 closed, a fourteenth reading, per-file
+  bullets for `http_e2e`/`tls_e2e`/`http2_e2e`), `BASELINE_MEASUREMENTS.md` (counts), both READMEs
+  (counts).
+- **Readings on the committing tree:** `bash gates.sh` exit 0 — fmt PASS, clippy PASS, tests PASS
+  (536 / 0 / 1 over 51 `test result:` lines; 305 unit + 225 integration + 6 doc), govtests PASS
+  (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
+  **Nothing pushed.**

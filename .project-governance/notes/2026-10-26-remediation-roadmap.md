@@ -374,3 +374,22 @@ Defaults are unchanged (30 s each), so no deployed behaviour moves unless an ope
 knob. Two wire tests pin the independence in both directions, and the HTTP/2 stalled-body test moved
 to the new setting. Register: `2026-10-21-improvement-register.md`, `## Track 84`. The suite reads
 530 / 0 / 1 over 51 `test result:` lines. Nothing pushed.
+
+## 16. Track 85 (executed 2026-10-27, framework) — a handler stops when its client is gone
+
+The matrix's remaining-work item 3. Dispatch parks the connection task inside
+`timeout(request_timeout, join_handle)`, so a client that walked away mid-handler was learned only
+at write time and the handler ran to completion for a socket nobody was reading. The fix is a
+`PeerWatch` arm raced against the handler in a `biased` select: when it resolves, the handler is
+aborted exactly as the deadline aborts it and the core returns `ServeOutcome::ClientGone`, which
+the frontend turns into a close with no bytes. HTTP/1 reads ahead through the transport (the only
+observation that works for TLS) into the connection's own buffer, and treats only a read **error**
+as departure — an RST on plaintext, rustls's end-without-`close_notify` on TLS; a clean EOF is a
+half-close that the framework must still answer, so it settles to `Pending` and the write path
+remains the detector. HTTP/2 watches `SendResponse::poll_reset`, which covers a per-stream
+`RST_STREAM` and the failure h2 reports for every stream when the connection dies. Six wire tests
+pin the cancelling direction in all three protocols and the not-gone direction (pipelined request,
+connected keep-alive client, `close_notify` half-close); three mutations (watch never fires, EOF
+treated as gone, `ResetWatch` never fires) each fail the intended tests and were reverted.
+Register: `2026-10-21-improvement-register.md`, `## Track 85`. Nothing pushed.
+The suite reads 536 / 0 / 1 over 51 `test result:` lines.
