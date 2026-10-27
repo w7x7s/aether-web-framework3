@@ -39,6 +39,7 @@ section. The index below names, for every track, the file and section that actua
 | 89 | register heading | `## Track 89` (line 3314); roadmap §19 D-07…D-10, D-18 |
 | 90 | register heading | `## Track 90` (line 3388); roadmap §19 D-11 |
 | 91 | register heading | `## Track 91` (line 3430); roadmap §19 F-01, F-02, D-19 |
+| 92 | register heading | `## Track 92` (line 3485); roadmap §19 D-12 |
 
 ## Rule from 2026-10-27
 

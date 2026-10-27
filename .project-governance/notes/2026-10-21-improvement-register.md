@@ -3481,3 +3481,53 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 `--workspace --all-targets -- -D warnings` exit 0; tests **554 / 0 / 1** over 54 `test result:`
 lines; govtests 77 / 0; cite 66 citations in 10 documents over 45 spans, 0 findings; evidence 33
 documents, 0 findings; validate exit 1 with exactly the four pinned findings. Nothing pushed.
+
+## Track 92 — the teaching documents enter the citation gate (2026-10-28)
+
+Roadmap §19.7 row 92 (D-12). The row's estimate was "21 citations in 5 teaching documents"; the
+corpus had moved since: 27 citations over 24 spans in 5 live documents under `framework/docs/`, 21
+of those spans never cited by the root set, plus 61 citations and 13 bare coordinates in the dated
+records.
+
+`cite_check.py` read `docs/*.md` only. `DOC_GLOBS` now also reads `framework/docs/**/*.md`, so the
+teaching set is held to the same resolution, bounds and both-ends pin rules as the root set.
+Correcting the live coordinates came first, because a gate added over wrong coordinates would have
+had to be born red. The sweep corrected 10: `worker.rs:34` → `:32` (the `RequestView::parse` call,
+not the match arm below it); `node.rs:41-43` → `:43` (the bitmask expression, not the attribute and
+signature above it); the error guide's four `app.rs` spans (`121-214`→`121-218`,
+`181-195`→`185-199`, `121-159`→`121-163`, `161-249`→`165-261`); its two test coordinates
+(`http_e2e.rs:3012`→`:3016`, `:3048`→`:3052`); and the two in the Arabic full documentation
+(`216-249`→`220-261`, `121-159`→`121-163`). The error guide also wrote
+`` `core/src/error.rs:33,37` `` — a comma-separated pair neither citation form could see, so both
+codes were unchecked; it is now two citations.
+
+The legitimate exception is a dated record. `SNAPSHOTS` names the nine (six audit/benchmark reports
+dated 2026-10-18, three perf-baseline notes dated 2026-10-19/20), and each carries
+`<!-- cite-check: snapshot DATE -->` as its first line (after the BOM in
+`CONSOLIDATED_FINAL_REPORT.md`). The checker requires both halves and refuses a marker in a
+document that is not listed, so a live document cannot exempt itself; their 61 citations are
+counted and printed but not validated, because the code moved on precisely because the record is
+history, and re-deriving its coordinates would falsify it.
+
+Seven governance tests pin the refusals (84 total, was 77): a listed snapshot is exempt; a listed
+snapshot without its marker fails; a mismatched date fails; an unlisted document carrying the
+marker is reported *and* still checked; a BOM before the marker is still read; the glob covers both
+roots; every listed snapshot exists with the exact first line.
+
+Recount: 93 citations over 66 distinct spans in 15 live documents, 0 findings — 66 citations over
+45 spans in the root set (unchanged) plus the 27 above — and 61 citations in 9 dated snapshots, not
+validated. No Rust changed, so the suite is unchanged at **554 / 0 / 1** over 54 `test result:`
+lines.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **554 / 0 / 1**; govtests 84 / 0; cite
+93 / 66 / 0 plus the snapshot line; evidence 33 documents / 0; validate exit 1 with exactly the
+four pinned findings. Nothing pushed.
+
+Each commit was also checked on its own exported tree. The docs commit is green under the checker
+it ships with (66 / 45 / 0 — the old glob correctly ignores `framework/docs/`); the gate commit is
+green under the new checker and all 84 tests. One failure appeared only in the export: four
+`file:///C:/Users/hamza/...` paths in `PRODUCTION_READINESS_REPORT.md` are "outside the repository"
+when the tree is extracted to `C:/tmp`, and the same four fail on the base commit's export — that
+is the export location meeting `evidence_check`'s absolute-path rule, not this track. At the
+repository's own path evidence is 33 / 0, above.

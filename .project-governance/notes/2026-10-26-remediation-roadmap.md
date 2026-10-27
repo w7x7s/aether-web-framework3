@@ -496,7 +496,7 @@ annotated when a reading here turns out wrong.
 | D-09 | A lone `1xx` other than `101` is served as a bare interim line | the `101` refusal is scoped to `101`; a handler's `103` is written with no final response, so the client waits until its own timeout | refuse any 1xx at the response exit with `500`, since the frontend synthesizes none other than the handoff `101` | 89 |
 | D-10 | Two reason phrases for 413 in one framework | three hand-written `Payload Too Large` sites against `canonical_reason(413) = "Content Too Large"` (RFC 9110's name), and both languages of `docs/00` name the old phrase | use the canonical phrase everywhere and update the two doc lines | 89 |
 | D-11 | `aether-runtime::handle_connection` cannot serve a split or pipelined request | `worker.rs` parses each read standalone and discards `_consumed`; `aether` depends on the crate but nothing calls it | loop on `consumed`, keep the buffer across reads, add the crate's first tests | 90 |
-| D-12 | `cite_check.py` covers root `docs/` only | 21 citations in 5 teaching documents under `framework/docs/` are unpinned, and a document has no way to declare itself a dated snapshot | extend the glob, add a snapshot marker, pin or declare every new citation | 92 |
+| D-12 | `cite_check.py` covers root `docs/` only | 21 citations in 5 teaching documents under `framework/docs/` are unpinned, and a document has no way to declare itself a dated snapshot | extend the glob, add a snapshot marker, pin or declare every new citation | 92 — done 2026-10-28: `framework/docs/**/*.md` is inside the gate (93 citations / 66 spans / 15 live documents), 10 coordinates corrected, and the 9 dated records carry a reviewed `cite-check: snapshot` marker (61 citations reported but not validated) |
 | D-13 | The `scheduling` test binary has no serial guard | two recorded full-binary failures at 48.65 s vs 2.04–2.27 s for the same binary under suite load; re-runs green | a process-wide serial guard inside that test binary, not larger timeouts | 93 |
 | D-14 | Register minor-finding coordinates shifted with tracks 84–86 | `serve.rs:508` is now `:634`; `app.rs:201` is now `:229` | replace them with symbol anchors and state the direction of the shift | 88 |
 | D-15 | The *Nested routers* row contradicts the *Per-route middleware* row | it said "no nested state or middleware" while group-scoped middleware is delivered | re-word to "prefix grouping and group middleware; no nested state or mountable sub-app" and keep the status | 88 |
@@ -583,7 +583,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88�
 | 89 | D-07…D-10, D-18 (response-exit hygiene) | no | write the four failing cases first |
 | 90 | D-11 (`aether-runtime` loop) | no | split a request across two reads and watch it fail |
 | 91 | F-01, F-02 (facade wiring), D-19 | no | re-export, compile a downstream-style test |
-| 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 21 citations |
+| 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 27 citations — done 2026-10-28, see the improvement register's track-92 record |
 | 93 | D-13 (`scheduling` serial guard) | no | run the binary under a concurrent load twice |
 | 94 | F-03 (per-route middleware) | no | empty-prefix group is the behaviour to preserve |
 | 95 | F-04 (WS subprotocol) | no | RFC 6455 §4.2.2 selection rule |
