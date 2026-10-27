@@ -2822,8 +2822,9 @@ probe cannot be committed the document carries the reading, the exact command an
   names six raw logs and four of them existed only in the owner's scratch directory — including
   `run4_pacer_control.txt`, the record of the withdrawn first paced run. `cmp` proved the tree's
   `run5`/`run6` are byte-identical to the copies beside them, so the four missing logs were copied in:
-  the archive goes 11 -> 16 files, `SUMMARY.md`'s index is whole, and the external path is gone from
-  `BASELINE-2026-10-20-SCHED-ROTATION.md` along with its 11 -> 16 count.
+  the directory held 12 entries while the baseline said 11, and with the four it holds 16, so
+  `SUMMARY.md`'s index is whole and the external path is gone from
+  `BASELINE-2026-10-20-SCHED-ROTATION.md` along with its count, corrected to 16.
 - **The report states method, not location.** `:431`/`:441` now give `cargo test --workspace` and the
   date instead of scratch logs; `:449` says the log is not preserved and what the number stands on;
   `:765-767` uses portable notation for the temp directory; `:781` says `aether-probe` is a sibling
@@ -2834,20 +2835,37 @@ probe cannot be committed the document carries the reading, the exact command an
   because it resolves per reader. It fails closed: an external path that is legitimate is a finding
   whose fix is portable notation or a reasoned exemption, because a gate that lists only today's
   defects is green for tomorrow's.
-- **15 unittests, and three false-positive shapes fixed rather than excused.** `http://` read as drive
+- **16 unittests, and three false-positive shapes fixed rather than excused.** `http://` read as drive
   `p:` (the letter must now stand alone, and a slash may not follow the separator); a prose `C:` with
   no separator; and `file:///etc/x` read as the relative path `etc/x`, which excused every
   POSIX-spelled link as inside the repository. The repository test asserts zero findings with floors
-  of 30 documents and 1 token, because an emptied corpus and a clean one print the same line.
+  of 30 documents and 1 token, because an emptied corpus and a clean one print the same line. Two of
+  these tests were strengthened after review: the POSIX one now asserts the parsed path rather than a
+  finding that echoed the token, and a spellings test compares the folded text (`as_posix()`), because
+  Windows path equality is case-insensitive and let a lower-case drive through. Both mutants are
+  caught — 2 failures under the old `as_path`, 7 fixture tests under the old regex.
 - **Falsified on the tree it was written for.** The gate run against `3c838e3`'s
   `PRODUCTION_READINESS_REPORT.md` returns 6 findings at `:431`, `:441`, `:449`, `:766` (twice) and
   `:781` — every scratch pointer, none missed.
 - **Two outside the globs, found by hand.** `scheduling.rs`'s doc comment cited
   `C:/tmp/t72/probe_b.log`; the path is gone and the reading stays (`active=1 registered=33603584`,
   six seconds into a 300 ms deadline). `code-hashes-2026-10-19.txt` listed `response.rs` twice with
-  two different hashes and one absolute spelling; no committed blob of any named file carries any of
-  the six (nor its CRLF variant) because the tree was untracked that day, so the file gained a dated
-  header that says which pair disagrees and that `sha256sum -c` reports six FAILED by design.
+  two different hashes and one absolute spelling; three of the six hashes reproduce from `1116e1a`,
+  the first commit (`git show 1116e1a:framework/<path> | sha256sum`), while `app.rs` and both
+  response.rs lines match no committed blob at either layout, so those were taken on a working tree
+  that changed before that commit. The file gained a dated header that says which pair disagrees and
+  that `sha256sum -c` reports six FAILED by design.
+- **An independent review refuted two numbers in the first draft of this section.** Read-only, one
+  verdict (SHOULD-FIX), per-point evidence. It confirmed the gate's rule on temp roots outside the
+  repository and replayed the pre-track report (6 findings at the six sites), then refuted (a) the
+  claim that none of the six hashes matches a committed blob — my scan iterated the table's short
+  paths instead of the full ones, so every lookup missed, and a second scan tested only CRLF variants;
+  three hashes do reproduce from `1116e1a` — and (b) "11 -> 16 files", since `git ls-tree 3c838e3`
+  shows 12. It also showed the POSIX test passed under the old `as_path` because the finding echoes
+  the token the assertion searched for. All three are corrected here and in the follow-up commit; the
+  reviewer's unverified list is kept as unverified: that the suite log came from the exact committed
+  tree, that the four logs byte-match the scratch originals (those copies are gone), and fmt/clippy,
+  which it did not re-run.
 - **Linux typing, the cheap half of PROB-0012.** The target installs; `cargo check --workspace
   --target x86_64-unknown-linux-gnu` fails only in `ring v0.17.14`'s build script
   (`ToolNotFound: x86_64-linux-gnu-gcc`), and there is no gcc/clang/zig and no WSL on this box. Two
@@ -2860,6 +2878,6 @@ probe cannot be committed the document carries the reading, the exact command an
   prefix is not matched because a leading `/` in these documents is nearly always a route. PROB-0012
   still needs a Linux host or a cross C toolchain for the whole workspace.
 - **Gates.** `cargo test --workspace` **527 / 0 / 1** over 50 `test result:` lines; fmt 0 bytes;
-  clippy exit 0 / 0 warnings; governance **76 tests** (61 + 15) exit 0; `cite_check.py` 66 / 45 / 0;
+  clippy exit 0 / 0 warnings; governance **77 tests** (61 + 16) exit 0; `cite_check.py` 66 / 45 / 0;
   `evidence_check.py` 33 documents / 0 findings; `validate` exit 1 on the same four standing lines.
   **Nothing pushed.**

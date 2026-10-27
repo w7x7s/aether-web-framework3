@@ -109,10 +109,19 @@ class EvidenceCheckTest(unittest.TestCase):
 
     def test_posix_file_url_is_read_as_absolute_not_relative(self):
         # `file:///etc/run.txt` used to be stripped to the relative path `etc/run.txt`, which is
-        # never outside the root, so this shape passed the gate while naming a machine path.
+        # never outside the root, so this shape passed the gate while naming a machine path. The
+        # finding alone cannot prove the fix - its detail echoes the token, so a `"/etc/run.txt" in
+        # detail` assertion passes under the old code too - hence the parsed-path assertion.
+        self.assertEqual(ec.as_path("file:///etc/run.txt"), Path("/etc/run.txt"))
         _, findings = self.audit("Log: `file:///etc/run.txt`.")
         self.assertEqual(len(findings), 1, self.messages(findings))
-        self.assertIn("/etc/run.txt", findings[0].detail)
+
+    def test_every_spelling_of_one_path_folds_to_it(self):
+        # The three Windows spellings must name one file, and the fold is compared as text rather
+        # than by `Path` equality: Windows path comparison is case-insensitive, so a lower-case
+        # drive would pass an equality check that the report cannot rely on.
+        for spelling in ("C:/tmp/x.txt", "file:///c/tmp/x.txt", "file:///c:/tmp/x.txt"):
+            self.assertEqual(ec.as_path(spelling).as_posix(), "C:/tmp/x.txt", spelling)
 
     def test_link_into_the_repository_passes(self):
         tree = self.tree("pending")

@@ -5,12 +5,16 @@
 # repository root, and it carries a different hash: the two lines were not taken in one pass, so
 # this file is not a single snapshot and line 1 does not settle response.rs's revert anchor.
 #
-# Re-checked 2026-10-27 against history: none of the six hashes matches any committed blob of the
-# file it names, nor the CRLF variant of one (every revision of each named file was read). That is
-# expected - BASELINE-2026-10-19.md records that the tree was not git-tracked that day - and it
-# means these anchors cannot be re-verified from the repository. `sha256sum -c` against the current
-# tree reports six failures, which is what a pre-optimization anchor should look like. What this
-# file cannot say is which bytes produced either response.rs hash.
+# Re-checked 2026-10-27 against history, with a positive control after the first attempt read the
+# wrong paths and returned a uniform negative:
+#   - middleware/src/cors.rs, scheduler/src/policy.rs and scheduler/src/engine.rs reproduce from
+#     `1116e1a`, the first commit, via `git show 1116e1a:framework/<path> | sha256sum`. Those three
+#     anchors resolve from the repository.
+#   - aether/src/app.rs and both response.rs lines match no committed blob at either layout, nor a
+#     CRLF variant of one: they were taken on a working tree that changed before that commit.
+# `sha256sum -c` against the current tree reports six failures either way, which is what a
+# pre-optimization anchor should look like. What this file cannot say is which bytes produced
+# either response.rs hash.
 e32dc9652b5c56c92459b207a533df5225a64d5c0e85901e1757bd478f0eec02 *http/src/response.rs
 4f4a0c4d09068b50af14518728b240527c36e006b2f47e5c932afe02b720ecd0 *aether/src/app.rs
 25553771a40003af2aac6ca199ed46ef03d8c5a585c66d57228fafb16ca239ae *middleware/src/cors.rs

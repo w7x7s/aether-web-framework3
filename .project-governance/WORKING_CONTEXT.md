@@ -766,10 +766,13 @@ where a probe cannot be committed the document carries the reading, the exact co
   six raw logs; only `run5_paced_fixed.txt` and `run6_repeats.txt` were in the repository, and the
   four that hold the withdrawn first paced run (`run4_pacer_control.txt`) and the per-site table
   (`run1.txt`, `run2_controls.txt`, `run3_sites.txt`) existed only in the owner's scratch directory.
-  They are committed now (11 → **16 files**) after `cmp` showed `run5`/`run6` already in the tree are
-  byte-identical to the copies beside them, so the archive holds every log `SUMMARY.md` names and the
-  external path it used to point at is gone. `BASELINE-2026-10-20-SCHED-ROTATION.md`'s archive count
-  moved 11 → 16 with it.
+  They are committed now — the directory held **12** entries while that baseline said 11, so the
+  documented count was itself off by one; with the four logs it holds **16**. `cmp` showed
+  `run5`/`run6` already in the tree are byte-identical to the copies beside them, so the archive
+  holds every log `SUMMARY.md` names and the external path it used to point at is gone.
+  `BASELINE-2026-10-20-SCHED-ROTATION.md`'s archive count went from 12 to 16 with it, and the `11`
+  it used to say — the number the document claimed, one short of what `git ls-tree 3c838e3` shows —
+  is gone.
 - **The five report sites now carry what a reader needs.** `:431` and `:441` name the command and the
   date instead of scratch logs; `:449` says the run's log is not preserved and what the number
   therefore stands on; `:765-767` writes the temp directory in portable notation; `:781` says
@@ -796,12 +799,13 @@ where a probe cannot be committed the document carries the reading, the exact co
   `C:/tmp/t72/probe_b.log` and keeps the reading it was taken from (`active=1 registered=33603584`
   six seconds into a 300 ms read deadline). `code-hashes-2026-10-19.txt` carried `response.rs`
   **twice** — line 1 relative, line 6 with the author's absolute path — with **different hashes**, so
-  the revert anchor for that file was ambiguous and unreadable off this machine. None of the six
-  hashes matches any committed blob of the file it names, nor the CRLF variant of one (every revision
-  read), because the 2026-10-19 tree was not git-tracked — its own baseline says so. The file now
-  carries a dated header stating that, naming which pair disagrees with itself, and recording that
-  `sha256sum -c` parses the comments and reports six FAILED, which is what a pre-optimization anchor
-  should do.
+  the revert anchor for that file was ambiguous and unreadable off this machine. Three of the six
+  hashes reproduce from `1116e1a`, the first commit, via `git show 1116e1a:framework/<path> |
+  sha256sum` (cors.rs, policy.rs, engine.rs); `app.rs` and both `response.rs` lines match no committed
+  blob at either layout, nor a CRLF variant, because they were taken on a working tree that changed
+  before that commit. The file now carries a dated header stating that, naming which pair disagrees
+  with itself, and recording that `sha256sum -c` parses the comments and reports six FAILED, which is
+  what a pre-optimization anchor should do.
 - **Linux typing, the cheap half of PROB-0012.** `rustup target add x86_64-unknown-linux-gnu` works;
   `cargo check --workspace --target` fails in exactly one place — `ring v0.17.14`'s build script wants
   `x86_64-linux-gnu-gcc` (`ToolNotFound`) — with no gcc/clang/zig on PATH and no WSL (`wsl -l -v`
@@ -816,10 +820,26 @@ where a probe cannot be committed the document carries the reading, the exact co
   comment and a `.txt` transcript are outside it (two existed, both fixed above); and a POSIX absolute
   path without a `file://` prefix is not matched, because a leading `/` in these documents is almost
   always a route.
+- **An independent reviewer checked the two commits, and refuted two of my numbers.** Read-only, one
+  verdict (SHOULD-FIX), per-point evidence. It confirmed the gate's rule on temp roots outside the
+  repository, replayed the pre-track report (6 findings at the six sites), and re-ran the tests — then
+  refuted the hash archaeology above and the archive count. The hash scan had iterated the recorded
+  table's short paths (`middleware/src/cors.rs`) instead of the full ones, so every lookup missed and
+  the uniform negative was an artifact of an unused variable, not a fact about the tree; a second scan
+  tested only CRLF variants. The reviewer also showed the POSIX test passed under the old `as_path`
+  because the finding echoes the token the assertion looked for. All three are fixed in the follow-up
+  commit whose subject names the review:
+  header and baseline corrected, counts corrected (12 → 16, not 11 → 16), and the test now asserts
+  `as_path(...) == Path("/etc/run.txt")` plus the folded text of three Windows spellings — both
+  mutants are caught (2 failures under the old `as_path`, 7 fixture tests under the old regex).
+  Reviewer's unverified list, kept: that `C:/tmp/t79-post-test.log` came from the exact committed
+  tree; that the four logs byte-match the scratch originals (those copies are gone — `cmp` was only
+  ever possible against `aether-bench-compare`'s copies of `run5`/`run6`); fmt/clippy not re-run by
+  the reviewer.
 - **Gates on this tree.** `cargo fmt --all -- --check` 0 bytes; `cargo clippy --workspace --all-targets
   -- -D warnings` exit 0 / 0 warnings; `cargo test --workspace` **527 / 0 / 1** over 50
   `test result:` lines (the only Rust edit is a doc comment); governance `python -B -m unittest
-  discover -s .project-governance/tools/tests` exit 0 at **76 tests** (61 before, 15 new);
+  discover -s .project-governance/tools/tests` exit 0 at **77 tests** (61 before, 16 new);
   `cite_check.py` 66 citations / 45 spans / 0 findings; `evidence_check.py` **33 documents / 0
   findings**; `validate` **exit 1** on the same four standing findings. **Nothing pushed.**
 
