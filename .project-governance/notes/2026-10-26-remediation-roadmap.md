@@ -335,3 +335,13 @@ The same pass took the cheap half of PROB-0012: the Linux target installs and
 suspected shadowing defect in `use tokio::signal::unix::signal` was refuted by compiling, so it is not
 in the record as a defect. The full workspace still waits on the owner's Linux host or cross C
 toolchain.
+
+## 13. Track 82 (executed 2026-10-27, governance) — one command, and a red line that cannot grow
+
+§0's table states the gates; from track 82 one command runs them: `bash gates.sh` at the repository
+root. It prints one line per gate and exits non-zero if any failed. `validate` is the exception that
+needed a decision, not a workaround: its exit 1 is pinned to exactly the four standing findings, the
+same set the recycling ratchet test guards, so a fifth finding fails the run and a missing one fails
+it too. Register: `2026-10-21-improvement-register.md`, `## Track 82`. The four earlier hygiene
+commits of the same pass (map, PROB-0009 retitle, track index) are recorded there as well. Nothing in
+this track changes what any gate checks; it changes who has to remember to run them.
