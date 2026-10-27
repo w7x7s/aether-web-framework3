@@ -30,6 +30,7 @@ section. The index below names, for every track, the file and section that actua
 | 79–81 | register headings | `## Track 81` (line 2692), `## Track 80` (line 2726), `## Track 79` (line 2810); roadmap §10–§12 mirrors them |
 | 82 | register heading | `## Track 82` (line 2885); roadmap §13 mirrors it |
 | 83 | register heading | `## Track 83` (line 2917); roadmap §14 mirrors it |
+| 84 | register heading | `## Track 84` (line 2959); roadmap §15 mirrors it |
 
 ## Rule from 2026-10-27
 

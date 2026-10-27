@@ -2955,3 +2955,38 @@ channel, not by a wire change and not by a log the framework writes on its own.
   (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
   PROB-0009 removed with `done` (`event_log.jsonl`, 2026-10-27T13:52:46Z); the four remaining open
   items are PROB-0004, PROB-0005, PROB-0011 and PROB-0012. **Nothing pushed.**
+
+## Track 84 — the receive deadline is its own budget, not the handler's (2026-10-27)
+
+The matrix's item 2: one `request_timeout` served three roles — the HTTP/1 total receive deadline
+(`app.rs`, the 408 arm), the HTTP/2 body deadline (`http2.rs`), and the handler execution timeout
+(`serve.rs:dispatch`). A legitimately slow upload therefore shared its budget with handler
+execution, and the only way to admit it was to grant every handler the same extension.
+
+- **The split.** `ServerLimits` gains `receive_timeout` (default 30 s, the previous shared value),
+  and `AetherConfig` gains `max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS` (default 30 s;
+  `from_env` refuses `0`, like the other two impossible-zero bounds). `limits_for` maps it, the
+  HTTP/1 408 check and the HTTP/2 body deadline read it, and `serve.rs:dispatch` keeps
+  `request_timeout`. The handler clock starts only after the request has arrived, so the two
+  numbers cannot leak into each other by construction.
+- **Pins, both directions.** `slow_trickle_receives_408_within_the_total_receive_deadline`
+  (`http_e2e`) sets only `max_receive_time` and leaves the handler budget at its 30 s default, so
+  a trickle is refused by the receive number alone. `a_slow_upload_is_not_bounded_by_the_handler_timeout`
+  sets a 100 ms handler timeout and a 5 s receive budget, then trickles a 4-byte body over ~0.6 s
+  and requires 200 `got:4`; the HTTP/2 stalled-body test now configures `max_receive_time`. The
+  derivation unit test asserts both fields land where they belong. Sensitivity measured by
+  restoring the coupling in the 408 check: both wire tests fail (the trickle panics on its 3 s
+  poll deadline, the upload gets cut at 100 ms), and restored, green.
+- **Docs.** docs/07 (struct + a paragraph that names the split and both tests), docs/09 (both
+  structs), docs/08 and `FULL_FRAMEWORK_DOCUMENTATION_AR.md` samples, both READMEs (env table; the
+  receive-deadline gap bullet is now the resolved statement), the matrix (slow-client row, HTTP/2
+  row, item 2 closed, counts), the PRR (§4.2 marked superseded, the trickle-probe row annotated,
+  a thirteenth reading). The insert moved every `docs/*.md` app.rs coordinate below it by one:
+  four abbreviated `:N` citations and 18 pins were re-derived, and `cite_check.py` now reports
+  66 citations / 45 spans / 0 findings. The sweep also caught a link that was already dead at
+  HEAD — the PRR pointed the wire-budget check at `app.rs:2247`, which is a bare `return;`; it now
+  points at 2285, where the check is.
+- **Readings on the committing tree:** `bash gates.sh` exit 0 — fmt PASS, clippy PASS (one initial
+  `byte_char_slices` finding in the new test, fixed rather than allowed), tests PASS (530 / 0 / 1
+  over 51 `test result:` lines; 305 unit + 219 integration + 6 doc), govtests PASS (77), cite
+  66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings. **Nothing pushed.**

@@ -363,3 +363,14 @@ doctest take the suite to 529 / 0 / 1 over 51 `test result:` lines. Register:
 `2026-10-21-improvement-register.md`, `## Track 83`. Commits `a0c1b94` (framework) and `1f01275`
 (docs, which also re-derived 30 citations after the code moved lines). Nothing in this track changes
 a protocol or adds a wire field; it changes where an operator can look when a 500 has no body.
+
+## 15. Track 84 (executed 2026-10-27, framework) — the receive deadline stands on its own
+
+Every request used to be received under `max_request_time`, the same number that bounds handler
+execution, so a slow-but-legitimate upload could only be admitted by giving every handler the same
+extension. The receive phase (HTTP/1 head and body, HTTP/2 body) is now bounded by
+`max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS`, and `max_request_time` bounds only the handler.
+Defaults are unchanged (30 s each), so no deployed behaviour moves unless an operator sets the new
+knob. Two wire tests pin the independence in both directions, and the HTTP/2 stalled-body test moved
+to the new setting. Register: `2026-10-21-improvement-register.md`, `## Track 84`. The suite reads
+530 / 0 / 1 over 51 `test result:` lines. Nothing pushed.
