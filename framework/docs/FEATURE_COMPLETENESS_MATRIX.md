@@ -20,9 +20,9 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **540 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-27 on the track-86 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
-  and the 66 tests added since are the slices recorded per track in
+- `cargo test --workspace` — **554 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-28 on the track-91 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+  and the 80 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -70,10 +70,16 @@ row was exercised by tests or a live server check.
   `http2` unit test that names the same `413` phrase — took it to 546, and track 90's three —
   the `aether-runtime` crate's first tests, over a real socket: a request split across two
   reads answered once, two pipelined requests in one read answered twice, and a malformed
-  request answered `400` with `Connection: close` — took it to 549. Every
+  request answered `400` with `Connection: close` — took it to 549, and track 91's five — one
+  `aether-openapi` unit test that pins the document's spec-named keys (`operationId`, not the
+  Rust field name `operation_id`, which is what the generator emitted until the facade test read
+  its own output) plus four `facade_wiring` tests that reach the security and OpenAPI crates
+  only through `aether::` (a precomputed HS256 token verified, a token signed with another key
+  rejected, the constant-time comparison, the desync audit on an ambiguous and an unambiguous
+  head, and a generated OpenAPI document) — took it to 554. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **309 unit tests** in the crates, **234 integration tests
-  across 18 checked-in targets** (`http_e2e` 54 raw-socket wire tests — the
+  **310 unit tests** in the crates, **238 integration tests
+  across 19 checked-in targets** (`http_e2e` 54 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, and shutdown sending a 1001 going-away close frame; plus the two
@@ -87,7 +93,8 @@ row was exercised by tests or a live server check.
   preface-only close and the two concurrency-cap tests that share one overflow helper —
   `scheduler/tests/engine.rs` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 11,
   `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 9,
-  **`response_exit` 5**, **`extensions_e2e` 8**, `memory_reprice` 4, `stress` 2,
+  **`response_exit` 5**, **`extensions_e2e` 8**, **`facade_wiring` 4**, `memory_reprice` 4,
+  `stress` 2,
   `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
   and **6 doc tests**.
   Inside the 61-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
@@ -331,9 +338,9 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Live certificate reload (no restart) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE (ecosystem) | NOT_APPLICABLE (ecosystem) | `TlsAcceptor::replace_certificates` validates a complete new table first and then swaps one `Arc` under a lock: success is visible to the next handshake, failure leaves the currently-served chain byte-identical (asserted by `Arc::ptr_eq` before/after a rejected reload). A cert renewed by a cron job therefore needs no restart, and a bad reload cannot take TLS down. For Axum/Actix this is the TLS library's job, not a framework feature |
 | OCSP stapling / revocation | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | `TlsCertSet::with_ocsp` attaches a response to the served `CertifiedKey`, but this build neither fetches nor verifies one and enforces no CRL/OCSP — stated as a limit, not implied by the type existing |
 | `Host` header validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Same feature as the middleware table row: opt-in `AetherApp::enable_host_validation`, applied after the head parses and before routing, static-file work or upgrade; 400 whose body never echoes the refused host. This row was stale (it still said "no host allow-list") while the feature and its wire test existed |
-| JWT validation (HS256) | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether-security` (standalone crate, zero dependents; `aether` does not depend on it): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check; 7 tests in that crate only |
-| Constant-time comparison | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `constant_time_eq` in `aether-security` + `ring::hmac::verify` in its JWT path; not exported through `aether` |
-| Request desync audit | UNWIRED_IMPLEMENTATION | NOT_APPLICABLE | NOT_APPLICABLE | `aether_security::smuggling::audit_request_desync` rejects a parsed `HeaderMap` that carries both `Content-Length` and `Transfer-Encoding`, or a repeated `Content-Length`. Nothing in `aether` calls it: the parser has its own rejection rules (the request-smuggling rows in this matrix), so this is a second, unwired check rather than the enforcement point. Added to the matrix 2026-10-27 (track 88) — the capability existed in the crate and was not listed anywhere |
+| JWT validation (HS256) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | Reachable from the facade as `aether::JwtValidator` and `aether::JwtValidationOptions` (the crate is also nameable as `aether::security` since track 91): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check. 7 unit tests in `aether-security` plus `a_jwt_verifies_through_the_facade`, which imports only `aether::`, verifies a precomputed HS256 token, and rejects the same claims under another key |
+| Constant-time comparison | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether::constant_time_eq` (and the module path `aether::security::constant_time_eq`) compares equal-length byte strings without early exit; the JWT path's tag check is `ring::hmac::verify`, also constant-time. Pinned by `constant_time_comparison_is_reachable_through_the_facade` |
+| Request desync audit | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether::audit_request_desync` takes an `aether::header::HeaderMap` (the header vocabulary is re-exported with it, so a caller needs no second dependency) and rejects a head carrying both `Content-Length` and `Transfer-Encoding`, or a repeated `Content-Length`. It remains an audit, not the enforcement point: the parser's own rejection rules (the request-smuggling rows above) are what run on every request, and nothing in `aether` calls this one. Added to the matrix 2026-10-27 (track 88); reachable and facade-tested 2026-10-28 (track 91, `the_desync_audit_rejects_conflicting_framing_through_the_facade`) |
 | Secret management | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Environment variables only |
 
 ## Timeouts, resources, lifecycle
@@ -400,7 +407,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 |---|---|---|---|---|
 | Typed route registration | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Method-specific builders; PATCH supported |
 | Handler macros | NOT_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | Manual closures |
-| OpenAPI generation | UNWIRED_IMPLEMENTATION | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Manual `OpenApiSpec` builder in `aether-openapi` (zero dependents; no shipped crate references it); not generated from routes |
+| OpenAPI generation | PARTIALLY_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Reachable at `aether::openapi` since track 91 (2026-10-28): `OpenApiSpec::new` builds an OpenAPI 3.1.0 document with `BTreeMap`-stable key order and `to_json` serialises it. It is a manual builder — paths and operations are added by hand, not derived from the registered routes — which is why the row is partial rather than verified. Pinned by `the_document_uses_the_specs_field_names` (the key is `operationId`; until track 91 it serialised the Rust field name `operation_id`, which no OpenAPI consumer reads) and `an_openapi_document_is_generated_through_the_facade` |
 | Environment configuration | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Seven `AETHER_*` variables, strict parsing; `workers` sizes the runtime when `AetherApp::run` builds it (track 62), and the banner prints the active count, not the requested one |
 | Startup banner / diagnostics | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Banner now states actual runtime/allocator |
 | Compiling examples | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `basic_api`, `full_async_api` compile in the workspace |
@@ -423,12 +430,12 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 102 |
-| PARTIALLY_IMPLEMENTED | 8 |
+| VERIFIED_IMPLEMENTED | 105 |
+| PARTIALLY_IMPLEMENTED | 9 |
 | NOT_IMPLEMENTED | 19 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
-| UNWIRED_IMPLEMENTATION | 4 |
+| UNWIRED_IMPLEMENTATION | 0 |
 | NOT_APPLICABLE | 2 |
 
 Total: 135 rows.
@@ -442,7 +449,11 @@ itself three rows low** (it read 99 / 10 / 17 = 131 against the 100 / 10 / 19 = 
 method reads on the same commit): it missed one `VERIFIED_IMPLEMENTED` row and two
 `NOT_IMPLEMENTED` rows. Track 88's changes are the two logging rows (`PARTIALLY_IMPLEMENTED` →
 `VERIFIED_IMPLEMENTED`), one new `UNWIRED_IMPLEMENTATION` row for the desync audit, and the evidence
-corrections, so the arithmetic from 134 is −2 partial, +2 verified, +1 unwired = 135.
+corrections, so the arithmetic from 134 is −2 partial, +2 verified, +1 unwired = 135. Track 91's
+changes take the four unwired rows to zero: +3 verified (*JWT validation*, *Constant-time
+comparison* and *Request desync audit* now have a dependent and a facade-only test) and +1 partial
+(*OpenAPI generation* is reachable but still a manual builder), so 102 + 3 = 105 verified, 8 + 1 = 9
+partial, 4 − 4 = 0 unwired, and the total stays 135.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The

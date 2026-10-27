@@ -49,20 +49,22 @@
 | `aether-router` | شجرة المسارات `RadixRouter` مع فحص الأفعال بالـ 64-Bit Bitmask |
 | `aether-runtime` | حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP |
 | `aether-middleware` | الترويسات الأمنية، CORS، ومسجل الطلبات الدقيق بالميكروثانية |
-| `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** (غير موصولة بالواجهة الموحدة) |
+| `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **موصولة بالواجهة الموحدة منذ المسار 91 (2026-10-28): `aether::{JwtValidator, JwtValidationOptions, VerifiedJwt, constant_time_eq, audit_request_desync}`** |
 | `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بسرعة تعليمات SIMD — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |
 | `aether-serialization`| تسلسل وإلغاء تسلسل JSON الفائق عبر `serde`. **حزمة قائمة بذاتها: لا تعتمد عليها `aether`. لا يوجد أي استخدام لـ `sonic-rs`** — يظهر فقط في `framework/Cargo.toml` ضمن `[workspace.dependencies]` ولم يشر إليه أي عضو في الـ workspace |
 | `aether-dependency` | حاوية حقن التبعيات بحل شجرة الرسم البياني `Topological DAG Sort` |
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
-| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON تلقائياً — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
+| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON يدوياً — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)؛ المخطط لا يُولَّد من المسارات تلقائياً** |
 | `aether-observability`| مؤقتات الأداء الميكروية `RequestTimer` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
 
-> **حالة التوصيل (تحقّق 2026-10-20).** `aether` تعتمد على ثماني حزم فقط: `aether-core`،
-> `aether-http`، `aether-router`، `aether-runtime`، `aether-middleware`، `aether-dependency`،
-> `aether-scheduler`، `aether-websocket`. الحزم `aether-security`، `aether-observability`،
-> `aether-serialization`، `aether-openapi` تُبنى وتُختبر داخل الـ workspace لكن لا يعتمد عليها أي
-> عضو فيها (`cargo tree -i` يعطي صفر اعتماديات)، وأمثلتها أدناه تستخدم استيراداً مباشراً لاسم الحزمة
-> وليس عبر `aether`. لا تعتبرها ميزة متاحة في الإطار حتى تُوصَل بالواجهة الموحدة.
+> **حالة التوصيل (تحقّق 2026-10-20، صُحّحت 2026-10-28).** `aether` تعتمد الآن على عشر حزم:
+> `aether-core`، `aether-http`، `aether-router`، `aether-runtime`، `aether-middleware`،
+> `aether-dependency`، `aether-scheduler`، `aether-security`، `aether-websocket`، `aether-openapi`.
+> وُصلت `aether-security` و`aether-openapi` في المسار 91 وتُعاد تصديرهما عبر `aether::{security,
+> openapi}` وأسمائهما في جذر الواجهة، مع اختبارات `facade_wiring` التي تستورد من `aether::` فقط.
+> الحزمتان `aether-observability` و`aether-serialization` ما زالتا تُبنى وتُختبر داخل الـ workspace
+> دون أن يعتمد عليها أي عضو (`cargo tree -i` يعطي صفر اعتماديات)، وأمثلتهما أدناه تستخدم استيراداً
+> مباشراً لاسم الحزمة وليس عبر `aether`.
 
 ---
 
@@ -423,11 +425,12 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
 
 ### ج) المقارنة في زمن ثابت لمنع هجمات التوقيت (`constant_time_eq`):
 
-> `aether_security` ليست جزءاً من حزمة `aether` (انظر حالة التوصيل في §1): استخدمها بإضافة
-> `aether-security` إلى `Cargo.toml` مباشرة، وليس عبر `aether`.
+> صارت `aether_security` موصولة بالواجهة الموحدة منذ المسار 91 (2026-10-28): استخدم
+> `aether::constant_time_eq` أو `aether::security::constant_time_eq`. واستيراد الحزمة مباشرةً
+> (`aether_security::…`) يبقى صالحاً لمن لا يريد الواجهة الموحدة.
 
 ```rust
-use aether_security::constant_time_eq;
+use aether::constant_time_eq;
 
 let expected_hash = b"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 let provided_hash = b"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
@@ -437,7 +440,7 @@ let is_valid = constant_time_eq(expected_hash, provided_hash);
 
 ### د) التحقق من توقيع JWT:
 ```rust
-use aether_security::JwtValidator;
+use aether::JwtValidator;
 
 let validator = JwtValidator::new(b"your-256-bit-secret-key-here");
 let raw_token = "header.payload.signature";
@@ -689,13 +692,13 @@ if let Ok(Some((frame, consumed))) = parse_frame(&raw_ws_frame) {
 
 ## 13. المولد التلقائي لمواصفات OpenAPI v3.1
 
-> `aether_openapi` ليست جزءاً من حزمة `aether` ولا تُولَّد المخطط من المسارات تلقائياً: المخطط
-> يُبنى يدوياً عبر `OpenApiSpec`. انظر «حالة التوصيل» في §1.
+> صارت `aether_openapi` موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، لكن المخطط
+> يُبنى يدوياً ولا يُولَّد من المسارات تلقائياً.
 
 إنشاء مخطط توثيق Swagger / OpenAPI 3.1 بدون التأثير على مسار معالجة الطلبات:
 
 ```rust
-use aether_openapi::{OpenApiSpec, PathItem, Operation, ResponseSpec};
+use aether::openapi::{OpenApiSpec, PathItem, Operation, ResponseSpec};
 
 let mut spec = OpenApiSpec::new("Aether High-Performance REST API", "1.0.0");
 

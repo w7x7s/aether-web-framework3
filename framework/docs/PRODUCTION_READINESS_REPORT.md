@@ -4,10 +4,13 @@
 **Workspace:** `aether-web-framework/framework` (no VCS metadata in this snapshot)
 **Toolchain:** rustc 1.98.1 (48a229cea 2026-09-01), cargo 1.98.1, edition 2024
 
-> **Protocol status has moved since this date.** Everything below is the 2026-10-18 record and is
+> **Protocol and crate-wiring status have moved since this date.** Everything below is the
+> 2026-10-18 record and is
 > left unedited. As of 2026-10-21 Aether also speaks HTTP/2 — over TLS when ALPN negotiates `h2`,
 > and over cleartext on a listener that opts into `AetherApp::enable_h2c` — and HTTP/3 remains
-> unimplemented. The live statement is
+> unimplemented. As of 2026-10-28 (track 91) `aether` depends on `aether-security` and
+> `aether-openapi` and re-exports them, so every sentence below that either crate is unreachable
+> from the facade describes the 2026-10-18 tree. The live statement is
 > [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
 This report records what was actually changed, tested, and measured. Where a claim could not

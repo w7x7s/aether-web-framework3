@@ -65,19 +65,20 @@ This document specifies the core engineering assets, non-negotiable architectura
 | **Zero-Copy Parser** | Adding excessive string conversion layers | Retain `RequestView` slice borrowing | **PROTECTED** |
 | **RadixRouter & Bitmasks** | Replacing with dynamic regex or boxing | Retain stack `SmallVec` and bitmask matching | **PROTECTED** |
 | **Dependency DAG** | Runtime dynamic reflection | Keep precompiled Kahn's algorithm at boot | **PROTECTED** |
-| **JWT Constant-Time** | Naive `==` string checks | Retain `ring::hmac` verification and the hand-written `constant_time_eq` | **PROTECTED — but in `aether-security`, which `aether` does not depend on (see note below)** |
+| **JWT Constant-Time** | Naive `==` string checks | Retain `ring::hmac` verification and the hand-written `constant_time_eq` | **PROTECTED — reachable from the facade since track 91 (2026-10-28) as `aether::JwtValidator` and `aether::constant_time_eq`** |
 | **RFC 9112 Hardening** | Permissive header parsing | Retain strict desync & smuggling checks | **PROTECTED** |
 | **Zero Global Contention** | Global logger / route locks | Monomorphic inline execution & atomic counters | **PROTECTED** |
 | **Request-scoped `Extensions`** | Attaching the map to the connection, or cloning `RequestContext` per middleware | Keep exactly one owner per request (the context moves, it is never cloned) and hand values over by `remove`; a non-`Clone` value is the tripwire | **PROTECTED — `extensions_are_per_stream_never_per_connection` holds four concurrent HTTP/2 streams in the chain at once and requires each to read only its own value, and `extensions_do_not_leak_between_requests_on_one_connection` does the same for two keep-alive HTTP/1.1 requests on one socket** |
 | **Middleware covers every route, WebSocket included** | A route kind registered outside the wrapped handler maps, so a guard silently protects HTTP only. Or the chain's answer is discarded once the route is reached, so a guard that checks after `next` has no power | Fold the route's chain around the upgrade request and dispatch it through the same path as an HTTP handler; upgrade only when the chain returns the terminal's `101` untouched, otherwise serve the guard's status — including when the guard forks the chain into `tokio::spawn` or races it with `select!` | **PROTECTED — `a_websocket_upgrade_runs_the_app_middleware_chain`, `a_middleware_can_refuse_a_websocket_upgrade`, `a_middleware_that_answers_after_next_refuses_the_upgrade`, `a_middleware_hanging_after_next_times_the_upgrade_request_out`, `a_panicking_middleware_answers_the_upgrade_request_with_500` (before and after `next`), `a_middleware_that_forks_the_chain_still_answers_the_upgrade_request`, `a_middleware_that_abandons_the_chain_future_refuses_the_upgrade`, `editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`, `group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route`, `middleware_registered_after_a_websocket_route_does_not_wrap_it` (PROB-0017, 2026-10-21). Calling `next` twice is not a case to protect: `Next` consumes a non-`Clone`, crate-internal-constructed `RequestContext`, so it does not compile. The handshake line itself stays frontend-synthesized, so middleware cannot add a header to a successful upgrade, and it cannot revoke one by editing `RequestContext::headers` either — the validator reads the parsed store, and that asymmetry is a documented field-level contract (PROB-0005). `allows_upgrade` is a transport capability, not a header scan, so only a non-`GET` (405) or an HTTP/2 stream (400) is refused before the chain; a plain `GET` on a WS route runs it and the validator answers 400/426** |
 
-> **Wiring note (verified 2026-10-20).** The JWT / constant-time row protects code that lives in
-> the standalone `aether-security` crate. `aether` depends on `aether-core`, `-http`, `-router`,
-> `-runtime`, `-middleware`, `-dependency`, `-scheduler` and `-websocket` only, so JWT validation
-> is **not** reachable from the framework a user installs. `aether-security`,
-> `aether-observability`, `aether-serialization` and `aether-openapi` build and test inside the
-> workspace but have zero dependents. The `subtle` crate referenced here previously is not a
-> dependency of any member.
+> **Wiring note (verified 2026-10-20; corrected 2026-10-28).** The JWT / constant-time row protects
+> code that lives in `aether-security`. Until track 91 the facade did not depend on it, so the
+> capability was not reachable from the framework a user installs. `aether` now depends on
+> `aether-security` and `aether-openapi` and re-exports them as
+> `aether::{JwtValidator, JwtValidationOptions, VerifiedJwt, constant_time_eq, audit_request_desync}`,
+> `aether::security`, `aether::openapi` and `aether::header`, pinned by the `facade_wiring` tests.
+> `aether-observability` and `aether-serialization` still build and test inside the workspace with
+> zero dependents. The `subtle` crate referenced here previously is not a dependency of any member.
 
 ---
 
