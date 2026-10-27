@@ -174,7 +174,9 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 - Fixed duplicate `Connection: close` on handler timeout when the client also requested close.
 - Added a total receive deadline: each request receive phase is bounded by
   `max_request_time`; incomplete requests receive `408` and the connection closes. The 5 s
-  per-read idle timeout remains.
+  per-read idle timeout remains. **Superseded 2026-10-27 (track 84):** the receive deadline is now
+  its own setting, `max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS`; `max_request_time` bounds
+  handler execution only.
 - Added `static_dir` and `static_dir_with_cache`: async file I/O, MIME detection, strong ETag,
   `Cache-Control`, conditional GET, no directory listing, traversal protection.
 - Retained earlier fixes: HEAD→GET fallback with body suppression, CORS preflight only when no
@@ -306,7 +308,7 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 | `cargo check --workspace --all-targets` | clean, exit 0 |
 | `cargo build --release --workspace` | success (fresh run in this round; see §7) |
 | `python aether_e2e_probe.py` (release probe, earlier round) | **86 checks, 86 passed, 0 failed** |
-| Trickle-client probe (8 s `max_request_time`, earlier round) | `HTTP/1.1 408 Request Timeout` at 8.1 s |
+| Trickle-client probe (8 s receive deadline — then configured as `max_request_time`, earlier round) | `HTTP/1.1 408 Request Timeout` at 8.1 s |
 | Startup to first accepted connection (3 runs, earlier round) | 80.9 / 76.6 / 83.0 ms |
 
 **Re-measured on the final tree, 2026-10-21** (the four rows above are the 2026-10-18 snapshot and
@@ -475,6 +477,14 @@ new `error_reporting` target's one wire test), doc **6** (5 → 6: the runnable 
 reproducible by the same rule: 527 plus the one `#[tokio::test]` attribute and the one doctest this
 slice added. This describes the tree in the repository now; the eleventh superseded the tenth in the
 same way.
+
+Re-measured a thirteenth time 2026-10-27, same method, on the tree that carries track 84's receive
+budget split: unit **305** (held — the slice added no unit test), integration **219** (218 → 219:
+`http_e2e`'s `a_slow_upload_is_not_bounded_by_the_handler_timeout`, which trickles a body past a
+100 ms handler timeout and is served because the receive budget is its own setting), doc **6**
+(held), 51 `test result:` lines, total **530 passed / 0 failed / 1 ignored**. The count is
+reproducible by the same rule: 529 plus the one `#[tokio::test]` attribute this slice added. This
+describes the tree in the repository now; the twelfth superseded the eleventh in the same way.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -1387,7 +1397,7 @@ the mismatch and the reason for it, and located the two enforcements:
   the cumulative chunked decode at `:647` and `:664`, and HTTP/2's DATA payloads at
   [framework/aether/src/http2.rs:432](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/http2.rs#L432);
 - the connection bounds the **wire** at
-  [framework/aether/src/app.rs:2247](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2247):
+  [framework/aether/src/app.rs:2285](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2285):
   `conn_buf.len() + n > max_header_bytes + max_body_bytes`, which on the defaults is a
   2,105,344-byte budget, answered 413 with `Connection: close`.
 

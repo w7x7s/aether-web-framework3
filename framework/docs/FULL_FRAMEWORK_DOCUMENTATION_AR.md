@@ -102,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         max_body_bytes: 10 * 1024 * 1024,  // 10 MB
         max_headers_count: 64,             // عدد أسطر الترويسة لكل طلب
         max_request_time: Duration::from_secs(30),
+        max_receive_time: Duration::from_secs(30), // ميزانية استقبال مستقلة عن مهلة المعالج
         ..AetherConfig::default()
     };
 

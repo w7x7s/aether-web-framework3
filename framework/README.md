@@ -199,6 +199,7 @@ The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 | `AETHER_MAX_HEADER_BYTES` | `8192` | Request head budget |
 | `AETHER_WORKERS` | CPU count | Tokio worker threads. Applied when the app builds its own runtime (`AetherApp::run`, as `basic_api` does); on `listen`/`serve` the caller's runtime decides the count and the banner says so |
 | `AETHER_MAX_REQUEST_TIME_SECS` | `30` | Per-handler timeout |
+| `AETHER_MAX_RECEIVE_TIME_SECS` | `30` | Total receive budget for one request, head and body, on both frontends. Independent of the handler timeout: a slow upload is admitted or refused by this number alone, and an over-budget request receives `408` |
 | `AETHER_MAX_RESPONSE_TIME_SECS` | `10` | Response write timeout |
 | `AETHER_KEEP_ALIVE_TIMEOUT_SECS` | `60` | Idle keep-alive bound before a connection is closed |
 | `AETHER_MAX_HEADERS_COUNT` | `100` | Header **field lines** per request; HTTP/1 answers an over-budget section with 431, the HTTP/2 frontend counts the same budget. `from_env` rejects `0` |
@@ -316,9 +317,11 @@ attribution in the earlier draft was wrong.
   SNI, and live certificate reload through `TlsAcceptor::replace_certificates`. Revocation is
   **not** enforced — no OCSP verification and no CRL checking — so a revoked certificate keeps
   being served until it is reloaded away.
-- The total receive deadline reuses `AETHER_MAX_REQUEST_TIME_SECS`, which is also the handler
-  timeout. A legitimately slow large upload therefore shares its budget with handler
-  execution; a dedicated header/body timeout setting is still missing.
+- The total receive deadline is its own setting (`AETHER_MAX_RECEIVE_TIME_SECS`), separate from the
+  handler timeout (`AETHER_MAX_REQUEST_TIME_SECS`): a legitimately slow large upload no longer
+  shares its budget with handler execution. Pinned in both directions by
+  `slow_trickle_receives_408_within_the_total_receive_deadline` and
+  `a_slow_upload_is_not_bounded_by_the_handler_timeout`.
 - Cookies are parsed but not signed or encrypted.
 - The server answers HTTP/1.1 requests as HTTP/1.1 — including HTTP/1.0 requests, which get a
   `HTTP/1.1` status line — and HTTP/2 only on a connection that asked for it: one whose ALPN
@@ -336,9 +339,9 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-27 on the track-83 tree) is **529 tests, 0 failures, 1 ignored** — 305 unit +
-218 integration + 6 doc tests — with
-the integration half spread over 16 checked-in targets: 52 raw-socket end-to-end tests in
+The suite (re-measured 2026-10-27 on the track-84 tree) is **530 tests, 0 failures, 1 ignored** — 305 unit +
+219 integration + 6 doc tests — with
+the integration half spread over 16 checked-in targets: 53 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 38 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an

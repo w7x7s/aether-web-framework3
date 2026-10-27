@@ -18,6 +18,7 @@ pub struct ServerLimits {
     pub write_timeout: Duration,     // مهلة كتابة الاستجابة (افتراضياً 10 ثوانٍ)
     pub keep_alive_timeout: Duration,// مهلة الحفاظ على الاتصال (افتراضياً 60 ثانية)
     pub request_timeout: Duration,   // مهلة تنفيذ المعالج (افتراضياً 30 ثانية)
+    pub receive_timeout: Duration,   // مهلة استقبال الطلب كاملاً — ترويسة+جسم — على الواجهتين (افتراضياً 30 ثانية)
     pub tls_handshake_timeout: Duration, // مهلة إتمام مصافحة TLS (افتراضياً 10 ثوانٍ)
 }
 ```
@@ -27,7 +28,7 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2261-2271`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2262-2272`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
 لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
 
@@ -51,17 +52,24 @@ match read_result {
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2284` ثم يُضمّ المخزون بعد
-خدمة الطلب عند `app.rs:2139-2143`.)
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2285` ثم يُضمّ المخزون بعد
+خدمة الطلب عند `app.rs:2140-2144`.)
 إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
 انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
+
+وفوق مهلة القراءة المفردة، تُقيَّد مرحلة الاستقبال كاملةً (الترويسة والجسم معاً) بـ`receive_timeout`،
+وهو **مستقل** عن `request_timeout` الذي يقيس تنفيذ المعالج فقط: رفعٌ بطيء لكن مشروع لا يُرفض إلا
+بتجاوز ميزانية الاستقبال، ومعالج بطيء لا يُمدَّد له وقت الاستقبال. على HTTP/1 يعيد الطلب المتجاوز
+`408` ويُغلق الاتصال، وعلى HTTP/2 ينتهي جسم التدفقة المتوقفة بالمهلة نفسها. يثبت الفصل
+اختباران: `slow_trickle_receives_408_within_the_total_receive_deadline` و
+`a_slow_upload_is_not_bounded_by_the_handler_timeout`.
 
 ### 2. الحماية من بطء العميل (Write Timeout):
 يتم تغليف كتابة الاستجابة أيضاً بمهلة `write_timeout` لمنع العميل البطيء من احتجاز الـ Worker Task.
 
 ### 3. سقف الاتصالات المتزامنة (Connection Limiting via Semaphore):
 يتم تقييد حلقة الاستقبال `accept()` بـ `tokio::sync::Semaphore`. كما في
-`framework/aether/src/app.rs:1647-1654`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
+`framework/aether/src/app.rs:1648-1655`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
 الإيقاف، وفشل الـ acquire يُنهي حلقة القبول ولا يفشل الخدمة بـ `unwrap`:
 
 ```rust
@@ -87,7 +95,7 @@ let permit = tokio::select! {
   (`framework/aether/src/http2.rs:434`).
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
-  (`framework/aether/src/app.rs:2284`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
+  (`framework/aether/src/app.rs:2285`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
   أن يكبر البافر أكثر. هذا هو الحدّ الذي يحمي الذاكرة، لأن البايتات على الأسلاك والإسخة المفكوكة
   كلاهما مقيم في الطلب حتى يكتمل.
 

@@ -270,6 +270,8 @@ pub struct ServerLimits {
     pub write_timeout: Duration,      // مهلة كتابة الاستجابة إلى المقبس (الافتراضي: 10s)
     pub keep_alive_timeout: Duration, // مهلة إبقاء المقبس مفتوحاً للطلبات التالية (الافتراضي: 60s)
     pub request_timeout: Duration,    // مهلة تنفيذ المعالج (الافتراضي: 30s)
+    pub receive_timeout: Duration,    // مهلة استقبال الطلب كاملاً: ترويسة وجسم، على الواجهتين
+                                      // (الافتراضي: 30s) — مستقلة عن مهلة المعالج
     pub tls_handshake_timeout: Duration, // مهلة إتمام مصافحة TLS (الافتراضي: 10s)
 }
 ```
@@ -291,7 +293,9 @@ pub struct AetherConfig {
     pub max_headers_count: usize,        // 100 سطر ترويسة لكل طلب
     pub max_concurrent_streams: u32,     // 100 تدفقة HTTP/2 لكل اتصال
     pub workers: usize,                  // عمّال Tokio؛ يُطبَّق عبر app.run فقط
-    pub max_request_time: Duration,      // 30s
+    pub max_request_time: Duration,      // 30s — مهلة تنفيذ المعالج فقط
+    pub max_receive_time: Duration,      // 30s — ميزانية استقبال الطلب (ترويسة+جسم)، مستقلة
+                                         // عن مهلة المعالج؛ الطلب المتجاوز يجيب 408
     pub max_response_time: Duration,     // 10s
     pub keep_alive_timeout: Duration,    // 60s
     pub x_request_id: bool,              // إرسال X-Request-ID (الافتراضي: true)

@@ -117,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         max_headers_count: 100,               // عدد أسطر الترويسة المسموح بها لكل طلب
         max_concurrent_streams: 100,          // أقصى عدد تدفقات HTTP/2 متزامنة لكل اتصال
         max_request_time: Duration::from_secs(3),
+        max_receive_time: Duration::from_secs(30), // استقبال رفع بطيء دون توسيع مهلة المعالج
         max_response_time: Duration::from_secs(5),
         keep_alive_timeout: Duration::from_secs(30),
         ..AetherConfig::default()
