@@ -19,6 +19,7 @@
 
 pub mod app;
 pub mod config;
+pub mod diagnostics;
 pub mod extensions;
 pub mod extract;
 pub mod handler;
@@ -51,6 +52,7 @@ pub use app::{
     Next, RequestContext, RouteGroup, WsHandlerFn,
 };
 pub use config::AetherConfig;
+pub use diagnostics::{ErrorReport, ReporterAlreadySet, set_error_reporter};
 pub use extensions::Extensions;
 pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;

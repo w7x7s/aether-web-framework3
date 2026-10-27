@@ -474,10 +474,14 @@ impl ServiceCore {
         if let (Some(l), Some(g)) = (&self.scheduling, &guard) {
             ctx.attach_extension_charge(Arc::clone(l), g.id());
         }
+        let request_serial = ctx.request_serial();
         let task_handle = tokio::spawn(async move {
             // Success must count as completed so handler runs feed the adaptive baselines;
             // on panic or abort the guard still releases via Drop.
-            let result = handler(ctx).await;
+            //
+            // The scope has to live inside the spawned task: a task-local does not cross
+            // `tokio::spawn`, and the handler's error conversion runs in here.
+            let result = crate::diagnostics::within_request(request_serial, handler(ctx)).await;
             if let Some(g) = guard {
                 g.complete();
             }

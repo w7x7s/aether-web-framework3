@@ -306,6 +306,7 @@ async fn serve_request(
         None => path.clone(),
     };
 
+    let (request_serial, request_id) = crate::app::next_request_id();
     let outcome = core
         .serve(Head {
             parts: RequestParts {
@@ -317,7 +318,8 @@ async fn serve_request(
                 headers,
                 header_multi,
                 body: body_bytes,
-                request_id: crate::app::next_request_id(),
+                request_id,
+                request_serial,
                 peer_addr: Some(peer),
                 extensions: crate::extensions::Extensions::new(),
             },

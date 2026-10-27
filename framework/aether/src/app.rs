@@ -28,16 +28,16 @@ use crate::handler::Handler;
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// The identifier `X-Request-ID` and the logger both carry for one request.
+/// The identifier `X-Request-ID` and the logger both carry for one request, plus its numeric
+/// half.
 ///
 /// Shared by the frontends so a request is numbered the same whichever protocol it arrived on —
 /// an HTTP/2 request that consumed a number would otherwise make the HTTP/1 log look like it
-/// skipped ids.
-pub(crate) fn next_request_id() -> String {
-    format!(
-        "req_{:012x}",
-        REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+/// skipped ids. The number travels with the request so a redacted error can name the same id
+/// without formatting a string on the success path.
+pub(crate) fn next_request_id() -> (u64, String) {
+    let serial = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    (serial, format!("req_{serial:012x}"))
 }
 
 /// Trait converting various types into a unified HTTP Response.
@@ -129,10 +129,20 @@ pub trait IntoResponseError: Send {
     /// The `error` field of the JSON body. `None` redacts it and the status phrase is sent
     /// instead, because an internal message can name a table, a path or a port.
     ///
-    /// A redacted message is dropped, not logged: `into_response` runs without the request, so
-    /// there is no logger or request id in scope. A handler that must keep the detail logs it
-    /// before returning `Err`.
+    /// A redacted message is not lost: a 5xx response hands [`Self::redacted_detail`] to the
+    /// [error reporter](crate::diagnostics::set_error_reporter), if one is installed.
     fn error_detail(&self) -> Option<String> {
+        None
+    }
+
+    /// The message to hand the [error reporter](crate::diagnostics::set_error_reporter) when a
+    /// 5xx response redacts it, alongside the request's `X-Request-ID`.
+    ///
+    /// Defaults to `None`, so an error type that redacts also stays silent unless it opts in.
+    /// This is a diagnostics channel, not a wire contract: whatever it returns never reaches the
+    /// response body. It is read only when [`Self::error_detail`] returned `None` for a 5xx, so
+    /// a 4xx — whose detail is already in the body — is never reported twice.
+    fn redacted_detail(&self) -> Option<String> {
         None
     }
 }
@@ -183,6 +193,13 @@ impl IntoResponseError for AetherError {
         }
         Some(self.to_string())
     }
+
+    fn redacted_detail(&self) -> Option<String> {
+        if self.error_status() >= 500 {
+            return Some(self.to_string());
+        }
+        None
+    }
 }
 
 impl<T, E> IntoResponse for Result<T, E>
@@ -199,11 +216,19 @@ where
                 // produced malformed bodies for any message containing `"` or a newline, and
                 // let the error text break out of the value. serde_json escapes it properly.
                 let status = err.error_status();
+                let code = err.error_code();
                 let reason = aether_http::response::canonical_reason(status);
-                let detail = err.error_detail().unwrap_or_else(|| reason.to_string());
+                let detail = err.error_detail();
+                if status >= 500
+                    && detail.is_none()
+                    && let Some(diagnostic) = err.redacted_detail()
+                {
+                    crate::diagnostics::report_redacted_error(status, code.code_str(), &diagnostic);
+                }
+                let detail = detail.unwrap_or_else(|| reason.to_string());
                 let body = serde_json::json!({
                     "error": detail,
-                    "code": err.error_code().code_str(),
+                    "code": code.code_str(),
                 })
                 .to_string();
                 Response::json_status(status, reason, Bytes::from(body))
@@ -269,6 +294,9 @@ pub(crate) struct RequestParts {
     pub header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     pub request_id: String,
+    /// The numeric half of [`Self::request_id`], kept so a redacted error can reconstruct the
+    /// id on the failure path instead of copying the string on every request.
+    pub request_serial: u64,
     pub peer_addr: Option<SocketAddr>,
     /// Values middleware attached for the handler. Empty until something is inserted, so the
     /// per-request cost is zero allocations.
@@ -322,6 +350,8 @@ pub struct RequestContext {
     header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     pub request_id: String,
+    /// The numeric half of the id above; see [`RequestParts::request_serial`].
+    request_serial: u64,
     state: Arc<AppStateContainer>,
     /// The TCP peer that opened the connection, kept private so adding it did not break
     /// construction: this struct already holds private fields, so no caller outside this
@@ -348,6 +378,7 @@ impl RequestContext {
             header_multi: parts.header_multi,
             body: parts.body,
             request_id: parts.request_id,
+            request_serial: parts.request_serial,
             state: Arc::clone(state),
             peer_addr: parts.peer_addr,
             extensions: parts.extensions,
@@ -633,6 +664,11 @@ impl RequestContext {
     /// الحصول على المعرّف الفريد لتتبع هذا الطلب (Request Trace ID).
     pub fn request_id(&self) -> &str {
         &self.request_id
+    }
+
+    /// The numeric half of [`Self::request_id`], used by the redacted-error report.
+    pub(crate) fn request_serial(&self) -> u64 {
+        self.request_serial
     }
 }
 
@@ -1848,7 +1884,7 @@ impl AetherServer {
                                 body_bytes,
                                 consumed,
                             ))) => {
-                                let req_id_str = crate::app::next_request_id();
+                                let (request_serial, req_id_str) = crate::app::next_request_id();
                                 let parts = RequestParts {
                                     raw_uri,
                                     path: path_str.clone(),
@@ -1859,6 +1895,7 @@ impl AetherServer {
                                     header_multi,
                                     body: body_bytes,
                                     request_id: req_id_str,
+                                    request_serial,
                                     peer_addr: Some(peer),
                                     extensions: crate::extensions::Extensions::new(),
                                 };
