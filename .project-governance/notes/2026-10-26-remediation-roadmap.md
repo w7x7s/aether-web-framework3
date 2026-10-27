@@ -497,6 +497,13 @@ annotated when a reading here turns out wrong.
 | D-15 | The *Nested routers* row contradicts the *Per-route middleware* row | it said "no nested state or middleware" while group-scoped middleware is delivered | re-word to "prefix grouping and group middleware; no nested state or mountable sub-app" and keep the status | 88 |
 | D-16 | The *README / docs accuracy* row is a standing "partial" with no measurement | "legacy reports still contain stale claims" | measure it: name the remaining stale documents and why they stay, or flip the row | 88 |
 | D-17 | `aether-security`'s desync audit is absent from the matrix | the crate exports `smuggling::audit_request_desync`, and only JWT + constant-time had rows | add the row with `UNWIRED_IMPLEMENTATION` until track 91 | 88 |
+| D-18 | `AetherConfig::x_request_id` is declared, documented and never read | `grep` found the field only in `framework/aether/src/config.rs`: setting it `false` changed nothing, while its doc claimed the header was under the app's control | carry the flag into `ServiceCore` and gate the header in `post_process`; correct the doc — disabling drops the field, not the id | 89 |
+
+**Status 2026-10-27:** track 89 closed D-07, D-08, D-09, D-10 and D-18, each behind a
+failing-first wire test (the 413 phrase also has an `http2` unit test). D-18 was not in the
+inventory; it surfaced while fixing D-08 and is recorded rather than quietly fixed, because a
+documented setting that does nothing is the same class of defect as the rows above. Every other
+D-row is still open.
 
 ### 19.4 Parity gaps — sequenced, with the dependency that forces the order
 
@@ -553,7 +560,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88�
 | track | scope | owner decision? | first step |
 | --- | --- | --- | --- |
 | 88 | D-01…D-06, D-14…D-17 (docs honesty) | no | count, then correct each row against the source |
-| 89 | D-07…D-10 (response-exit hygiene) | no | write the four failing cases first |
+| 89 | D-07…D-10, D-18 (response-exit hygiene) | no | write the four failing cases first |
 | 90 | D-11 (`aether-runtime` loop) | no | split a request across two reads and watch it fail |
 | 91 | F-01, F-02 (facade wiring) | no | re-export, compile a downstream-style test |
 | 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 21 citations |

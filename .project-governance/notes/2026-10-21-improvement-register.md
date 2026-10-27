@@ -2126,15 +2126,30 @@ making param names per-registration.
   forbidden by `status_forbids_body` (in `framework/http/src/response.rs`, which covers
   `100..200`), so the client waits for a response that is legal to end there. Track 58 (**A6**)
   refused `101` deliberately and *stated* that nothing else in the informational class was decided —
-  this line is that remaining edge, not a contradiction of A6.
+  this line is that remaining edge, not a contradiction of A6. **Closed 2026-10-27 (track 89):**
+  the shared response exit in `framework/aether/src/serve.rs` replaces any handler status in
+  `100..200` with `500` before the head is written, so no bare informational status line can reach a
+  client. `100 Continue` is written straight to the stream by the read loop and never passes that
+  exit, so the legitimate case is untouched. Pinned by
+  `every_1xx_from_a_handler_is_refused_not_only_101` (`103` and `199` both answer `500`); the rule
+  was falsified in both directions by narrowing the condition to `status == 101`, which made
+  `a_101_without_a_handoff_is_never_served` fail `left: 103, right: 500`.
 - `err.error_status()` reaches the status line unclamped — the call in the blanket
   `impl IntoResponse for Result<T, E>` in `framework/aether/src/app.rs` (locate with
   `grep -n "err.error_status()"`): the value comes from a user-implemented `IntoResponseError`, and
   no range check sits between it and the wire — `canonical_reason` and `Response::json_status` both
   take the `u16` verbatim — so `fn error_status(&self) -> u16 { 42 }` or `999` is served as written.
+  **Closed 2026-10-27 (track 89):** the blanket impl now replaces a declared status outside
+  `400..=599` with `500` — code `E5002`, canonical phrase, detail dropped — while `418` still
+  answers `418` with its own phrase and detail. Pinned by
+  `an_error_status_outside_the_error_range_answers_500` (`/declared-success` 200 and
+  `/declared-invalid` 700 both answer `500`; `/declared-teapot` 418 keeps itself).
 - `post_process` in `framework/aether/src/serve.rs` pushes `X-Request-ID` unconditionally (locate
   with `grep -n 'X-Request-ID'`), so a response that already carries the field ends up with two
-  entries of the same name.
+  entries of the same name. **Closed 2026-10-27 (track 89):** it now retains every field whose name
+  is not `x-request-id` and pushes exactly one framework id, so a handler's copy is replaced rather
+  than appended. Pinned by `a_handler_cannot_publish_a_second_x_request_id` (one non-forged id, and
+  an unrelated `X-Kept` survives).
 - Two reason phrases for one status inside one framework: the hand-written refusals say
   `Payload Too Large` (the `AetherError::BodyLimitExceeded` arm and the buffer-limit path in
   `framework/aether/src/app.rs`, and `Refusal::TooLarge` in `http2.rs`) while
@@ -2143,12 +2158,27 @@ making param names per-registration.
   `framework/tests/tests/` finds **no** test asserting `Payload Too Large`, but `docs/00` does name
   the phrase in both languages (line 204 of each), so aligning them costs no test churn and two doc
   lines; it does change bytes on the wire, which is why it is registered and not done.
+  **Closed 2026-10-27 (track 89):** all three code sites now call `canonical_reason(413)`, and both
+  `docs/00` lines say `413 Content Too Large`. Pinned by
+  `a_body_limit_refusal_names_the_canonical_413_phrase` (a handler's `BodyLimitExceeded` and a
+  3,000,000-byte declared head refused at the 2 MiB default) plus the `http2` unit test of the same
+  name for `Refusal::TooLarge`.
+- `AetherConfig::x_request_id` was declared, documented and **never read** — `grep` found the field
+  only in `framework/aether/src/config.rs`, so setting it `false` changed nothing while its doc
+  claimed the header was under the app's control. **Closed 2026-10-27 (track 89):** the flag is
+  carried into `ServiceCore` and gates the header in `post_process`; the doc was corrected too —
+  disabling drops the field, not the id, which is still generated for the request context and the
+  error reporter. Pinned by `the_request_id_header_follows_the_config_flag`.
 
   *(Coordinates in these four bullets are symbol anchors since 2026-10-27 (track 88). The block
   carried line numbers until now, and tracks 84–86 moved two of them without touching the findings:
   the `X-Request-ID` push went from `serve.rs:508` to `:634`, and the unclamped call from
   `app.rs:201` to `:229`. The `Payload Too Large` sites this block listed as four are three on
   today's tree. The "no doc asserts it" sentence was measured on 2026-10-21 and is no longer true.)*
+
+  *(All five bullets above are closed by track 89 on 2026-10-27. The fifth — the dead
+  `x_request_id` knob — was found while fixing the `X-Request-ID` bullet and is recorded here rather
+  than quietly fixed, because it was a documented setting that did nothing.)*
 - `handle_connection`'s read loop in `framework/runtime/src/worker.rs` parses each `&read_buf[..n]`
   standalone and discards the `_consumed` length that `RequestView::parse` returns, so that loop
   cannot serve a request split across two reads nor two pipelined requests in one read. It is **not**
@@ -3273,3 +3303,77 @@ Gates on the final tree (Windows 10.0.26200 x64 MSVC): fmt 0 hunks / 0 files, ex
 line — see B21); tests 540 / 0 / 1 over 51 `test result:` lines; govtests 77 / 0; cite 66
 citations in 10 documents over 45 spans, 0 findings; evidence 33 documents, 0 findings; validate
 exit 1 with the four pinned findings. No code changed. Nothing pushed.
+
+## Track 89 — the response exit stops publishing what a client cannot place (2026-10-27)
+
+Continues roadmap §19.7 row 89 (D-07…D-10), with one row — D-18 — that was not in the inventory
+and surfaced while fixing D-08. The method was the plan's: write the failing case first, watch it
+fail for the reason the defect says, then fix the one boundary the test names.
+
+The five wire cases live in a new target, `framework/tests/tests/response_exit.rs`, because the
+contract belongs to the shared response exit rather than to one protocol or one feature. What each
+measured **before** the fix, and after:
+
+- **D-07 — an unclamped `error_status()`.** A type declaring `42`, `200` or `700` had that value
+  written as the status line. Now the blanket `impl IntoResponse for Result<T, E>` replaces any
+  declared status outside `400..=599` with `500`, code `E5002`, the canonical phrase and no detail;
+  a `418` still answers `418`, keeps `E4003` and keeps its message, so the boundary is a range test
+  and not a whitelist. Pinned by `an_error_status_outside_the_error_range_answers_500`.
+- **D-08 — a second `X-Request-ID`.** A handler that set the field produced two entries on the wire,
+  the handler's first: the test observed `["forged-by-handler", "req_000000000001"]`. `post_process`
+  now retains every field that is not `x-request-id` and pushes exactly one framework id, so the
+  framework's value wins and nothing else is disturbed (`X-Kept` survives). Pinned by
+  `a_handler_cannot_publish_a_second_x_request_id`.
+- **D-09 — a lone informational status.** Track 58 refused a `101` the framework did not produce and
+  said the rest of the class was undecided; a handler's `103` or `199` was written as a bare interim
+  head, leaving the client to wait for a final response. The exit now answers `500` for any status
+  in `100..200`. `100 Continue` is not affected: the read loop writes it straight to the stream, so
+  no legitimate informational status reaches the exit. Pinned by
+  `every_1xx_from_a_handler_is_refused_not_only_101`. The rule was falsified in both directions,
+  not just asserted: narrowing the condition back to `status == 101` made
+  `a_101_without_a_handoff_is_never_served` fail with `left: 103, right: 500`, which is the
+  failure the comment now cites. That existing test had itself pinned the narrow scope, and was
+  rewritten to expect `500` for a `103` while keeping the `418` boundary intact.
+- **D-10 — two names for 413.** Three hand-written refusals said `Payload Too Large` while
+  `canonical_reason(413)` — RFC 9110's `Content Too Large` — said otherwise: the `AetherError`
+  arm, the buffer-limit refusal in `app.rs`, and `Refusal::TooLarge` in `http2.rs`. All three now
+  call the canonical function, and both languages of `docs/00` name the current phrase. Pinned on
+  both paths by `a_body_limit_refusal_names_the_canonical_413_phrase` (a handler's
+  `BodyLimitExceeded`, and a `Content-Length: 3_000_000` head refused at the 2 MiB default) plus
+  the same-named `http2` unit test.
+- **D-18 — a documented setting that did nothing.** `AetherConfig::x_request_id` was declared,
+  documented, and read nowhere outside `config.rs`, so `false` changed no byte. It is now carried
+  into `ServiceCore` and read by `post_process`; `false` drops the header. The doc was wrong in the
+  other direction too — it claimed disabling avoided an allocation, but the id is still generated
+  for the request context and the error reporter, so it saves the field only. Pinned by
+  `the_request_id_header_follows_the_config_flag`.
+
+Interface text corrected with the behaviour: the trait's `error_status` doc states the
+`400..=599` boundary and what a value outside it costs; `AetherApp::ws` says the refusal covers the
+informational class and names the three tests, including why `100 Continue` is exempt; the config
+field's doc says what disabling a header does and does not save.
+
+The edits moved code, so every citation they moved was re-derived rather than guessed: `app.rs`
+grew by 4 lines in the trait doc and 10 inside the blanket impl, `serve.rs` by 8 at the exit and 4
+in `post_process`, `http2.rs` by 1 import line. Root `docs/` citations were corrected in `docs/00`,
+`02`, `05`, `07` and `09`, and the 24 pin keys in `cite_check.py` were moved with them — the gate
+reports 0 findings. The matrix's coordinates were re-derived in the same pass (trait `121-163`,
+impls `165-183` / `185-218` / `220-261`, clamp `233-244`, `http2.rs` `659` and `566`,
+`serve.rs` `596-603`); that pass also found two **pre-existing** stale `http2.rs` coordinates
+(`665` → `659`, `525` → `566`) that tracks 84–86 had moved without a citation gate noticing, which
+is the D-12 gap in miniature.
+
+One mechanical accident: `cargo fmt --all` normalised five touched `.rs` files to LF while the
+tree is CRLF. They were rewritten byte-for-byte to CRLF and `cargo fmt --all -- --check` passes
+under `newline_style = Auto`.
+
+Recount from the per-target `test result:` lines: **546 passed / 0 failed / 1 ignored** over 52
+lines = 309 unit + 231 integration across 17 targets + 6 doc. Track 89 adds 5 integration tests
+(the new `response_exit` target) and 1 unit test (`http2.rs`, 13 → 14; the `aether` lib, 60 → 61).
+`http_e2e` stays at 54 — one test was rewritten, not added — and `http2_e2e` stays at 40.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0 with 0 hunks
+over 0 files; clippy `--workspace --all-targets -- -D warnings` exit 0 with 0 warning/error lines;
+tests **546 / 0 / 1** over 52 `test result:` lines; govtests 77 / 0 (`Ran 77 tests … OK`);
+cite 66 citations in 10 documents over 45 distinct spans, 0 findings; evidence 33 documents,
+0 findings; validate exit 1 with exactly the four pinned findings and no fifth. Nothing pushed.

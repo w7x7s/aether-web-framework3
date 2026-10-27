@@ -29,13 +29,14 @@ section. The index below names, for every track, the file and section that actua
 | 76–78 | not executed | roadmap §5–§7 |
 | 79–81 | register headings | `## Track 81` (line 2692), `## Track 80` (line 2726), `## Track 79` (line 2810); roadmap §10–§12 mirrors them |
 | 82 | register heading | `## Track 82` (line 2885); roadmap §13 mirrors it |
-| 83 | register heading | `## Track 83` (line 2917); roadmap §14 mirrors it |
-| 84 | register heading | `## Track 84` (line 2959); roadmap §15 mirrors it |
-| 85 | register heading | `## Track 85` (line 2994); roadmap §16 mirrors it |
-| 86 | register heading | `## Track 86` (line 3052); roadmap §17 mirrors it |
-| 87 | register heading | `## Track 87` (line 3146); roadmap §18 mirrors it |
+| 83 | register heading | `## Track 83` (line 2967); roadmap §14 mirrors it |
+| 84 | register heading | `## Track 84` (line 3009); roadmap §15 mirrors it |
+| 85 | register heading | `## Track 85` (line 3044); roadmap §16 mirrors it |
+| 86 | register heading | `## Track 86` (line 3102); roadmap §17 mirrors it |
+| 87 | register heading | `## Track 87` (line 3196); roadmap §18 mirrors it |
 | plan 88–103 | roadmap heading | `## 19.` (line 448) — the open-problem inventory; each row becomes a register heading when executed |
-| 88 | register heading | `## Track 88` (line 3227); roadmap §19 D-01…D-06, D-14…D-17 |
+| 88 | register heading | `## Track 88` (line 3257); roadmap §19 D-01…D-06, D-14…D-17 |
+| 89 | register heading | `## Track 89` (line 3307); roadmap §19 D-07…D-10, D-18 |
 
 ## Rule from 2026-10-27
 
