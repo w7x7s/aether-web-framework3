@@ -5,9 +5,10 @@
 //! behaviour — as observable HTTP/wire facts. They are the behavioural
 //! contract any execution-path change (e.g. an inline fast path) must keep
 //! passing. Where the current behaviour is itself a documented compromise
-//! (blocking sync handlers are never preempted; disconnect does not cancel a
-//! running handler; drain aborts the connection but its spawned handler task
-//! finishes as an orphan), the test records that compromise explicitly.
+//! (blocking sync handlers are never preempted; a disconnect cancels an
+//! async handler at its next await point but cannot preempt a blocking one;
+//! drain aborts the connection but its spawned handler task finishes as an
+//! orphan), the test records that compromise explicitly.
 
 use aether::prelude::*;
 use std::net::SocketAddr;
@@ -353,40 +354,139 @@ async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
     server.stop().await;
 }
 
-/// CONTRACT: a client disconnect does NOT cancel an already-running handler:
-/// its side effect completes, the failed write only tears down that one
-/// connection, and the server keeps serving new connections.
+/// CONTRACT: a client whose connection *breaks* while an async handler runs cancels that handler
+/// at its next await point — the side effect never lands — and only that connection is torn
+/// down: the server keeps serving new ones.
+///
+/// The break has to be a reset, not a plain close. A client that closes its socket leaves a FIN,
+/// and a FIN is exactly what a client that shuts down only its write half — and waits for the
+/// response — leaves too; the framework answers that client (see
+/// `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes` in `http_e2e`), so it must
+/// not read departure out of one. This client earns its RST the way a real one does: it pipelines
+/// a request ahead of the slow one, never reads the response that arrives, and then closes. A
+/// socket closed with unread data resets the connection instead of finishing it — on both stacks
+/// the framework targets — which is what a killed process or a dropped link produces too.
+///
+/// The handler signals that it entered, and the client leaves only then, so this measures a
+/// running handler being aborted rather than a task that never started.
 #[tokio::test]
-async fn client_disconnect_does_not_cancel_running_handler() {
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_handler = Arc::clone(&hits);
+async fn client_disconnect_cancels_the_running_handler() {
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let started_handler = Arc::clone(&started);
+    let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
     app.get_async("/slow", move |_: RequestContext| {
-        let hits = Arc::clone(&hits_handler);
+        let started = Arc::clone(&started_handler);
+        let finished = Arc::clone(&finished_handler);
         async move {
+            started.store(true, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(350)).await;
-            hits.fetch_add(1, Ordering::SeqCst);
+            finished.fetch_add(1, Ordering::SeqCst);
             Response::text("late")
         }
     });
+    app.get("/unread", |_| "nobody will read this");
     app.get("/ok", |_| "ok");
 
     let server = TestServer::start(app).await;
 
     let mut client = Client::connect(server.addr).await;
+    // `/unread` is answered first and its response is deliberately never taken, so the close
+    // below has data in the receive buffer and becomes an RST.
+    client.get("/unread").await;
     client.get("/slow").await;
-    drop(client); // abrupt disconnect while the handler is mid-flight
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the handler never started, so the disconnect would measure nothing"
+    );
+    // Loopback delivery is prompt, but the RST condition is the unread bytes, not the clock, so
+    // the wait only has to outlast the server's write of the earlier response.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(client); // a walk-away that never read what was already written
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Past the handler's own 350 ms sleep: an uncancelled handler has finished by now.
+    tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(
-        hits.load(Ordering::SeqCst),
-        1,
-        "documented current behaviour: disconnect does not cancel the handler task"
+        finished.load(Ordering::SeqCst),
+        0,
+        "the handler ran to completion after its client left"
     );
 
     let mut fresh = Client::connect(server.addr).await;
     fresh.get("/ok").await;
     assert_eq!(fresh.response().await.status, 200);
+
+    server.stop().await;
+}
+
+/// A client that sends its next request while the first handler still runs is not gone: the
+/// unread bytes are work, not a farewell. Without this, a watcher that read any readability as
+/// departure would cancel a live connection the moment its client pipelined.
+#[tokio::test]
+async fn a_pipelined_request_does_not_look_like_a_disconnect() {
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let started_handler = Arc::clone(&started);
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let started = Arc::clone(&started_handler);
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            finished.fetch_add(1, Ordering::SeqCst);
+            Response::text("slow")
+        }
+    });
+    app.get("/second", |_| "second");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client.get("/slow").await;
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "the handler never started");
+    // The next request lands on the socket while the first handler is still running.
+    client.get("/second").await;
+
+    assert_eq!(client.response().await.status, 200);
+    assert_eq!(client.response().await.status, 200);
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "a second request arriving mid-handler must not cancel the first"
+    );
+
+    server.stop().await;
+}
+
+/// The other direction: a quiet client that keeps its socket open is not gone. A watcher that
+/// fired on "readable means left" would cancel this handler, and the test above would still
+/// pass — the pair is what pins both sides of the signal.
+#[tokio::test]
+async fn a_client_that_stays_connected_is_not_cancelled() {
+    let mut app = AetherApp::new();
+    app.get_async("/slow", |_: RequestContext| async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        Response::text("done")
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client.get("/slow").await;
+    assert_eq!(client.response().await.status, 200);
 
     server.stop().await;
 }

@@ -486,6 +486,19 @@ budget split: unit **305** (held — the slice added no unit test), integration 
 reproducible by the same rule: 529 plus the one `#[tokio::test]` attribute this slice added. This
 describes the tree in the repository now; the twelfth superseded the eleventh in the same way.
 
+Re-measured a fourteenth time 2026-10-27, same method, on the tree that carries track 85's
+client-disconnect cancellation: unit **305** (held — the slice added no unit test), integration
+**225** (219 → 225: `handler_exec_semantics` 7 → 9 for
+`a_pipelined_request_does_not_look_like_a_disconnect` and
+`a_client_that_stays_connected_is_not_cancelled`; `http2_e2e` 38 → 40 for
+`a_stream_reset_cancels_the_running_handler_and_keeps_the_session` and
+`a_dropped_h2_connection_cancels_its_running_handlers`; `tls_e2e` 9 → 11 for
+`a_tls_client_that_leaves_cancels_the_running_handler` and
+`a_tls_client_that_half_closes_still_gets_its_response`; every other target held), doc **6**
+(held), 51 `test result:` lines, total **536 passed / 0 failed / 1 ignored**. The count is
+reproducible by the same rule: 530 plus the six `#[tokio::test]` attributes this slice added. This
+describes the tree in the repository now; the thirteenth superseded the twelfth in the same way.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown, WebSocket
@@ -713,7 +726,19 @@ lockfile. No dependency was removed.
 ## 9. Remaining work (priority order)
 
 1. Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).
-2. Separate receive/upload timeout from the handler timeout; client-disconnect cancellation.
+2. ~~Separate receive/upload timeout from the handler timeout; client-disconnect cancellation.~~
+   **Delivered in two halves.** The receive deadline became its own setting on 2026-10-27
+   (`max_receive_time`, track 84); a running handler is cancelled when its client is observably
+   gone as of 2026-10-27 (track 85): HTTP/1 on a read error — an RST, or rustls's
+   end-without-`close_notify` — and HTTP/2 on a per-stream `RST_STREAM` or a dead connection.
+   A clean HTTP/1 EOF stays answerable by design (RFC 8446 half-close) and is still caught at
+   write time. Pinned by `client_disconnect_cancels_the_running_handler`,
+   `a_stream_reset_cancels_the_running_handler_and_keeps_the_session`,
+   `a_dropped_h2_connection_cancels_its_running_handlers`,
+   `a_tls_client_that_leaves_cancels_the_running_handler`, and in the not-gone direction by
+   `a_pipelined_request_does_not_look_like_a_disconnect`,
+   `a_client_that_stays_connected_is_not_cancelled` and
+   `a_tls_client_that_half_closes_still_gets_its_response`.
 3. Streaming request bodies, streaming responses, and static-file `sendfile`.
 4. Custom middleware **delivered 2026-10-18** (app-wide and group-scoped `use_middleware` with a
    `Next` continuation, 8 wire tests). A dedicated **per-route** middleware/guard API is still
@@ -748,17 +773,19 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 52 raw-socket HTTP/1.1 end-to-end tests (recounted
-  2026-10-26 from the target's `test result:` line, after track 75 added the wire-budget boundary
-  test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880);
+- `framework/tests/tests/http_e2e.rs` — 53 raw-socket HTTP/1.1 end-to-end tests (recounted
+  2026-10-27 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
+  test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880, then 53
+  after track 84's receive-budget test that trickles a body past the handler timeout);
   13 of them register a
   WebSocket route *and* install middleware (recounted from the file: the §13
   upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
   `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
   `500`, and that refusal's scope).
-- `framework/tests/tests/tls_e2e.rs` — 9 TLS handshake/wire tests.
-- `framework/tests/tests/http2_e2e.rs` — 38 HTTP/2 wire tests (recounted from the test attributes on
-  2026-10-26: `grep -c '#\[\(tokio::\)\?test' tests/tests/http2_e2e.rs`), over TLS with ALPN `h2`, over
+- `framework/tests/tests/tls_e2e.rs` — 11 TLS handshake/wire tests (recounted 2026-10-27 after
+  track 85's abrupt-departure and `close_notify`-half-close pair).
+- `framework/tests/tests/http2_e2e.rs` — 40 HTTP/2 wire tests (recounted from the test attributes on
+  2026-10-27: 38 after track 75, then track 85's per-stream-reset and dropped-connection pair), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
   client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at
   the byte level, several also send a plaintext HTTP/1.1 request to show the same port is still

@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
@@ -236,6 +237,32 @@ fn builder(limits: &ServerLimits) -> h2::server::Builder {
     b
 }
 
+/// Turns a peer's `RST_STREAM` into the core's disconnect signal.
+///
+/// `SendResponse::poll_reset` is only valid before the response head is sent, which is exactly
+/// the window a handler runs in. A reset — or an error the reset is reported as once the
+/// connection is dead — is the HTTP/2 form of a client walking away: the stream can never be
+/// answered, so the handler has nobody left to answer.
+struct ResetWatch<'a> {
+    response: &'a mut SendResponse<Bytes>,
+    settled: bool,
+}
+
+impl crate::serve::PeerWatch for ResetWatch<'_> {
+    fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.settled {
+            return Poll::Pending;
+        }
+        match self.response.poll_reset(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(_) => {
+                self.settled = true;
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
 /// Route, dispatch and answer one HTTP/2 stream.
 ///
 /// Both frontends answer one request identically because they call one implementation.
@@ -307,31 +334,41 @@ async fn serve_request(
     };
 
     let (request_serial, request_id) = crate::app::next_request_id();
+    let mut watch = ResetWatch {
+        response: &mut response,
+        settled: false,
+    };
     let outcome = core
-        .serve(Head {
-            parts: RequestParts {
-                raw_uri,
-                path,
-                query_str,
-                method,
-                param_map: HashMap::new(),
-                headers,
-                header_multi,
-                body: body_bytes,
-                request_id,
-                request_serial,
-                peer_addr: Some(peer),
-                extensions: crate::extensions::Extensions::new(),
+        .serve(
+            Head {
+                parts: RequestParts {
+                    raw_uri,
+                    path,
+                    query_str,
+                    method,
+                    param_map: HashMap::new(),
+                    headers,
+                    header_multi,
+                    body: body_bytes,
+                    request_id,
+                    request_serial,
+                    peer_addr: Some(peer),
+                    extensions: crate::extensions::Extensions::new(),
+                },
+                version: Version::Http2,
+                peer,
+                // RFC 9113 §8.1: HTTP/2 has no Upgrade mechanism, so the core answers a WebSocket
+                // route with 400 instead of emitting a 101 that would mis-frame the stream.
+                allows_upgrade: false,
             },
-            version: Version::Http2,
-            peer,
-            // RFC 9113 §8.1: HTTP/2 has no Upgrade mechanism, so the core answers a WebSocket
-            // route with 400 instead of emitting a 101 that would mis-frame the stream.
-            allows_upgrade: false,
-        })
+            &mut watch,
+        )
         .await;
 
     match outcome {
+        // The peer reset this stream while the handler ran: the handler was aborted with it,
+        // and the stream can never be answered.
+        ServeOutcome::ClientGone => {}
         ServeOutcome::Response { response: out, .. } => {
             send(
                 &mut response,

@@ -13,7 +13,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use aether::prelude::*;
@@ -1221,6 +1221,138 @@ async fn a_slow_reader_that_earns_every_deadline_finishes_the_whole_body() {
     drop(hold);
     drop(send);
     client.close().await;
+    server.stop().await;
+}
+
+/// CONTRACT: a client that resets one stream while its handler runs cancels that handler at its
+/// next await point, and the reset costs only that stream — the session still answers the next
+/// request. `RST_STREAM` is HTTP/2's form of walking away from one stream; left uncancelled, a
+/// walk-away would keep its handler, and the memory budget it holds, alive for the whole
+/// request deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_reset_cancels_the_running_handler_and_keeps_the_session() {
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let started_handler = Arc::clone(&started);
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let started = Arc::clone(&started_handler);
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            finished.fetch_add(1, Ordering::SeqCst);
+            Response::text("late")
+        }
+    });
+    app.get("/ok", |_| "ok");
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/slow"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (_response, mut stream) = send.send_request(request, true).expect("stream accepted");
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the handler never started, so the reset would measure nothing"
+    );
+    stream.send_reset(h2::Reason::CANCEL);
+
+    // Past the handler's own 400 ms sleep: an uncancelled handler has finished by now.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "the handler ran to completion after its stream was reset"
+    );
+
+    let after = client.request("GET", "/ok", None, &[]).await;
+    assert_eq!(after.status, 200, "the reset must cost only its own stream");
+
+    // The reset stream's own handles keep the client's connection state alive, so the session
+    // cannot report closed until they are gone.
+    drop(_response);
+    drop(stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// CONTRACT: a client that drops the whole HTTP/2 connection while a handler runs cancels that
+/// handler, just as a per-stream reset does. A connection close fails every open stream at once,
+/// so the per-stream watch sees it — but only if the connection's server loop gives its stream
+/// tasks the chance to run before it tears them down, and does not hold them for the graceful
+/// drain budget a client that is still reading would justify.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_h2_connection_cancels_its_running_handlers() {
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let started_handler = Arc::clone(&started);
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let started = Arc::clone(&started_handler);
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            finished.fetch_add(1, Ordering::SeqCst);
+            Response::text("late")
+        }
+    });
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/slow"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response, stream) = send.send_request(request, true).expect("stream accepted");
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the handler never started, so dropping the connection would measure nothing"
+    );
+
+    // The driver owns the socket, so aborting it is the client walking away from the whole
+    // connection — not from one stream. Awaiting the abort is what makes the close a fact before
+    // the measurement starts; the client-side handles go with it.
+    let driver = client.driver.take().expect("driver task");
+    driver.abort();
+    let _ = driver.await;
+    drop(response);
+    drop(stream);
+    drop(send);
+    drop(client);
+
+    // Past the handler's own 400 ms sleep: an uncancelled handler has finished by now.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "the handler ran to completion after its connection was dropped"
+    );
+
     server.stop().await;
 }
 

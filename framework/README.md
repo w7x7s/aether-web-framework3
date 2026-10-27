@@ -52,9 +52,9 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 52 checked-in raw-socket end-to-end tests
-(`tests/tests/http_e2e.rs`), 9 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 38 HTTP/2 wire tests
+The regression suite includes 53 checked-in raw-socket end-to-end tests
+(`tests/tests/http_e2e.rs`), 11 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
+tests (`tests/tests/extensions_e2e.rs`) and 40 HTTP/2 wire tests
 (`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`), which cover
 TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
 the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
@@ -339,10 +339,10 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-27 on the track-84 tree) is **530 tests, 0 failures, 1 ignored** — 305 unit +
-219 integration + 6 doc tests — with
+The suite (re-measured 2026-10-27 on the track-85 tree) is **536 tests, 0 failures, 1 ignored** — 305 unit +
+225 integration + 6 doc tests — with
 the integration half spread over 16 checked-in targets: 53 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 38 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 9 TLS wire tests in
+`tests/tests/http_e2e.rs`, 40 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
 installed `aether::set_error_reporter` under the response's own `X-Request-ID`),

@@ -86,8 +86,8 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-10-27 on the track-84 tree by parsing the `test result:`
-lines of `cargo test --workspace` — 51 result lines, 530 passed / 0 failed / 1 ignored; track 60's read of the
+Current, per test target (re-measured 2026-10-27 on the track-85 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 51 result lines, 536 passed / 0 failed / 1 ignored; track 60's read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
 493, track 68's four `http2.rs` pricing-and-refusal unit tests took it to 497, track 69's six —
@@ -106,9 +106,13 @@ one — a `http_e2e` wire test that pins both sides of the connection budget a 1
 meets before the parser's decoded body limit does — took it to 527, and track 83's two — one
 `error_reporting` wire test that proves a redacted 5xx detail reaches the installed reporter under
 the response's own `X-Request-ID`, plus one `diagnostics.rs` doctest that installs a reporter —
-took it to 529, and track 84's one — an `http_e2e` wire test that trickles a 4-byte body past a
+took it to 529, track 84's one — an `http_e2e` wire test that trickles a 4-byte body past a
 100 ms handler timeout and is served because the receive budget is its own 5 s setting — took it to
-530. The
+530, and track 85's six — two `handler_exec_semantics` wire tests (an RST-earning client cancels
+its handler; a keep-alive client sitting on an in-flight request does not), two `http2_e2e` h2c
+wire tests (per-stream `RST_STREAM`, and a dropped connection), and two `tls_e2e` wire tests
+(abrupt departure cancels, `close_notify` half-close is still answered) — took it to
+536. The
 2026-10-23
 version of this table read 474 and the `2026-10-21` one pre-dated the WebSocket behaviour tests. The
 performance numbers above it remain the superseded 2026-10-18 snapshot; only this table is kept
@@ -127,9 +131,9 @@ current):
 | `aether-security` (lib) | 7 — in a crate `aether` does not depend on |
 | `aether-dependency` (lib) | 4 |
 | doc tests (`aether`) | 6 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 53, `http2_e2e` 38, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 9, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 7, `extensions_e2e` 8, `memory_reprice` 4, `stress` 2, `policy_extension` 2, `error_reporting` 1 | 219 |
+| integration (`framework/tests/tests` + `framework/scheduler/tests`): `http_e2e` 53, `http2_e2e` 40, `engine` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 11, `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 9, `extensions_e2e` 8, `memory_reprice` 4, `stress` 2, `policy_extension` 2, `error_reporting` 1 | 225 |
 | `aether-serialization`, `aether-observability`, `aether-openapi`, `aether-runtime`, `aether-validation` | 0 |
-| **total** | **530 passed / 0 failed / 1 ignored** (305 unit + 219 integration + 6 doc) |
+| **total** | **536 passed / 0 failed / 1 ignored** (305 unit + 225 integration + 6 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

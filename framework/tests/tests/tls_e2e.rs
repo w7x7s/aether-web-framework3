@@ -13,6 +13,8 @@ use aether::prelude::*;
 use aether::tls::{TlsAcceptor, TlsCertSet, TlsIdentity};
 use rustls::pki_types::CertificateDer;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -508,5 +510,119 @@ async fn a_connection_that_never_speaks_is_closed_by_the_read_timeout() {
         .expect("handshake after a timed-out connection");
     tls.write_all(PING).await.expect("send");
     assert!(read_response(&mut tls).await.ends_with("pong"));
+    server.stop().await;
+}
+
+/// CONTRACT: the transport beneath TLS is watched too, so a TLS client that vanishes mid-handler
+/// is not an exception. Only an *abrupt* end counts: dropping the stream sends no `close_notify`,
+/// which rustls reports as an EOF where a record was expected. A `close_notify` is the clean
+/// form — "I will send no more" — and a client that sends it may still be reading, so it is the
+/// subject of the next test instead.
+#[tokio::test]
+async fn a_tls_client_that_leaves_cancels_the_running_handler() {
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let started_handler = Arc::clone(&started);
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let started = Arc::clone(&started_handler);
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            finished.fetch_add(1, Ordering::SeqCst);
+            Response::text("late")
+        }
+    });
+    app.get("/ping", |_| "pong");
+
+    let pki = pki("localhost");
+    let server =
+        TestServer::start(app.tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor"))).await;
+
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(b"GET /slow HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .expect("send over tls");
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the handler never started, so the departure would measure nothing"
+    );
+    // No `shutdown()`: the client vanishes without a `close_notify`, which is the abrupt end a
+    // crash or a dropped link produces.
+    drop(tls);
+
+    // Past the handler's own 400 ms sleep: an uncancelled handler has finished by now.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        0,
+        "the handler ran to completion after its TLS client left"
+    );
+
+    // Only that connection was affected.
+    let mut fresh = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake after a departed client");
+    fresh.write_all(PING).await.expect("send");
+    assert!(read_response(&mut fresh).await.ends_with("pong"));
+    server.stop().await;
+}
+
+/// CONTRACT: a TLS client that closes only its sending half — a `close_notify`, then no more
+/// application data — is not gone. It still reads the connection, so its response must be
+/// written. RFC 8446 dropped the requirement to reply to `close_notify` by closing immediately
+/// for exactly this reason: reacting to it as a departure truncates responses a client is
+/// waiting for.
+#[tokio::test]
+async fn a_tls_client_that_half_closes_still_gets_its_response() {
+    let finished = Arc::new(AtomicUsize::new(0));
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            finished.fetch_add(1, Ordering::SeqCst);
+            Response::text("late")
+        }
+    });
+
+    let pki = pki("localhost");
+    let server =
+        TestServer::start(app.tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor"))).await;
+
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(b"GET /slow HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .expect("send over tls");
+    // `shutdown()` writes the `close_notify`; the read half stays open for the answer.
+    tls.shutdown().await.expect("close_notify");
+
+    let response = read_response(&mut tls).await;
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "the half-closing client was answered with {response:?}"
+    );
+    assert!(
+        response.ends_with("late"),
+        "the half-closing client did not get the handler's body: {response:?}"
+    );
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "the handler must run to completion for a client that is still reading"
+    );
     server.stop().await;
 }

@@ -11,9 +11,14 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::task::{Context, Poll};
 use std::time::Instant;
+
+use bytes::BytesMut;
+use tokio::io::{AsyncRead, ReadBuf};
 
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
@@ -30,6 +35,7 @@ use crate::app::{
     AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestContext, RequestParts,
     WsHandlerFn, connection_has_token, header_first, header_value_multi, wrap_with_middleware,
 };
+use crate::transport::Stream;
 
 /// Everything a protocol frontend needs to serve a request, shared across connections.
 pub(crate) struct ServiceCore {
@@ -82,6 +88,89 @@ impl Version {
     }
 }
 
+/// A frontend's answer to "has the peer gone?", polled while a handler runs.
+///
+/// Dispatch parks the connection task inside the handler deadline, so the frontend cannot keep
+/// reading the socket it owns. It hands over this arm instead. An implementation that sees the
+/// peer still sending settles into `Pending` for good: a peer with more bytes to send is not
+/// gone, and the request deadline remains the bound for it.
+pub(crate) trait PeerWatch: Send {
+    fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+}
+
+/// Watches a peer by reading ahead into the connection's own buffer.
+///
+/// Peeking the socket cannot answer for TLS: an abrupt close surfaces inside rustls as an EOF
+/// while a record is expected, and a clean `close_notify` is an encrypted record whose outer type
+/// is application data — neither is visible on the socket. A read through the transport is the
+/// only observation that separates them, and it is safe here because the bytes are not dropped:
+/// they are appended to the frontend's buffer, where the next request is parsed from.
+///
+/// Only a read **error** means the peer is gone. End of stream means the peer will send no more
+/// requests, which is exactly what a client that shuts down its write half and waits for the
+/// response looks like — the framework answers such a client, so cancelling on EOF would drop a
+/// response that has a reader. A connection that ends cleanly is still detected at write time, as
+/// it always was; this watch is what catches the abrupt case earlier.
+pub(crate) struct ReadAheadWatch<'a> {
+    stream: Option<(&'a mut Stream, &'a mut BytesMut)>,
+    /// Kept small: this only has to tell "some bytes" from "none", and the loop reads the rest.
+    scratch: [u8; 1024],
+    settled: bool,
+}
+
+impl<'a> ReadAheadWatch<'a> {
+    pub(crate) fn on(stream: &'a mut Stream, pending: &'a mut BytesMut) -> Self {
+        Self {
+            stream: Some((stream, pending)),
+            scratch: [0u8; 1024],
+            settled: false,
+        }
+    }
+
+    /// Stop watching: more of the client's bytes were already buffered behind this request.
+    pub(crate) fn disarmed() -> Self {
+        Self {
+            stream: None,
+            scratch: [0u8; 1024],
+            settled: true,
+        }
+    }
+}
+
+impl PeerWatch for ReadAheadWatch<'_> {
+    fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.settled {
+            return Poll::Pending;
+        }
+        let Some((stream, pending)) = self.stream.as_mut() else {
+            self.settled = true;
+            return Poll::Pending;
+        };
+        let mut buf = ReadBuf::new(&mut self.scratch);
+        match Pin::new(&mut **stream).poll_read(cx, &mut buf) {
+            Poll::Pending => Poll::Pending,
+            // A failed read is a socket the peer can neither read from nor write to: an RST on a
+            // plaintext connection, or rustls finding the stream ended without a `close_notify`.
+            Poll::Ready(Err(_)) => {
+                self.settled = true;
+                Poll::Ready(())
+            }
+            // End of stream is a peer that will send no more requests, not one that cannot read:
+            // a client may shut down its write half and still wait for the response. The write
+            // path remains the detector for that connection, exactly as it was before this watch.
+            Poll::Ready(Ok(())) => {
+                self.settled = true;
+                if !buf.filled().is_empty() {
+                    // A live client with more to send — a pipelined request — is not gone, and
+                    // its bytes must survive for the next parse.
+                    pending.extend_from_slice(buf.filled());
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
 /// What the caller must do next with what the core produced.
 #[expect(
     clippy::large_enum_variant,
@@ -106,11 +195,15 @@ pub(crate) enum ServeOutcome {
         handler: WsHandlerFn,
         ws_memory: u64,
     },
+    /// The peer left while the handler was running: the handler was aborted, no response was
+    /// produced, and there is nobody left to write one to. The frontend closes what remains of
+    /// the connection without writing a byte.
+    ClientGone,
 }
 
 impl ServiceCore {
     /// Route, guard, dispatch and post-process one request head.
-    pub(crate) async fn serve(&self, head: Head) -> ServeOutcome {
+    pub(crate) async fn serve(&self, head: Head, watch: &mut dyn PeerWatch) -> ServeOutcome {
         let Head {
             parts,
             version,
@@ -316,9 +409,12 @@ impl ServiceCore {
                             } else {
                                 wrap_with_middleware(terminal, middleware.as_slice())
                             };
-                            let chain_response = self
-                                .dispatch(&guard, parts.with_params(param_map), &self.state)
-                                .await;
+                            let Some(chain_response) = self
+                                .dispatch(&guard, parts.with_params(param_map), &self.state, watch)
+                                .await
+                            else {
+                                return ServeOutcome::ClientGone;
+                            };
                             // Identity is the sentinel's status, not a flag set inside the
                             // terminal: a guard that calls `next` and then replaces its answer
                             // (a post-check refusal, a panic after `next`, a timeout after
@@ -396,8 +492,18 @@ impl ServiceCore {
                             }
                         }
                     } else if let Some(handler_ref) = self.handlers.get(&handler_id) {
-                        self.dispatch(handler_ref, parts.with_params(param_map), &self.state)
+                        let Some(response) = self
+                            .dispatch(
+                                handler_ref,
+                                parts.with_params(param_map),
+                                &self.state,
+                                watch,
+                            )
                             .await
+                        else {
+                            return ServeOutcome::ClientGone;
+                        };
+                        response
                     } else {
                         Response::status(500, "Internal Server Error")
                     }
@@ -445,13 +551,18 @@ impl ServiceCore {
         }
     }
 
-    /// Run a handler with the same admission, timeout and panic mapping on every protocol.
+    /// Run a handler with the same admission, timeout, disconnect and panic mapping on every
+    /// protocol.
+    ///
+    /// `None` means the peer left first: the handler was aborted and there is no response to
+    /// write, which the caller turns into [`ServeOutcome::ClientGone`].
     async fn dispatch(
         &self,
         handler: &AsyncHandlerFn,
         parts: RequestParts,
         state: &Arc<AppStateContainer>,
-    ) -> Response {
+        watch: &mut dyn PeerWatch,
+    ) -> Option<Response> {
         let handler = Arc::clone(handler);
         // Handler execution admission (opt-in scheduling): bounded concurrent handlers,
         // 503 on overflow. Handlers are indivisible — never preempted.
@@ -462,7 +573,7 @@ impl ServiceCore {
                 Err(_) => {
                     let mut r = Response::status(503, "Service Unavailable");
                     r.headers.push(("Retry-After", "1".to_string()));
-                    return r;
+                    return Some(r);
                 }
             },
             None => None,
@@ -488,14 +599,25 @@ impl ServiceCore {
             result
         });
         let abort_handle = task_handle.abort_handle();
-        match tokio::time::timeout(self.limits.request_timeout, task_handle).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Response::status(500, "Internal Server Error"),
+        // The peer watch is checked first: once it fires, a response would be written to a
+        // socket nobody is reading. The handler is aborted exactly as the deadline aborts it,
+        // and the frontend closes the connection without a byte.
+        let gone = std::future::poll_fn(|cx| watch.poll_gone(cx));
+        match tokio::select! {
+            biased;
+            _ = gone => {
+                abort_handle.abort();
+                return None;
+            }
+            result = tokio::time::timeout(self.limits.request_timeout, task_handle) => result,
+        } {
+            Ok(Ok(r)) => Some(r),
+            Ok(Err(_)) => Some(Response::status(500, "Internal Server Error")),
             Err(_) => {
                 abort_handle.abort();
                 let mut r = Response::status(504, "Gateway Timeout");
                 r.headers.push(("Connection", "close".to_string()));
-                r
+                Some(r)
             }
         }
     }

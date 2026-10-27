@@ -1904,21 +1904,41 @@ impl AetherServer {
                                     0 => crate::serve::Version::Http10,
                                     _ => crate::serve::Version::Http11,
                                 };
+                                // A request with the client's own bytes already behind it was
+                                // not the last thing to arrive: those bytes are the answer, so
+                                // the peer is alive and reading ahead would only re-buffer what
+                                // is already buffered.
+                                let mut watch = if conn_buf.len() > consumed {
+                                    crate::serve::ReadAheadWatch::disarmed()
+                                } else {
+                                    crate::serve::ReadAheadWatch::on(&mut stream, &mut conn_buf)
+                                };
                                 let outcome = core
-                                    .serve(crate::serve::Head {
-                                        parts,
-                                        version,
-                                        peer,
-                                        // `Upgrade` is an HTTP/1.1 mechanism (RFC 9110 §6.7): a
-                                        // 1.0 request carries no version this server is willing
-                                        // to switch to, and the handshake the upgrade path writes
-                                        // is a hardcoded `HTTP/1.1 101` status line. Accepting
-                                        // here would hand a 1.0 client a response naming a version
-                                        // it never sent, on a connection it expects to close.
-                                        allows_upgrade: version == crate::serve::Version::Http11,
-                                    })
+                                    .serve(
+                                        crate::serve::Head {
+                                            parts,
+                                            version,
+                                            peer,
+                                            // `Upgrade` is an HTTP/1.1 mechanism (RFC 9110 §6.7): a
+                                            // 1.0 request carries no version this server is willing
+                                            // to switch to, and the handshake the upgrade path writes
+                                            // is a hardcoded `HTTP/1.1 101` status line. Accepting
+                                            // here would hand a 1.0 client a response naming a version
+                                            // it never sent, on a connection it expects to close.
+                                            allows_upgrade: version == crate::serve::Version::Http11,
+                                        },
+                                        &mut watch,
+                                    )
                                     .await;
                                 match outcome {
+                                    crate::serve::ServeOutcome::ClientGone => {
+                                        // The handler was cancelled because the peer closed or
+                                        // reset its side. No answer can be read and no further
+                                        // request can arrive; the connection job is left for
+                                        // `Drop`, exactly like the failed-write exits below.
+                                        let _ = stream.shutdown().await;
+                                        return;
+                                    }
                                     crate::serve::ServeOutcome::Response {
                                         mut response,
                                         close_after_response,
