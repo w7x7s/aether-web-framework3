@@ -67,10 +67,13 @@ row was exercised by tests or a live server check.
   wire tests (an error status outside `400..=599` answering `500`, a handler's `X-Request-ID` not
   surviving beside the framework's, every 1xx from a handler refused, the canonical `413` phrase on
   both the handler-error and the head-refusal path, and the config flag gating the header) plus one
-  `http2` unit test that names the same `413` phrase — took it to 546. Every
+  `http2` unit test that names the same `413` phrase — took it to 546, and track 90's three —
+  the `aether-runtime` crate's first tests, over a real socket: a request split across two
+  reads answered once, two pipelined requests in one read answered twice, and a malformed
+  request answered `400` with `Connection: close` — took it to 549. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **309 unit tests** in the crates, **231 integration tests
-  across 17 checked-in targets** (`http_e2e` 54 raw-socket wire tests — the
+  **309 unit tests** in the crates, **234 integration tests
+  across 18 checked-in targets** (`http_e2e` 54 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, and shutdown sending a 1001 going-away close frame; plus the two
@@ -85,7 +88,8 @@ row was exercised by tests or a live server check.
   `scheduler/tests/engine.rs` 21, `extractors` 19, `scheduling` 18, `test_client` 12, `tls_e2e` 11,
   `sim` 9, `user_middleware` 8, `pump_head_of_line` 8, `handler_exec_semantics` 9,
   **`response_exit` 5**, **`extensions_e2e` 8**, `memory_reprice` 4, `stress` 2,
-  `policy_extension` 2, `error_reporting` 1) and **6 doc tests**.
+  `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
+  and **6 doc tests**.
   Inside the 61-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
   TLS unit tests, `app.rs` 17, `extensions.rs` 17, `transport.rs` 3 and `http2.rs` 14 HTTP/2 unit tests (5 request-head
   translation, 2 response-body pricing over a scheduled connection, 1 drain deadline, 4 added 2026-10-26

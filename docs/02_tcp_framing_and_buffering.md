@@ -56,8 +56,8 @@ Check conn_buf again (Instant loop for pipelined requests!)
   `capacity()` لا حسب عدد البايتات المكتوبة (`app.rs:2598-2600`).
 - `aether_core::RequestArena` (تصفير بـ $O(1)$ عبر `arena.reset()`) كائن مُختبَر
   (`framework/tests/src/lib.rs`) لكنه ليس في حلقة الخدمة الحيّة: مكانه الوحيد الذي يُستخدم فيه
-  هو `framework/runtime/src/worker.rs:23` داخل حلقة نموذجية قديمة لا يستدعيها شيء
-  (`framework/runtime/src/lib.rs:3-9`).
+  هو `framework/runtime/src/worker.rs:24` داخل حلقة نموذجية قديمة لا يستدعيها شيء
+  (`framework/runtime/src/lib.rs:3-11`).
 
 ---
 

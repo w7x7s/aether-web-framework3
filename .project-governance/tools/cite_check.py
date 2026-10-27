@@ -117,9 +117,9 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"^\}$",
     ),
     # docs/02 - the prototype worker loop's arena sizing.
-    ("framework/runtime/src/worker.rs", 23, 23): r"RequestArena::with_capacity\(4096\)",
+    ("framework/runtime/src/worker.rs", 24, 24): r"RequestArena::with_capacity\(4096\)",
     # docs/02 - the banner marking the runtime crate's loop as not the serve path.
-    ("framework/runtime/src/lib.rs", 3, 9): (
+    ("framework/runtime/src/lib.rs", 3, 11): (
         r"//! Legacy prototype connection loop",
         r"//! `aether` crate's `AetherApp`\. Do not treat it as supported API\.$",
     ),
