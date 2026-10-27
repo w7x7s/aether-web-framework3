@@ -4322,3 +4322,10 @@ a head parses still claim 1.1, as does a WebSocket `101`. Newly recorded: PROB-0
 collapse to 400 with a contradictory `E5002` body). Registry: PROB-0004, PROB-0005, PROB-0008,
 PROB-0009, PROP-0001 — all owner decisions. Perf campaign stays paused — no new benchmark campaigns,
 resume only for a specific unresolved technical cause.)
+
+## Index (2026-10-27)
+
+This file is the historical log. Tracks 16–81 are the append-only `## Last Update` section above.
+Start at `.project-governance/TRACK_INDEX.md` instead: it maps every track to the file and section
+that records it, names the open work, and states the rule that new tracks are recorded once, in the
+register.
