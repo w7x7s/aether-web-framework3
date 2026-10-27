@@ -34,6 +34,8 @@ section. The index below names, for every track, the file and section that actua
 | 85 | register heading | `## Track 85` (line 2994); roadmap §16 mirrors it |
 | 86 | register heading | `## Track 86` (line 3052); roadmap §17 mirrors it |
 | 87 | register heading | `## Track 87` (line 3146); roadmap §18 mirrors it |
+| plan 88–103 | roadmap heading | `## 19.` (line 448) — the open-problem inventory; each row becomes a register heading when executed |
+| 88 | register heading | `## Track 88` (line 3227); roadmap §19 D-01…D-06, D-14…D-17 |
 
 ## Rule from 2026-10-27
 

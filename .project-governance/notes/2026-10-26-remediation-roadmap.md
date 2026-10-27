@@ -177,19 +177,24 @@ quoted snippet; they are fixed with this track and the rest of the class is PROB
 The `cargo doc --workspace --no-deps` run went from seven phantom links to none: four in the crates
 this track touched, three in crates it did not (`benchmarks`, `runtime`, `scheduler`).
 
-## 5. Track 76 — API coherence: four items whose cost is user-visible churn
+## 5. Track 76 — API coherence: two items whose cost is user-visible churn
 
-Grouped deliberately, because three are breaking and should ship as one documented pass, not three
+Grouped deliberately, because both are breaking and should ship as one documented pass, not two
 surprises:
 - **PROB-0011** — `&mut self` route registration versus by-value builders means `AetherApp::new().get(..).tls_from_files(..)`
   cannot compile (E0507). Unifying is breaking.
 - **PROB-0005** — `RequestContext` owns header lines twice (public `HashMap` + private multi store).
   True single ownership means replacing the public field with an accessor: breaking for readers. Note
   this also settles register item E2, whose performance argument is weaker than the ownership one.
-- **PROB-0009** (remaining half) — a handler `Err` answers 400 even for internal failures; actix/hyper
-  answer 500. Status-semantics change, user-visible.
-- **PROP-0001** — `aether-security` (JWT, constant-time compare) is not reachable from the facade.
-  Additive; no owner decision needed, and it can land before the other three.
+- ~~**PROB-0009** (remaining half) — a handler `Err` answers 400 even for internal failures; actix/hyper
+  answer 500. Status-semantics change, user-visible.~~
+  **Closed 2026-10-27, and this bullet was stale before it.** D9 (2026-10-24) made the error type
+  state its own status — `AetherError` answers 500 for `Io`/`DependencyCycleDetected` and 504 for
+  `Timeout` — and the ledger entry was deleted on 2026-10-27 (`event_log.jsonl`), so it is not part
+  of any future breaking pass. What remains 400 is a `&'static str`/`String`, by design: those are
+  the handler's own words, not an internal failure.
+- **PROP-0001** — `aether-security` (JWT, constant-time compare, desync audit) is not reachable from
+  the facade. Additive; no owner decision needed, and it can land before the other two (track 91).
 Decision the owner owns: the release shape (one 0.2 API pass with a migration note, or leave the API
 frozen). Everything after that is mine to implement.
 
@@ -439,3 +444,142 @@ against 67 citations in `framework/docs/`, 21 of which sit in unpinned teaching 
 recorded with the follow-up to extend the glob to that teaching subset. Register:
 `2026-10-21-improvement-register.md`, `## Track 87`. No code or test changed, so the suite still
 reads 540 / 0 / 1. Nothing pushed.
+
+## 19. The open-problem inventory and the sequence after track 87 (plan, 2026-10-27)
+
+The owner asked for every open problem in one place and a long plan (`اتخذ قررار وصلح كل مشاكل
+اعمل خطة طويلة`, 2026-10-27). This section is that inventory. It is not itself a track: each
+group below becomes its own numbered track when executed, and the plan is rewritten rather than
+annotated when a reading here turns out wrong.
+
+### 19.1 What was read, and what each source says on the 540 / 0 / 1 tree
+
+| source | reading |
+| --- | --- |
+| `.project-governance/problems.json` | **4 open**: PROB-0004 (scheduler tables are historical), PROB-0005 (two header stores), PROB-0011 (builders cannot chain), PROB-0012 (Windows-only verification). |
+| `proposals.json` | **1 open**: PROP-0001 (wire `aether-security` into the facade). Additive, so the 2026-10-25 decision policy authorizes it. |
+| `criticisms.json`, `requirements.json` | 0 criticisms; REQ-0001 stays open by design — it is the `[OPEN VS HISTORY]` line the `validate` gate pins. |
+| `FEATURE_COMPLETENESS_MATRIX.md` | **134 rows**: 100 `VERIFIED_IMPLEMENTED`, 10 `PARTIALLY_IMPLEMENTED`, 19 `NOT_IMPLEMENTED`, 0 `BROKEN`, 0 `UNVERIFIED`, 3 `UNWIRED_IMPLEMENTATION`, 2 `NOT_APPLICABLE`. The summary table under the matrix still says 131 rows / 99 / 17 (defect D-02). |
+| readiness report §9 | Items 1, 2, 4 (custom half), 5, 6 delivered. Open: 3 (streaming request/response/`sendfile`), 4 (per-route middleware), 7 (permessage-deflate + subprotocol), 8 (CSRF, auth, OCSP/CRL, forwarded identity), 9 (performance), 10 (fuzz). |
+| register | A1–A6 and B1–B21 carry no unresolved *defect*; D1–D4 are the open, non-defect gaps; E1–E9 are registered and unauthorized; the five minor findings after track 69 are still open edges. |
+| code markers | `grep -rn "TODO\|FIXME\|XXX\|HACK" framework --include=*.rs` → **0**. There is no ignored code-level debt marker hidden from the ledger. |
+
+### 19.2 The classification rule
+
+- **Defect** — a claim the repository makes that is false, or behaviour the framework itself can
+  produce that is wrong on the wire. Fixed immediately; never queued behind a decision.
+- **Parity gap** — a capability Axum/Actix have and Aether does not. Sequenced: each is a new
+  surface with its own limits, tests and documentation, so it gets its own track.
+- **Decision** — belongs to the owner: material scope, irreversible risk, or a personal
+  preference the code cannot settle.
+- **Environment** — cannot be closed on this host (no Linux, no container runtime, no owner-run
+  measurement).
+- **Non-goal** — a stated, reasoned refusal. It stays a non-goal until the reason is falsified.
+
+### 19.3 Defects — every one is scheduled, none is left as "known"
+
+| id | defect | evidence / where | fix | track |
+| --- | --- | --- | --- | --- |
+| D-01 | Matrix says `AetherApp` "exposes no enable method" for access logging | the *Access logging* and *Request logging* rows; `AetherApp::enable_request_logging` exists and the response post-process reads `logger.enabled` | rewrite both rows to name the method and its default-off choice | 88 |
+| D-02 | Matrix status table counts are stale | table read 99 / 10 / 17 / 0 / 0 / 3 / 2 = 131; the same file counted by the stated method was 100 / 10 / 19 / 0 / 0 / 3 / 2 = 134 before track 88's row changes | re-derive the table and the prose beside it | 88 |
+| D-03 | Roadmap §5 still lists PROB-0009's "remaining half" as open and breaking | `event_log.jsonl` closes PROB-0009 on 2026-10-27; D9 delivered the status-class decision | mark the bullet closed and point at D9 | 88 |
+| D-04 | Register D2b says the WS graceful-close question is "still open" | track 86 delivered a `1001` close on shutdown with wire tests | date the sentence closed by track 86 | 88 |
+| D-05 | Register D3 lists PROB-0009 among "owner decisions still unmade" | D5a records D9 superseding it; D3 also still named PROB-0016 and PROB-0019, both closed | rewrite D3 against the ledger | 88 |
+| D-06 | Register B21's hazard is stated as standing | the workspace clippy gate is green *and* workspace-wide since track 73 slice 2; a green `--workspace --all-targets` cannot be vacuously clean the way a command that aborted in another crate was | close B21, and record that a cached `Finished` line is freshness, not a missing crate | 88 |
+| D-07 | A user `IntoResponseError` can put a non-error status on the wire | the blanket `Result` impl calls `err.error_status()` and `canonical_reason(status)` without a range check, so `42` writes a malformed status line and `200` serves an `Err` as success | one boundary: a status outside `400..=599` answers `500`, documented on the trait | 89 |
+| D-08 | `post_process` pushes `X-Request-ID` unconditionally | `serve.rs` pushes the field even when the response already carries one, so the header appears twice | the framework's id wins: remove any existing entry, then push one | 89 |
+| D-09 | A lone `1xx` other than `101` is served as a bare interim line | the `101` refusal is scoped to `101`; a handler's `103` is written with no final response, so the client waits until its own timeout | refuse any 1xx at the response exit with `500`, since the frontend synthesizes none other than the handoff `101` | 89 |
+| D-10 | Two reason phrases for 413 in one framework | three hand-written `Payload Too Large` sites against `canonical_reason(413) = "Content Too Large"` (RFC 9110's name), and both languages of `docs/00` name the old phrase | use the canonical phrase everywhere and update the two doc lines | 89 |
+| D-11 | `aether-runtime::handle_connection` cannot serve a split or pipelined request | `worker.rs` parses each read standalone and discards `_consumed`; `aether` depends on the crate but nothing calls it | loop on `consumed`, keep the buffer across reads, add the crate's first tests | 90 |
+| D-12 | `cite_check.py` covers root `docs/` only | 21 citations in 5 teaching documents under `framework/docs/` are unpinned, and a document has no way to declare itself a dated snapshot | extend the glob, add a snapshot marker, pin or declare every new citation | 92 |
+| D-13 | The `scheduling` test binary has no serial guard | two recorded full-binary failures at 48.65 s vs 2.04–2.27 s for the same binary under suite load; re-runs green | a process-wide serial guard inside that test binary, not larger timeouts | 93 |
+| D-14 | Register minor-finding coordinates shifted with tracks 84–86 | `serve.rs:508` is now `:634`; `app.rs:201` is now `:229` | replace them with symbol anchors and state the direction of the shift | 88 |
+| D-15 | The *Nested routers* row contradicts the *Per-route middleware* row | it said "no nested state or middleware" while group-scoped middleware is delivered | re-word to "prefix grouping and group middleware; no nested state or mountable sub-app" and keep the status | 88 |
+| D-16 | The *README / docs accuracy* row is a standing "partial" with no measurement | "legacy reports still contain stale claims" | measure it: name the remaining stale documents and why they stay, or flip the row | 88 |
+| D-17 | `aether-security`'s desync audit is absent from the matrix | the crate exports `smuggling::audit_request_desync`, and only JWT + constant-time had rows | add the row with `UNWIRED_IMPLEMENTATION` until track 91 | 88 |
+
+### 19.4 Parity gaps — sequenced, with the dependency that forces the order
+
+| id | gap | matrix / PRR | depends on | track |
+| --- | --- | --- | --- | --- |
+| F-01 | `aether-security` reachable through the facade (`JwtValidator`, `constant_time_eq`, desync audit) | PROP-0001; the *JWT validation*, *Constant-time comparison* and *Request desync audit* rows | — | 91 |
+| F-02 | `aether-openapi` reachable, or explicitly retired from the facade | the *OpenAPI generation* row | — | 91 |
+| F-03 | Per-route middleware/guard API | the *Per-route middleware/guards* and *Per-route middleware* rows; PRR 4 | — | 94 |
+| F-04 | WebSocket subprotocol negotiation | the *Subprotocol negotiation* row; PRR 7 | — | 95 |
+| F-05 | Generic OPTIONS responder | the *Automatic OPTIONS / CORS preflight* row | — | 96 |
+| F-06 | CSP nonce/hash generation | the *CSP* row | — | 96 |
+| F-07 | Opt-in directory listing | the *Directory listing* row | — | 97 |
+| F-08 | Pre-compressed `.gz`/`.br` variant selection | the *Pre-compressed `.gz`/`.br` assets* row | — | 97 |
+| F-09 | Streaming response bodies and chunked responses | the *Response body streaming* and *Bounded response memory* rows; PRR 3; E8 | — | 99 |
+| F-10 | Static-file `sendfile`/streamed file answer | the *Streaming / `sendfile`* row | F-09 | 99 |
+| F-11 | Streaming request bodies | the *Streaming request bodies* row; PRR 3 | — | 100 |
+| F-12 | CSRF middleware | the *CSRF protection* row; PRR 8 | F-01 | 98 |
+| F-13 | Authentication middleware over the existing JWT validator | the *Authentication middleware* row; PRR 8 | F-01 | 98 |
+| F-14 | Forwarded-client identity for rate limiting behind a proxy | PRR 8 | a documented trusted-proxy allow-list (mine, security-sensitive) | 98 |
+| F-15 | OCSP/CRL enforcement | the *OCSP stapling / revocation* row; PRR 8 | an outbound fetch + refresh task; offline builds must still work | 101 |
+| F-16 | Property-based tests for the parser and router | the *Property-based tests* row | — | 102 |
+| F-17 | A sustained fuzz run with the result recorded in-repo | PRR 10 | a corpus and a runner that exist on Windows | 102 |
+| F-18 | Secret handling beyond environment variables | the *Secret management* row | decision inside the track: a redacting wrapper vs a documented non-goal | 103 |
+| F-19 | Request arena / zero-copy head / SIMD validation in the hot path | the *Zero-copy head parsing*, *Request arena* and *SIMD-style validation* rows; E1–E3, E6 | a profile naming the stage (owner measures) | blocked |
+| F-20 | Thread-per-core placement | the *Thread-per-core runtime* row | the worker sweep, task #69 (owner measures) | blocked |
+
+### 19.5 Blocked, and exactly what unblocks it
+
+| id | blocked on | unblocked by |
+| --- | --- | --- |
+| PROB-0005 | an owner decision: replacing the public `headers: HashMap` with an accessor is breaking | the release-shape decision below |
+| PROB-0011 | the same: unifying `&mut self` registration with by-value builders is breaking | the release-shape decision below |
+| release shape | owner: one 0.2 API pass with a migration note, or the API stays frozen | an owner ruling |
+| PROB-0004 | owner paused the scheduler comparison sweep | the owner resuming it with pre-declared confirm/refute criteria |
+| PROB-0012 | no Linux/macOS host, no WSL/container runtime here | an owner CI runner or a Linux machine; until then every claim stays worded "verified on Windows" |
+| PRR 9 / E1–E9 | no profile names the stage, and the p50 gap vs Actix is unattributed | the owner's measurement protocol (release-vs-release, same session, repeats, rotated order, null arm) |
+| permessage-deflate | owner-deferred (PRR 7) | an owner ruling; the going-away close half of PRR 7 is delivered (track 86) |
+| the *HTTP/3* row | no QUIC engine exists in this workspace | a scope decision, not a patch |
+
+### 19.6 Non-goals — kept as refusals, with the reason that keeps them
+
+| matrix row | refusal | reason |
+| --- | --- | --- |
+| *HTTP/2 upgrade over cleartext (`Upgrade: h2c`)* | not implemented, not planned | RFC 9113 §3.1 deprecates the token; RFC 7540 §3.2 needs an implicitly half-closed stream 1 the `h2` server does not synthesize; prior-knowledge h2c serves those clients |
+| *HTTP/3* | not implemented | no QUIC connection engine here, and Axum only has one through ecosystem crates |
+| *Handler macros* | not implemented | closures with typed extractors are the design; a macro layer would be new public surface with no measured benefit |
+| *Hot reload* | not implemented | a dev-server concern; nothing in the runtime model needs it |
+| per-request `eprintln!` for a refused `101` (register A6) | refused | it is an unbounded, client-influenced stderr write; `LoggerMiddleware` already records the status |
+
+### 19.7 The order
+
+Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88–103 are free.
+
+| track | scope | owner decision? | first step |
+| --- | --- | --- | --- |
+| 88 | D-01…D-06, D-14…D-17 (docs honesty) | no | count, then correct each row against the source |
+| 89 | D-07…D-10 (response-exit hygiene) | no | write the four failing cases first |
+| 90 | D-11 (`aether-runtime` loop) | no | split a request across two reads and watch it fail |
+| 91 | F-01, F-02 (facade wiring) | no | re-export, compile a downstream-style test |
+| 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 21 citations |
+| 93 | D-13 (`scheduling` serial guard) | no | run the binary under a concurrent load twice |
+| 94 | F-03 (per-route middleware) | no | empty-prefix group is the behaviour to preserve |
+| 95 | F-04 (WS subprotocol) | no | RFC 6455 §4.2.2 selection rule |
+| 96 | F-05, F-06 (OPTIONS, CSP nonce) | no | — |
+| 97 | F-07, F-08 (directory listing, pre-compressed) | no | traversal tests first |
+| 98 | F-12, F-13, F-14 (CSRF, auth, forwarded identity) | no, but the proxy allow-list is security-sensitive | written threat note before code |
+| 99 | F-09, F-10 (streaming responses, sendfile) | no | the memory budget is the design constraint |
+| 100 | F-11 (streaming requests) | no | the wire budget is the design constraint |
+| 101 | F-15 (OCSP/CRL) | no | offline behaviour first |
+| 102 | F-16, F-17 (property tests, fuzz) | no | two properties that must fail on a mutant |
+| 103 | F-18 (secrets) | the shape, if it turns into public API | decide between wrapper and documented non-goal |
+
+Two rules bind every track above: a failed gate is recorded as failed rather than smoothed with a
+looser bound, and no performance claim is published that the owner did not measure. Dated and
+historical documents keep their coordinates; only live documents are re-derived.
+
+### 19.8 What this plan does not claim
+
+- It does not claim every `NOT_IMPLEMENTED` row becomes `VERIFIED_IMPLEMENTED`: nine of the 19 are
+  non-goals or blocked, and four more are ecosystem-only features in Axum/Actix too.
+- It does not claim Axum/Actix parity as a finish line. The parity rows are the ones this
+  repository chose to measure, not an exhaustive list of what those frameworks do.
+- It does not claim any Linux or macOS behaviour. Every green number stays Windows 10.0.26200 x64
+  MSVC until PROB-0012 is unblocked.
+- It does not price any performance work. Tracks 99–100 have memory-budget constraints, not speed
+  claims; speed remains track 78's, measured by the owner.

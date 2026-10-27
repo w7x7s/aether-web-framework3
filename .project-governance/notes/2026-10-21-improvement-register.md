@@ -993,7 +993,7 @@ what they name — checking all of them is what made the difference provable rat
   `PROB-0012` (Linux/macOS never run here) plus `PROB-0023` remain open; `PROB-0022` closed on
   2026-10-25 (track 67, below).
 
-### B21. A gate reading taken from a command that aborted early is not a reading — `cargo clippy --workspace --all-targets` never reaches `aether` — NEW, found 2026-10-26 (track 68)
+### B21. A gate reading taken from a command that aborted early is not a reading — `cargo clippy --workspace --all-targets` never reaches `aether` — CLOSED 2026-10-27 (the condition ended with track 73 slice 2; recorded by track 88)
 Track 67's record — and the three before it — state "clippy at exit 101 with **no finding naming
 `http2.rs`**" as a gate for a slice that only edited `http2.rs`. Re-running the same command on this
 tree shows why that sentence carries no information: `cargo clippy --workspace --all-targets` with
@@ -1018,6 +1018,15 @@ proves the command ran, not that it reached the file under review.**
   keeping: **a per-file "no finding names X" claim must come from a command whose own output shows X's
   crate being checked**, and a workspace command that stops early should be reported as "did not reach
   the crate", never as "clean there".
+
+  **Closed 2026-10-27 (track 88).** The condition, not the rule, is what closed: track 73 slice 2
+  cleared the debt that made the workspace command abort, so `cargo clippy --workspace --all-targets
+  -- -D warnings` now exits 0 over every crate and is the gate `gates.sh` runs. A cached green run
+  prints only `Finished … in 0.48s` with no `Checking aether` line; that is cargo's freshness
+  fingerprint over the same clippy driver, not a crate that was skipped — the earlier hazard was an
+  *abort*, which leaves a crate un-linted while the log looks like a verdict. The rule survives for
+  any narrower command: if the output does not name the crate under review, the reading says nothing
+  about it.
 
 ---
 
@@ -1056,16 +1065,24 @@ D2b. New decisions opened by that work: whether to keep the WebSocket branch's d
     method guard (A5) — **decided 2026-10-22: keep it, each layer documented**; the behaviour choice
     for a hand-built `101` (A4, candidate (a) measured surgical) — **decided 2026-10-22: refuse with
     `500`, implemented and tested, suite 458 → 459**; and whether graceful shutdown should send a WS
-    close frame instead of aborting the task — still open, and the new test pins it as *current*
-    behaviour, which is not the same as being right.
+    close frame instead of aborting the task — **closed 2026-10-27 (track 86)**: shutdown now asks
+    the session to write `1001 (going away)` and end on its own terms, with a one-second grace
+    before the abort. The test this line was written beside pinned the old abort as *current*
+    behaviour, which is exactly why "current" was not the same as "right".
 D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSocket** route is still
     served (A6), and the A4 refusal adds no extra log line — `LoggerMiddleware` already records the
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
     client-influenced stderr write.
-D3. Owner decisions still unmade: PROB-0004, PROB-0005 (two header stores),
-    PROB-0009 (only its status-class half — see D5a), PROB-0011, PROB-0016 (extension
-    pricing), PROB-0019 (recycled problem IDs — see D5b),
-    PROP-0001, and the `enable_h2c` naming. (PROB-0015 was not a decision after all: the track-50
+D3. Owner decisions still unmade (re-read against the ledger on 2026-10-27, track 88): PROB-0004
+    (the scheduler comparison sweep is paused), PROB-0005 (two header stores), PROB-0011 (builders
+    cannot chain), the release shape those two need, and permessage-deflate (owner-deferred, PRR 7).
+    Three names left this list by closing rather than by a ruling — PROB-0009 (D9), PROB-0016
+    (track 74) and PROB-0019 (track 53 stopped the tool recycling IDs; its three historical rows are
+    the permanent `[RECYCLED ID]` readings the `validate` gate pins). PROP-0001 is not a decision:
+    it is additive, so the 2026-10-25 policy authorizes it (track 91). `enable_h2c`'s name is
+    settled by its definition — the matrix row and the method's doc both scope it to RFC 9113 §3.3
+    prior knowledge and state that it never answers `Upgrade: h2c` — so the name describes the
+    feature rather than claiming a wider one. (PROB-0015 was not a decision after all: the track-50
     paced-write slice implemented and closed it on 2026-10-24 together with PROB-0021; see
     WORKING_CONTEXT track 50. PROB-0014 was decided and closed 2026-10-22: the configuration object was
     chosen over a new `AetherApp::with_limits` setter. PROB-0008 was decided and closed 2026-10-23:
@@ -2106,36 +2123,39 @@ making param names per-registration.
 ### Minor findings from the same read (DOCUMENT-class; none is authorized work)
 
 - A handler-authored informational response other than `101` is written as a bare status line, body
-  forbidden by `status_forbids_body` (`framework/http/src/response.rs:338-339` covers
+  forbidden by `status_forbids_body` (in `framework/http/src/response.rs`, which covers
   `100..200`), so the client waits for a response that is legal to end there. Track 58 (**A6**)
   refused `101` deliberately and *stated* that nothing else in the informational class was decided —
   this line is that remaining edge, not a contradiction of A6.
-- `err.error_status()` reaches the status line unclamped (`framework/aether/src/app.rs:201`): the
-  value comes from a user-implemented `IntoResponseError`, and no range check sits between it and the
-  wire — `canonical_reason` and `Response::json_status` both take the `u16` verbatim — so
-  `fn error_status(&self) -> u16 { 42 }` or `999` is served as written.
-- `post_process` pushes `X-Request-ID` unconditionally (`framework/aether/src/serve.rs:508`), so a
-  response that already carries the field ends up with two entries of the same name.
+- `err.error_status()` reaches the status line unclamped — the call in the blanket
+  `impl IntoResponse for Result<T, E>` in `framework/aether/src/app.rs` (locate with
+  `grep -n "err.error_status()"`): the value comes from a user-implemented `IntoResponseError`, and
+  no range check sits between it and the wire — `canonical_reason` and `Response::json_status` both
+  take the `u16` verbatim — so `fn error_status(&self) -> u16 { 42 }` or `999` is served as written.
+- `post_process` in `framework/aether/src/serve.rs` pushes `X-Request-ID` unconditionally (locate
+  with `grep -n 'X-Request-ID'`), so a response that already carries the field ends up with two
+  entries of the same name.
 - Two reason phrases for one status inside one framework: the hand-written refusals say
-  `Payload Too Large` (`app.rs:2187`, `:2573`, `http2.rs:372`) while
-  `canonical_reason(413)` says `Content Too Large` (`response.rs:383`, asserted at `:877`) —
-  RFC 9110's current name. `grep` over `framework/tests/tests/` finds **no** test asserting
-  `Payload Too Large`, but `docs/00` does name the phrase in both languages (line 204 of each), so
-  aligning them costs no test churn and two doc lines; it does change bytes on the wire, which is
-  why it is registered and not done.
+  `Payload Too Large` (the `AetherError::BodyLimitExceeded` arm and the buffer-limit path in
+  `framework/aether/src/app.rs`, and `Refusal::TooLarge` in `http2.rs`) while
+  `canonical_reason(413)` says `Content Too Large` (asserted by `test_canonical_reason_phrases` in
+  `framework/http/src/response.rs`) — RFC 9110's current name. `grep` over
+  `framework/tests/tests/` finds **no** test asserting `Payload Too Large`, but `docs/00` does name
+  the phrase in both languages (line 204 of each), so aligning them costs no test churn and two doc
+  lines; it does change bytes on the wire, which is why it is registered and not done.
 
-  *(Coordinates in these four bullets re-derived on 2026-10-27 by track 80: `status_forbids_body`
-  at `response.rs:338-339`, the unclamped call at `app.rs:201`, the `X-Request-ID` push at
-  `serve.rs:508`, `canonical_reason(413)` at `response.rs:383` and its assertion at `:877`. The
-  `Payload Too Large` sites this block listed as four are three on today's tree. The "no doc
-  asserts it" sentence was measured on 2026-10-21 and is no longer true.)*
-- `framework/runtime/src/worker.rs:24-34` parses each `&read_buf[..n]` standalone and discards the
-  `_consumed` length that `RequestView::parse` returns, so that loop cannot serve a request split
-  across two reads nor two pipelined requests in one read. It is **not** on the `AetherApp` path —
-  nothing in the workspace calls `handle_connection` (only its own re-export at
-  `runtime/src/lib.rs:13`, and the crate has 0 tests) — yet `framework/aether/Cargo.toml:12` still
-  depends on `aether-runtime`. Either finish it or drop the dependency; today an embedder can wire it
-  without seeing that it cannot answer a split request.
+  *(Coordinates in these four bullets are symbol anchors since 2026-10-27 (track 88). The block
+  carried line numbers until now, and tracks 84–86 moved two of them without touching the findings:
+  the `X-Request-ID` push went from `serve.rs:508` to `:634`, and the unclamped call from
+  `app.rs:201` to `:229`. The `Payload Too Large` sites this block listed as four are three on
+  today's tree. The "no doc asserts it" sentence was measured on 2026-10-21 and is no longer true.)*
+- `handle_connection`'s read loop in `framework/runtime/src/worker.rs` parses each `&read_buf[..n]`
+  standalone and discards the `_consumed` length that `RequestView::parse` returns, so that loop
+  cannot serve a request split across two reads nor two pipelined requests in one read. It is **not**
+  on the `AetherApp` path — nothing in the workspace calls `handle_connection` (only its own
+  re-export in `runtime/src/lib.rs`, and the crate has 0 tests) — yet the `aether-runtime` dependency
+  in `framework/aether/Cargo.toml` is still declared. Either finish it or drop the dependency; today
+  an embedder can wire it without seeing that it cannot answer a split request.
 
 ### Gates on the final tree (all re-measured after the last edit, Windows 10.0.26200 MSVC)
 
@@ -3203,3 +3223,53 @@ two wire tests. A reader following either sentence would rebuild something that 
   (540 / 0 / 1 over 51 `test result:` lines; unchanged because no code or test moved), govtests PASS
   (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
   **Nothing pushed.**
+
+## Track 88 — the open-problem inventory, and the first batch of claims it falsified (2026-10-27)
+
+Owner request: «اتخذ قررار وصلح كل مشاكل اعمل خطة طويلة». The plan is roadmap §19 — every open
+item classified as a defect, a parity gap, an owner decision, an environment gap or a non-goal,
+with a track number and a first step for each. This track executes the plan's first row
+(D-01…D-06, D-14…D-17): the defects that are claims rather than code.
+
+Found and corrected:
+
+- **The matrix said `AetherApp` has no way to enable access logging.** `enable_request_logging(show_timing)`
+  exists and the response post-process reads `logger.enabled`. The *Access logging* and *Request
+  logging* rows said otherwise; both now read `VERIFIED_IMPLEMENTED` with the method named and the
+  default-off choice stated, plus the honest limit that no test captures the logger's stdout.
+- **The matrix's status table was three rows low, again.** It read 99 / 10 / 17 = 131 under a
+  sentence claiming it had been "recounted mechanically 2026-10-27 from the file"; the same method
+  reads 100 / 10 / 19 = 129 on that commit. The two flips and one new row above make the live count
+  102 / 8 / 19 / 0 / 0 / 4 / 2 = 135. The method is now stated exactly (strip the outer pipes,
+  require five cells, take the status word before its first parenthesis).
+- **The *Nested routers* row contradicted the *Per-route middleware* row** — "no nested state or
+  middleware" against a delivered group middleware. Re-worded; the status stays
+  `NOT_IMPLEMENTED`, because a mountable sub-app with its own state is what is missing.
+- **The *README / docs accuracy* row named no document.** It now names the two pre-audit reports
+  behind their `SUPERSEDED — 2026-10-18` banners and why they stay, the live-set gates
+  (`cite_check.py`: 66 citations / 45 spans; `evidence_check.py`: 33 documents) and the unpinned
+  teaching set track 92 will cover.
+- **`aether-security`'s desync audit was not in the matrix at all.** New
+  `UNWIRED_IMPLEMENTATION` row for `smuggling::audit_request_desync`; track 91 wires it.
+- **PROB-0009 is closed, and two documents still called it open.** Roadmap §5 listed its "remaining
+  half" among the breaking 0.2 items and register D3 among unmade decisions — both now point at D9
+  and the 2026-10-27 ledger deletion. D3 also still named PROB-0016 and PROB-0019, both closed, and
+  listed PROP-0001 as an owner decision although it is additive.
+- **Register D2b still called the WebSocket graceful-close question open.** Track 86 delivered it;
+  the line now records that, and why "current behaviour" was not the answer.
+- **Register B21 is closed.** Its condition ended when track 73 slice 2 made the workspace clippy
+  gate reach every crate and pass. The rule it registered survives; the note now distinguishes a
+  cached `Finished` line (freshness) from an aborted command (a crate that was never linted).
+- **The register's minor-finding block carried two dead line numbers** (`serve.rs:508` → `:634`,
+  `app.rs:201` → `:229`, moved by tracks 84–86). All five bullets now use symbol anchors, per B9,
+  so the next insertion cannot make them wrong.
+
+Not done here, scheduled in the plan: D-07…D-10 (response-exit hygiene, track 89), D-11 (the
+runtime loop, track 90), D-12 (citation-gate coverage, track 92), D-13 (the scheduling serial
+guard, track 93), then the parity sequence F-01…F-20.
+
+Gates on the final tree (Windows 10.0.26200 x64 MSVC): fmt 0 hunks / 0 files, exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0 with 0 warning/error lines (a cached `Finished`
+line — see B21); tests 540 / 0 / 1 over 51 `test result:` lines; govtests 77 / 0; cite 66
+citations in 10 documents over 45 spans, 0 findings; evidence 33 documents, 0 findings; validate
+exit 1 with the four pinned findings. No code changed. Nothing pushed.
