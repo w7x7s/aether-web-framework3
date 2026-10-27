@@ -3048,3 +3048,97 @@ whole budget producing bytes for a socket nobody was reading.
   (536 / 0 / 1 over 51 `test result:` lines; 305 unit + 225 integration + 6 doc), govtests PASS
   (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
   **Nothing pushed.**
+
+## Track 86 — a server that is going away says so (2026-10-27)
+
+The matrix's remaining-work item 9 and its "Graceful close on server shutdown" row: upgraded
+WebSocket sessions were aborted when `serve_with_shutdown` began, so a peer read a bare TCP FIN
+and could not tell a restart from a crash. RFC 6455 §7.4.1.1 exists for this case: status `1001`
+"going away". Compression and subprotocol negotiation stay open (compression is owner-deferred).
+
+- **The transport's owner writes the frame.** The connection task cannot: once the handler holds
+  the `WebSocket`, the task owns only a `JoinHandle`, and writing through it would mean sharing the
+  socket. So the socket holds a clone of the same `watch` the serve loop watches.
+  `WebSocket::from_parts_with_shutdown(io, initial, limits, shutdown)` stores it (a plain
+  `from_parts` stores `None`, so direct and unit use is unchanged), and `recv` races the peer read
+  against it in a `biased` `select!` — signal first, so a socket that never blocks on a read cannot
+  starve it. On the signal the session ends through a private `going_away`: one `close(1001,
+  "server shutting down")` frame, then `io.shutdown()`, then the same `Ok(None)` a closing
+  handshake returns — which is what makes the handler's own loop return instead of being killed
+  mid-await. The transport shutdown is not decoration: an RST earned by closing a socket with
+  unread bytes in its receive buffer discards the just-written frame, which is the same reason
+  every HTTP error path in this server shuts the transport down before returning.
+- **`watch` bookkeeping, both halves.** A receiver cloned after the flag flipped inherits the
+  "seen" version, so `changed()` alone would wait for a transition that already happened — exactly
+  the shutdown that races an upgrade. `shutdown_requested` checks `borrow_and_update()` first and
+  only then awaits `changed()`. A dropped sender resolves too: no one can ask again, so parking the
+  session forever would be a leak, not an error.
+- **Shutdown stays a request, not a wait.** `dispatch`'s shutdown arm waits
+  `WS_SHUTDOWN_GRACE` (1 s, `app.rs`) for the session to return on its own terms, then aborts — so
+  a handler that never comes back to `recv` cannot pin the drain, which is exactly the bound that
+  existed before the frame did. A session that returns counts as a completion (`conn_guard.complete()`),
+  mirroring the HTTP request that finishes during a drain; only the abort leaves the guard to record
+  a cancellation, as before. The grace is deliberately not `write_timeout`: a peer that cannot take
+  a close frame is gone, and shutdown should not spend a whole write budget learning that.
+- **Rejected alternatives.** (a) Writing the frame from the connection task — it no longer owns
+  the transport, and a shared writer would need a lock on every frame write to buy one shutdown
+  frame. (b) Keeping the abort and documenting it — that is what the matrix recorded, and it costs
+  the peer the only signal RFC 6455 provides for this event. (c) Waiting for the handler
+  without a bound — one handler that never returns to `recv` would hold the whole shutdown, the
+  property track 84's bounded drain exists to prevent. (d) Reusing `write_timeout` (10 s) as the
+  grace — three orders of magnitude too long for a shutdown and unrelated to what it measures.
+- **Pins.** Unit (`websocket/src/connection.rs`):
+  `a_server_shutdown_closes_a_waiting_session_with_going_away` (asserts the `0x8` frame, code
+  `1001`, the reason bytes, and that the peer's next read returns 0 — bounded, so a missing write-half
+  shutdown fails instead of hanging), `a_shutdown_that_started_before_the_upgrade_still_closes_the_session`
+  (`watch::channel(true)`, 1 s outer bound) and `a_session_closed_by_shutdown_refuses_further_sends`
+  (`WsError::Closed`). Wire (`http_e2e`):
+  `shutdown_sends_a_going_away_close_frame_and_ends_the_session` (rewritten from
+  `shutdown_aborts_a_live_websocket_session_without_a_close_frame`, which pinned the opposite) and
+  `a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown` (a handler that sleeps 30 s;
+  `server.stop()` returns in under 5 s, the handler never finishes, and the peer reads EOF or an
+  error — never bytes).
+- **Sensitivity, measured in both directions.** Mutation 1 — build the socket with `from_parts`,
+  giving it no signal — fails the wire test (`connection closed before the frame was complete`).
+  Mutation 3 — `shutdown_requested` awaits `changed()` without the value pre-check — fails
+  `a_shutdown_that_started_before_the_upgrade_still_closes_the_session` with `Elapsed(())`.
+  Mutation 4 — drop `io.shutdown()` after the close frame — fails
+  `a_server_shutdown_closes_a_waiting_session_with_going_away`. Mutation 2 — abort immediately
+  instead of waiting out the grace — **did not fail** the wire test: the session won the race and
+  wrote the frame before the abort landed (`1 passed`). Recorded as not decisive rather than
+  quietly dropped: the wire test pins the delivered frame, the grace is what makes delivery
+  deterministic, and the second wire test is what pins the bound the grace enforces. (Mutation 4
+  only became decisive after the unit test's tail read grew a 1 s `tokio::time::timeout`; without
+  it the mutated build hung rather than failed.) Every mutation was reverted and the tree
+  re-verified green.
+- **Coordinates.** The two `app.rs` insertions (an 11-line const block at the top, six lines at the
+  socket construction plus thirteen in the shutdown arm) moved 22 pinned spans, so the six
+  `docs/` files that cite `app.rs` were re-derived (+11 above the const, +12 after the construction,
+  +25 after the dispatch arm) and `cite_check.py`'s pin table moved with them. 28 inline citations
+  were rewritten; the checker reads 66 citations / 45 spans / 0 findings again.
+- **Docs.** The matrix (row 381 `VERIFIED_IMPLEMENTED` with the mechanism and its five pins, row 334
+  and the e2e description, the driver-test count 16 → 19, item 9, counts), the PRR (§4.6 bullet, a
+  fifteenth reading, known-gap 6 closed, remaining-work 7), `BASELINE_MEASUREMENTS.md` (counts),
+  both READMEs (counts and the "sessions are aborted" sentence, which §Status of
+  `framework/README.md` stated as current). The matrix's own *status count* table did not
+  reproduce: it said 98 / 11 / 20 / 3 / 2 = 134, and the same literal count over the commit that
+  first wrote it (`aca3df7`) gives 97 / 11 / 18 / 3 / 2 = 131 — it was wrong when it was written.
+  The table now reads 99 / 10 / 17 / 3 / 2 = 131 (this track's flip is the only change on top of
+  the corrected base) and the definition is stated beside it. A stale `tls_e2e` count (9 for 11)
+  in row 316 was corrected in the same pass.
+- **Readings on the committing tree:** `bash gates.sh` exit 0 — fmt PASS, clippy PASS, tests PASS
+  (540 / 0 / 1 over 51 `test result:` lines; 308 unit + 226 integration + 6 doc), govtests PASS
+  (77), cite 66 / 45 / 0, evidence 33 / 0, validate PASS with the same four pinned findings.
+  **Two ladders of the day failed**, both on the `scheduling` binary and both reverted by an
+  immediate re-run. The first: `stress_120_concurrent_clients_over_scheduled_server`, 9 of 120
+  clients answered `503` instead of `200`. The second: that test *and*
+  `idle_sockets_are_charged_what_they_hold_not_what_they_could_reach`, each hitting its 30 s bound
+  (`Elapsed(())`), with the binary taking **48.65 s** where the same binary takes **2.04–2.27 s**
+  alone and on both green ladders. That ratio is the evidence: the tests did not slow down by a
+  margin, the host did. The whole suite re-ran green (540 / 0 / 1, exit 0) immediately after the
+  second failure, before any edit, and the third ladder is green end-to-end. Recorded as
+  host-contention sensitivity of the `scheduling` binary, not repaired inside this track: nothing on
+  its path changed, and both failing tests assume a handler slot and the queue keep their shape
+  while eighteen four-worker runtimes share eight cores — a premise a workspace-wide run with an
+  ambient load on the box can starve. Making the bounds looser would hide the next real regression,
+  so the follow-up is a serial guard for that binary, not a bigger timeout. **Nothing pushed.**

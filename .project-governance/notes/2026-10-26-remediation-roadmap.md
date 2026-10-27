@@ -393,3 +393,28 @@ connected keep-alive client, `close_notify` half-close); three mutations (watch 
 treated as gone, `ResetWatch` never fires) each fail the intended tests and were reverted.
 Register: `2026-10-21-improvement-register.md`, `## Track 85`. Nothing pushed.
 The suite reads 536 / 0 / 1 over 51 `test result:` lines.
+
+## 17. Track 86 (executed 2026-10-27, framework) — a server that is going away says so
+
+The matrix's remaining-work item 9. `AetherApp::shutdown` dropped every WebSocket session on the
+floor: the connection task sat inside `WebSocket::recv`, so a client saw the TCP close with no
+closing handshake, which RFC 6455 §7.4.1.1 has a status code for — 1001, "going away". The
+transport now owns the signal rather than the runtime: `WebSocket::from_parts_with_shutdown` takes
+the `watch::Receiver<bool>` the app already uses for HTTP/1 and HTTP/2 drains, and `recv` races it
+(`biased`) against the pending read. The receiver is pre-checked with `borrow_and_update` because a
+clone made after the flag flipped inherits the seen version and `changed()` alone would go quiet
+forever — a mutation that removed the pre-check hung the upgraded-during-shutdown test, which is
+how that hazard was found and pinned. Dispatch gives the session a bounded grace
+(`WS_SHUTDOWN_GRACE`, 1 s) inside `tokio::time::timeout`: a session that returns within it has
+completed its closing handshake and the connection guard is marked complete, while one that is
+stuck in a handler is aborted exactly as before, so the HTTP drain's "grace then cancel" shape now
+covers WebSockets too. Four alternatives were rejected on evidence (writing the frame from the
+connection task, which no longer owns the transport; keeping the abort and documenting it; waiting
+for the handler without a bound, which one stuck handler would turn into a hung shutdown; reusing
+`write_timeout` as the grace, three orders of magnitude too long and measuring something else), and
+four mutations were run — three decisive, one (abort immediately, no grace) honestly recorded as
+not decisive because the wire test cannot distinguish it. The code insertion above the connection loop
+moved 22 pinned `app.rs` coordinates; all 28 inline citations in six root `docs/` files were
+re-derived, so `cite_check.py` reads 66 citations over 45 spans and 0 findings. Register:
+`2026-10-21-improvement-register.md`, `## Track 86`. The suite reads 540 / 0 / 1 over 51
+`test result:` lines (308 unit + 226 integration + 6 doc). Nothing pushed.
