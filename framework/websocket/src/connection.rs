@@ -9,8 +9,13 @@
 use aether_core::error::AetherError;
 use std::fmt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
 
 use crate::{WsOpcode, parse_client_frame};
+
+/// The reason carried by the close frame a server sends when it is stopping. RFC 6455 §7.4.1.1
+/// defines status 1001 for exactly this: the endpoint is going away.
+const GOING_AWAY_REASON: &str = "server shutting down";
 
 /// A complete application message. Control frames are handled by the driver and never
 /// surfaced here.
@@ -121,6 +126,7 @@ pub struct WebSocket<S> {
     fragments: Vec<u8>,
     fragment_opcode: Option<WsOpcode>,
     close_sent: bool,
+    shutdown: Option<watch::Receiver<bool>>,
 }
 
 impl<S> WebSocket<S>
@@ -137,6 +143,26 @@ where
             fragments: Vec::new(),
             fragment_opcode: None,
             close_sent: false,
+            shutdown: None,
+        }
+    }
+
+    /// Wraps an upgraded stream whose server is listening on `shutdown`.
+    ///
+    /// When the flag flips, [`Self::recv`] stops waiting for the peer and ends the session on
+    /// the server's initiative: it sends one close frame with status 1001 ("going away",
+    /// RFC 6455 §7.4.1.1) and shuts the write half down, so a peer learns the server is
+    /// stopping instead of reading a bare TCP FIN as an abnormal closure. A socket built with
+    /// [`Self::from_parts`] has no such signal and closes only on the peer's terms.
+    pub fn from_parts_with_shutdown(
+        io: S,
+        initial: Vec<u8>,
+        limits: WebSocketLimits,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            shutdown: Some(shutdown),
+            ..Self::from_parts(io, initial, limits)
         }
     }
 
@@ -149,7 +175,15 @@ where
     ///
     /// Pings are answered and pongs are consumed internally, so a caller blocked in `recv`
     /// is still responsive to control traffic.
+    ///
+    /// A socket built with [`Self::from_parts_with_shutdown`] also returns `Ok(None)` when its
+    /// server asks the session to stop, after sending the 1001 close frame itself.
     pub async fn recv(&mut self) -> Result<Option<Message>, WsError> {
+        enum Wait {
+            Read(Result<(), WsError>),
+            GoingAway,
+        }
+
         loop {
             let parsed = match parse_client_frame(&self.buffer) {
                 Ok(result) => result,
@@ -165,16 +199,36 @@ where
                 }
                 // The inactivity policy bounds each network wait; buffered frame bytes
                 // already in `self.buffer` make progress without touching the socket.
-                let read_result = match self.limits.read_timeout {
-                    Some(limit) => match tokio::time::timeout(limit, self.read_more()).await {
-                        Ok(inner) => inner,
-                        Err(_) => return Err(WsError::IdleTimeout),
-                    },
-                    None => self.read_more().await,
+                let wait = {
+                    let Self {
+                        io,
+                        buffer,
+                        limits,
+                        shutdown,
+                        ..
+                    } = self;
+                    let read_timeout = limits.read_timeout;
+                    let read = async {
+                        match read_timeout {
+                            Some(limit) => tokio::time::timeout(limit, read_more(io, buffer))
+                                .await
+                                .map_err(|_| WsError::IdleTimeout)?,
+                            None => read_more(io, buffer).await,
+                        }
+                    };
+                    match shutdown.as_mut() {
+                        Some(signal) => tokio::select! {
+                            biased;
+                            _ = shutdown_requested(signal) => Wait::GoingAway,
+                            result = read => Wait::Read(result),
+                        },
+                        None => Wait::Read(read.await),
+                    }
                 };
-                match read_result {
-                    Ok(()) => continue,
-                    Err(err) => return Err(err),
+                match wait {
+                    Wait::Read(Ok(())) => continue,
+                    Wait::Read(Err(err)) => return Err(err),
+                    Wait::GoingAway => return self.going_away().await,
                 }
             };
 
@@ -277,6 +331,19 @@ where
         self.io
     }
 
+    /// Ends the session because the server is going away.
+    ///
+    /// Both steps are best-effort and both happen before returning: the close frame is the
+    /// peer's notice, and shutting the write half down afterwards keeps that frame from being
+    /// discarded by an RST that a bare close can earn while the receive buffer still holds
+    /// unread bytes — the same reason every HTTP path in the server shuts the transport down
+    /// before returning. `Ok(None)` is the same "session over" the closing handshake reports.
+    async fn going_away(&mut self) -> Result<Option<Message>, WsError> {
+        let _ = self.close(1001, GOING_AWAY_REASON).await;
+        let _ = self.io.shutdown().await;
+        Ok(None)
+    }
+
     fn ensure_open(&self, payload_len: usize) -> Result<(), WsError> {
         if self.close_sent {
             return Err(WsError::Closed);
@@ -360,16 +427,6 @@ where
         Ok(())
     }
 
-    async fn read_more(&mut self) -> Result<(), WsError> {
-        let mut chunk = [0u8; 8192];
-        let read = self.io.read(&mut chunk).await?;
-        if read == 0 {
-            return Err(WsError::UnexpectedEof);
-        }
-        self.buffer.extend_from_slice(&chunk[..read]);
-        Ok(())
-    }
-
     /// Writes one server frame, unmasked as RFC 6455 §5.1 requires of a server.
     ///
     /// With `WebSocketLimits::write_timeout` set, the frame reaches the transport in pieces and
@@ -438,6 +495,39 @@ where
             let _ = self.close(code, reason).await;
         }
         err
+    }
+}
+
+/// One bounded read into `buffer`. Zero bytes is the peer ending the stream without a close
+/// frame; the inactivity deadline is applied by the caller so this stays a plain read.
+async fn read_more<S>(io: &mut S, buffer: &mut Vec<u8>) -> Result<(), WsError>
+where
+    S: AsyncRead + Unpin,
+{
+    let mut chunk = [0u8; 8192];
+    let read = io.read(&mut chunk).await?;
+    if read == 0 {
+        return Err(WsError::UnexpectedEof);
+    }
+    buffer.extend_from_slice(&chunk[..read]);
+    Ok(())
+}
+
+/// Resolves once the server has asked the session to stop.
+///
+/// `changed()` alone is not enough: a receiver cloned after the flag flipped inherits the seen
+/// version and would wait for a change that already happened, which is exactly the shutdown
+/// that races an upgrade. Checking the current value first covers that. A dropped sender means
+/// no one can ever ask again — the server that owned the session is gone — so it resolves too
+/// instead of parking the session forever.
+async fn shutdown_requested(signal: &mut watch::Receiver<bool>) {
+    loop {
+        if *signal.borrow_and_update() {
+            return;
+        }
+        if signal.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -851,6 +941,81 @@ mod tests {
             "a frame was written after Close: {:?}",
             stray
         );
+    }
+
+    /// A server that is stopping must not leave a live peer with a bare FIN. RFC 6455 §7.4.1.1
+    /// defines 1001 for exactly this, and the session ends on the close so the handler's loop
+    /// returns instead of being killed mid-await.
+    #[tokio::test]
+    async fn a_server_shutdown_closes_a_waiting_session_with_going_away() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut ws = WebSocket::from_parts_with_shutdown(
+            server,
+            Vec::new(),
+            WebSocketLimits::default(),
+            shutdown_rx,
+        );
+
+        shutdown_tx.send(true).unwrap();
+        assert_eq!(ws.recv().await.unwrap(), None);
+
+        let (opcode, payload) = read_frame(&mut peer).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 1001);
+        assert_eq!(&payload[2..], b"server shutting down");
+
+        // Nothing after the close frame: the write half is already shut down, so the peer
+        // reads EOF rather than a stray frame. The bound is what makes a missing shutdown a
+        // failure instead of a hang.
+        let mut tail = [0u8; 8];
+        let tail = tokio::time::timeout(std::time::Duration::from_secs(1), peer.read(&mut tail))
+            .await
+            .expect("the write half was never shut down: the peer's read is still pending");
+        assert_eq!(tail.unwrap(), 0);
+    }
+
+    /// A shutdown that starts before the session does is still a shutdown: the receiver given
+    /// to the socket was cloned after the flag had flipped, and `changed()` alone would wait
+    /// for a change that already happened.
+    #[tokio::test]
+    async fn a_shutdown_that_started_before_the_upgrade_still_closes_the_session() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(true);
+        let mut ws = WebSocket::from_parts_with_shutdown(
+            server,
+            Vec::new(),
+            WebSocketLimits::default(),
+            shutdown_rx,
+        );
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), ws.recv())
+            .await
+            .expect("the already-set flag must be seen, not waited on");
+        assert_eq!(outcome.unwrap(), None);
+
+        let (opcode, payload) = read_frame(&mut peer).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(u16::from_be_bytes([payload[0], payload[1]]), 1001);
+    }
+
+    #[tokio::test]
+    async fn a_session_closed_by_shutdown_refuses_further_sends() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut ws = WebSocket::from_parts_with_shutdown(
+            server,
+            Vec::new(),
+            WebSocketLimits::default(),
+            shutdown_rx,
+        );
+
+        shutdown_tx.send(true).unwrap();
+        assert_eq!(ws.recv().await.unwrap(), None);
+        let (opcode, _) = read_frame(&mut peer).await;
+        assert_eq!(opcode, 0x8);
+
+        assert!(matches!(ws.send_text("late").await, Err(WsError::Closed)));
     }
 
     /// PROB-0030: `recv` bounded its reads and nothing bounded a write, so a peer that stopped

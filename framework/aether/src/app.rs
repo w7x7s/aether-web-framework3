@@ -28,6 +28,17 @@ use crate::handler::Handler;
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// How long a live WebSocket session is given to end on its own after shutdown is requested.
+///
+/// The socket holds the same shutdown flag and writes a 1001 close frame on its next `recv`, so
+/// a handler sitting in its receive loop — where a WebSocket handler spends almost all of its
+/// life — returns within a frame write. The bound exists for the other shape: a handler that
+/// never comes back to `recv` would otherwise hold the drain for its own duration, so after this
+/// the session is aborted exactly as it was before the frame existed. It is deliberately not
+/// `write_timeout`: a peer that cannot take a close frame is gone, and shutdown should not wait
+/// a whole write budget to learn that.
+const WS_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
 /// The identifier `X-Request-ID` and the logger both carry for one request, plus its numeric
 /// half.
 ///
@@ -2109,10 +2120,11 @@ impl AetherServer {
                                         // parsed as HTTP.
                                         let _ = conn_buf.split_to(consumed);
                                         let initial = conn_buf.to_vec();
-                                        let socket = WebSocket::from_parts(
+                                        let socket = WebSocket::from_parts_with_shutdown(
                                             stream,
                                             initial,
                                             core.websocket_limits,
+                                            conn_shutdown.clone(),
                                         );
                                         logger_clone.log("GET", &path_str, 101, Instant::now());
 
@@ -2137,10 +2149,23 @@ impl AetherServer {
                                                 }
                                             }
                                             _ = conn_shutdown.changed() => {
-                                                // Drain aborts a live session: leave the guard
-                                                // so Drop records the cancellation, mirroring
-                                                // the HTTP close path.
-                                                session.abort();
+                                                // Shutdown is a request, not a departure: the
+                                                // socket holds a clone of this watch, so a handler
+                                                // in `recv` writes a 1001 close frame and ends its
+                                                // loop on its own terms. Give it the grace to do
+                                                // that; a handler that never returns to `recv` is
+                                                // still aborted, which is what keeps shutdown
+                                                // bounded. A session that returns is a completion,
+                                                // like the HTTP request that finishes during a
+                                                // drain; only the abort is a cancellation.
+                                                match tokio::time::timeout(WS_SHUTDOWN_GRACE, &mut session).await {
+                                                    Ok(outcome) => {
+                                                        if outcome.is_ok() && let Some(g) = conn_guard.take() {
+                                                            g.complete();
+                                                        }
+                                                    }
+                                                    Err(_) => session.abort(),
+                                                }
                                             }
                                         }
                                         return;

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -2862,11 +2862,11 @@ async fn a_101_without_a_handoff_is_never_served() {
     server.stop().await;
 }
 
-/// Graceful shutdown does not drain a live WebSocket session: the session task is aborted, so the
-/// handler never reaches the code after its receive loop and the peer gets a bare TCP FIN with no
-/// close frame. This is the tested version of that claim - the behaviour was code-read only.
+/// Graceful shutdown ends a live WebSocket session the way RFC 6455 says a server going away
+/// should: one close frame with status 1001, after which the socket closes. The session task
+/// ends on its own terms — the handler's receive loop returns — instead of being aborted.
 #[tokio::test]
-async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
+async fn shutdown_sends_a_going_away_close_frame_and_ends_the_session() {
     let returned = Arc::new(AtomicUsize::new(0));
     let finished = Arc::clone(&returned);
     let mut app = AetherApp::new();
@@ -2904,28 +2904,104 @@ async fn shutdown_aborts_a_live_websocket_session_without_a_close_frame() {
 
     server.stop().await;
 
-    // Nothing but EOF: no close frame (opcode 0x8), no echo, no drain notice.
-    assert!(
-        client.buffered.is_empty(),
-        "bytes arrived before shutdown completed: {:?}",
-        client.buffered
+    let (opcode, fin, payload) = client.read_ws_frame().await;
+    assert_eq!(
+        opcode, 0x8,
+        "shutdown must announce itself with a close frame"
     );
-    let mut buf = [0u8; 1024];
-    let read = tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut buf))
+    assert!(fin, "a control frame is never fragmented");
+    assert!(
+        payload.len() >= 2,
+        "a close frame carries a status code: {payload:?}"
+    );
+    assert_eq!(
+        u16::from_be_bytes([payload[0], payload[1]]),
+        1001,
+        "RFC 6455 §7.4.1.1: going away"
+    );
+    assert_eq!(&payload[2..], b"server shutting down");
+    assert_eq!(
+        returned.load(Ordering::SeqCst),
+        1,
+        "the receive loop ended on the close, so the handler returned rather than being aborted"
+    );
+
+    // Nothing follows the close frame.
+    let mut tail = [0u8; 16];
+    let read = tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut tail))
         .await
-        .expect("the connection stayed open after graceful shutdown")
+        .expect("the connection stayed open after the close frame")
         .expect("failed to read the shutdown tail");
     assert_eq!(
         read,
         0,
-        "shutdown sent bytes instead of aborting: {:?}",
-        &buf[..read]
+        "shutdown sent bytes instead of closing: {:?}",
+        &tail[..read]
     );
-    assert_eq!(
-        returned.load(Ordering::SeqCst),
-        0,
-        "the session task was aborted, so its receive loop never ended on its own terms"
+}
+
+/// The close frame must not turn shutdown into a wait on the handler: a session that never
+/// returns to `recv` (so it never sees the shutdown signal) is still aborted after the bounded
+/// grace, and the connection closes with no frame because there was no receive loop to write one.
+#[tokio::test]
+async fn a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown() {
+    let entered = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let entered_handler = Arc::clone(&entered);
+    let finished_handler = Arc::clone(&finished);
+    let mut app = AetherApp::new();
+    app.ws("/sleepy", move |_req, _socket| {
+        let entered = Arc::clone(&entered_handler);
+        let finished = Arc::clone(&finished_handler);
+        async move {
+            entered.store(true, Ordering::SeqCst);
+            // Far past the shutdown grace and this test's own bound, so finishing would mean
+            // the session was never aborted.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            finished.store(true, Ordering::SeqCst);
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /sleepy HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.response(false).await.status, 101);
+    for _ in 0..200 {
+        if entered.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        entered.load(Ordering::SeqCst),
+        "the handler never started, so shutdown would measure nothing"
     );
+
+    let started = Instant::now();
+    server.stop().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown waited on a handler that never returned to recv: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !finished.load(Ordering::SeqCst),
+        "the session ran to completion instead of being aborted at the grace"
+    );
+
+    let mut tail = [0u8; 16];
+    match tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut tail)).await {
+        Ok(Ok(0)) | Ok(Err(_)) => {}
+        Ok(Ok(read)) => panic!("bytes arrived from an aborted session: {:?}", &tail[..read]),
+        Err(_) => panic!("the aborted session's socket stayed open"),
+    }
 }
 
 /// A handler that returns `Err` is answered by the blanket `IntoResponse for Result<T, E:
