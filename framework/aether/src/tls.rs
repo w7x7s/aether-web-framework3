@@ -15,9 +15,12 @@
 //!   key-validated first, and only a complete, named-consistent set replaces the old one.
 //!
 //! Certificate *validation* (chain of trust, names, expiry) is the client's job, as it is for
-//! every public web server; this module only ever loads the server's own material. Revocation
-//! (CRL/OCSP) is not enforced here: the framework owns no revocation source, and stapling an
-//! OCSP response is possible through [`TlsCertSet::with_ocsp`] without claiming verification.
+//! every public web server; this module only ever loads the server's own material. Revocation of
+//! that material is enforced here from operator-supplied, offline sources:
+//! [`TlsCertSet::with_crl`] refuses a certificate whose serial a signed, current CRL lists.
+//! [`TlsCertSet::with_ocsp`] still only attaches a staple, so "stapled" presently means the
+//! operator vouched for those bytes rather than that this build checked them. Nothing here
+//! fetches from the network; refresh means handing a new list to the same load/reload calls.
 
 use std::fmt;
 use std::io;
@@ -29,6 +32,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
+use x509_parser::prelude::{FromDer, X509Certificate};
 
 /// Why TLS material was refused, before it could break a live handshake.
 #[derive(Debug)]
@@ -50,6 +54,11 @@ pub enum TlsError {
     Config(rustls::Error),
     /// An I/O error reading a file.
     Io(String),
+    /// The certificate this set would serve is listed as revoked by the supplied CRL.
+    CertificateRevoked,
+    /// Revocation material could not be used: it did not parse, was not signed by this chain's
+    /// issuer, or was outside its own validity window.
+    RevocationUnusable(String),
 }
 
 impl fmt::Display for TlsError {
@@ -69,6 +78,10 @@ impl fmt::Display for TlsError {
             }
             TlsError::Config(e) => write!(f, "TLS configuration rejected: {e}"),
             TlsError::Io(e) => write!(f, "TLS file error: {e}"),
+            TlsError::CertificateRevoked => {
+                f.write_str("the certificate is revoked by the configured CRL")
+            }
+            TlsError::RevocationUnusable(why) => write!(f, "revocation material unusable: {why}"),
         }
     }
 }
@@ -161,6 +174,93 @@ impl TlsCertSet {
         self.certified = Arc::new(certified);
         self
     }
+
+    /// Enforce a certificate revocation list against this set before it can be served.
+    ///
+    /// The list is parsed (PEM or DER), its signature is verified with the issuing certificate's
+    /// key — the second certificate in the chain, or the leaf itself when the set is self-signed —
+    /// and its own validity window is checked against the clock. A leaf whose serial appears in the
+    /// list is refused *here*, at load or reload time, so a revoked certificate cannot be
+    /// installed and then kept serving by an acceptor that never asks again. A list that is stale,
+    /// not yet valid, or signed outside the chain is refused rather than ignored: an unenforced
+    /// list is precisely the failure this call exists to prevent.
+    ///
+    /// Refresh is the caller's loop: reload the certificates with a fresh list through the same
+    /// [`TlsAcceptor::replace_certificates`] path. Nothing here contacts a CA, so an offline build
+    /// and an offline deployment behave identically.
+    pub fn with_crl(self, crl: &[u8]) -> Result<Self, TlsError> {
+        let leaf_der = self
+            .certified
+            .cert
+            .first()
+            .ok_or(TlsError::NoCertificates)?;
+        let leaf = parse_certificate(leaf_der)?;
+        let issuer_der = self.certified.cert.get(1).unwrap_or(leaf_der);
+        let issuer = parse_certificate(issuer_der)?;
+
+        let der = decode_pem_or_der(crl)?;
+        let (_, list) = x509_parser::parse_x509_crl(&der)
+            .map_err(|_| TlsError::RevocationUnusable("the CRL did not parse".into()))?;
+        list.verify_signature(issuer.public_key()).map_err(|e| {
+            TlsError::RevocationUnusable(format!(
+                "the CRL signature does not verify against this chain's issuer ({e})"
+            ))
+        })?;
+
+        let now = now_unix();
+        if list.last_update().timestamp() > now {
+            return Err(TlsError::RevocationUnusable(
+                "the CRL's thisUpdate is in the future".into(),
+            ));
+        }
+        let next = list
+            .next_update()
+            .ok_or_else(|| TlsError::RevocationUnusable("the CRL declares no nextUpdate".into()))?;
+        if next.timestamp() <= now {
+            return Err(TlsError::RevocationUnusable(
+                "the CRL is stale: its nextUpdate has passed".into(),
+            ));
+        }
+
+        if list
+            .iter_revoked_certificates()
+            .any(|entry| entry.serial() == &leaf.tbs_certificate.serial)
+        {
+            return Err(TlsError::CertificateRevoked);
+        }
+        Ok(self)
+    }
+}
+
+/// Parse one DER certificate out of the chain rustls will serve.
+fn parse_certificate(der: &[u8]) -> Result<X509Certificate<'_>, TlsError> {
+    X509Certificate::from_der(der)
+        .map(|(_, cert)| cert)
+        .map_err(|_| {
+            TlsError::RevocationUnusable("a certificate in the chain did not parse".into())
+        })
+}
+
+/// Revocation material arrives as PEM or DER from every CA and every tool; accept both.
+fn decode_pem_or_der(input: &[u8]) -> Result<Vec<u8>, TlsError> {
+    if input.windows(11).any(|w| w == b"-----BEGIN ") {
+        let (_, pem) = x509_parser::pem::parse_x509_pem(input)
+            .map_err(|_| TlsError::RevocationUnusable("the PEM block did not parse".into()))?;
+        return Ok(pem.contents);
+    }
+    Ok(input.to_vec())
+}
+
+/// Seconds since the Unix epoch, the unit `x509_parser::time::ASN1Time` compares against.
+///
+/// A clock before the epoch reads as `0`, which makes every list look not-yet-valid. That is the
+/// fail-closed direction: a machine whose clock is wrong should not be the one that decides a
+/// revocation list is current.
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn classify_key_error(e: rustls::Error) -> TlsError {
@@ -436,6 +536,7 @@ impl TlsAcceptorBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rcgen::{Issuer, KeyPair};
 
     /// A CA plus one leaf for `localhost`, minted per test run so no key material lives in the
     /// repository and no certificate can expire in someone else's CI.
@@ -443,7 +544,12 @@ mod tests {
         cert_pem: Vec<u8>,
         key_pem: Vec<u8>,
         ca_pem: Vec<u8>,
+        issuer: Issuer<'static, KeyPair>,
     }
+
+    /// The serial every test leaf is minted with, so a revocation list can name it without
+    /// reading it back out of the certificate under test.
+    const LEAF_SERIAL: &[u8] = &[0x2a];
 
     /// A throwaway CA plus one leaf for `name`, minted per test run: no key material ends up in
     /// the repository and no certificate can expire in someone else's checkout. Validity comes
@@ -482,6 +588,7 @@ mod tests {
             .extended_key_usages
             .push(ExtendedKeyUsagePurpose::ServerAuth);
         let leaf_key = KeyPair::generate().expect("key generation");
+        leaf_params.serial_number = Some(rcgen::SerialNumber::from_slice(LEAF_SERIAL));
         let leaf = leaf_params
             .signed_by(&leaf_key, &issuer)
             .expect("leaf signed by CA");
@@ -494,7 +601,55 @@ mod tests {
             ca_pem: ca_cert.pem().into_bytes(),
             cert_pem,
             key_pem: leaf_key.serialize_pem().into_bytes(),
+            issuer,
         }
+    }
+
+    impl TestPki {
+        /// A CRL this PKI's CA signs, revoking exactly the serials given, valid from `this` to
+        /// `next`. Everything is relative to the caller's clock so both freshness directions can
+        /// be driven without committing a fixture.
+        fn crl(
+            &self,
+            revoked: &[&[u8]],
+            this: time::OffsetDateTime,
+            next: time::OffsetDateTime,
+        ) -> rcgen::CertificateRevocationList {
+            signed_crl(&self.issuer, revoked, this, next)
+        }
+
+        fn set(&self) -> TlsCertSet {
+            TlsCertSet::from_pem(&self.cert_pem, &self.key_pem).expect("valid material")
+        }
+    }
+
+    fn signed_crl(
+        issuer: &Issuer<'static, KeyPair>,
+        revoked: &[&[u8]],
+        this: time::OffsetDateTime,
+        next: time::OffsetDateTime,
+    ) -> rcgen::CertificateRevocationList {
+        let params = rcgen::CertificateRevocationListParams {
+            this_update: this,
+            next_update: next,
+            crl_number: rcgen::SerialNumber::from_slice(&[1]),
+            issuing_distribution_point: None,
+            revoked_certs: revoked
+                .iter()
+                .map(|serial| rcgen::RevokedCertParams {
+                    serial_number: rcgen::SerialNumber::from_slice(serial),
+                    revocation_time: this,
+                    reason_code: Some(rcgen::RevocationReason::KeyCompromise),
+                    invalidity_date: None,
+                })
+                .collect(),
+            key_identifier_method: rcgen::KeyIdMethod::Sha256,
+        };
+        params.signed_by(issuer).expect("CRL signed by the CA")
+    }
+
+    fn now() -> time::OffsetDateTime {
+        time::OffsetDateTime::now_utc()
     }
 
     #[test]
@@ -688,5 +843,144 @@ mod tests {
             &before,
             &acceptor.resolver.live.lock().unwrap().clone()
         ));
+    }
+
+    /// Enforcement happens at load, the only moment this acceptor consults a list, so a revoked
+    /// identity must be unconstructible rather than constructible-and-refused-later.
+    #[test]
+    fn a_crl_that_lists_the_leaf_refuses_the_set() {
+        let pki = test_pki("localhost");
+        let list = pki.crl(
+            &[LEAF_SERIAL],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(7),
+        );
+        let err = pki
+            .set()
+            .with_crl(list.der())
+            .expect_err("a revoked leaf must not load");
+        assert!(matches!(err, TlsError::CertificateRevoked), "{err}");
+    }
+
+    #[test]
+    fn a_current_crl_that_lists_other_serials_leaves_the_set_servable() {
+        let pki = test_pki("localhost");
+        let list = pki.crl(
+            &[&[0x2b], &[0x2c]],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(7),
+        );
+        let set = pki
+            .set()
+            .with_crl(list.der())
+            .expect("a current CRL that does not name the leaf");
+        let acceptor = TlsAcceptor::new(set).expect("configured");
+        assert_eq!(acceptor.alpn().first().map(Vec::as_slice), Some(&b"h2"[..]));
+    }
+
+    /// An ignored list is the failure this call exists to prevent, so both freshness directions
+    /// refuse rather than warn.
+    #[test]
+    fn a_stale_or_not_yet_valid_crl_is_refused() {
+        let pki = test_pki("localhost");
+        let stale = pki.crl(
+            &[],
+            now() - time::Duration::days(2),
+            now() - time::Duration::days(1),
+        );
+        let err = pki.set().with_crl(stale.der()).expect_err("stale list");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+        assert!(err.to_string().contains("stale"), "{err}");
+
+        let early = pki.crl(
+            &[],
+            now() + time::Duration::hours(1),
+            now() + time::Duration::days(1),
+        );
+        let err = pki.set().with_crl(early.der()).expect_err("not yet valid");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+        assert!(err.to_string().contains("future"), "{err}");
+    }
+
+    #[test]
+    fn a_crl_signed_outside_the_chain_or_tampered_with_is_unusable() {
+        let pki = test_pki("localhost");
+        let other = test_pki("localhost");
+        let foreign = other.crl(
+            &[],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(1),
+        );
+        let err = pki.set().with_crl(foreign.der()).expect_err("wrong signer");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+
+        let ours = pki.crl(
+            &[],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(1),
+        );
+        let mut tampered = ours.der().to_vec();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        let err = pki
+            .set()
+            .with_crl(&tampered)
+            .expect_err("a flipped signature byte must not load");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+    }
+
+    #[test]
+    fn the_crl_reads_as_pem_and_garbage_is_named() {
+        let pki = test_pki("localhost");
+        let list = pki.crl(
+            &[],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(1),
+        );
+        let pem = list.pem().expect("PEM output");
+        pki.set().with_crl(pem.as_bytes()).expect("PEM accepted");
+
+        let err = pki
+            .set()
+            .with_crl(b"-----BEGIN X509 CRL-----\nnot base64\n-----END X509 CRL-----\n")
+            .expect_err("garbage PEM");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+        let err = pki
+            .set()
+            .with_crl(b"\x30\x03\x01\x01\x00")
+            .expect_err("garbage DER");
+        assert!(matches!(err, TlsError::RevocationUnusable(_)), "{err}");
+    }
+
+    /// A chain of one is self-signed; the leaf's own key is then the only key that can have
+    /// signed the list, and the check must still run.
+    #[test]
+    fn a_self_signed_set_is_checked_against_its_own_key() {
+        use rcgen::{BasicConstraints, DnType, IsCa, KeyPair, SerialNumber};
+
+        let mut params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty SAN is valid");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "self signed");
+        params.serial_number = Some(SerialNumber::from_slice(LEAF_SERIAL));
+        let key = KeyPair::generate().expect("key generation");
+        let key_pem = key.serialize_pem();
+        let cert = params.self_signed(&key).expect("self-signed cert");
+        let issuer = Issuer::new(params, key);
+
+        let set = TlsCertSet::from_pem(cert.pem().as_bytes(), key_pem.as_bytes())
+            .expect("a self-signed set is valid");
+        let list = signed_crl(
+            &issuer,
+            &[LEAF_SERIAL],
+            now() - time::Duration::hours(1),
+            now() + time::Duration::days(1),
+        );
+        let err = set
+            .with_crl(list.der())
+            .expect_err("revoked self-signed leaf");
+        assert!(matches!(err, TlsError::CertificateRevoked), "{err}");
     }
 }

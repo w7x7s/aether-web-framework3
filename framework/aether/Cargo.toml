@@ -28,6 +28,11 @@ smallvec.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Revocation material is ASN.1, and a hand-rolled parser for it is the class of code that fails
+# on the input nobody tested. The parser is already in the build graph through `rcgen` (test
+# certificate minting); naming it directly makes CRL parsing a declared dependency, and `verify`
+# checks CRL signatures on `ring`, the backend every TLS decision in this crate already uses.
+x509-parser = { version = "0.18", features = ["verify"] }
 # 0.4.20 is the floor, not a preference: it carries the RUSTSEC-2026-0258 fix (excessive small
 # DATA frames, patched in 0.4.16) *and* the shutdown race that a GOAWAY-on-drop server hits, plus
 # duplicate-content-length rejection. Re-implementing HPACK, flow control and the stream state
@@ -45,3 +50,6 @@ default = []
 # Test-only certificate minting (a CA and a leaf per run) so no key material is committed and
 # no fixture certificate can expire. `ring` keeps it on the same crypto backend as the server.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# rcgen states CRL issue times as `time::OffsetDateTime` values; the tests build those relative
+# to the clock so a freshness rule can be driven in both directions without committing fixtures.
+time = "0.3"
