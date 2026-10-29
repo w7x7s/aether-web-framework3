@@ -2679,6 +2679,204 @@ async fn group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route()
     server.stop().await;
 }
 
+/// RFC 6455 §4.2.2: the server may pick one of the client's offered subprotocols. The route's
+/// declaration is the preference order, so the client's own listing order must not decide.
+#[tokio::test]
+async fn an_offered_subprotocol_is_echoed_from_the_route_declaration() {
+    let mut app = AetherApp::new();
+    app.ws_subprotocols(
+        "/chat",
+        &["chat.v2", "chat.v1"],
+        |_req, mut socket| async move {
+            let _ = socket.send_text("ready").await;
+        },
+    );
+
+    let server = TestServer::start(app).await;
+
+    // The client lists its second preference first; the route's first declaration still wins.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /chat HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: chat.v1, chat.v2\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = client.response(false).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(
+        answer.header("sec-websocket-protocol"),
+        Some("chat.v2"),
+        "the route's declaration order is the server's preference"
+    );
+    let (opcode, _, payload) = client.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"ready"[..]));
+    client.expect_closed().await;
+
+    // Offering only the route's second preference selects that one — not the first declaration.
+    let mut single = Client::connect(server.addr).await;
+    single
+        .send(
+            b"GET /chat HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: chat.v1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = single.response(false).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(answer.header("sec-websocket-protocol"), Some("chat.v1"));
+    single.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// A route that declares no subprotocol keeps the pre-negotiation behaviour: the offer is
+/// ignored and the `101` names none.
+#[tokio::test]
+async fn a_route_without_a_protocol_declaration_ignores_the_offer() {
+    let mut app = AetherApp::new();
+    app.ws("/plain", |_req, mut socket| async move {
+        let _ = socket.send_text("plain").await;
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /plain HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: chat.v2\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = client.response(false).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(
+        answer.header("sec-websocket-protocol"),
+        None,
+        "nothing was negotiated, so the response must not name a subprotocol"
+    );
+    let (_, _, payload) = client.read_ws_frame().await;
+    assert_eq!(payload, b"plain");
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// A client that asks for a subprotocol the route does not speak is refused **before** the
+/// handover. The `101` must not go out: a client that requested a subprotocol and receives none
+/// is required to fail the connection itself, so the refusal has to be visible as an HTTP answer.
+#[tokio::test]
+async fn an_offer_that_matches_no_declared_protocol_is_refused() {
+    let sessions = Arc::new(AtomicUsize::new(0));
+    let started = Arc::clone(&sessions);
+    let mut app = AetherApp::new();
+    app.get("/health", |_req: RequestContext| "ok");
+    app.ws_subprotocols("/chat", &["chat.v2"], move |_req, _socket| {
+        let started = Arc::clone(&started);
+        async move {
+            started.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /chat HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: chat.v3\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = client.response(true).await;
+    assert_eq!(answer.status, 400);
+    assert_eq!(answer.header("sec-websocket-protocol"), None);
+    assert_eq!(
+        sessions.load(Ordering::SeqCst),
+        0,
+        "no session may start when the handshake was refused"
+    );
+
+    // The socket never switched framing, so it still answers an ordinary HTTP request.
+    client
+        .send(b"GET /health HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let after = client.response(true).await;
+    assert_eq!(after.status, 200);
+    assert_eq!(after.body, b"ok");
+
+    server.stop().await;
+}
+
+/// The declared list is what the route *speaks*, not something the client must use: a client
+/// that offers nothing gets the plain upgrade.
+#[tokio::test]
+async fn a_client_that_offers_no_subprotocol_still_gets_the_route() {
+    let mut app = AetherApp::new();
+    app.ws_subprotocols("/chat", &["chat.v2"], |_req, mut socket| async move {
+        let _ = socket.send_text("no-offer").await;
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /chat HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = client.response(false).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(answer.header("sec-websocket-protocol"), None);
+    let (_, _, payload) = client.read_ws_frame().await;
+    assert_eq!(payload, b"no-offer");
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The group registration path carries the declaration too, under the group prefix.
+#[tokio::test]
+async fn a_group_websocket_route_negotiates_its_subprotocol() {
+    let mut app = AetherApp::new();
+    app.group("/live", |group| {
+        group.ws_subprotocols("/feed", &["feed.v1"], |_req, mut socket| async move {
+            let _ = socket.send_text("feed").await;
+        });
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /live/feed HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Protocol: feed.v1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = client.response(false).await;
+    assert_eq!(answer.status, 101);
+    assert_eq!(answer.header("sec-websocket-protocol"), Some("feed.v1"));
+    let (_, _, payload) = client.read_ws_frame().await;
+    assert_eq!(payload, b"feed");
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
 /// The `405`/`Allow` pair for a non-`GET` on a WS route is already pinned by
 /// `websocket_handshake_failures_and_unmasked_frames_are_rejected`. What that test leaves open is
 /// *where* the refusal comes from: the docs claim it is a pre-chain gate, and only the code showed
