@@ -34,6 +34,23 @@ impl RadixRouter {
         }
     }
 
+    /// The `Allow` value for a target that registered `bitmask`, including the methods the
+    /// server answers without a registration.
+    ///
+    /// The registered set understates the resource. `OPTIONS` is answered on every routable
+    /// path by the serving core's generic responder (RFC 9110 §9.3.7), so it is always listed.
+    /// `HEAD` is listed only when the caller says it is served — an HTTP `GET` route serves it
+    /// from the GET handler with the body dropped (RFC 9110 §9.3.2), while a WebSocket route
+    /// refuses every non-`GET` before the handler, and the caller is the only one that knows
+    /// which of the two a path is.
+    pub fn allow_header_for_target(bitmask: u64, head_served: bool) -> String {
+        let mut effective = bitmask | Method::Options.bitmask();
+        if head_served {
+            effective |= Method::Head.bitmask();
+        }
+        Self::bitmask_to_allow_header(effective)
+    }
+
     /// Converts a method bitmask to a comma-separated list of HTTP methods for the Allow header
     pub fn bitmask_to_allow_header(bitmask: u64) -> String {
         let mut methods = Vec::new();
@@ -461,6 +478,35 @@ mod tests {
         assert!(allow_all.contains("POST"));
         assert!(allow_all.contains("PUT"));
         assert!(allow_all.contains("DELETE"));
+    }
+
+    /// `Allow` must describe what the target answers, not what was registered: the serving core
+    /// answers `OPTIONS` generically on any routable path, and `HEAD` only where the caller says
+    /// it is served (an HTTP `GET` route, never a WebSocket one).
+    #[test]
+    fn the_allow_value_names_the_methods_the_target_really_answers() {
+        assert_eq!(
+            RadixRouter::allow_header_for_target(Method::Get.bitmask(), true),
+            "GET, HEAD, OPTIONS"
+        );
+        // A WebSocket route: `GET` without the implied `HEAD`.
+        assert_eq!(
+            RadixRouter::allow_header_for_target(Method::Get.bitmask(), false),
+            "GET, OPTIONS"
+        );
+        // No `GET` bit, so nothing to inherit either way; `OPTIONS` is always there.
+        assert_eq!(
+            RadixRouter::allow_header_for_target(Method::Post.bitmask(), false),
+            "POST, OPTIONS"
+        );
+        // Already-registered bits are not duplicated.
+        assert_eq!(
+            RadixRouter::allow_header_for_target(
+                Method::Get.bitmask() | Method::Head.bitmask() | Method::Options.bitmask(),
+                true,
+            ),
+            "GET, HEAD, OPTIONS"
+        );
     }
 
     fn get<'a>(params: &PathParams<'a>, key: &str) -> Option<&'a str> {

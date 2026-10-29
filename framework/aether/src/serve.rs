@@ -366,8 +366,23 @@ impl ServiceCore {
             }
         }
 
+        // 5. Generic OPTIONS. RFC 9110 §9.3.7 makes OPTIONS a question about the target's
+        // capabilities, so a routable path must answer it even when no OPTIONS handler was
+        // registered — the alternatives are a `405` for a method the server actually supports,
+        // or a `404` for a path that exists. A registered OPTIONS route is `Found` and never
+        // reaches here, and the CORS preflight above already answered its own case; this only
+        // runs when the router reports the path exists but the method is not registered.
+        let options_fallback = match (method_enum, &match_result) {
+            (Method::Options, MatchResult::MethodNotAllowed { allowed_bitmask }) => {
+                let mut res = Response::status(204, "No Content");
+                res.add_header("Allow", self.allow_header(&path_str, *allowed_bitmask));
+                Some(res)
+            }
+            _ => None,
+        };
+
         let is_preflight = preflight.is_some();
-        let mut response = if let Some(r) = rejection.or(preflight) {
+        let mut response = if let Some(r) = rejection.or(preflight).or(options_fallback) {
             r
         } else {
             match match_result {
@@ -388,7 +403,11 @@ impl ServiceCore {
                         // registered for `POST`, removing it handed the `POST` a `101`.
                         if method_enum != Method::Get {
                             let mut res = Response::status(405, "Method Not Allowed");
-                            res.add_header("Allow", "GET");
+                            // `HEAD` is *not* in this list, unlike an HTTP route's: this
+                            // branch is what refuses a non-`GET`, and the `HEAD`-serves-`GET`
+                            // rule below never reaches a WebSocket route. `OPTIONS` is, because
+                            // the generic responder answers it before this branch can.
+                            res.add_header("Allow", "GET, OPTIONS");
                             res
                         } else if !allows_upgrade {
                             Response::status(400, "Bad Request")
@@ -569,8 +588,7 @@ impl ServiceCore {
                     }
                 }
                 MatchResult::MethodNotAllowed { allowed_bitmask } => {
-                    let allow_header =
-                        aether_router::trie::RadixRouter::bitmask_to_allow_header(allowed_bitmask);
+                    let allow_header = self.allow_header(&path_str, allowed_bitmask);
                     let mut res = Response::status(405, "Method Not Allowed");
                     res.add_header("Allow", allow_header);
                     res
@@ -685,6 +703,21 @@ impl ServiceCore {
                 Some(r)
             }
         }
+    }
+
+    /// The `Allow` value for a 405 or an OPTIONS answer on `path`.
+    ///
+    /// The registered bits are the starting point, not the answer: `OPTIONS` is served on every
+    /// routable path, and `HEAD` rides along with `GET` — except on a WebSocket route, whose
+    /// upgrade refuses every non-`GET` before the handler, so listing an inherited `HEAD` there
+    /// would advertise a method that is answered `405`.
+    fn allow_header(&self, path: &str, allowed_bitmask: u64) -> String {
+        let is_websocket = matches!(
+            self.router.find(Method::Get, path),
+            MatchResult::Found { handler_id, .. } if self.ws_handlers.contains_key(&handler_id)
+        );
+        let head_served = !is_websocket && allowed_bitmask & Method::Get.bitmask() != 0;
+        aether_router::trie::RadixRouter::allow_header_for_target(allowed_bitmask, head_served)
     }
 
     /// The response post-processing every protocol applies, plus the close decision it can

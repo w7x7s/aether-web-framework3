@@ -982,6 +982,142 @@ async fn cors_preflight_is_scoped_to_real_routes() {
     server.stop().await;
 }
 
+/// RFC 9110 §9.3.7: OPTIONS asks what the target supports, so a routable path answers it even
+/// when no OPTIONS route was registered — answering `405` for a method the server does support
+/// is false, and `404` for a path that exists is worse. The `GET` that follows on the same
+/// connection is the framing control: the `204` must not desynchronise the stream.
+#[tokio::test]
+async fn an_options_request_answers_the_methods_a_path_serves() {
+    let mut app = AetherApp::new();
+    app.get("/thing", |_| "thing");
+    app.post("/submit", |_| "submitted");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("OPTIONS", "/thing", &[], b"")
+        .await
+        .unwrap();
+    let options = client.response(true).await;
+    assert_eq!(options.status, 204);
+    assert!(options.body.is_empty(), "a 204 must carry no body");
+    assert_eq!(
+        options.header("Allow"),
+        Some("GET, HEAD, OPTIONS"),
+        "Allow must name what the server answers, HEAD and OPTIONS included"
+    );
+
+    client
+        .send_request("GET", "/thing", &[], b"")
+        .await
+        .unwrap();
+    let after = client.response(true).await;
+    assert_eq!(
+        (after.status, after.body.as_slice()),
+        (200, b"thing".as_slice())
+    );
+
+    // OPTIONS does not invent a resource: an unregistered path is still 404.
+    client
+        .send_request("OPTIONS", "/missing", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 404);
+
+    server.stop().await;
+}
+
+/// The `Allow` on a `405` is the field a client programs against, so it has to name the methods
+/// the server actually answers, not the ones that were registered: `HEAD` is served out of the
+/// `GET` handler and `OPTIONS` by the generic responder.
+#[tokio::test]
+async fn a_405_allow_header_names_the_methods_the_server_answers() {
+    let mut app = AetherApp::new();
+    app.get("/thing", |_| "thing");
+    app.post("/submit", |_| "submitted");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("PUT", "/thing", &[], b"")
+        .await
+        .unwrap();
+    let res = client.response(true).await;
+    assert_eq!(res.status, 405);
+    assert_eq!(res.header("Allow"), Some("GET, HEAD, OPTIONS"));
+
+    // No `GET` bit, so there is no `HEAD` to inherit — but `OPTIONS` is still served.
+    client
+        .send_request("GET", "/submit", &[], b"")
+        .await
+        .unwrap();
+    let res = client.response(true).await;
+    assert_eq!(res.status, 405);
+    assert_eq!(res.header("Allow"), Some("POST, OPTIONS"));
+
+    server.stop().await;
+}
+
+/// A WebSocket route is the one place the inherited `HEAD` is wrong: the upgrade refuses every
+/// non-`GET` before the handler, so `HEAD` there is a `405`. The `Allow` on both the generic
+/// OPTIONS answer and that `405` must agree on it.
+#[tokio::test]
+async fn options_on_a_websocket_route_lists_get_without_head() {
+    let mut app = AetherApp::new();
+    app.ws("/live", |_req, _socket| async move {});
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("OPTIONS", "/live", &[], b"")
+        .await
+        .unwrap();
+    let options = client.response(true).await;
+    assert_eq!(
+        (options.status, options.header("Allow")),
+        (204, Some("GET, OPTIONS"))
+    );
+
+    client
+        .send_request("HEAD", "/live", &[], b"")
+        .await
+        .unwrap();
+    let head = client.response(true).await;
+    assert_eq!(
+        (head.status, head.header("Allow")),
+        (405, Some("GET, OPTIONS"))
+    );
+
+    server.stop().await;
+}
+
+/// A registered OPTIONS route is a route: the generic responder only fills in when the router
+/// reports the method as unregistered.
+#[tokio::test]
+async fn a_registered_options_route_wins_over_the_generic_answer() {
+    let mut app = AetherApp::new();
+    app.get("/thing", |_| "thing");
+    app.route_sync(Method::Options, "/custom", |_| "custom-options");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("OPTIONS", "/custom", &[], b"")
+        .await
+        .unwrap();
+    let custom = client.response(true).await;
+    assert_eq!(
+        (custom.status, custom.body.as_slice()),
+        (200, b"custom-options".as_slice())
+    );
+
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn body_and_header_limits_are_enforced_with_413_and_431() {
     let body_config = AetherConfig {
@@ -2924,10 +3060,13 @@ async fn a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain()
         "body: {}",
         String::from_utf8_lossy(&refused.body)
     );
+    // `OPTIONS` joined the list when the generic responder landed: the path answers it with a
+    // `204` + `Allow`, so a 405 that named only `GET` would be understating the target. `HEAD`
+    // stays absent - an upgrade cannot be completed by a bodiless method.
     assert_eq!(
         refused.header("Allow"),
-        Some("GET"),
-        "a 405 must name the method that works"
+        Some("GET, OPTIONS"),
+        "a 405 must name every method the target answers"
     );
     assert_eq!(
         chain_runs.load(Ordering::SeqCst),
