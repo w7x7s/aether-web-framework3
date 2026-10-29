@@ -193,3 +193,198 @@ async fn middleware_composes_with_extractors() {
     assert_eq!(res.header("x-mw").unwrap(), "on");
     client.shutdown().await;
 }
+
+/// The chain a `route_*_with` call binds belongs to the registration, not to the path or the
+/// app: the same path under another method and every other route keep the app-wide stack only.
+#[tokio::test]
+async fn per_route_middleware_covers_one_registration_only() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        let mut res = next(req).await;
+        res.headers.push(("X-App", "1".to_string()));
+        res
+    });
+    app.route_sync_with(
+        Method::Get,
+        "/stats",
+        |req: RequestContext, next: Next| async move {
+            let mut res = next(req).await;
+            res.headers.push(("X-Route", "get".to_string()));
+            res
+        },
+        |_| "stats",
+    );
+    app.route_sync(Method::Post, "/stats", |_| "posted");
+    app.get("/elsewhere", |_| "elsewhere");
+
+    let client = TestClient::start(app).await;
+    let guarded = client.get("/stats").send().await;
+    assert_eq!(guarded.status, 200);
+    assert_eq!(guarded.header("x-app").unwrap(), "1");
+    assert_eq!(guarded.header("x-route").unwrap(), "get");
+
+    let sibling_method = client.post("/stats").send().await;
+    assert_eq!(sibling_method.text(), "posted");
+    assert_eq!(sibling_method.header("x-app").unwrap(), "1");
+    assert!(
+        sibling_method.header("x-route").is_none(),
+        "the same path under another method must not inherit the GET registration's chain"
+    );
+
+    let sibling_path = client.get("/elsewhere").send().await;
+    assert!(sibling_path.header("x-route").is_none());
+    client.shutdown().await;
+}
+
+/// Composition order is the documented one: app-wide first, the route's own last, unwinding in
+/// reverse — the same order a group's stack takes.
+#[tokio::test]
+async fn per_route_middleware_runs_inside_the_app_stack() {
+    let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let mut app = AetherApp::new();
+    app.use_middleware({
+        let log = Arc::clone(&log);
+        move |req: RequestContext, next: Next| {
+            let log = Arc::clone(&log);
+            async move {
+                log.lock().unwrap().push("app-in");
+                let res = next(req).await;
+                log.lock().unwrap().push("app-out");
+                res
+            }
+        }
+    });
+    app.route_sync_with(
+        Method::Get,
+        "/",
+        {
+            let log = Arc::clone(&log);
+            move |req: RequestContext, next: Next| {
+                let log = Arc::clone(&log);
+                async move {
+                    log.lock().unwrap().push("route-in");
+                    let res = next(req).await;
+                    log.lock().unwrap().push("route-out");
+                    res
+                }
+            }
+        },
+        |_| "ok",
+    );
+
+    let client = TestClient::start(app).await;
+    assert_eq!(client.get("/").send().await.status, 200);
+    client.shutdown().await;
+
+    let seen: Vec<&'static str> = log.lock().unwrap().clone();
+    assert_eq!(seen, ["app-in", "route-in", "route-out", "app-out"]);
+}
+
+/// A per-route guard is a middleware that answers without calling `next`. The wire has to show
+/// the refusal *and* that the handler never ran, which the counter is for.
+#[tokio::test]
+async fn per_route_guard_refuses_and_the_handler_never_runs() {
+    static STATS_HITS: AtomicUsize = AtomicUsize::new(0);
+    let mut app = AetherApp::new();
+    app.route_sync_with(
+        Method::Get,
+        "/stats",
+        |req: RequestContext, next: Next| async move {
+            if req.header("x-api-key") == Some("secret") {
+                next(req).await
+            } else {
+                Response::status(401, "Unauthorized")
+            }
+        },
+        |_| {
+            STATS_HITS.fetch_add(1, Ordering::SeqCst);
+            "stats"
+        },
+    );
+    app.get("/public", |_| "public");
+
+    let client = TestClient::start(app).await;
+    let refused = client.get("/stats").send().await;
+    assert_eq!(refused.status, 401);
+    assert_eq!(STATS_HITS.load(Ordering::SeqCst), 0);
+
+    let allowed = client
+        .get("/stats")
+        .header("X-Api-Key", "secret")
+        .send()
+        .await;
+    assert_eq!(allowed.status, 200);
+    assert_eq!(allowed.text(), "stats");
+    assert_eq!(STATS_HITS.load(Ordering::SeqCst), 1);
+
+    // A guard on one route says nothing about its neighbours.
+    assert_eq!(client.get("/public").send().await.status, 200);
+    client.shutdown().await;
+}
+
+/// The async form must carry the same chain, and must still hand the handler its extractors.
+#[tokio::test]
+async fn per_route_middleware_composes_with_extractors() {
+    let mut app = AetherApp::new();
+    app.route_async_with(
+        Method::Get,
+        "/users/{id}",
+        |req: RequestContext, next: Next| async move {
+            let mut res = next(req).await;
+            res.headers.push(("X-Route", "on".to_string()));
+            res
+        },
+        |Path(id): Path<u32>| async move { format!("user {id}") },
+    );
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/users/7").send().await;
+    assert_eq!(res.text(), "user 7");
+    assert_eq!(res.header("x-route").unwrap(), "on");
+    client.shutdown().await;
+}
+
+/// The empty-prefix group was the documented workaround for a single route; the dedicated form
+/// exists to replace it, so the two must produce the same wire result and the plain route must
+/// stay untouched by both.
+#[tokio::test]
+async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        let mut res = next(req).await;
+        res.headers.push(("X-App", "1".to_string()));
+        res
+    });
+    app.group("", |group| {
+        group.use_middleware(|req: RequestContext, next: Next| async move {
+            let mut res = next(req).await;
+            res.headers.push(("X-Scoped", "group".to_string()));
+            res
+        });
+        group.get("/by-group", |_| "one");
+    });
+    app.route_sync_with(
+        Method::Get,
+        "/by-route",
+        |req: RequestContext, next: Next| async move {
+            let mut res = next(req).await;
+            res.headers.push(("X-Scoped", "group".to_string()));
+            res
+        },
+        |_| "two",
+    );
+    app.get("/plain", |_| "three");
+
+    let client = TestClient::start(app).await;
+    let by_group = client.get("/by-group").send().await;
+    let by_route = client.get("/by-route").send().await;
+    assert_eq!(by_group.status, by_route.status);
+    assert_eq!(by_group.header("x-app"), by_route.header("x-app"));
+    assert_eq!(by_group.header("x-scoped").unwrap(), "group");
+    assert_eq!(by_group.header("x-scoped"), by_route.header("x-scoped"));
+
+    let plain = client.get("/plain").send().await;
+    assert_eq!(plain.header("x-app").unwrap(), "1");
+    assert!(plain.header("x-scoped").is_none());
+    client.shutdown().await;
+}

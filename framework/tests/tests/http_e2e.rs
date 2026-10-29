@@ -2501,6 +2501,139 @@ async fn middleware_registered_after_a_websocket_route_does_not_wrap_it() {
     server.stop().await;
 }
 
+/// The per-route form of the same guarantee: `ws_with` wraps the upgrade request of the one
+/// registration that names it, and a guard that refuses gets its answer sent with no socket
+/// handed over — while a plain `ws` route on the same server stays unguarded.
+#[tokio::test]
+async fn per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route() {
+    let mut app = AetherApp::new();
+    app.ws_with(
+        "/live/feed",
+        |mut req: RequestContext, next: Next| async move {
+            let room = req
+                .header("x-room")
+                .map(|raw| raw.to_string())
+                .unwrap_or_else(|| "none".to_string());
+            req.insert_extension(WsMarker(format!("route:{room}")));
+            next(req).await
+        },
+        |req, mut socket| async move {
+            let seen = req
+                .extension::<WsMarker>()
+                .map(|marker| marker.0.clone())
+                .unwrap_or_else(|| "absent".to_string());
+            let _ = socket.send_text(&seen).await;
+        },
+    );
+    app.ws("/open", |_req, mut socket| async move {
+        let _ = socket.send_text("no-route-chain").await;
+    });
+
+    let server = TestServer::start(app).await;
+
+    let mut guarded = Client::connect(server.addr).await;
+    guarded
+        .send(
+            b"GET /live/feed HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-room: 7\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(guarded.response(false).await.status, 101);
+    let (opcode, _, payload) = guarded.read_ws_frame().await;
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        payload, b"route:7",
+        "a route's own middleware must run for that route's WebSocket upgrade"
+    );
+    guarded.expect_closed().await;
+
+    let mut plain = Client::connect(server.addr).await;
+    plain
+        .send(
+            b"GET /open HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-room: 7\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain.response(false).await.status, 101);
+    let (opcode, _, payload) = plain.read_ws_frame().await;
+    assert_eq!(opcode, 0x1);
+    assert_eq!(
+        payload, b"no-route-chain",
+        "the chain is bound to /live/feed's registration, not to the server"
+    );
+    plain.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// A per-route WebSocket guard refuses before the handover: the status is the guard's answer,
+/// not a `101`, and the handler never sees a socket.
+#[tokio::test]
+async fn a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut app = AetherApp::new();
+    app.ws_with(
+        "/live/feed",
+        |req: RequestContext, next: Next| async move {
+            if req.header("x-api-key") == Some("secret") {
+                next(req).await
+            } else {
+                Response::status(401, "Unauthorized")
+            }
+        },
+        {
+            let started = Arc::clone(&started);
+            move |_req, mut socket| {
+                let started = Arc::clone(&started);
+                async move {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let _ = socket.send_text("entered").await;
+                }
+            }
+        },
+    );
+
+    let server = TestServer::start(app).await;
+
+    let mut refused = Client::connect(server.addr).await;
+    refused
+        .send(
+            b"GET /live/feed HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let answer = refused.response(true).await;
+    assert_eq!(answer.status, 401);
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        0,
+        "the handler must not run"
+    );
+
+    let mut allowed = Client::connect(server.addr).await;
+    allowed
+        .send(
+            b"GET /live/feed HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-api-key: secret\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.response(false).await.status, 101);
+    let (opcode, _, payload) = allowed.read_ws_frame().await;
+    assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"entered"[..]));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    allowed.expect_closed().await;
+
+    server.stop().await;
+}
+
 /// `RouteGroup::ws` used to call `AetherApp::ws` and drop the group's own middleware on the
 /// floor, so a guard registered inside a group protected that group's HTTP routes only.
 #[tokio::test]

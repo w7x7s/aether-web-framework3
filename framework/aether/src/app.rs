@@ -716,6 +716,20 @@ pub type Next = Arc<dyn Fn(RequestContext) -> BoxFutureResponse + Send + Sync + 
 pub type MiddlewareEntry =
     Arc<dyn Fn(RequestContext, Next) -> BoxFutureResponse + Send + Sync + 'static>;
 
+/// Type-erase one user middleware closure into a chain entry, mapping whatever it returns into
+/// the chain's response type. Shared by the app-wide stack, a group's stack and a single route's.
+fn middleware_entry<M, Fut, R>(middleware: M) -> MiddlewareEntry
+where
+    M: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = R> + Send + 'static,
+    R: IntoResponse + Send + 'static,
+{
+    Arc::new(move |ctx, next| {
+        let fut = middleware(ctx, next);
+        Box::pin(async move { fut.await.into_response() })
+    })
+}
+
 /// Build the dispatch chain for one route: wrap `handler` with `middleware` so that the
 /// first middleware in the list runs first on the request path.
 pub(crate) fn wrap_with_middleware(
@@ -826,10 +840,7 @@ impl AetherApp {
         Fut: Future<Output = R> + Send + 'static,
         R: IntoResponse + Send + 'static,
     {
-        self.user_middleware.push(Arc::new(move |ctx, next| {
-            let fut = middleware(ctx, next);
-            Box::pin(async move { fut.await.into_response() })
-        }));
+        self.user_middleware.push(middleware_entry(middleware));
         self
     }
 
@@ -1079,6 +1090,71 @@ impl AetherApp {
         self
     }
 
+    /// Register a synchronous handler whose chain is the app-wide middleware followed by
+    /// `middleware` for **this registration only**.
+    ///
+    /// A group is the right tool when several routes share a prefix and a guard; this is the
+    /// tool for one route. What it does not do is scope by path: the chain is bound to the
+    /// registration, so another method on the same path, and a second registration of this one,
+    /// are unaffected. `middleware` runs after everything registered with
+    /// [`use_middleware`](Self::use_middleware) before this call and obeys the same contract —
+    /// calling `next` runs the handler, answering without calling it refuses the request. A
+    /// middleware registered app-wide *after* this call does not reach it, exactly as for a
+    /// plain route: chains are fixed at registration.
+    ///
+    /// ```rust,no_run
+    /// # use aether::prelude::*;
+    /// # fn example(app: &mut AetherApp) {
+    /// app.route_sync_with(
+    ///     Method::Get,
+    ///     "/admin/stats",
+    ///     |req: RequestContext, next: Next| async move {
+    ///         if req.header("x-api-key") == Some("secret") {
+    ///             next(req).await
+    ///         } else {
+    ///             Response::status(401, "Unauthorized")
+    ///         }
+    ///     },
+    ///     |_| "stats",
+    /// );
+    /// # }
+    /// ```
+    pub fn route_sync_with<F, R, M, Fut, O>(
+        &mut self,
+        method: Method,
+        path: &str,
+        middleware: M,
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+        M: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = O> + Send + 'static,
+        O: IntoResponse + Send + 'static,
+    {
+        self.route_sync_scoped(method, path, handler, &[middleware_entry(middleware)])
+    }
+
+    /// Async counterpart of [`route_sync_with`](Self::route_sync_with): `handler` may be any
+    /// [`Handler`], extractors included, and the per-route chain is composed the same way.
+    pub fn route_async_with<F, Args, M, Fut, O>(
+        &mut self,
+        method: Method,
+        path: &str,
+        middleware: M,
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+        M: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = O> + Send + 'static,
+        O: IntoResponse + Send + 'static,
+    {
+        self.route_async_scoped(method, path, handler, &[middleware_entry(middleware)])
+    }
+
     /// Register a WebSocket endpoint at `path` (RFC 6455).
     ///
     /// The handler runs after a successful upgrade and owns the connection until it returns;
@@ -1163,6 +1239,26 @@ impl AetherApp {
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.ws_scoped(path, handler, &[])
+    }
+
+    /// [`ws`](Self::ws) whose chain is the app-wide middleware followed by `middleware` for this
+    /// registration only — the same per-route contract as
+    /// [`route_sync_with`](Self::route_sync_with), applied to the upgrade request. A guard that
+    /// answers instead of calling `next` gets that answer sent and no socket is handed over.
+    pub fn ws_with<F, Fut, M, MFut, O>(
+        &mut self,
+        path: &str,
+        middleware: M,
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+        M: Fn(RequestContext, Next) -> MFut + Send + Sync + 'static,
+        MFut: Future<Output = O> + Send + 'static,
+        O: IntoResponse + Send + 'static,
+    {
+        self.ws_scoped(path, handler, &[middleware_entry(middleware)])
     }
 
     /// `ws` with the extra middleware a [`RouteGroup`] contributes, in the same order as
@@ -2443,10 +2539,7 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = R> + Send + 'static,
         R: IntoResponse + Send + 'static,
     {
-        self.middleware.push(Arc::new(move |ctx, next| {
-            let fut = middleware(ctx, next);
-            Box::pin(async move { fut.await.into_response() })
-        }));
+        self.middleware.push(middleware_entry(middleware));
         self
     }
 
