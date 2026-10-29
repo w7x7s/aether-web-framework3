@@ -1042,7 +1042,7 @@ proves the command ran, not that it reached the file under review.**
 | WS defaults 16 MiB message / 16 MiB frame | VERIFIED | `websocket/src/connection.rs:38-39`; re-priced into the scheduler at `serve.rs:306-308` |
 | `max_concurrent_streams` (100) and `max_headers_count` (100) enforced but not operator-configurable | CLOSED 2026-10-22 | was `http/src/limits.rs:15,42` vs `app.rs:567-572` (only 5 fields mapped from `AetherConfig`); now both are `AetherConfig` fields + `AETHER_*` env vars, and `with_config`/`apply_config` share one `AetherApp::limits_for` derivation. `max_connections`, `read_timeout` and `tls_handshake_timeout` still have no public setter |
 | `WebSocketLimits` **is** operator-configurable | VERIFIED | `AetherApp::with_websocket_limits` — locate with `grep -n "fn with_websocket_limits" aether/src/app.rs` (this row cited `app.rs:1041` until 2026-10-23, when a hand check showed 1041 is an argument in the static-asset closure several functions earlier; the real signature is at `:1056`, doc comment from `:1053`. Per **B9** the row now carries a symbol anchor instead of a fresh coordinate) |
-| subprotocol negotiation / permessage-deflate not implemented | VERIFIED | `websocket/src/lib.rs:6`; no `sec-websocket-protocol` reference anywhere in `websocket/src` or `aether/src` |
+| subprotocol negotiation / permessage-deflate not implemented | **HALF-CLOSED 2026-10-29 (track 95)** | negotiation delivered: `ws_subprotocols` on `AetherApp`/`RouteGroup`, `websocket/src/handshake.rs::select_subprotocol` (RFC 6455 §4.2.2, the route's declaration order is the preference), the echoed line written by the `101` in `aether/src/app.rs`, and `400` on an unmatched offer. Permessage-deflate stays open (owner-deferred), so `websocket/src/lib.rs` now says only that |
 | TLS: OCSP attach-only, no revocation enforced | VERIFIED | `aether/src/tls.rs:19-20, 156-159`; `DEPLOYMENT.md:115` and matrix `:256` state the limit |
 | JWT not reachable from `aether` | VERIFIED | `aether/Cargo.toml` dependencies list has no `aether-security` |
 | fuzz target compiles, was never fuzzed | VERIFIED | `tests fuzz_targets\http_parse_fuzz.rs … 0 passed` in the test run; no `cargo-fuzz` corpus in the repo |
@@ -3111,7 +3111,8 @@ whole budget producing bytes for a socket nobody was reading.
 The matrix's remaining-work item 9 and its "Graceful close on server shutdown" row: upgraded
 WebSocket sessions were aborted when `serve_with_shutdown` began, so a peer read a bare TCP FIN
 and could not tell a restart from a crash. RFC 6455 §7.4.1.1 exists for this case: status `1001`
-"going away". Compression and subprotocol negotiation stay open (compression is owner-deferred).
+"going away". Compression and subprotocol negotiation stay open (compression is owner-deferred) —
+as of this track; the negotiation half was closed by track 95 (2026-10-29, below).
 
 - **The transport's owner writes the frame.** The connection task cannot: once the handler holds
   the `WebSocket`, the task owns only a `JoinHandle`, and writing through it would mean sharing the
@@ -3656,3 +3657,106 @@ lines; govtests 84 / 0; cite 93 / 66 / 0 plus the 61-citation snapshot line; evi
 One pointer was wrong on arrival: `TRACK_INDEX.md` placed the track-93 heading at line 3535, and
 `git show 1803c4e:.project-governance/notes/2026-10-21-improvement-register.md | grep -n` puts it
 at 3536. Corrected in the same commit as this row's pointer (3579).
+
+## Track 95 — the upgrade learns to name a subprotocol (2026-10-29)
+
+Roadmap §19.7 row 95 (F-04), whose only constraint was "RFC 6455 §4.2.2 selection rule". The
+matrix row was `PARTIALLY_IMPLEMENTED` because every `101` this server wrote carried
+`Upgrade`/`Connection`/`Sec-WebSocket-Accept` and nothing else: a client that offered
+`Sec-WebSocket-Protocol: chat.v2` was upgraded into a session with no agreed dialect, which §4.2.2
+says a client must treat as a protocol failure. Three decisions were taken here and none of them are
+forced by the RFC, so each is written down with the alternative it beat:
+
+- **The route's declaration order decides, not the client's.** `select_subprotocol` walks the
+  route's list outermost and returns the first name the client also offered. The alternative —
+  first token of the client's `Sec-WebSocket-Protocol` that the server supports — is what many
+  implementations do and it hands preference to the peer. A server that declares
+  `["chat.v2", "chat.v1"]` is stating which one it would rather speak.
+- **Only a name the route declared can ever be echoed.** The selected string is not a slice of the
+  request: the returned variant borrows from the *supported* slice, and the `101` is formatted from
+  that. Client-controlled bytes reach the response only if they are byte-equal to a server constant,
+  so header injection through the offer is not a category that needs sanitising.
+- **"offered nothing" and "offered nothing that matches" are different answers.** A `ws` route
+  (no declaration) ignores the offer and upgrades — the track-86/94 behaviour, kept. A route that
+  *does* declare names answers `400` when the client's offer matches none of them, because a client
+  that asked for a subprotocol must fail a `101` that names none; refusing with a status is the
+  server saying why while it can still speak HTTP. `ProtocolSelection::NotOffered` exists as its own
+  variant so that no-offer can never be mistaken for no-match, including when the header is present
+  but empty or all-OWS.
+
+The API is one call on the existing registration paths rather than a new builder type:
+
+- `aether_websocket::select_subprotocol(offered: Option<&str>, supported: &[&str]) ->
+  ProtocolSelection<'_>`, with `is_http_token` (RFC 9110 §5.6.2 `tchar`) gating the server's own
+  declarations — a route that declares `"bad name"` simply never matches, it cannot emit an
+  invalid header.
+- `AetherApp::ws_subprotocols(path, &["chat.v2"], handler)` and the same method on `RouteGroup`
+  (which forwards to `ws_scoped`, so the group's prefix and middleware chain apply unchanged).
+  `ws` and `ws_with` pass an empty declaration and keep their old behaviour.
+- `ServiceCore` carries `ws_subprotocols: HashMap<u32, Arc<Vec<String>>>` keyed by route
+  registration id; `ServeOutcome::WebSocketUpgrade` gained `protocol: Option<String>`, and the two
+  frontends (HTTP/1.1 loop, h2) write the line only when it is `Some`. The unmatched-offer `400` is
+  a normal `Response` produced *inside* the upgrade arm rather than an early return, so it still
+  goes through `post_process` and carries `X-Request-ID`, the security headers and the log line.
+
+**Nine new tests, none of which can pass on the old code.** Four unit tests in `handshake.rs`:
+declaration order beats client order, OWS around tokens is ignored and comparison is case-sensitive,
+no-offer is distinct from no-match, and only a declared name is ever echoed (a client token that is
+not in the list never appears in the selection). Five wire tests in `http_e2e.rs` over real
+handshakes: the echo follows the route's order (two connections, `chat.v2` then `chat.v1`), a route
+without a declaration ignores the offer, an offer that matches nothing is answered `400` with the
+handler counter still at zero **and a follow-up `GET /health` on a fresh connection answered `200`**
+— the second half is what proves no framing switch happened on the refused hop, a client that
+offers nothing still gets the route, and a group WebSocket route negotiates with the group's prefix.
+
+**Sensitivity, run before the tests were trusted.** Two mutants were applied and reverted:
+(a) always echo the first declared name regardless of the offer — killed by all four unit tests and
+three of the five wire tests (the two survivors are the no-declaration and no-offer cases, which is
+the correct shape: they assert *absence* of a header); (b) let client order decide — killed by
+`selection_prefers_the_routes_declared_order` and the two-connection wire test. The real
+implementation was restored from a byte copy and re-run: `aether-websocket` 35 / 0, the protocol
+filter of `http_e2e` 6 / 0.
+
+**The insertions moved 22 pins.** 91 lines in `app.rs`, 93 in `serve.rs`, 2 in `http2.rs` and 198 in
+`http_e2e.rs` shifted every pinned span below the insertion points: 18 `app.rs` spans, 2 `serve.rs`
+spans and the 2 `http_e2e.rs` spans the error guide cites. Every new coordinate was re-derived from
+the checker's "pattern now matches at" line, each multi-line span's end pattern was confirmed to sit
+at `new_first + (old_last - old_first)`, and the doc prose and the `PINS` table were moved in one
+pass keyed on the old coordinate pair rather than by a blanket offset — a blanket offset would have
+corrupted `05_request_context_and_memory.md`'s three `:NNNN` shorthand citations and
+`02_tcp_framing_and_buffering.md`'s `:2288`, which have no `app.rs:` prefix to match on.
+
+**Recount.** The measured table is 108 / 6 / 19 / 0 / 0 / 0 / 2 = 135: one row
+(*WebSocket subprotocol negotiation*) moved `PARTIALLY_IMPLEMENTED` → `VERIFIED_IMPLEMENTED`. The
+suite total moved 562 → 571 (314 unit + 250 integration across 19 checked-in targets + 7 doc, over
+54 `test result:` lines; `aether-websocket` 31 → 35, `http_e2e` 56 → 61). Per-request and
+per-connection costs are unchanged: the negotiation runs once per upgrade, on a `HashMap` lookup and
+a scan of the route's own declaration.
+
+**The index that points at this register was itself wrong, and that is the fourth time.** Adding a
+paragraph to the register moved `## Track 95` and every heading after it, which is how the row that
+names it went stale before it was written; but checking the whole table against the files found
+drift that predates this track: `## Track 82` was at 2942, not 2885; `## Track 79`/`80`/`81` were at
+2867/2783/2749, not 2810/2726/2692 (the row also listed them backwards); the WORKING_CONTEXT row
+said `## Active Track 10` sat on line 331 when it sits on 268 and `## Active Track 15` on 658 when
+it sits on 553; and the roadmap's §19 was on 453, not 448. Track 93 found one pointer off by one,
+track 94 fixed it and was itself one line off, so the repair is now structural rather than another
+edit: **a growing file is pointed at by quoting its heading, never by a line number**, and
+`test_track_index.py` enforces it. Four rules, each with a test that fails on the real repository:
+a line-number pointer after a quoted heading is refused; a quoted heading must be a prefix of
+exactly one heading in the file its row names; every `## Track` heading must be claimed by a row
+(so a track cannot be recorded without being indexed); and the frozen `WORKING_CONTEXT.md` ranges
+keep their numbers, with both ends checked against the heading the row says sits there. The checker
+is also run on synthetic text — including a compliant one that must stay silent — because a gate
+that has only seen a compliant repository is not known to be able to fail. Its two mutants on this
+repository: deleting the track-95 row fails `test_every_register_track_is_indexed` and the
+all-agree test with a message naming the unindexed heading; restoring `` `## Track 95` (line
+3661) `` fails the all-agree test naming the pointer. Ten new tests, and the index table now quotes
+25 heading prefixes (24 register, 1 roadmap) instead of 25 line numbers.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **571 / 0 / 1**; govtests 94 / 0; cite
+93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
+exactly the four pinned findings. Nothing pushed. Per RFC 6455 §4.2.2 the selection is now explicit;
+permessage-deflate stays owner-deferred and remains the only unimplemented part of the WebSocket
+extension list.

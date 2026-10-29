@@ -464,8 +464,8 @@ annotated when a reading here turns out wrong.
 | `.project-governance/problems.json` | **4 open**: PROB-0004 (scheduler tables are historical), PROB-0005 (two header stores), PROB-0011 (builders cannot chain), PROB-0012 (Windows-only verification). |
 | `proposals.json` | **1 open**: PROP-0001 (wire `aether-security` into the facade). Additive, so the 2026-10-25 decision policy authorizes it. |
 | `criticisms.json`, `requirements.json` | 0 criticisms; REQ-0001 stays open by design — it is the `[OPEN VS HISTORY]` line the `validate` gate pins. |
-| `FEATURE_COMPLETENESS_MATRIX.md` | **134 rows**: 100 `VERIFIED_IMPLEMENTED`, 10 `PARTIALLY_IMPLEMENTED`, 19 `NOT_IMPLEMENTED`, 0 `BROKEN`, 0 `UNVERIFIED`, 3 `UNWIRED_IMPLEMENTATION`, 2 `NOT_APPLICABLE`. The summary table under the matrix still says 131 rows / 99 / 17 (defect D-02). |
-| readiness report §9 | Items 1, 2, 4 (custom half), 5, 6 delivered. Open: 3 (streaming request/response/`sendfile`), 4 (per-route middleware), 7 (permessage-deflate + subprotocol), 8 (CSRF, auth, OCSP/CRL, forwarded identity), 9 (performance), 10 (fuzz). |
+| `FEATURE_COMPLETENESS_MATRIX.md` | **135 rows** (recounted 2026-10-29 after tracks 94/95): 108 `VERIFIED_IMPLEMENTED`, 6 `PARTIALLY_IMPLEMENTED`, 19 `NOT_IMPLEMENTED`, 0 `BROKEN`, 0 `UNVERIFIED`, 0 `UNWIRED_IMPLEMENTATION`, 2 `NOT_APPLICABLE`. The 2026-10-26 snapshot this row first carried (134 rows / 100 / 10 / 19 / 3 unwired) was stale twice over: F-01/F-02 wiring closed the three unwired rows, and tracks 94/95 flipped three partial rows. |
+| readiness report §9 | Items 1, 2, 4 (custom and per-route), 5, 6 delivered. Open: 3 (streaming request/response/`sendfile`), 7 (permessage-deflate — subprotocol negotiation delivered in track 95), 8 (CSRF, auth, OCSP/CRL, forwarded identity), 9 (performance), 10 (fuzz). |
 | register | A1–A6 and B1–B21 carry no unresolved *defect*; D1–D4 are the open, non-defect gaps; E1–E9 are registered and unauthorized; the five minor findings after track 69 are still open edges. |
 | code markers | `grep -rn "TODO\|FIXME\|XXX\|HACK" framework --include=*.rs` → **0**. There is no ignored code-level debt marker hidden from the ledger. |
 
@@ -532,7 +532,7 @@ manual builder). PROP-0001 is closed in the ledger.
 | F-01 | `aether-security` reachable through the facade (`JwtValidator`, `constant_time_eq`, desync audit) | PROP-0001; the *JWT validation*, *Constant-time comparison* and *Request desync audit* rows | — | 91 |
 | F-02 | `aether-openapi` reachable, or explicitly retired from the facade | the *OpenAPI generation* row | — | 91 |
 | F-03 | Per-route middleware/guard API | the *Per-route middleware/guards* and *Per-route middleware* rows; PRR 4 | — | 94 — done 2026-10-29: `route_sync_with`, `route_async_with`, `ws_with` bind a chain to one registration; five `user_middleware` and two `http_e2e` wire tests plus a doctest, and both rows are `VERIFIED_IMPLEMENTED` |
-| F-04 | WebSocket subprotocol negotiation | the *Subprotocol negotiation* row; PRR 7 | — | 95 |
+| F-04 | WebSocket subprotocol negotiation | the *Subprotocol negotiation* row; PRR 7 | — | 95 — done 2026-10-29: `ws_subprotocols` on the app and the group, `select_subprotocol` (RFC 6455 §4.2.2), the echoed `Sec-WebSocket-Protocol` line, `400` on an unmatched offer; four handshake unit tests and five `http_e2e` wire tests, and the row is `VERIFIED_IMPLEMENTED` |
 | F-05 | Generic OPTIONS responder | the *Automatic OPTIONS / CORS preflight* row | — | 96 |
 | F-06 | CSP nonce/hash generation | the *CSP* row | — | 96 |
 | F-07 | Opt-in directory listing | the *Directory listing* row | — | 97 |
@@ -586,7 +586,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88�
 | 92 | D-12 (`cite_check` teaching subset + snapshot marker) | no | enumerate the 27 citations — done 2026-10-28, see the improvement register's track-92 record |
 | 93 | D-13 (`scheduling` serial guard) | no | run the binary under a concurrent load twice — done 2026-10-29, no reproduction in five load shapes; `SERVER_TURN` added, see the improvement register's track-93 record |
 | 94 | F-03 (per-route middleware) | no | empty-prefix group is the behaviour to preserve — done 2026-10-29: `route_sync_with`/`route_async_with`/`ws_with`, seven wire tests and a doctest, both matrix rows flipped, see the improvement register's track-94 record |
-| 95 | F-04 (WS subprotocol) | no | RFC 6455 §4.2.2 selection rule |
+| 95 | F-04 (WS subprotocol) | no | RFC 6455 §4.2.2 selection rule — done 2026-10-29: the route's declaration order is the preference, five wire tests plus four unit tests, see the improvement register's track-95 record |
 | 96 | F-05, F-06 (OPTIONS, CSP nonce) | no | — |
 | 97 | F-07, F-08 (directory listing, pre-compressed) | no | traversal tests first |
 | 98 | F-12, F-13, F-14 (CSRF, auth, forwarded identity) | no, but the proxy allow-list is security-sensitive | written threat note before code |

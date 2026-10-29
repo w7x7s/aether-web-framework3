@@ -730,7 +730,9 @@ identity (so rate limiting works behind a proxy), CSRF/auth middleware, per-rout
 and the first Linux run (PROB-0012). Request-scoped extensions — also on that list — are
 **delivered 2026-10-21** (track 17); their one open consequence, PROB-0016, was **closed 2026-10-26 in track 74**. The per-route
 middleware API is **delivered 2026-10-29** (track 94: `route_sync_with`, `route_async_with`,
-`ws_with`). WebSocket routes now
+`ws_with`), and WebSocket subprotocol negotiation is **delivered 2026-10-29** (track 95:
+`ws_subprotocols`, RFC 6455 §4.2.2 selection, the echoed line, `400` on an unmatched offer;
+permessage-deflate stays owner-deferred). WebSocket routes now
 take part in that chain too (track 18, PROB-0017 closed), which removes "auth middleware" from the
 gap list for everything *except* the upgrade-response limit in matrix item 18.
 Repo hygiene: **resolved 2026-10-21** — `framework/target` is untracked and a root `.gitignore`
