@@ -4312,3 +4312,111 @@ integration across 21 checked-in targets + 12 doc**, up from 631 by twenty `csrf
 marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly the four
 pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open under a past
 ID) and nothing else. Nothing pushed.
+
+## Track 99 — a body that is still arriving, and a file the disk keeps feeding (2026-10-29)
+
+Roadmap §19 row 99: F-09 (streaming response bodies and chunked responses) and F-10 (a streamed
+file answer). Row 99 closes with this track. Streaming *request* bodies stay open for row 100, and
+the file answer is a 64 KiB read loop rather than a literal `sendfile(2)` call, which the matrix
+row says in those words.
+
+**Decisions.**
+
+- **Pull, not push.** `BodySource::next_chunk` is asked for one chunk, the writer sends it, and
+  only then is the next one asked for. A pushed channel would let a fast producer buffer the whole
+  body inside the framework — the exact memory a streaming API exists to avoid. What a streamed
+  response holds is one chunk plus whatever the socket or the h2 send buffer has not drained.
+- **The head decides the framing, once.** `BodyFraming` is computed before the status line is
+  written: `ContentLength` when the producer declared a length, `Chunked` for an undeclared
+  HTTP/1.1 stream, `UntilClose` plus `Connection: close` for an HTTP/1.0 one (RFC 9112 §6.3, since
+  1.0 has no transfer coding), and `None` for 1xx/204/304. After the head is on the wire no path
+  renegotiates it.
+- **A failed body ends the connection, not the message.** A source error, a file that shrank, a
+  stream that overruns its declared length: each sends what it already produced and closes
+  without the chunked terminator (HTTP/1) or resets the stream with `CANCEL` (HTTP/2). A client
+  that was told a length, or given a chunked body, cannot be told mid-body that the framing is
+  wrong; a terminator after a short body is the one lie the format cannot detect.
+- **An empty chunk is a terminator, never data** (RFC 9112 §7.1), so the writers skip it. A
+  source that answers empty without ever producing a byte would spin the task, so
+  `MAX_EMPTY_CHUNKS = 1024` consecutive empty polls end the body exactly as an error does.
+- **HEAD and body-forbidding statuses never poll the source.** The head still carries the GET's
+  framing (a declared `Content-Length: 6` stream), and a `204` with an attached stream sends
+  neither a length nor a coding. Both are asserted on the wire, and the HEAD test counts the
+  source's polls at zero.
+- **Priced one chunk at a time, on both emitters.** The scheduler's budget sees the block a chunk
+  holds, not the length the stream promises: h2 sets the stream's registration to the chunk's
+  block and clears it the moment the chunk is queued; HTTP/1 releases the write buffer to the
+  chunk it now holds (`release_stream_write_buf`). A producer that pauses between chunks holds no
+  budget while it pauses.
+- **Compression declines a stream.** `CompressionMiddleware` returned early only for a
+  body-forbidding status; it now also returns on `is_streaming()`, because the `body` it would
+  compress is empty while the payload is still to come, and naming a coding for bytes the
+  middleware never saw is the same defect the new h2 test found in the head writer.
+- **The file answer is a metadata plan, not a read.** `plan_file` decides status, length, range
+  and validator from `metadata`, so a `HEAD`, a `304` or a `416` never opens the payload, and a
+  large file costs one 64 KiB `FileBody` read per write. A range seeks to its offset and reads
+  only its slice.
+- **The validator is weak on purpose.** Size and mtime do not prove byte equality, so the ETag is
+  `W/"<len hex>-<mtime nanos hex>"` and `If-None-Match` compares weakly. `If-Range` accepts the
+  published `Last-Modified` date — which this origin itself issued — but never the weak tag (RFC
+  9110 §13.1.5), so a range request that carries the weak ETag gets the full `200`.
+
+**Evidence.** A new integration target, `streaming.rs`, holds eleven wire tests: an undeclared
+stream is chunked and the socket stays usable afterwards (the empty chunk the source produced was
+skipped and the terminator is on the wire); a declared-length stream sends exactly that many bytes;
+a source error sends what it produced and no terminator; a stream that ends early of its declared
+length closes the connection; one that overruns is cut at the boundary; `HEAD` never polls the
+source and still names the length; an HTTP/1.0 request gets a close-delimited body with no framing
+field; a `204` sends none of an attached stream and leaves the connection in sync; a 300 KiB file
+is streamed whole and by range; a streamed file revalidates weakly (304 on its ETag), refuses a
+range a weak validator would authorise, and resumes when `If-Range` carries the published date; an
+unsatisfiable range is `416` with `bytes */10`. Unit tests: five in `response.rs` (the chunk wire
+format; declared-length framing; chunked on 1.1 and close-delimited on 1.0; a 204 ignores a
+stream; a HEAD writes the framing and no payload), three in `static_files.rs` (the metadata
+validator is weak; a planned answer publishes it with the length; a weak ETag fails `If-Range`
+where the published date passes), and one in `static_dir.rs` (64 KiB reads, an offset start, an
+over-long plan reporting once, a missing file erroring). Three `http2_e2e` tests cover the DATA
+path: an undeclared stream arrives whole with no framing field, a declared length is the length
+the peer is told, and a HEAD never polls the source. Three defects were found by writing these
+tests, not by reading the code: an undeclared h2 stream advertised `content-length: 0` and then
+sent bytes (the head writer measured the empty `body` instead of the declaration); `FileBody`
+re-reported its truncation on every poll, so a drain loop never terminated (the error arms now
+spend the source); and the e2e `If-Range` case asserted only the body, which a `206` of the whole
+file also satisfies — it now asserts the status, and a date `If-Range` case proves the other
+direction.
+
+**Pins.** `app.rs` grew 212 lines (the stream writer, the empty-poll guard, the buffer release and
+the `static_file` streaming route), `http2.rs` 174 (framing, `write_stream`, `price_stream_chunk`),
+`static_dir.rs` 179 (`FileBody`, the plan, the weak validator), `response.rs` 291 (the body
+types and the framing writer) and `static_files.rs` 282 (the plan and the two `If-Range`
+comparisons). The formatter reflowed several of those additions after the first re-derivation, so
+the sweep ran twice; the second pass was anchored on the checker's own report. Three statements
+repeat verbatim in `app.rs` (`err_res.headers.push(("Connection", "close"...` and
+`err_res.write_http1_to(&mut write_buf);`), and a 1-of-3 pattern hit is not evidence — the same
+lesson track 98c recorded — so those three pins were moved by the coordinate the document
+actually means, not by a search. Census: 100 citations over 71 distinct spans in 15 live documents,
+0 findings, plus the 61-citation snapshot line.
+
+**Docs corrected.** The matrix's *Response body streaming* row and its *Streaming / `sendfile`*
+row move NOT_IMPLEMENTED → VERIFIED with what each actually delivers; *Bounded response memory*
+learns the per-chunk pricing, *Strong ETag* names the weak metadata validator and why, and
+*Range requests* states the `If-Range` rule. The status table reads **117 / 5 / 12 / 0 / 0 / 0 / 2
+= 136** (recounted from the rows) and the narrative records that response streaming and static-file
+`sendfile` left the remaining-work list with this track; only streaming *request* bodies and the
+literal `sendfile(2)` syscall stay there. `framework/README.md` replaces a "not implemented" list
+that still named the middleware API, auth and directory listings — three things that had shipped —
+with the six that are still true, and rewrites the static-files section around the streamed reads
+and the validator. `docs/09_api_reference.md` gains the Arabic *Response streaming* section, and
+the teaching docs' citations were re-derived to the new coordinates.
+
+**Recount.** 684 tests / 0 failed / 1 ignored over 57 `test result:` lines: **384 unit across 20
+binaries + 288 integration across 22 targets + 12 doc tests over 15 doc runs**, up from 661 by
+nine unit tests and fourteen integration tests, and one new integration target (`streaming`).
+
+**Gates on the final tree** (2026-10-29, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+684 passed / 0 failed / 1 ignored across 57 `test result:` lines; govtests 94 passed / 0 failed;
+cite 100 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
+citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
+exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001
+open under a past ID) and nothing else. Nothing pushed.
