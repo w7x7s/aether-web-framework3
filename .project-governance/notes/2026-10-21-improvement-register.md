@@ -3760,3 +3760,112 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 exactly the four pinned findings. Nothing pushed. Per RFC 6455 §4.2.2 the selection is now explicit;
 permessage-deflate stays owner-deferred and remains the only unimplemented part of the WebSocket
 extension list.
+
+## Track 96 — the OPTIONS answer and the nonce a page and its policy share (2026-10-29)
+
+Roadmap §19.7 row 96 (F-05, F-06), two matrix rows that were `PARTIALLY_IMPLEMENTED` for the same
+reason: each described a behaviour the framework could *host* but did not *provide*. `OPTIONS` was
+answered only when CORS was enabled (a preflight) or when the application registered its own
+handler, so RFC 9110 §9.3.7's "what does this target support" had no answer for an ordinary route;
+and `CSP` was a static header string with no way to authorise the one inline script a page needs
+without putting `'unsafe-inline'` back, which removes the protection the policy exists for.
+
+**F-05, three decisions.**
+
+- **The `Allow` value is computed from what the target really serves, not from the router's method
+  bitmask alone.** `RadixRouter::allow_header_for_target(bitmask, head_served)` always adds
+  `OPTIONS` (the generic responder is what makes it true) and adds `HEAD` only when `head_served`.
+  The alternative — deriving `HEAD` from the `GET` bit unconditionally — advertises a method that a
+  WebSocket route refuses, because `app.ws` registers `GET` and the upgrade gate rejects `HEAD`
+  before the router's `HEAD`-serves-`GET` rule can apply. The caller therefore computes
+  `head_served` from a WS probe and passes it in; the WS gate's own refusal writes
+  `"GET, OPTIONS"` with a comment saying why `HEAD` is absent there.
+- **A registered `OPTIONS` route wins.** The generic answer is the last arm of
+  `rejection.or(preflight).or(options_fallback)`, so a user handler, a CORS preflight and a host
+  rejection all run first. The alternative — making the responder sit in the router — would have
+  made every `app.get` implicitly register an `OPTIONS` route and changed the `405` bitmask that
+  existing tests pin.
+- **`204 No Content`, not `200`.** §9.3.7 asks for the capabilities, not a representation; a body
+  would be a second thing to keep true. The `Allow` line is the answer.
+
+**F-06, three decisions.**
+
+- **The nonce is a value the *handler* and the *header* share, so it is drawn by the serving core
+  before dispatch.** It is inserted into the request's extension map as
+  `aether_security::CspNonce` and threaded through `PostFix` into `post_process`. The alternative —
+  generating it inside `post_process` — is simpler by one parameter and impossible to use: the
+  handler has already produced the body by then, and a nonce the markup cannot name authorises
+  nothing.
+- **A policy asks for a nonce by writing `{nonce}`; nothing else does.** `needs_nonce()` is that
+  substring test, and the core reads it before dispatch, so an app with no policy — or one without
+  the placeholder — draws no bytes and inserts no extension. The alternative, always generating,
+  costs an RNG call plus an `Arc<str>` per request for a feature most apps do not use.
+- **With no nonce available the source expression is removed, not emitted empty.** `'nonce-'` is an
+  invalid source expression that browsers ignore, so leaving it in would keep every other directive
+  enforced while silently dropping the one permission the author asked for; omitting the header
+  would serve the page with no policy at all. Removing the expression is the failure that permits
+  least: a page whose inline script cannot be authorised is served with a policy that blocks it. And
+  because no OS entropy means no unpredictable token, generation failure refuses the request with
+  `500` rather than substituting something guessable.
+
+The API: `aether_security::CspNonce` (`generate`, `from_token` — checked against CSP3 §2.3
+`base64-value` so a `'` cannot end the source expression —, `as_str`, `source_expression`, `Clone`
+by `Arc<str>` refcount) and `csp_hash_sha256`; `CSP_NONCE_PLACEHOLDER`,
+`SecurityHeadersMiddleware::{needs_nonce, apply_with_nonce}` in `aether-middleware` (no dependency
+edge on the crypto crate: the middleware renders a token it is handed); and
+`AetherApp::enable_security_headers_with(mw)` in the facade. No new crate dependency: `ring` was
+already a dependency of `aether-security`.
+
+**Twenty-one new tests, none of which can pass on the old code.** One `trie.rs` unit test pins the
+`Allow` value (`GET, HEAD, OPTIONS` for a `GET` route, no `HEAD` for a `POST` route, no duplication);
+seven `csp.rs` unit tests cover the token shape, two draws differing, a clone outliving its original,
+the quoting of the source expression, a token that would break out of its quotes refused, and the
+known SHA-256 of the empty source; six `security.rs` unit tests cover the renderer (verbatim without
+the placeholder, substituted with it, expression removed when absent, a directive left with only the
+nonce permitting nothing, an unquoted placeholder also removed, and `needs_nonce` itself); four
+`http_e2e` wire tests cover `OPTIONS` on a `GET` route (204, empty body, `Allow`, a follow-up `GET`
+answering `200` on the same connection — the framing control — and `OPTIONS /missing` answering
+`404`), the `Allow` on a `405` for two different targets, `OPTIONS`/`HEAD` on a WebSocket route, and
+a registered `OPTIONS` route winning; two more wire tests cover the nonce (the header's token equal
+to the handler's rendered one, a second response drawing a different one, and no extension attached
+when the policy names none); and one `app.rs` doctest compiles the `enable_security_headers_with`
+example.
+
+**Sensitivity, run before the tests were trusted.** Two mutants, applied and reverted each time:
+(a) the core draws the nonce but does not attach it to the request — killed by
+`a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it` with the message "the handler
+rendered a different nonce than the header names", and by nothing else, which is the correct shape
+(the opt-out test asserts absence); (b) `post_process` calls `apply` instead of `apply_with_nonce` —
+killed by the same test at the point where it extracts the nonce from the header. The
+implementation was restored and re-run: `http_e2e` 67 / 0, `aether-middleware` 65 / 0,
+`aether-security` 14 / 0, `aether-router` 25 / 0.
+
+**The insertions moved 24 pins and 33 citations.** app.rs grew by 29 lines, serve.rs by 55, trie.rs
+by 17 and http_e2e.rs by 243, which put every pinned span below those points somewhere else: 18
+`app.rs` pins, 2 `serve.rs`, 2 `trie.rs` and 2 `http_e2e.rs`. The migration was keyed on the resolved
+`(path, start, end)` tuple and not on a blanket offset, and each of the 24 new coordinates was
+required to match its pin's first and last line *before* any document was edited, so the table could
+not drift silently into a new wrong number. Three pins are not unique on their own pattern: the two
+identical `err_res.write_http1_to(&mut write_buf);` lines, which only their coordinate separates, and
+the `Connection`-close line that also appears in the pre-acceptance rejection path. Each was resolved
+by carrying the mapping of the whole run (`2397 → 2426`, `2447 → 2476`, `2445 → 2474`), which is the
+relation the old coordinates already had. Four citations are the bare `:NNNN` form that inherits the
+file named earlier on its line (`:2348` in the TCP chapter; `:2397`, `:2447`, `:2847` in the request
+context chapter); a rewrite keyed on the *file token* would have missed them, so the rewrite ran on
+the resolver's output — the same resolution the checker uses — and rewrote only the digits. The
+result is 93 citations over 66 distinct spans, 0 findings.
+
+**Recount.** The measured table is 110 / 5 / 18 / 0 / 0 / 0 / 2 = 135: two rows (*Automatic OPTIONS
+/ CORS preflight*, *CSP*) moved `PARTIALLY_IMPLEMENTED` → `VERIFIED_IMPLEMENTED`. The 6/19 split this
+register's track-95 entry carried for the *partial* and *not-implemented* columns was off by one
+each — the same rule on the track-95 tree gives 108 / 7 / 18 / 2 — so both the roadmap's §19.1 row
+and this entry carry the re-derived numbers rather than the carried-forward ones. The suite total
+moved 571 → 592 (328 unit + 256 integration across 19 checked-in targets + 8 doc, over 54
+`test result:` lines; `aether-router` 24 → 25, `aether-security` 7 → 14, `aether-middleware` +6,
+`http_e2e` 61 → 67, +1 doctest). Per-request cost when the feature is not configured is unchanged:
+`needs_nonce()` is a substring scan of a `&'static str` the app already held.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **592 / 0 / 1**; govtests 94 / 0; cite
+93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
+exactly the four pinned findings. Nothing pushed.

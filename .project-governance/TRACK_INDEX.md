@@ -55,6 +55,7 @@ checked against the heading the row says sits there.
 | 93 | register heading | `## Track 93`; roadmap §19 D-13 |
 | 94 | register heading | `## Track 94`; roadmap §19 F-03 |
 | 95 | register heading | `## Track 95`; roadmap §19 F-04 |
+| 96 | register heading | `## Track 96`; roadmap §19 F-05, F-06 |
 
 ## Rule from 2026-10-27
 
