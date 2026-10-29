@@ -3575,3 +3575,84 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 `--workspace --all-targets -- -D warnings` exit 0; tests **554 / 0 / 1** over 54 `test result:`
 lines; govtests 84 / 0; cite 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents /
 0; validate exit 1 with exactly the four pinned findings. Nothing pushed.
+
+## Track 94 — per-route middleware without a second router (2026-10-29)
+
+Roadmap §19.7 row 94 (F-03). The matrix's two per-route rows were `PARTIALLY_IMPLEMENTED` because
+the only way to scope a chain was a `RouteGroup` with a prefix: an empty prefix (`app.group("", …)`)
+produced the right wire result and the wrong contract — it also carried the group's state and could
+not be attached to a route registered directly on `AetherApp`. The row's constraint was to preserve
+the empty-prefix group's behaviour, not to replace it, and it is the control in one of the new
+tests.
+
+The API is registration-time binding, not path matching, so a chain attached to one route cannot
+leak to another method on the same path:
+
+- `middleware_entry` (private) is the single closure-to-`MiddlewareEntry` conversion, mapping
+  whatever the user's middleware returns into the chain's response type. `AetherApp::use_middleware`
+  and `RouteGroup::use_middleware` now go through it too, so the app-wide, group and per-route
+  stacks share one conversion rather than three copies.
+- `route_sync_with`, `route_async_with` and `ws_with` pass a one-entry slice to the existing
+  `*_scoped` paths, so composition order (app stack, then the route's own chain, first registered
+  outermost) and the WebSocket-upgrade path are the machinery the previous tracks already tested,
+  with no parallel dispatch to keep in step.
+
+Seven new tests, each on the wire. Five in `user_middleware.rs`: a per-route chain covers one
+registration only (another method on the same path and a sibling route see none of it), it runs
+inside the app stack and inside its group, a guard answers 401 and the handler counter stays at
+zero, it composes with extractors, and a per-route chain agrees byte-for-byte with an empty-prefix
+group's. Two in `http_e2e.rs` over a real WebSocket handshake: a per-route middleware wraps one WS
+route's upgrade request and stamps a value the handler reads (with a sibling `/open` route as the
+control), and a per-route guard refuses the upgrade with 401 before any session starts, then the
+same route upgrades when the guard is satisfied. One `rust,no_run` doc example on `route_sync_with`
+compiles as the seventh doctest.
+
+**Sensitivity, run before the tests were trusted.** Two mutants were applied to the new API and
+reverted: (a) `*_with` passing an empty slice, i.e. silently dropping the chain — all seven new
+tests fail, so none of them can pass without the feature; (b) the per-route entry pushed onto the
+app-wide stack, i.e. a chain that leaks to every later route — the three scope tests fail (one
+registration only, inside the app stack, extractors) while the guard and group-agreement tests
+still pass, which is the shape a leak produces and not an all-red mask. The final tree is green
+with both mutations absent.
+
+**The app.rs insertion moved 27 citations.** Adding 93 lines to `app.rs` (the shared conversion,
+two sync/async methods with their doc comment, `ws_with`) and 133 to `http_e2e.rs` (the two WS
+tests) shifted every pinned span below them: 18 distinct `app.rs` spans and 2 `http_e2e.rs` spans
+across `00_framework_specification_{ar,en}.md`, `02_tcp_framing_and_buffering.md`,
+`05_request_context_and_memory.md`, `07_limits_and_dos_mitigation.md` and
+`ERROR_HANDLING_GUIDE_AR.md`. Each coordinate was re-derived from the checker's own
+"pattern now matches at" line rather than by a blanket offset, and two spans the checker called
+non-unique (`app.rs:2241`/`:2291`, the two textually identical `err_res.write_http1_to(&mut
+write_buf)` exits) were resolved by the region the surrounding pins agree on. The pin table in
+`cite_check.py` was moved with the docs in the same commit, because the pin is what makes a
+coordinate edit a reviewed decision.
+
+**A recount that first said "drift" — and the recount was the thing that was wrong.**
+`FEATURE_COMPLETENESS_MATRIX.md`'s status table claimed 105 / 9 / 19 / 0 / 0 / 0 / 2 = 135 for the
+track-91 tree. The first recount of this ticket was an `awk` requiring exactly seven pipe-delimited
+fields and a feature name starting with a letter; it read 104 / 9 / 19 / 0 / 0 / 0 / 2 = 134 on
+`f3b1e02`, `cba12f1` and `72459e6`, and the story written from it — track 88 carried forward a
+wrong "134 before", track 91 added to a base of 102 no commit had — was published in this
+repository for part of one sitting before the number was re-run. It was a tool artifact: one table
+row, *HTTP/2 over TLS*, had lost its closing `|`, so it split into six fields and the `awk` dropped
+it silently. The documented rule (strip only the outer pipes, require exactly five cells, take
+`cells[1]` before its first parenthesis) reads **105 / 9 / 19 / 0 / 0 / 0 / 2 = 135** on those same
+commits, and 134 (100 / 10 / 19 / 3 / 2) on `e60eca7` and 135 (102 / 8 / 19 / 4 / 2) on `72459e6`:
+no drift existed, and the published table was right. The row now carries its closing pipe, so a
+field-counting parser and a cell-counting parser agree. The lesson is the repository's existing one
+in a new shape — a gate that filters is a gate that can drop evidence — and the seven-field rule
+was replaced by the cell rule in the same pass. Track 94 moves two rows
+(`Per-route middleware/guards` at line 274, `Per-route middleware` at line 326) from
+`PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, so the measured table is now
+107 / 7 / 19 / 0 / 0 / 0 / 2 = 135, and the paragraph above it records the artifact rather than a
+non-existent drift. The suite total in the same document moved 554 → 562 (245 integration + 310
+unit + 7 doc, `user_middleware` 8 → 13, `http_e2e` 54 → 56).
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **562 / 0 / 1** over 54 `test result:`
+lines; govtests 84 / 0; cite 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents /
+0; validate exit 1 with exactly the four pinned findings. Nothing pushed.
+
+One pointer was wrong on arrival: `TRACK_INDEX.md` placed the track-93 heading at line 3535, and
+`git show 1803c4e:.project-governance/notes/2026-10-21-improvement-register.md | grep -n` puts it
+at 3536. Corrected in the same commit as this row's pointer (3579).

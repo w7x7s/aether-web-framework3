@@ -125,10 +125,12 @@ summarises — the summary had gone stale while the matrix kept being edited. Bo
 from that recount. (131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of
 122–126 rows predated the transport/TLS stage.)
 
-The 20 missing rows include HTTP/3, response streaming, streaming request bodies, HTTP/2 server
-push, the `Upgrade: h2c` exchange (declined, not overlooked),
-custom/per-route middleware, authentication middleware, directory listing, CSRF, and WebSocket
-compression/subprotocol negotiation/graceful-close-on-shutdown.
+The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
+server push, the `Upgrade: h2c` exchange (declined, not overlooked),
+authentication middleware, directory listing, CSRF, and WebSocket
+compression/subprotocol negotiation/graceful-close-on-shutdown (19 `NOT_IMPLEMENTED` and 7
+`PARTIALLY_IMPLEMENTED` rows on 2026-10-29; custom and per-route middleware left this list when
+`route_sync_with`/`route_async_with`/`ws_with` landed in track 94).
 Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
 opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
 reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
@@ -783,8 +785,10 @@ lockfile. No dependency was removed.
    `a_tls_client_that_half_closes_still_gets_its_response`.
 3. Streaming request bodies, streaming responses, and static-file `sendfile`.
 4. Custom middleware **delivered 2026-10-18** (app-wide and group-scoped `use_middleware` with a
-   `Next` continuation, 8 wire tests). A dedicated **per-route** middleware/guard API is still
-   open; an empty-prefix group is the current workaround.
+   `Next` continuation). The dedicated **per-route** middleware/guard API — `route_sync_with`,
+   `route_async_with`, `ws_with` — is **delivered 2026-10-29** (track 94), with five
+   `user_middleware` and two `http_e2e` wire tests; an empty-prefix group remains the
+   prefix-scoped form and produces the same wire result.
 5. ~~Typed extractors and request extensions.~~ **Delivered.** Extractors 2026-10-18
    (`Path`/`Query`/`Json`/`Form`/`State`); request-scoped extensions landed 2026-10-21
    (`aether/src/extensions.rs` + `RequestContext` accessors + the `Extension<T>` argument,
