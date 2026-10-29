@@ -3869,3 +3869,108 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 `--workspace --all-targets -- -D warnings` exit 0; tests **592 / 0 / 1**; govtests 94 / 0; cite
 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
 exactly the four pinned findings. Nothing pushed.
+
+## Track 97 — a directory a server will list, and the compressed sibling a client asked for (2026-10-29)
+
+Roadmap §19.7 row 97 (F-07, F-08), two matrix rows that named the same route's absences:
+`static_dir` served files but could not list a directory and could not serve a pre-compressed
+`.br`/`.gz` sibling. Both were deliberate defaults, so the work was to make each available without
+changing what an existing `static_dir` route answers.
+
+**Decisions.**
+
+- **Both behaviours are opt-in on one options struct, and its default is the old behaviour.**
+  `StaticDirOptions { max_age_secs, directory_listing, precompressed }` defaults to
+  3600 / false / false. The alternative — flipping a default — would publish every file name under
+  a root, and select different bytes for a client, in every app that upgrades without asking.
+- **A directory that has an `index.html` is still that page, listing on or off.** A listing must
+  not replace an app's home page the moment the flag is set; the check runs before the listing.
+- **The listing is text and the links are percent-encoded segments.** `encode_segment` leaves the
+  RFC 3986 §2.3 unreserved characters alone and escapes every other byte, so a file named `q?x#y`
+  cannot become a query string, and an href round-trips because the router percent-decodes a
+  captured parameter in `serve.rs`. `html_escape` covers `& < > " '`, so an uploaded file name can
+  never become markup. Dotfiles, Windows device and alternate-data-stream names, non-UTF-8 names
+  and symlinks are not listed: the resolver refuses each of them on request, so listing one would
+  advertise a link that answers `404`. The page states its own truncation at 10,000 entries.
+- **The trailing-slash redirect is keyed on the raw request path, not the captured segment.** The
+  trie trims every trailing slash, so `/assets/guide/` and `/assets/guide` produce the same
+  `filepath` capture; only `RequestContext.path` keeps that distinction. The first version compared
+  the capture, and `/assets/guide/` answered `301` to itself forever — the wire test that asked for
+  the directory caught it before the pin migration.
+- **The tree root gets a route of its own only when listing is on.** A catch-all needs at least one
+  character (`/static/` is a `404` by design, pinned by
+  `test_catchall_captures_full_remaining_path`), so `/assets` could never reach the listing. With
+  `directory_listing` on, the registration adds the prefix route as well; with it off the route set
+  is exactly what it was.
+- **A pre-compressed sibling is served only when it is canonically inside the root.** The base file
+  was already resolved, but `app.js.br` is a different inode and can be a symlink out of the tree;
+  the containment is re-checked after canonicalisation.
+- **`Content-Encoding` is attached only when the status allows a body, `Vary: Accept-Encoding` on
+  every answer, and a client that refuses identity gets `406`.** A cache that stored the plain body
+  must not hand it to a client that asked for Brotli, or the reverse (RFC 9111 §4.1). When the
+  request excludes identity (RFC 9110 §12.5.1) and no variant is acceptable, there is nothing to
+  serve, and the route says so instead of serving the representation the client refused.
+
+**The API.** `StaticDirOptions` (with `with_max_age`, `Default`), `AetherApp::static_dir_with_options`;
+`static_dir` and `static_dir_with_cache` delegate with the defaults, so their behaviour and their
+signatures are unchanged. `aether_middleware::compression::accepts_identity` is new and public, and
+the q-parameter name is now matched case-insensitively (RFC 9110 §5.6.6), so `;Q=0` weighs the same
+as `;q=0`. The facade re-exports `StaticDirOptions` at the crate root and in the prelude.
+
+**Twelve new tests, none of which can pass on the old code.** Seven `static_dir` unit tests: the
+names that may not be listed, the variant siblings that are not entries of their own, segment
+encoding (including a pre-encoded `%2e%2e` that must be double-escaped), a hostile name rendered as
+text, the listing's parent link and trailing slash, the root listing having no parent link, and the
+redirect naming the directory once (`""` → `/assets/`, not `/assets//`). One `accepts_identity`
+unit test: empty and gzip-only fields accept identity, an explicit `identity;q=0`, `*;q=0` and
+`IDENTITY;Q=0` refuse it, and an explicit `identity;q=1` overrides a wildcard zero. Three `http_e2e`
+wire tests: the listing off and on (including a traversal attempt still `404`, an `&` in a name
+rendered as `&amp;` and linked as `%26`, a `.hidden` file absent, and both the redirect and the
+escaped-href round trip), a directory with an index page still serving that page, and variant
+selection (br over gzip on a tie, gzip alone, identity with no header, a variant ETag answering
+`304` with `Vary` and no `Content-Encoding`, `identity;q=0` answering `406`, and both codings
+refused falling back to plain bytes). One `app.rs` doctest compiles the `static_dir_with_options`
+example.
+
+**Sensitivity: nine mutants, each killed by its named test.** Applied and reverted one at a time:
+(a) `listable_name` drops the dot-file rule → `a_name_that_cannot_be_served_is_never_listed`;
+(b) `is_variant_name` forgets `.gz` → `the_variant_siblings_are_not_entries_of_their_own`;
+(c) `encode_segment` escapes `.` → `a_segment_escapes_every_byte_that_is_not_unreserved`;
+(d) `html_escape` passes `<` through → `a_hostile_name_is_rendered_as_text`;
+(e) the parent link is emitted at the root → `directories_are_listed_with_a_trailing_slash_and_a_parent_link`;
+(f) the redirect always appends the slash → `a_redirect_names_the_directory_once`;
+(g) `index.html` no longer wins → `a_directory_with_an_index_page_is_still_that_page`;
+(h) identity is acceptable under `*;q=0` → `test_accepts_identity_only_refuses_explicit_zero`;
+(i) gzip wins a tie with br → `precompressed_variants_are_selected_by_accept_encoding`. Every one
+aborted on an assertion panic, not on a build error, and the control run of the same target was
+green before and after.
+
+**The insertions moved 34 pins and 46 citations.** app.rs grew by 64 lines across four regions and
+http_e2e.rs by 322, so every pinned span below those points moved: 32 `app.rs` pins and the 2
+`http_e2e.rs` pins, and 46 citations over 9 documents. The migration did not apply an offset: it
+built the old-to-new line map from the unchanged blocks of each diff, required every new coordinate
+to match its pin's first and last line *before* writing anything, and rewrote only the digits of
+each citation, keyed on the checker's own resolver — which is what catches the bare `:NNNN` forms
+that inherit the file named earlier on the line (`:2441` in the TCP chapter; `:2490`, `:2540` and
+`:2940` in the request-context chapter; `:3948` in the error-handling guide; and four bare ranges
+in the matrix's typed-error row). The write is all-or-nothing at the end of the run:
+an early attempt aborted with the key formatted in the wrong quoting style, and the pin table was
+still exactly as it had been — the failure mode is a refused migration, not a half-migrated table.
+After the rewrite: 93 citations over 66 distinct spans, 0 findings, plus the 61-citation snapshot
+line.
+
+**Recount.** The measured table is 112 / 5 / 16 / 0 / 0 / 0 / 2 = 135: *Directory listing* and
+*Pre-compressed `.gz`/`.br` assets* moved `PARTIALLY_IMPLEMENTED` → `VERIFIED_IMPLEMENTED`. The
+recount also found the matrix's own *Status count* section lagging the file it describes: at track
+96 it read 108 / 6 / 19 while the 135 rows were 110 / 5 / 18, one short in the verified column and
+one long in each of the other two — the docs-drift class this register records as B11. Both the
+matrix and roadmap §19.1 now carry the re-derived numbers, and the drift is written down there
+rather than silently overwritten. The suite total moved 592 → 604 (336 unit + 259 integration across
+19 checked-in targets + 9 doc, over 54 `test result:` lines; `aether` lib 61 → 68, `aether-middleware`
+65 → 66, `http_e2e` 67 → 70, +1 doctest), measured against a baseline taken in an isolated worktree
+at `cd7878a`, not against a remembered number.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **604 / 0 / 1**; govtests 94 / 0; cite
+93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
+exactly the four pinned findings. Nothing pushed.
