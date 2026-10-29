@@ -20,8 +20,8 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **571 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-29 on the track-95 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+- `cargo test --workspace` — **604 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-29 on the track-97 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
   and the 97 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
@@ -100,10 +100,18 @@ row was exercised by tests or a live server check.
   `http_e2e` wire tests for the generic `OPTIONS` answer and the `Allow` on both a `405` and a
   WebSocket route's refusal, two `http_e2e` wire tests for the nonce (the header and the handler
   rendering the same value, a second response drawing a different one, and no nonce attached when
-  the policy names none) and one `app.rs` doc test — took it to 592. Every
+  the policy names none) and one `app.rs` doc test — took it to 592, and track 97's twelve — seven
+  `static_dir` unit tests (a name the resolver would refuse is never listed, the `.br`/`.gz`
+  siblings are not entries of their own, a path segment escapes every non-unreserved byte, a
+  hostile file name is rendered as text, directories list with a trailing slash and a parent link,
+  the root listing has no parent link, and a redirect names the directory once) plus one
+  `accepts_identity` unit test (only an explicit `identity;q=0` or a bare `*;q=0` refuses the
+  stored representation) plus three `http_e2e` wire tests (`directory_listing_is_opt_in_and_never_widens_the_resolver`,
+  `a_directory_with_an_index_page_is_still_that_page`, `precompressed_variants_are_selected_by_accept_encoding`)
+  plus one `app.rs` doc test for `static_dir_with_options` — took it to 604. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **328 unit tests** in the crates, **256 integration tests
-  across 19 checked-in targets** (`http_e2e` 67 raw-socket wire tests — the
+  **336 unit tests** in the crates, **259 integration tests
+  across 19 checked-in targets** (`http_e2e` 70 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -123,9 +131,9 @@ row was exercised by tests or a live server check.
   **`response_exit` 5**, **`extensions_e2e` 8**, **`facade_wiring` 4**, `memory_reprice` 4,
   `stress` 2,
   `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
-  and **8 doc tests**.
-  Inside the 61-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
-  TLS unit tests, `app.rs` 17, `extensions.rs` 17, `transport.rs` 3 and `http2.rs` 14 HTTP/2 unit tests (5 request-head
+  and **9 doc tests**.
+  Inside the 68-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
+  TLS unit tests, `app.rs` 17, `extensions.rs` 17, `transport.rs` 3, `static_dir.rs` 7 and `http2.rs` 14 HTTP/2 unit tests (5 request-head
   translation, 2 response-body pricing over a scheduled connection, 1 drain deadline, 4 added 2026-10-26
   that drive the pricing step and the refusal path directly (three body-shape cases for
   `price_response_body` and one `read_body` registration case), 1 more the same day —
@@ -328,7 +336,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | JSON error responses, escaped | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `serde_json` escaping; live quote/newline check |
 | Canonical reason phrases | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 418 "I'm a Teapot" live check |
 | Panic isolation → 500 | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Spawned handler + `JoinError`; `panic = "unwind"`; live panic check, server survives |
-| Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` — a local trait at `aether/src/app.rs:121-163`, answering the handler's `Result` from the impl at `:220-261` — so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:165-183`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:185-218`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. A declared status outside `400..=599` is replaced by `500`/`E5002` with the detail dropped (track 89, `:233-244`), so no error path publishes a success or an unplaceable status. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` + `an_error_status_outside_the_error_range_answers_500` |
+| Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` — a local trait at `aether/src/app.rs:122-164`, answering the handler's `Result` from the impl at `:221-262` — so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:166-184`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:186-219`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. A declared status outside `400..=599` is replaced by `500`/`E5002` with the detail dropped (track 89, `:234-245`), so no error path publishes a success or an unplaceable status. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` + `an_error_status_outside_the_error_range_answers_500` |
 | Request diagnostics | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | `Diagnostic` with hint/suggestions; startup banner |
 | Access logging | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in `AetherApp::enable_request_logging(show_timing)` installs the wired `LoggerMiddleware`; it is disabled by default so benchmarks and hot paths stay silent, and `show_timing` appends the handler latency. This row said "`AetherApp` exposes no enable method" while the method and its read site (the `logger.enabled` gate in the response post-process) both existed — corrected 2026-10-27 (track 88). Stated limit: no test captures the logger's stdout; the gate and its formatting are read from code, not asserted on the wire. Track 89 wired the previously dead `AetherConfig::x_request_id` into the response post-process, where the framework's id now displaces any handler-written `x-request-id` instead of appending a second one, and `false` drops the header (`the_request_id_header_follows_the_config_flag`; pinned also by `a_handler_cannot_publish_a_second_x_request_id`) |
 
@@ -390,15 +398,15 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
 | Serve a byte buffer with MIME type | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `static_file`/`static_asset` |
-| Serve from a directory at runtime | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `static_dir`/`static_dir_with_cache`; live checks |
+| Serve from a directory at runtime | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `static_dir`/`static_dir_with_cache`, plus `static_dir_with_options` for the opt-in listing and pre-compressed selection; live checks |
 | MIME detection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Extension table; tests |
 | Strong ETag | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `"len-hash"` syntax test; no embedded `W/` |
 | Conditional GET (304) | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Weak, list, and `*` matching per RFC 9110; live checks |
 | Cache-Control | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Configurable max-age |
 | Path-traversal protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Tests + live checks |
-| Directory listing | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | Directories return 404 |
+| Directory listing | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | Opt-in through `StaticDirOptions::directory_listing` on `static_dir_with_options`; a bare `static_dir` keeps answering `404` for a directory, which is what an application that never asked for a listing must keep doing. A directory that holds an `index.html` is still that page, the tree's own root is reachable (`/assets` redirects to `/assets/`, the catch-all needs one character after the prefix so the prefix route is registered only when listing is on), a directory reached without its trailing slash is `301`-ed with a `Location` rebuilt from the prefix and percent-encoded segments, and the page is `Cache-Control: no-cache`. Entries are filtered to names the resolver will actually serve (no leading dot, no `\`, no `:`, no trailing dot or space, UTF-8) with symlinks skipped and the `.br`/`.gz` siblings folded into their base file; names are HTML-escaped as text and href-escaped so `rock&roll.txt` is both readable and requestable; a listing stops at 10 000 entries and says so. Traversal is unchanged — the listing renders only what `safe_resolve_path` would serve — and the wire test proves `../`, `%2e%2e` and `..%2f` still answer `404`. Pinned by `directory_listing_is_opt_in_and_never_widens_the_resolver`, `a_directory_with_an_index_page_is_still_that_page`, and six `static_dir` unit tests (`a_name_that_cannot_be_served_is_never_listed`, `a_hostile_name_is_rendered_as_text`, `a_segment_escapes_every_byte_that_is_not_unreserved`, `directories_are_listed_with_a_trailing_slash_and_a_parent_link`, `the_root_listing_has_no_parent_link`, `a_redirect_names_the_directory_once`) |
 | Range requests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Single and suffix ranges, strong `If-Range`, `206`/`416`, `Content-Range`, `Accept-Ranges`; malformed/multi-range ignored; 6 tests + E2E |
-| Pre-compressed `.gz`/`.br` assets | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No variant selection |
+| Pre-compressed `.gz`/`.br` assets | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in through `StaticDirOptions::precompressed`: a request for `app.js` is answered from `app.js.br` or `app.js.gz` when the sibling exists and the client's `Accept-Encoding` selects that coding, with `Content-Encoding` naming it, the base file's MIME type, an `ETag` computed over the bytes actually sent and `Vary: Accept-Encoding` on every answer — the plain one and the `304` included, so a cache never replays one encoding as another. Selection reuses the middleware's single `Accept-Encoding` authority (`select_encoding`, q-values and wildcard, tie to Brotli) rather than a second parser, and `accepts_identity` is its companion: `identity;q=0` or a bare `*;q=0` is answered `406` (with `Vary`) instead of a body the client refused, while naming only other codings still permits the plain file. The sibling is canonicalised and re-checked against the root — a symlinked `app.js.br` cannot point out of the tree — and when listing is on the variants are folded into their base entry. Off by default, so nothing changes for a tree whose siblings are not deliberate. Pinned by `precompressed_variants_are_selected_by_accept_encoding`, `test_accepts_identity_only_refuses_explicit_zero` and the existing `select_encoding` suite |
 | Streaming / `sendfile` | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Whole file read into memory; HEAD also reads it |
 | Async disk I/O | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `tokio::fs` in `static_dir`; in-memory helpers are caller-supplied bytes |
 
@@ -406,9 +414,9 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 308 in-crate tests, re-measured 2026-10-27 on the track-86 tree (`cargo test --workspace`: 540 passed / 0 failed / 1 ignored, incl. 226 integration + 6 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 226 tests across 16 checked-in targets (counted from the per-target `test result:` lines, 2026-10-27), largest being `tests/http_e2e.rs` (54 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
-| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 336 in-crate tests, re-measured 2026-10-29 on the track-97 tree (`cargo test --workspace`: 604 passed / 0 failed / 1 ignored, incl. 259 integration + 9 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 259 tests across 19 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29), largest being `tests/http_e2e.rs` (70 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
+| End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, the opt-in directory listing and pre-compressed static selection, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
 | Property-based tests | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No proptest integration |
@@ -457,9 +465,9 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 108 |
-| PARTIALLY_IMPLEMENTED | 6 |
-| NOT_IMPLEMENTED | 19 |
+| VERIFIED_IMPLEMENTED | 112 |
+| PARTIALLY_IMPLEMENTED | 5 |
+| NOT_IMPLEMENTED | 16 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | UNWIRED_IMPLEMENTATION | 0 |
@@ -483,7 +491,14 @@ parsers agree. Track 94's changes are two rows moved from `PARTIALLY_IMPLEMENTED
 `route_sync_with`, `route_async_with` and `ws_with` exist with wire tests — so 105 / 9 becomes
 107 / 7 and the total stays 135. Track 95 moves one more row the same way — *Subprotocol
 negotiation*, now that `ws_subprotocols`, `select_subprotocol` and the echoed `101` line exist —
-so the table reads **108 / 6 / 19 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file.
+taking it to 108 / 6 / 19. Track 96 moved *Automatic OPTIONS / CORS preflight* and *CSP* the same
+way in code and in `.project-governance/notes/2026-10-21-improvement-register.md`, but this count
+was left at 108 / 6 / 19, so for one track the section and the table it summarises disagreed — the
+same defect class the register's B11 records, found here while recounting (the file itself read
+110 / 5 / 18 at track 96's tree). Track 97 moves the two rows it implemented — *Directory listing*
+and *Pre-compressed `.gz`/`.br` assets* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, so the
+table now reads **112 / 5 / 16 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file with
+the rule above on the track-97 tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -496,7 +511,7 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
 
 ### Correctness / security
 1. ~~**Error detail is dropped, not logged.**~~ **Closed 2026-10-27.** A 5xx still keeps its
-   message off the wire (`aether/src/app.rs:205-210`), but the redacted detail now reaches an
+   message off the wire (`aether/src/app.rs:206-211`), but the redacted detail now reaches an
    optional process-wide reporter — `aether::set_error_reporter`, given
    `aether::ErrorReport { request_id, status, code, detail }` — under the response's own
    `X-Request-ID`. The request serial is carried as a task-local through `tokio::spawn`

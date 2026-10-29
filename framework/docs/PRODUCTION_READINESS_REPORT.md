@@ -100,14 +100,14 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (134 audited rows, recounted mechanically on 2026-10-21):
+Status counts (135 audited rows, recounted mechanically on 2026-10-29 on the track-97 tree):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 97 |
-| PARTIALLY_IMPLEMENTED | 12 |
-| NOT_IMPLEMENTED | 20 |
-| UNWIRED_IMPLEMENTATION | 3 |
+| VERIFIED_IMPLEMENTED | 112 |
+| PARTIALLY_IMPLEMENTED | 5 |
+| NOT_IMPLEMENTED | 16 |
+| UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | NOT_APPLICABLE | 2 |
@@ -120,16 +120,22 @@ awk -F'|' '/^\|/ && NF>3 {gsub(/^ +| +$/,"",$3); print $3}' docs/FEATURE_COMPLET
   | sort | uniq -c
 ```
 
-This table read 94 / 11 / 22 over 133 rows until 2026-10-21 and so disagreed with the matrix it
-summarises — the summary had gone stale while the matrix kept being edited. Both totals now come
-from that recount. (131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of
-122–126 rows predated the transport/TLS stage.)
+That command is the one this report is held to, and it is why the numbers here move: the paragraph
+that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table beside it printed
+97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
+one section, neither re-derived. The 2026-10-29 recount reads 112 / 5 / 16 / 0 / 0 / 0 / 2 over 135
+rows: tracks 88–96 moved rows between statuses and added the row that had lost its closing pipe
+(131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows
+predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-authentication middleware, directory listing, CSRF, and WebSocket compression (19
-`NOT_IMPLEMENTED` and 6 `PARTIALLY_IMPLEMENTED` rows on
-2026-10-29; custom and per-route middleware left this list when
+authentication middleware, CSRF, and WebSocket compression (16
+`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
+2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
+improvement register records; directory listing and pre-compressed static selection left the list
+in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
+per-route middleware left this list when
 `route_sync_with`/`route_async_with`/`ws_with` landed in track 94, subprotocol negotiation
 left it in track 95 when `ws_subprotocols` and the echoed `Sec-WebSocket-Protocol` line landed,
 and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame).
@@ -186,7 +192,9 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   its own setting, `max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS`; `max_request_time` bounds
   handler execution only.
 - Added `static_dir` and `static_dir_with_cache`: async file I/O, MIME detection, strong ETag,
-  `Cache-Control`, conditional GET, no directory listing, traversal protection.
+  `Cache-Control`, conditional GET, no directory listing, traversal protection. (Both behaviours
+  named as absent there stay the default; `static_dir_with_options` opts into a listing and into
+  pre-compressed `.br`/`.gz` selection — track 97.)
 - Retained earlier fixes: HEAD→GET fallback with body suppression, CORS preflight only when no
   user OPTIONS route exists, preflight requires a routable requested method, percent-decoded
   path parameters, IPv6-aware config, JSON-escaped error bodies, graceful Ctrl+C drain with
