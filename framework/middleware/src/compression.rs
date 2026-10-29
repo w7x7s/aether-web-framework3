@@ -44,6 +44,12 @@ impl CompressionMiddleware {
         if aether_http::response::status_forbids_body(response.status) {
             return;
         }
+        // A streamed body is not in memory: `body` is empty and the payload arrives after the
+        // head has to declare its coding. Compressing "nothing" would advertise an encoding for
+        // bytes this middleware never saw.
+        if response.is_streaming() {
+            return;
+        }
         // A 206 carries a slice whose byte offsets are named in `Content-Range`. gzip is
         // not byte-preserving, so compressing it makes the declared range false: the
         // client's resumed offsets then point at the wrong place in a body it cannot

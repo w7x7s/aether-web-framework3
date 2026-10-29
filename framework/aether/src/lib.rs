@@ -37,7 +37,7 @@ pub use aether_core::error::AetherError;
 pub use aether_http::header;
 pub use aether_http::method::Method;
 pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
-pub use aether_http::response::Response;
+pub use aether_http::response::{BodyFraming, BodySource, BodyStream, Chunk, Response};
 pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
 pub use aether_middleware::{
     CSP_NONCE_PLACEHOLDER, ClientAddr, CompressionConfig, CompressionMiddleware, CorsConfig,
@@ -92,7 +92,7 @@ pub mod prelude {
     pub use aether_core::error::AetherError;
     pub use aether_http::method::Method;
     pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
-    pub use aether_http::response::Response;
+    pub use aether_http::response::{BodyFraming, BodySource, BodyStream, Chunk, Response};
     pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
     pub use aether_middleware::{
         CSP_NONCE_PLACEHOLDER, ClientAddr, CompressionConfig, CompressionMiddleware, CorsConfig,

@@ -1508,15 +1508,19 @@ impl AetherApp {
     pub fn static_file(&mut self, path: &str, file_path: &'static str) -> &mut Self {
         self.get_async(path, move |req: RequestContext| async move {
             let _ = &req;
-            let Ok(content) = tokio::fs::read(file_path).await else {
-                return Response::status(404, "File Not Found");
-            };
             let ext = std::path::Path::new(file_path)
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("");
             let mime = aether_http::static_files::mime_from_extension(ext);
-            Response::bytes(Bytes::from(content), mime)
+            let Ok((body, len)) =
+                crate::static_dir::open_file(std::path::Path::new(file_path)).await
+            else {
+                return Response::status(404, "File Not Found");
+            };
+            // Streamed, not read: the file's size is what a handler would buffer, and the
+            // declared length keeps the connection persistent and lets the client show progress.
+            Response::stream_with_length(body, mime, len)
         })
     }
 
@@ -2290,6 +2294,16 @@ impl AetherServer {
                                         mut response,
                                         close_after_response,
                                     } => {
+                                        // Framing is decided before the head is serialised: it is
+                                        // what puts `Transfer-Encoding: chunked` on the wire, and
+                                        // a stream of unknown length answered to HTTP/1.0 has no
+                                        // framing field at all — the close *is* the end of the
+                                        // message (RFC 9112 §6.3), so the socket cannot outlive
+                                        // the body it carries.
+                                        let framing = response.body_framing(version.minor());
+                                        let mut close_after_response = close_after_response
+                                            || framing
+                                                == aether_http::response::BodyFraming::UntilClose;
                                         // HTTP/1 keeps the socket's fate in a header, so the
                                         // frontend — not the core — states it. A response that
                                         // already carries a `Connection` field (a 504 from the
@@ -2360,6 +2374,159 @@ impl AetherServer {
                                         // before the next decision is priced.
                                         if write_buffer_charge(&write_buf) > 0 {
                                             release_oversized_write_buf(&mut write_buf);
+                                            if let Reprice::Updated(value) = reprice_conn_memory(
+                                                &conn_guard,
+                                                conn_charged,
+                                                conn_buffered_charge(&conn_buf, &write_buf),
+                                                0,
+                                            ) {
+                                                conn_charged = value;
+                                            }
+                                        }
+                                        // The head is on the wire, so the body must follow it.
+                                        // From here the framing is a promise the writer cannot
+                                        // renegotiate: every way a body can fail — a source
+                                        // error, a file that shrank, more bytes than the
+                                        // declared length — ends the *connection* instead of the
+                                        // message, because a client cannot be told mid-body that
+                                        // the length it read is wrong. A `HEAD` and a status that
+                                        // forbids a body never poll the source at all.
+                                        let carries_body = method_enum != Method::Head
+                                            && framing != aether_http::response::BodyFraming::None;
+                                        if carries_body
+                                            && let Some(mut body) = response.take_stream()
+                                        {
+                                            let declared = match framing {
+                                                aether_http::response::BodyFraming::ContentLength(
+                                                    len,
+                                                ) => Some(len),
+                                                _ => None,
+                                            };
+                                            let chunked = framing
+                                                == aether_http::response::BodyFraming::Chunked;
+                                            let mut sent: u64 = 0;
+                                            let mut empty_polls = 0u32;
+                                            loop {
+                                                let chunk = match body.next_chunk().await {
+                                                    None => break,
+                                                    Some(Ok(chunk)) if chunk.is_empty() => {
+                                                        // A zero-length *frame* is the chunked
+                                                        // terminator, never data, so an empty
+                                                        // chunk cannot be forwarded. A source that
+                                                        // keeps answering empty without producing
+                                                        // a byte is spinning, and this loop would
+                                                        // spin with it.
+                                                        empty_polls += 1;
+                                                        if empty_polls > MAX_EMPTY_CHUNKS {
+                                                            close_after_response = true;
+                                                            break;
+                                                        }
+                                                        continue;
+                                                    }
+                                                    Some(Ok(chunk)) => {
+                                                        empty_polls = 0;
+                                                        chunk
+                                                    }
+                                                    Some(Err(_)) => {
+                                                        close_after_response = true;
+                                                        break;
+                                                    }
+                                                };
+                                                // Never one byte past a declared length: the head
+                                                // already said how many follow, and the extra
+                                                // would be read as the next response.
+                                                let chunk = match declared {
+                                                    Some(len) => {
+                                                        let room = len.saturating_sub(sent);
+                                                        if room == 0 {
+                                                            close_after_response = true;
+                                                            break;
+                                                        }
+                                                        if chunk.len() as u64 > room {
+                                                            close_after_response = true;
+                                                            chunk.slice(..room as usize)
+                                                        } else {
+                                                            chunk
+                                                        }
+                                                    }
+                                                    None => chunk,
+                                                };
+                                                sent += chunk.len() as u64;
+                                                write_buf.clear();
+                                                if chunked {
+                                                    aether_http::response::encode_chunk(
+                                                        &mut write_buf,
+                                                        &chunk,
+                                                    );
+                                                } else {
+                                                    write_buf.extend_from_slice(&chunk);
+                                                }
+                                                // Priced before it is written, exactly like the
+                                                // head: a chunk the budget cannot cover is a body
+                                                // this connection may not hold, and after the
+                                                // head the only honest answer is to close.
+                                                match reprice_conn_memory(
+                                                    &conn_guard,
+                                                    conn_charged,
+                                                    conn_buffered_charge(&conn_buf, &write_buf),
+                                                    0,
+                                                ) {
+                                                    Reprice::OverBudget => {
+                                                        close_after_response = true;
+                                                        break;
+                                                    }
+                                                    Reprice::Updated(value) => conn_charged = value,
+                                                    Reprice::Unchanged => {}
+                                                }
+                                                if !write_buf_to_socket(
+                                                    &mut stream,
+                                                    &write_buf,
+                                                    limits_clone.write_timeout,
+                                                )
+                                                .await
+                                                {
+                                                    return;
+                                                }
+                                                release_stream_write_buf(&mut write_buf);
+                                                if let Reprice::Updated(value) = reprice_conn_memory(
+                                                    &conn_guard,
+                                                    conn_charged,
+                                                    conn_buffered_charge(&conn_buf, &write_buf),
+                                                    0,
+                                                ) {
+                                                    conn_charged = value;
+                                                }
+                                                if declared.is_some_and(|len| sent >= len) {
+                                                    break;
+                                                }
+                                            }
+                                            // The terminator is sent only for a body that ended
+                                            // on its own terms. A truncated chunked body stays
+                                            // unterminated on purpose: that is how the client is
+                                            // told the payload is incomplete.
+                                            if chunked && !close_after_response {
+                                                write_buf.clear();
+                                                aether_http::response::encode_last_chunk(
+                                                    &mut write_buf,
+                                                );
+                                                if !write_buf_to_socket(
+                                                    &mut stream,
+                                                    &write_buf,
+                                                    limits_clone.write_timeout,
+                                                )
+                                                .await
+                                                {
+                                                    return;
+                                                }
+                                            }
+                                            // A source that ended before its declared length
+                                            // leaves the head's promise unmet; closing is what
+                                            // keeps the next response from being read as the rest
+                                            // of this body.
+                                            if declared.is_some_and(|len| sent < len) {
+                                                close_after_response = true;
+                                            }
+                                            release_stream_write_buf(&mut write_buf);
                                             if let Reprice::Updated(value) = reprice_conn_memory(
                                                 &conn_guard,
                                                 conn_charged,
@@ -2992,6 +3159,47 @@ fn release_oversized_write_buf(buf: &mut BytesMut) {
         buf.clear();
         *buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
     }
+}
+
+/// The write-buffer block a streaming body keeps between chunks.
+///
+/// Releasing down to [`WRITE_BUF_INITIAL_CAPACITY`] after every chunk would trade one allocation
+/// and one copy per chunk for a charge that flips; holding a block up to this size makes the
+/// second chunk onwards allocation-free at the framework's 64 KiB chunk size, and the block is
+/// exactly what the budget is told while it is held. A chunk larger than this still shrinks the
+/// buffer back once it is on the wire, so one oversized chunk does not reserve its block for the
+/// rest of the stream.
+const STREAM_BUF_KEEP: usize = 128 * 1024;
+
+/// A chunk that produced no byte, this many times in a row, is a source that is spinning rather
+/// than pausing: nothing has been written, so there is no I/O to yield the task back to the
+/// reactor. The limit ends such a body instead of letting it occupy a worker forever. Shared with
+/// the HTTP/2 writer, which faces the same source.
+pub(crate) const MAX_EMPTY_CHUNKS: u32 = 1024;
+
+/// Release the write block after a streamed chunk, keeping a chunk-sized one for the next.
+fn release_stream_write_buf(buf: &mut BytesMut) {
+    buf.clear();
+    if buf.capacity() > STREAM_BUF_KEEP {
+        *buf = BytesMut::with_capacity(WRITE_BUF_INITIAL_CAPACITY);
+    }
+}
+
+/// Write one buffer to the socket under the connection's write deadline.
+///
+/// `false` means the client did not take the bytes: no timeout-free path exists here, because a
+/// peer that stops reading must not pin a task for the rest of its life.
+async fn write_buf_to_socket(
+    stream: &mut crate::transport::Stream,
+    buf: &BytesMut,
+    write_timeout: Duration,
+) -> bool {
+    tokio::time::timeout(write_timeout, async {
+        stream.write_all(buf).await?;
+        stream.flush().await
+    })
+    .await
+    .is_ok_and(|result| result.is_ok())
 }
 
 /// Refuse the request this connection can no longer hold, and make sure the client reads the

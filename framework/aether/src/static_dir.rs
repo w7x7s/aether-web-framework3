@@ -9,11 +9,20 @@
 //! listing for a folder with no `index.html`, and selection of a pre-compressed `.br`/`.gz`
 //! sibling when the client's `Accept-Encoding` allows it.
 
-use aether_http::response::Response;
-use aether_http::static_files::{safe_resolve_path, serve_static_with_range};
+use aether_http::response::{BodySource, BodyStream, Chunk, Response, status_forbids_body};
+use aether_http::static_files::{plan_file, safe_resolve_path};
 use aether_middleware::compression::{accepts_identity, add_vary, select_encoding};
 use bytes::Bytes;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+/// How much of a file one read hands the writer.
+///
+/// A streamed answer holds one chunk plus whatever the wire has not drained, so this is the
+/// per-request memory a static file costs the budget instead of the file's size.
+const STATIC_CHUNK: usize = 64 * 1024;
 
 /// How a `static_dir` route answers.
 ///
@@ -64,9 +73,11 @@ pub(crate) struct StaticRequest<'a> {
 
 /// Serve one request from a static root.
 ///
-/// The file is read in full before the response is built, so the ETag remains a content
-/// hash and a range request can be answered from the same bytes. Streaming large static
-/// files without buffering them is tracked as remaining work.
+/// The answer is decided from metadata and the payload is streamed in [`STATIC_CHUNK`] reads, so
+/// a multi-gigabyte file costs the memory budget one chunk rather than its own size, and a `HEAD`
+/// opens the file without reading a byte of it. The validator is therefore the weak metadata one
+/// ([`aether_http::static_files::file_etag`]) with `Last-Modified` beside it: a content hash would
+/// have to be computed before the head, which is the buffering this route exists to avoid.
 pub(crate) async fn serve_from_dir(
     root: &Path,
     prefix: &str,
@@ -146,25 +157,8 @@ async fn serve_file(
         None
     };
 
-    let mut response = match variant {
-        Some((variant_path, coding)) => {
-            let Ok(content) = tokio::fs::read(&variant_path).await else {
-                return Response::status(500, "Internal Server Error");
-            };
-            let mut response = serve_static_with_range(
-                // The base name, not the variant's: `app.js.br` is still JavaScript.
-                filename,
-                Bytes::from(content),
-                request.if_none_match,
-                request.if_range,
-                request.range,
-                options.max_age_secs,
-            );
-            if !aether_http::response::status_forbids_body(response.status) {
-                response.add_header("Content-Encoding", coding);
-            }
-            response
-        }
+    let (serve_path, coding) = match variant {
+        Some((variant_path, coding)) => (variant_path, Some(coding)),
         None => {
             // Refusing identity is a statement about this request, and only a route that reads
             // `Accept-Encoding` can honour it. `Vary` belongs on this refusal too: a cache that
@@ -174,19 +168,39 @@ async fn serve_file(
                 add_vary(&mut refusal);
                 return refusal;
             }
-            let Ok(content) = tokio::fs::read(path).await else {
-                return Response::status(500, "Internal Server Error");
-            };
-            serve_static_with_range(
-                filename,
-                Bytes::from(content),
-                request.if_none_match,
-                request.if_range,
-                request.range,
-                options.max_age_secs,
-            )
+            (path.to_path_buf(), None)
         }
     };
+
+    // The metadata read is the only time the file is touched before the head goes out: the plan
+    // answers a conditional request, a `HEAD`, and a range without ever opening the payload.
+    let Ok(metadata) = tokio::fs::metadata(&serve_path).await else {
+        return Response::status(500, "Internal Server Error");
+    };
+    let plan = plan_file(
+        // The base name, not the variant's: `app.js.br` is still JavaScript.
+        filename,
+        metadata.len(),
+        metadata.modified().ok(),
+        request.if_none_match,
+        request.if_range,
+        request.range,
+        options.max_age_secs,
+    );
+
+    let mut response = Response::status(plan.status, plan.status_text);
+    response.headers = plan.headers;
+    if let Some((offset, len)) = plan.body {
+        match FileBody::open(&serve_path, offset, len).await {
+            Ok(body) => response.stream = Some(BodyStream::new(body)),
+            Err(_) => return Response::status(500, "Internal Server Error"),
+        }
+    }
+    if let Some(coding) = coding
+        && !status_forbids_body(response.status)
+    {
+        response.add_header("Content-Encoding", coding);
+    }
 
     if options.precompressed {
         // On every answer, the plain file included: a cache that stored the uncompressed body
@@ -194,6 +208,78 @@ async fn serve_file(
         add_vary(&mut response);
     }
     response
+}
+
+/// A whole regular file as a stream, plus the length to declare — the shape [`App::static_file`]
+/// answers with, so a registered file costs the memory budget one [`STATIC_CHUNK`] like a
+/// directory's does.
+pub(crate) async fn open_file(path: &Path) -> std::io::Result<(FileBody, u64)> {
+    let metadata = tokio::fs::metadata(path).await?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let len = metadata.len();
+    Ok((FileBody::open(path, 0, len).await?, len))
+}
+
+/// The payload of a static file, read from disk as the writer asks for it.
+///
+/// The answer was decided from metadata, so a `HEAD`, a `304` or a `416` never opens the payload
+/// and the file is touched only after its head is already representable. `remaining` is the
+/// plan's length, which is what makes a file that shrank mid-stream an error the writer can act
+/// on: ending quietly would send fewer bytes than the `Content-Length` that already went out.
+pub(crate) struct FileBody {
+    file: tokio::fs::File,
+    remaining: u64,
+}
+
+impl FileBody {
+    async fn open(path: &Path, offset: u64, len: u64) -> std::io::Result<Self> {
+        let mut file = tokio::fs::File::open(path).await?;
+        if offset != 0 {
+            file.seek(std::io::SeekFrom::Start(offset)).await?;
+        }
+        Ok(Self {
+            file,
+            remaining: len,
+        })
+    }
+}
+
+impl BodySource for FileBody {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            if self.remaining == 0 {
+                return None;
+            }
+            let want = self.remaining.min(STATIC_CHUNK as u64) as usize;
+            let mut buf = vec![0u8; want];
+            match self.file.read(&mut buf).await {
+                // The plan is unreachable on this file, so the failure is reported once and the
+                // source is spent: a writer that keeps polling must see the end, not the error
+                // again, or a drain loop never terminates.
+                Ok(0) => {
+                    self.remaining = 0;
+                    Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "static file shrank while it was being streamed",
+                    )))
+                }
+                Ok(n) => {
+                    buf.truncate(n);
+                    self.remaining -= n as u64;
+                    Some(Ok(Bytes::from(buf)))
+                }
+                Err(err) => {
+                    self.remaining = 0;
+                    Some(Err(err))
+                }
+            }
+        })
+    }
 }
 
 /// The pre-compressed sibling to serve, if the client accepts one and it is inside the root.
@@ -487,5 +573,63 @@ mod tests {
     fn the_root_listing_has_no_parent_link() {
         let listing = render_listing("/assets", &entries(&[("a.txt", false)]), true);
         assert!(!listing.contains("href=\"../\""));
+    }
+
+    /// A streamed file is read in fixed-size pieces, so its memory cost is the chunk and not
+    /// the file, and an offset skips to the first byte of a range without reading past it.
+    #[tokio::test]
+    async fn a_file_body_reads_in_bounded_chunks_and_starts_at_its_offset() {
+        let base = std::env::temp_dir().join(format!("aether_static_body_{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("payload.bin");
+        let content: Vec<u8> = (0..200 * 1024u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &content).unwrap();
+
+        let (mut body, len) = open_file(&path).await.unwrap();
+        assert_eq!(len, 200 * 1024);
+        let mut seen = Vec::new();
+        let mut sizes = Vec::new();
+        while let Some(chunk) = body.next_chunk().await {
+            let chunk = chunk.expect("a readable file yields chunks");
+            sizes.push(chunk.len());
+            seen.extend_from_slice(&chunk);
+        }
+        assert_eq!(seen, content);
+        assert!(
+            sizes.iter().all(|&size| size <= STATIC_CHUNK),
+            "a chunk larger than the read size: {sizes:?}"
+        );
+        assert_eq!(
+            sizes,
+            vec![STATIC_CHUNK, STATIC_CHUNK, STATIC_CHUNK, 8 * 1024]
+        );
+
+        let mut ranged = FileBody::open(&path, 65_530, 21).await.unwrap();
+        let mut sliced = Vec::new();
+        while let Some(chunk) = ranged.next_chunk().await {
+            sliced.extend_from_slice(&chunk.expect("a range reads cleanly"));
+        }
+        assert_eq!(sliced, content[65_530..65_551]);
+
+        // A plan longer than the file is an error, not a short body: the writer has already
+        // promised a length it can no longer keep.
+        let mut short = FileBody::open(&path, 0, len + 1).await.unwrap();
+        let mut failed = false;
+        while let Some(chunk) = short.next_chunk().await {
+            if chunk.is_err() {
+                failed = true;
+            }
+        }
+        assert!(
+            failed,
+            "a file shorter than its plan must report the truncation"
+        );
+
+        assert!(
+            open_file(&base).await.is_err(),
+            "a directory is not a file answer"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

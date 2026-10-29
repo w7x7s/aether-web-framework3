@@ -37,7 +37,8 @@ use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::response::Response as AetherResponse;
 use aether_http::response::{
-    canonical_reason, http_date_now, sanitize_field_value, status_forbids_body,
+    BodyFraming, BodyStream, canonical_reason, http_date_now, sanitize_field_value,
+    status_forbids_body,
 };
 use aether_scheduler::JobId;
 
@@ -601,9 +602,9 @@ const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;
 async fn send(
     response: &mut SendResponse<Bytes>,
     method: Method,
-    out: AetherResponse,
+    mut out: AetherResponse,
     write_timeout: Duration,
-    charge: Option<&mut StreamCharge>,
+    mut charge: Option<&mut StreamCharge>,
 ) {
     let status = StatusCode::from_u16(out.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = http::Response::builder().status(status);
@@ -631,11 +632,26 @@ async fn send(
     }
 
     let body_len = out.body.len();
+    let streaming = out.is_streaming();
+    // A streamed body's length was declared by its producer, if at all; every other response is
+    // measured from `body`. HTTP/2 has no chunked coding to fall back on, so an undeclared stream
+    // simply sends no `content-length` and ends with an empty DATA frame.
+    let declared_len = if streaming {
+        match out.body_framing(1) {
+            BodyFraming::ContentLength(len) => Some(len),
+            _ => None,
+        }
+    } else {
+        None
+    };
     // A status that forbids a body must drop the payload, not only its length — the same rule
     // the HTTP/1 emitter applies, and the reason `status_forbids_body` is shared.
     let forbids_body = status_forbids_body(out.status);
     // HEAD earns the GET's framing, Content-Length included, and no payload (RFC 9110 §9.3.2).
-    let carries_payload = !forbids_body && method != Method::Head && body_len > 0;
+    let carries_payload = !forbids_body && method != Method::Head && (streaming || body_len > 0);
+    // Taken before the body is moved out of `out`: a `HEAD` or a body-forbidding status drops the
+    // source here, unread, exactly as the HTTP/1 writer never polls it.
+    let stream = if streaming { out.take_stream() } else { None };
 
     let supplied_date = out
         .headers
@@ -649,14 +665,24 @@ async fn send(
         head.headers.insert("date", value);
     }
     if !forbids_body {
-        head.headers
-            .insert("content-length", HeaderValue::from(body_len));
+        // A stream declares its length or it does not: `body` is empty while the payload is still
+        // to arrive, so measuring it here would promise the peer zero bytes and then send some.
+        let len = if streaming {
+            declared_len
+        } else {
+            Some(body_len as u64)
+        };
+        if let Some(len) = len {
+            head.headers
+                .insert("content-length", HeaderValue::from(len));
+        }
     }
 
     // Priced before the head is queued, so whoever holds the response head can also see the
-    // registration that covers the body it is about to receive.
-    let body = if carries_payload {
-        price_response_body(out.body, charge)
+    // registration that covers the body it is about to receive. A stream has no whole body to
+    // price yet: each chunk is priced while it is in hand, in `write_stream`.
+    let body = if carries_payload && !streaming {
+        price_response_body(out.body, charge.as_deref_mut())
     } else {
         out.body
     };
@@ -665,7 +691,11 @@ async fn send(
             Ok(sender) => sender,
             Err(_) => return,
         };
-    if carries_payload {
+    if let Some(stream) = stream {
+        if carries_payload {
+            write_stream(&mut sender, stream, write_timeout, charge).await;
+        }
+    } else if carries_payload {
         write_body(&mut sender, body, write_timeout).await;
     }
 }
@@ -715,6 +745,31 @@ fn price_response_body(body: Bytes, charge: Option<&mut StreamCharge>) -> Bytes 
     block.freeze()
 }
 
+/// Price one streamed chunk while this task holds it.
+///
+/// The same rule as [`price_response_body`] — the block is what the budget is told, not the
+/// written length — with one difference forced by a body that lasts: a block this stream does not
+/// own (a static slice, or one another handle shares) is priced by its length instead of being
+/// left at whatever the previous chunk registered. Length is a floor, never a copy, and the next
+/// chunk replaces the registration anyway.
+///
+/// `None` means the budget refused: the caller sheds the stream, because a body of unknown length
+/// has no size at which a refusal can be answered with anything but an end to the transfer.
+fn price_stream_chunk(chunk: Bytes, charge: Option<&mut StreamCharge>) -> Option<Bytes> {
+    let Some(charge) = charge else {
+        return Some(chunk);
+    };
+    let block = match chunk.try_into_mut() {
+        Ok(block) => block,
+        Err(chunk) => {
+            let len = chunk.len() as u64;
+            return charge.buffer_set(len).then_some(chunk);
+        }
+    };
+    let capacity = block.capacity() as u64;
+    charge.buffer_set(capacity).then(|| block.freeze())
+}
+
 /// Hand the payload to `h2` at the pace its send buffer allows.
 ///
 /// The deadline is renewed only after `send_data` succeeded with data taken from real capacity —
@@ -729,15 +784,43 @@ fn price_response_body(body: Bytes, charge: Option<&mut StreamCharge>) -> Bytes 
 /// the lifetime of a stream a peer only trickles, and it leaves the total duration of a stream that
 /// consumes normally unbounded, as an interval bound must.
 async fn write_body(sender: &mut h2::SendStream<Bytes>, body: Bytes, write_timeout: Duration) {
-    let mut remaining = body;
     let mut deadline = Instant::now() + write_timeout;
     let mut earned = 0usize;
+    let _ = pump(
+        sender,
+        body,
+        write_timeout,
+        &mut deadline,
+        &mut earned,
+        true,
+    )
+    .await;
+}
+
+/// Write as much of `remaining` as the stream takes, renewing `deadline` as the bytes are earned.
+///
+/// `end_after` marks the last slice as the end of the whole response. A streamed body sets it
+/// false on every chunk: a chunk boundary is not the end of the message, and a DATA frame flagged
+/// END_STREAM would end it.
+///
+/// `None` means nobody is left to receive the rest — the stream was reset or the connection ended
+/// — or that the peer stopped consuming this stream for a whole interval, in which case the stream
+/// is reset. `Some(tail)` is the part that did not fit, which is empty whenever the whole input was
+/// written.
+async fn pump(
+    sender: &mut h2::SendStream<Bytes>,
+    mut remaining: Bytes,
+    write_timeout: Duration,
+    deadline: &mut Instant,
+    earned: &mut usize,
+    end_after: bool,
+) -> Option<Bytes> {
     while !remaining.is_empty() {
         let mut capacity = sender.capacity();
         if capacity == 0 {
             sender.reserve_capacity(remaining.len().min(WRITE_CHUNK));
             capacity = match tokio::time::timeout_at(
-                deadline.into(),
+                (*deadline).into(),
                 std::future::poll_fn(|cx| sender.poll_capacity(cx)),
             )
             .await
@@ -746,30 +829,99 @@ async fn write_body(sender: &mut h2::SendStream<Bytes>, body: Bytes, write_timeo
                 // Shed the stream, never the connection or its other streams.
                 Err(_) => {
                     sender.send_reset(h2::Reason::CANCEL);
-                    return;
+                    return None;
                 }
                 // The stream or the connection ended while waiting; nobody is left to receive
                 // the rest.
-                Ok(None) | Ok(Some(Err(_))) => return,
+                Ok(None) | Ok(Some(Err(_))) => return None,
                 // `poll_capacity` guarantees a ready value greater than zero.
                 Ok(Some(Ok(capacity))) => capacity,
             };
         }
         let len = capacity.min(remaining.len()).min(WRITE_CHUNK);
-        let chunk = remaining.slice(..len);
-        let last = len == remaining.len();
-        if sender.send_data(chunk, last).is_err() {
-            return;
+        let slice = remaining.slice(..len);
+        let last = end_after && len == remaining.len();
+        if sender.send_data(slice, last).is_err() {
+            return None;
         }
         remaining = remaining.slice(len..);
         // Renewed here and nowhere else, and only once the interval has earned it: bytes accumulate
         // across waits until the minimum is paid, then the tally restarts and the clock with it.
-        earned += len;
-        if earned >= MIN_PROGRESS_FOR_RENEWAL {
-            earned = 0;
-            deadline = Instant::now() + write_timeout;
+        *earned += len;
+        if *earned >= MIN_PROGRESS_FOR_RENEWAL {
+            *earned = 0;
+            *deadline = Instant::now() + write_timeout;
         }
     }
+    Some(remaining)
+}
+
+/// Drain a streaming body into DATA frames, pricing each chunk while it is in hand.
+///
+/// The registration follows the chunk, not the body: it is set to the block the source just
+/// handed over, and cleared the moment that chunk is fully queued, so a source that pauses
+/// between chunks holds no budget while it pauses. That is what makes a streamed response cost
+/// one chunk instead of its length.
+///
+/// Every ending is visible. A source that ends sends an empty DATA frame with END_STREAM — the
+/// only way to end a response whose last payload frame was already queued. A source that fails, a
+/// budget that refuses a chunk, or a source that spins on empty chunks resets the stream: `h2`
+/// has no truncated-but-terminated body to offer, and a reset is how a client learns the payload
+/// is incomplete.
+async fn write_stream(
+    sender: &mut h2::SendStream<Bytes>,
+    mut body: BodyStream,
+    write_timeout: Duration,
+    mut charge: Option<&mut StreamCharge>,
+) {
+    let mut deadline = Instant::now() + write_timeout;
+    let mut earned = 0usize;
+    let mut empty_polls = 0u32;
+    loop {
+        let chunk = match body.next_chunk().await {
+            None => break,
+            Some(Ok(chunk)) if chunk.is_empty() => {
+                // A chunk boundary is not a pause: a source answering empty without producing a
+                // byte is spinning, and nothing is written for the reactor to yield on.
+                empty_polls += 1;
+                if empty_polls > crate::app::MAX_EMPTY_CHUNKS {
+                    sender.send_reset(h2::Reason::CANCEL);
+                    return;
+                }
+                continue;
+            }
+            Some(Ok(chunk)) => {
+                empty_polls = 0;
+                chunk
+            }
+            Some(Err(_)) => {
+                sender.send_reset(h2::Reason::CANCEL);
+                return;
+            }
+        };
+        let Some(chunk) = price_stream_chunk(chunk, charge.as_deref_mut()) else {
+            sender.send_reset(h2::Reason::CANCEL);
+            return;
+        };
+        if pump(
+            sender,
+            chunk,
+            write_timeout,
+            &mut deadline,
+            &mut earned,
+            false,
+        )
+        .await
+        .is_none()
+        {
+            return;
+        }
+        // The chunk is queued, so its block is h2's to write and no longer this stream's to hold.
+        if let Some(charge) = charge.as_deref_mut() {
+            let _ = charge.buffer_set(0);
+        }
+    }
+    let _ = sender.send_data(Bytes::new(), true);
 }
 
 /// A response the frontend produces when the scheduler refuses to size a new stream.
