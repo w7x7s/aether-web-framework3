@@ -20,9 +20,9 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **631 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-29 on the track-98b tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
-  and the 97 tests added since are the slices recorded per track in
+- `cargo test --workspace` — **661 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-29 on the track-98c tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+  and the 187 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -111,10 +111,11 @@ row was exercised by tests or a live server check.
   plus one `app.rs` doc test for `static_dir_with_options` — took it to 604, and track 98a's ten
   `forwarded` unit tests plus three `http_e2e` wire tests took it to 617, and track 98b's eight
   `aether-security/src/auth.rs` unit tests, one facade unit test, three `bearer_auth` wire tests
-  and two doc tests took it to 631. Every
+  and two doc tests took it to 631, and track 98c's twenty `csrf.rs` unit tests plus nine
+  `csrf` wire tests plus one `enable_csrf` doc test took it to 661. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **355 unit tests** in the crates, **265 integration tests
-  across 20 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
+  **375 unit tests** in the crates, **274 integration tests
+  across 21 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -339,7 +340,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | JSON error responses, escaped | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `serde_json` escaping; live quote/newline check |
 | Canonical reason phrases | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 418 "I'm a Teapot" live check |
 | Panic isolation → 500 | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Spawned handler + `JoinError`; `panic = "unwind"`; live panic check, server survives |
-| Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` — a local trait at `aether/src/app.rs:122-164`, answering the handler's `Result` from the impl at `:221-262` — so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:166-184`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:186-219`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. A declared status outside `400..=599` is replaced by `500`/`E5002` with the detail dropped (track 89, `:234-245`), so no error path publishes a success or an unplaceable status. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` + `an_error_status_outside_the_error_range_answers_500` |
+| Typed error → status mapping | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | The blanket bound is `E: IntoResponseError` — a local trait at `aether/src/app.rs:123-165`, answering the handler's `Result` from the impl at `:222-263` — so the error type declares its own status instead of the framework guessing one: `&'static str`/`String` answer 400 with their message (`:167-185`) and `AetherError` answers 400/404/405/413/431/500/504 per variant (`:187-220`). The body's `code` is derived from the same class, so a 4xx can no longer carry `E5002` and a 5xx not `E4003`; 5xx bodies redact the internal message. A declared status outside `400..=599` is replaced by `500`/`E5002` with the detail dropped (track 89, `:235-246`), so no error path publishes a success or an unplaceable status. Before 2026-10-24 `E: Display` forced every `Err` to 400. **Breaking:** an unwrapped foreign error type (and `Box<dyn Error + Send + Sync>`) no longer compiles — measured 2026-10-24 on one `Display`-only type in both handler forms: `app.get` with a declared `-> Result<&'static str, E>` yields `E0277` naming `IntoResponseError` and listing its three impls, while `app.get_async` with an inferred `async move` output yields `E0277 … Handler<_> is not satisfied` and does not name the trait. Pinned by `a_handler_error_answers_400_and_says_so_in_the_body` + `typed_handler_errors_answer_their_own_class` + `an_error_status_outside_the_error_range_answers_500` |
 | Request diagnostics | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | `Diagnostic` with hint/suggestions; startup banner |
 | Access logging | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Opt-in `AetherApp::enable_request_logging(show_timing)` installs the wired `LoggerMiddleware`; it is disabled by default so benchmarks and hot paths stay silent, and `show_timing` appends the handler latency. This row said "`AetherApp` exposes no enable method" while the method and its read site (the `logger.enabled` gate in the response post-process) both existed — corrected 2026-10-27 (track 88). Stated limit: no test captures the logger's stdout; the gate and its formatting are read from code, not asserted on the wire. Track 89 wired the previously dead `AetherConfig::x_request_id` into the response post-process, where the framework's id now displaces any handler-written `x-request-id` instead of appending a second one, and `false` drops the header (`the_request_id_header_follows_the_config_flag`; pinned also by `a_handler_cannot_publish_a_second_x_request_id`) |
 
@@ -369,7 +370,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Slow-client protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 5 s per-read idle timeout **and** a total receive deadline set by `max_receive_time`, a setting separate from the handler timeout (`max_request_time`); a trickle client receives 408 and is closed (verified live at an 8 s configured deadline, when the receive budget still reused the handler knob). The same deadline covers body upload, so a very slow large upload is refused only when it exceeds the receive budget |
 | Concurrent-connection cap | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 10 000 default via semaphore |
 | Path-traversal protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `safe_resolve_path`; Windows ADS/device-name/trailing-dot rejection; live traversal checks |
-| CSRF protection | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No token middleware |
+| CSRF protection | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in app-wide `AetherApp::enable_csrf(CsrfTokens::new(secret, CsrfConfig))`: signed double-submit. A safe response (GET/HEAD/OPTIONS/TRACE, RFC 9110 §9.2.1) that does not already carry a cookie this secret signed issues `aether_csrf=nonce.mac` — 16 random bytes, HMAC-SHA256 over their base64url text, `SameSite=Lax`, `Secure` by default, `Path=/`, no `Domain`, not `HttpOnly` — and puts the same string in the `CsrfToken` extension the handler renders. An unsafe method must echo it in exactly one `x-csrf-token` field; every missing, mismatched, unsigned, duplicated or doubled credential is one `403` with an empty body, refused before the handler runs and without issuing a token. A valid cookie is reused rather than rotated so an already-rendered form keeps working, a planted one is replaced by a freshly signed one, `exempt_prefixes` skips machine endpoints, and no token is issued on a preflight or on a response ≥ 400. 20 unit tests in `aether-security/src/csrf.rs` and 9 wire tests in `tests/tests/csrf.rs` |
 | CSP | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in `Content-Security-Policy` header applied by `SecurityHeadersMiddleware`, emitted byte for byte as configured and never duplicated over a handler's own header. A policy may name `{nonce}`: the serving core draws 16 random bytes per request (`aether_security::CspNonce`, base64url), substitutes the same token into the header and into the request extensions the handler reads, and refuses the request with `500` rather than serve a guessable nonce when the OS RNG fails; with no nonce available the source expression is removed rather than emitted empty. `csp_hash_sha256` renders a `'sha256-…'` source expression for markup that cannot carry an attribute. Verified by `a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it`, `a_policy_without_the_nonce_placeholder_draws_nothing` and the `csp.rs`/`security.rs` unit tests. Not implemented: `Content-Security-Policy-Report-Only` and `report-to`/`report-uri`, and there is no template engine to inject the nonce into markup automatically — the handler renders it |
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
 | TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 11 wire tests in `tests/tls_e2e.rs`, plus live runs against clients that are not rustls: Windows curl/Schannel (built **without** HTTP/2 — `--http2` is refused by that binary) negotiated ALPN `http/1.1` and received `HTTP/1.1 200 OK` through the TLS record on the same port an `h2` client was using, and Python/OpenSSL did the same. Node.js `http2` negotiated `h2` and completed the HTTP/2 exchange over **both TLS 1.3 (`TLS_AES_128_GCM_SHA256`) and TLS 1.2 (`ECDHE-ECDSA-AES128-GCM-SHA256`)** (`examples/h2_interop_server`). Untrusted CA ⇒ curl exit 60; a h2c preface ⇒ immediate EOF until `enable_h2c` opts that listener in |
@@ -418,8 +419,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 355 in-crate tests, re-measured 2026-10-29 on the track-98b tree (`cargo test --workspace`: 631 passed / 0 failed / 1 ignored, incl. 265 integration across 20 targets + 11 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 265 tests across 20 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29, track-98b tree), largest being `tests/http_e2e.rs` (73 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 375 in-crate tests, re-measured 2026-10-29 on the track-98c tree (`cargo test --workspace`: 661 passed / 0 failed / 1 ignored, incl. 274 integration across 21 targets + 12 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 274 tests across 21 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29, track-98c tree), largest being `tests/http_e2e.rs` (73 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, the opt-in directory listing and pre-compressed static selection, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
@@ -451,7 +452,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Startup banner / diagnostics | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Banner now states actual runtime/allocator |
 | Compiling examples | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `basic_api`, `full_async_api` compile in the workspace |
 | Hot reload | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | — |
-| README / docs accuracy | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Root README was an unrelated AI Studio template; corrected during this audit. The live set is now checked mechanically — `cite_check.py` pins 93 citations over 66 spans across root `docs/` and the teaching set in `framework/docs/` (track 92 extended it: 27 citations over 24 spans, 10 coordinates corrected and a comma-separated pair of error-code lines in `core/src/error.rs` rewritten as two citations), and `evidence_check.py` fails a document that cites a path outside the repository — while the nine dated records (six audit/benchmark reports plus three perf-baseline notes) carry a `cite-check: snapshot` marker and are exempt, because a dated record states the tree as it stood and rewriting it would falsify the record. Two of those pre-audit reports (`CONSOLIDATED_FINAL_REPORT.md`, `BASELINE_MEASUREMENTS.md`) also carry wrong numbers behind an explicit `SUPERSEDED — 2026-10-18` banner rather than being rewritten. Their dates are the reason they stay: rewriting a historical report makes it a different report. Measured and re-worded 2026-10-27 (track 88), coverage extended 2026-10-28 (track 92) — the row said "legacy reports still contain stale claims" without naming one |
+| README / docs accuracy | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Root README was an unrelated AI Studio template; corrected during this audit. The live set is now checked mechanically — `cite_check.py` pins 100 citations over 71 spans across root `docs/` and the teaching set in `framework/docs/` (track 92 extended it: 27 citations over 24 spans, 10 coordinates corrected and a comma-separated pair of error-code lines in `core/src/error.rs` rewritten as two citations; track 98c added the five CSRF spans its two sections name), and `evidence_check.py` fails a document that cites a path outside the repository — while the nine dated records (six audit/benchmark reports plus three perf-baseline notes) carry a `cite-check: snapshot` marker and are exempt, because a dated record states the tree as it stood and rewriting it would falsify the record. Two of those pre-audit reports (`CONSOLIDATED_FINAL_REPORT.md`, `BASELINE_MEASUREMENTS.md`) also carry wrong numbers behind an explicit `SUPERSEDED — 2026-10-18` banner rather than being rewritten. Their dates are the reason they stay: rewriting a historical report makes it a different report. Measured and re-worded 2026-10-27 (track 88), coverage extended 2026-10-28 (track 92) — the row said "legacy reports still contain stale claims" without naming one |
 
 ## Performance features
 
@@ -469,9 +470,9 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 114 |
-| PARTIALLY_IMPLEMENTED | 4 |
-| NOT_IMPLEMENTED | 16 |
+| VERIFIED_IMPLEMENTED | 115 |
+| PARTIALLY_IMPLEMENTED | 5 |
+| NOT_IMPLEMENTED | 14 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | UNWIRED_IMPLEMENTATION | 0 |
@@ -505,8 +506,13 @@ table read **112 / 5 / 16 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from t
 the rule above on the track-97 tree. Track 98a adds a row rather than moving one — *Forwarded
 client identity* — so the total grows to 136 and the first cell to 113: **113 / 5 / 16 / 0 / 0 /
 0 / 2 = 136**, recounted the same way on the track-98a tree. Track 98b moves one row —
-*Authentication middleware* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, taking it to
-**114 / 4 / 16 / 0 / 0 / 0 / 2 = 136**, recounted mechanically from the file on the track-98b tree.
+*Authentication middleware* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`. It published
+**114 / 4 / 16** here and in the table above, but that arithmetic decrements
+`PARTIALLY_IMPLEMENTED` instead of `NOT_IMPLEMENTED`; recounting the same file against the rule
+here reads 114 / 5 / 15 — the section-versus-table disagreement this paragraph already records
+for track 96, found again and corrected now rather than carried forward. Track 98c moves one row —
+*CSRF protection* — the same way, taking it to **115 / 5 / 14 / 0 / 0 / 0 / 2 = 136**, recounted
+mechanically from the file on the track-98c tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -519,11 +525,11 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
 
 ### Correctness / security
 1. ~~**Error detail is dropped, not logged.**~~ **Closed 2026-10-27.** A 5xx still keeps its
-   message off the wire (`aether/src/app.rs:206-211`), but the redacted detail now reaches an
+   message off the wire (`aether/src/app.rs:207-212`), but the redacted detail now reaches an
    optional process-wide reporter — `aether::set_error_reporter`, given
    `aether::ErrorReport { request_id, status, code, detail }` — under the response's own
    `X-Request-ID`. The request serial is carried as a task-local through `tokio::spawn`
-   (`aether/src/serve.rs:726-733`), so the hot path allocates nothing; the id string is formatted only
+   (`aether/src/serve.rs:782-789`), so the hot path allocates nothing; the id string is formatted only
    on the failure path. A type that redacts stays silent until it opts in via `redacted_detail`,
    and a 4xx is never reported. Pinned by
    `a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_id`.
@@ -545,10 +551,12 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    `a_dropped_h2_connection_cancels_its_running_handlers`, `a_tls_client_that_leaves_cancels_the_running_handler`,
    and in the not-gone direction by `a_pipelined_request_does_not_look_like_a_disconnect`,
    `a_client_that_stays_connected_is_not_cancelled` and `a_tls_client_that_half_closes_still_gets_its_response`.
-4. **CSRF middleware.** TLS termination is now in-process (see the security table); rate limiting,
-   Host validation and bearer authentication are opt-in features. CSRF remains absent — a verified
-   bearer token travels in a header, not a cookie, so it is not an ambient credential and is not a
-   CSRF target; the gap is the cookie-authenticated form.
+4. ~~**CSRF middleware.**~~ **Closed 2026-10-29 (track 98c).** Signed double-submit, app-wide: a
+   safe response issues a token the handler renders, an unsafe method must echo it in one header,
+   and every failure is one empty-bodied `403` refused before the handler. A verified bearer token
+   travels in a header and is still not an ambient credential; the cookie-authenticated form is now
+   covered too. What remains absent is binding the token to a server-side session — there is no
+   session store to bind it to, and the HMAC secret is process-wide by design.
 
 ### Feature completeness
 5. HTTP/3 (a new connection engine: QUIC + `quinn`, no TLS-in-crate path applies). HTTP/2 is

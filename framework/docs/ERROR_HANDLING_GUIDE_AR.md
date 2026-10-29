@@ -34,9 +34,9 @@
 | **`E3002`** | `PayloadLimitExceeded` | حجم الترويسات أو جسم الطلب تجاوز الحد المسموح | زيادة `max_body_bytes` في `AetherConfig` |
 | **`E4001`** | `DeserializationFailed` | حقول الـ JSON لا تتطابق مع بنية الـ Struct في Rust | مطابقة أسماء وأنواع الحقول في الـ Struct مع الـ Payload |
 | **`E4002`** | `ValidationFailed` | فشل في قيود التحقق من صحة المدخلات (SIMD Validator) | تصحيح البيانات المدخلة لتوافق الشروط المطلوبة |
-| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:122-219`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
+| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:123-220`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
 | **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph؛ وإن أرجعه الـ Handler كخطأ فهو **500** مع `E5001` ورسالة مخفّاة |
-| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:186-200`، والرموز في `core/src/error.rs:33` و`core/src/error.rs:37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ ومنذ 2026-10-27 لا تُهمَل الرسالة المخفية: تُسلَّم إلى مراسل الأخطاء إن ثُبِّت عبر `aether::set_error_reporter`، مقترنة بمعرّف `X-Request-ID` نفسه (انظر §أ) |
+| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:187-201`، والرموز في `core/src/error.rs:33` و`core/src/error.rs:37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ ومنذ 2026-10-27 لا تُهمَل الرسالة المخفية: تُسلَّم إلى مراسل الأخطاء إن ثُبِّت عبر `aether::set_error_reporter`، مقترنة بمعرّف `X-Request-ID` نفسه (انظر §أ) |
 
 ---
 
@@ -44,8 +44,8 @@
 
 التطبيق العام الذي كان `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>`
 يخمّن: كل `Err` بلا استثناء كان يجيب **400**. الآن الطلب صار `E: IntoResponseError`
-(`aether/src/app.rs:122-164`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
-كما ينفّذه `app.rs:166-262`:
+(`aether/src/app.rs:123-165`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
+كما ينفّذه `app.rs:167-263`:
 
 | نوع الخطأ | الحالة | `code` في الجسم | `error` في الجسم |
 | :--- | :--- | :--- | :--- |
@@ -92,7 +92,7 @@ app.get_async("/checkout", || async {
 
 1. السمة **ليست** `IntoResponse`، والتطبيق العام لا يطلب `E: IntoResponse`. لو فعلت لأصبحت
    `Err("database is unreachable")` تجيب **200** بنص `text/plain`، لأن `&'static str` يطبّق
-   `IntoResponse` أصلا (`app.rs:75-79` و`app.rs:81-86`) — أي أن `Ok` و`Err` يصبّان في نفس
+   `IntoResponse` أصلا (`app.rs:76-80` و`app.rs:82-87`) — أي أن `Ok` و`Err` يصبّان في نفس
    الاستجابة الناجحة.
 2. **لا يوجد تطبيق عام فوق `Display`** (كان هو الباب القديم)، لذا نوع خطأ أجنبي مثل `sqlx::Error`
    يدخل العقد بتغليفه في نوع محلي يطبّق السمة. من يُرجعه بدون تغليف يفشل في الترجمة ولا يوصل حالة

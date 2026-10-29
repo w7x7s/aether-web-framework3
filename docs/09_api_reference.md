@@ -78,7 +78,7 @@
 #### `app.get(path, handler)` و `app.get_async(path, handler)`
 * **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse`، وهي ستة أنواع
   مطبّقة في الشجرة: `Response`، `&'static str`، `String`، `(u16, &'static str)`، `(u16, String)`،
-  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:122-164`: سمة
+  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:123-165`: سمة
   يطلَب منها `error_status` وحدها، و`error_code` و`error_detail` و`redacted_detail` بقيم افتراضية —
   وهي ليست `IntoResponse` حتى لا تصير `Err` إجابة 200). رسالة 5xx المحجوبة لا تُرسَل للعميل، لكنها
   تُسلَّم إلى مراسل الأخطاء إن ثُبِّت، مقترنة بمعرّف `X-Request-ID` نفسه:
@@ -140,7 +140,7 @@ pub trait IntoResponse: Send {
 4. **`(u16, &'static str)`**: تعيين رمز الحالة والنص (مثال: `(201, "Created")` أو `(404, "Not Found")`).
 5. **`(u16, String)`**: تعيين رمز الحالة مع نص ديناميكي.
 6. **`Result<T, E>`**: إذا كانت النتيجة `Ok` يتم تحويل `T` إلى استجابة، وإذا كانت `Err` فالاستجابة
-   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:122-164`): الحالة من
+   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:123-165`): الحالة من
    `error_status` و`code` من صنفها، و`&'static str` و`String` تجيب 400 بصيغة JSON تحتوي رسالة
    الخطأ، و`AetherError` تجيب 400/404/405/413/431/500/504 بحسب الحالة مع إخفاء الرسالة على 5xx
    (والرسالة المخفية تُسلَّم إلى `aether::set_error_reporter` إن ثُبِّت، بمعرّف `X-Request-ID`).
@@ -395,6 +395,45 @@ app.route_sync_with(Method::Get, "/me", require_bearer(&auth), |ctx: RequestCont
   فقط، لذا فالنموذج لكل مسار هو الذي يترك المسارات العامة كما هي.
 * خارج النطاق: الإبطال، وإعادة التشغيل (توكن مسروق صالح حتى `exp`)، والخوارزميات غير المتماثلة وJWKS
   وتوكنات التحديث. المصدر يوقّع وهذا الخادم يتحقق.
+
+### 5. الحماية من CSRF (التحقق المزدوج الموقَّع):
+
+تسجيل واحد يغطي التطبيق كله — لا لكل مسار — لأن مساراً نسيه المشغّل يبقى مكشوفاً:
+
+```rust
+use aether::prelude::*;
+
+let secret = std::env::var("CSRF_SECRET").expect("CSRF_SECRET must be set");
+let mut app = AetherApp::new();
+app.enable_csrf(CsrfTokens::new(secret, CsrfConfig::default()));
+app.get("/form", |ctx: RequestContext| {
+    let token = ctx.extension::<CsrfToken>().map(CsrfToken::as_str).unwrap_or("");
+    format!("<form method=\"post\"><input type=\"hidden\" name=\"_csrf\" value=\"{token}\"></form>")
+});
+app.post("/submit", |_| "accepted");
+```
+
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1019`) يأخذ `CsrfTokens` المبنيّ من
+  السر و`CsrfConfig`.
+* ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
+  بمفتاحك (`framework/security/src/csrf.rs:242-247`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
+  `Domain`، وبلا `HttpOnly` لأن سكربت الصفحة يجب أن يقرأه ليكرر القيمة في الترويسة.
+* الطريقة غير الآمنة (كل ما ليس GET/HEAD/OPTIONS/TRACE، RFC 9110 §9.2.1) يجب أن تكرر القيمة في حقل
+  واحد `x-csrf-token`. الفحص يقبل كوكي واحداً وُقّع بمفتاحك وترويسة واحدة تطابقه تماماً
+  (`framework/security/src/csrf.rs:292-300`)، والمقارنة ثابتة التوقيت.
+* كل رفض — غياب الكوكي أو الترويسة، قيمة ناقصة، توقيع غريب، كوكي مكرر، ترويستان — هو `403` واحد
+  بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:337-374`).
+* الطرق الآمنة تُسلَّم التوكن في امتداد `CsrfToken` لترسمه الصفحة، والتوكن الصالح يُعاد استخدامه ولا
+  يُدوَّر، فصفحتان مفتوحتان أو نموذج رُسم للتوّ يبقى صالحاً. الكوكي المزروع (بلا توقيع صالح) يُستبدل
+  بتوكن موقَّع في أول استجابة آمنة، ولا يُصدر توكن على preflight ولا على استجابة `>= 400`.
+* `max_age` يحسب من لحظة الإصدار ولا يُمدَّد ما دام الكوكي يُعاد استخدامه؛ والافتراضي كوكي جلسة.
+* استثناء مسارات الآلات (webhooks) عبر `exempt_prefixes`: المسار المستثنى بلا حماية CSRF، فلا تضعه
+  على مسار يعتمد على كوكي.
+* `CsrfConfig` تحمل `cookie_name` و`header_name` و`secure` و`same_site` و`max_age` و
+  `exempt_prefixes`. `SameSite=None` أو بادئة `__Host-`/`__Secure-` تتطلب `secure = true`، واسم غير
+  صالح أو سر فارغ أو بادئة `/` تُفشل البناء فوراً بدل أول طلب.
+* السر مشترك: كل عملية خلف موازن الحمل يجب أن تحمل نفس `CSRF_SECRET`، وإلا رفضت عمليةٌ توكناً
+  أصدرته أخرى بـ`403`.
 
 ---
 

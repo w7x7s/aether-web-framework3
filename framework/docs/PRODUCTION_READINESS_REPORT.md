@@ -100,13 +100,13 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (135 audited rows, recounted mechanically on 2026-10-29 on the track-97 tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-29 on the track-98c tree):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 112 |
+| VERIFIED_IMPLEMENTED | 115 |
 | PARTIALLY_IMPLEMENTED | 5 |
-| NOT_IMPLEMENTED | 16 |
+| NOT_IMPLEMENTED | 14 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -123,15 +123,15 @@ awk -F'|' '/^\|/ && NF>3 {gsub(/^ +| +$/,"",$3); print $3}' docs/FEATURE_COMPLET
 That command is the one this report is held to, and it is why the numbers here move: the paragraph
 that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table beside it printed
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
-one section, neither re-derived. The 2026-10-29 recount reads 112 / 5 / 16 / 0 / 0 / 0 / 2 over 135
-rows: tracks 88–96 moved rows between statuses and added the row that had lost its closing pipe
+one section, neither re-derived. The 2026-10-29 recount reads 115 / 5 / 14 / 0 / 0 / 0 / 2 over 136
+rows: tracks 88–98c moved rows between statuses and added the row that had lost its closing pipe
 (131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows
 predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-CSRF, and WebSocket compression (16
-`NOT_IMPLEMENTED` and 4 `PARTIALLY_IMPLEMENTED` rows on
+and WebSocket compression (14
+`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
 2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
 improvement register records; directory listing and pre-compressed static selection left the list
 in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
@@ -140,7 +140,8 @@ per-route middleware left this list when
 left it in track 95 when `ws_subprotocols` and the echoed `Sec-WebSocket-Protocol` line landed,
 and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame;
 authentication middleware left it in track 98b when `require_bearer` and the verified `Principal`
-landed).
+landed, and CSRF left it in track 98c when `AetherApp::enable_csrf` and the signed
+double-submit landed).
 Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
 opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
 reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
@@ -704,7 +705,12 @@ build took 44.26 s.
 2. **`Host` allow-list is opt-in, not on by default** (`enable_host_validation`). A deployment
    that never calls it still answers any `Host`, which is what every other framework here does
    too — but the redirect/cache decisions that trust this header are then unprotected.
-3. **No CSRF protection.**
+3. ~~**No CSRF protection.**~~ **Closed 2026-10-29 (track 98c).** `AetherApp::enable_csrf`
+   takes a `CsrfTokens` built from a shared secret: a safe response issues a signed
+   `nonce.mac` cookie and hands the same value to the handler as `CsrfToken`, an unsafe
+   method must echo it in one header, and every failure is one empty-bodied `403` refused
+   before the handler. Stated limits: expiry is the browser's cookie lifetime (the MAC
+   proves issuance, not freshness), and an exempt prefix is unprotected by design.
 4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer — or, once
    `enable_trusted_proxies` names the proxies in front, on the forwarded caller the chain
    resolves to, so one bucket per client rather than per proxy). **Authentication is opt-in**:
@@ -828,9 +834,9 @@ lockfile. No dependency was removed.
    close on shutdown was delivered 2026-10-27 (see §4.6).
 8. CSRF middleware. TLS termination landed on 2026-10-20 (`aether::tls`, rustls, same-port SNI,
    live reload); bearer authentication and the forwarded-client identity (tracks 98b and 98a)
-   made cookie-less APIs authenticable and rate limiting correct behind a proxy, which leaves the
-   cookie-authenticated form as the remaining CSRF target. OCSP/CRL enforcement is still open.
-   (Host validation and rate limiting landed on 2026-10-20 too.)
+   made cookie-less APIs authenticable and rate limiting correct behind a proxy, and the
+   cookie-authenticated form arrived on 2026-10-29 (track 98c, see item 3 above). OCSP/CRL
+   enforcement is still open. (Host validation and rate limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
 10. Run the fuzz target for a sustained period.
