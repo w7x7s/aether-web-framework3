@@ -2406,6 +2406,196 @@ async fn host_validation_refuses_an_off_list_host_before_routing() {
     server.stop().await;
 }
 
+/// Behind a proxy the limiter must key on the forwarded caller, or every client shares one bucket.
+#[tokio::test]
+async fn a_trusted_proxy_gives_each_forwarded_client_its_own_budget() {
+    let mut app = AetherApp::new();
+    app.enable_rate_limit(RateLimitConfig {
+        burst: 1,
+        per: Duration::from_secs(60),
+        max_clients: 16,
+    });
+    app.enable_trusted_proxies(["127.0.0.1/32"]);
+    app.get("/ping", |_| "pong");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("GET", "/ping", &[("x-forwarded-for", "198.51.100.7")], b"")
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 200);
+
+    // The same forwarded client is over its budget, although the socket is unchanged: the bucket
+    // belongs to the identity the chain resolved, not to the connection.
+    client
+        .send_request("GET", "/ping", &[("x-forwarded-for", "198.51.100.7")], b"")
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 429);
+
+    // A different forwarded client on the same socket has its own bucket.
+    client
+        .send_request("GET", "/ping", &[("x-forwarded-for", "198.51.100.8")], b"")
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 200);
+
+    server.stop().await;
+}
+
+/// A claim the framework never had reason to believe buys no extra budget.
+#[tokio::test]
+async fn an_untrusted_peer_cannot_name_its_own_bucket() {
+    // Two shapes of "untrusted": no list at all, and a list that does not contain this peer.
+    let cases: [(&str, Option<[&str; 1]>); 2] = [
+        ("no proxy list", None),
+        ("peer outside the list", Some(["10.0.0.0/8"])),
+    ];
+    for (case, proxies) in cases {
+        let mut app = AetherApp::new();
+        app.enable_rate_limit(RateLimitConfig {
+            burst: 1,
+            per: Duration::from_secs(60),
+            max_clients: 16,
+        });
+        if let Some(proxies) = proxies {
+            app.enable_trusted_proxies(proxies);
+        }
+        app.get("/ping", |_| "pong");
+
+        let server = TestServer::start(app).await;
+        let mut client = Client::connect(server.addr).await;
+
+        client
+            .send_request("GET", "/ping", &[("x-forwarded-for", "198.51.100.7")], b"")
+            .await
+            .unwrap();
+        assert_eq!(client.response(true).await.status, 200, "{case}");
+        client
+            .send_request("GET", "/ping", &[("x-forwarded-for", "198.51.100.8")], b"")
+            .await
+            .unwrap();
+        assert_eq!(
+            client.response(true).await.status,
+            429,
+            "{case}: a forwarded claim from an untrusted peer must not buy a second bucket"
+        );
+
+        server.stop().await;
+    }
+}
+
+/// The identity a handler reads is the resolved caller; `peer_addr` keeps naming the socket.
+#[tokio::test]
+async fn the_forwarding_chain_resolves_to_what_the_handler_sees() {
+    let mut app = AetherApp::new();
+    app.enable_trusted_proxies(["127.0.0.1/32"]);
+    app.get("/who", |req: RequestContext| {
+        Response::json(Bytes::from(
+            json!({
+                "client": req.client_addr().map(|addr| addr.to_string()),
+                "peer": req.peer_addr().map(|peer| peer.ip().to_string()),
+            })
+            .to_string(),
+        ))
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    // A forged left entry cannot win: the honest proxy's right-hand entry decides first.
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[("x-forwarded-for", "6.6.6.6, 198.51.100.7")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "198.51.100.7");
+    assert_eq!(body["peer"], "127.0.0.1");
+
+    // `Forwarded` wins when both fields are present, rather than the two being mixed.
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[
+                ("forwarded", "for=192.0.2.10;proto=https"),
+                ("x-forwarded-for", "203.0.113.9"),
+            ],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "192.0.2.10");
+
+    // A malformed element stops the walk: nothing to its left is believed.
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[("x-forwarded-for", "6.6.6.6, garbage")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "127.0.0.1");
+
+    // A port-carrying hop resolves to its address.
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[("x-forwarded-for", "198.51.100.9:47011")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "198.51.100.9");
+
+    // Repeated field lines are one value in wire order (RFC 9110 §5.2), so a line the client
+    // wrote itself cannot outrank the line the proxy appended after it.
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[
+                ("x-forwarded-for", "6.6.6.6"),
+                ("x-forwarded-for", "198.51.100.11"),
+            ],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "198.51.100.11");
+
+    client
+        .send_request(
+            "GET",
+            "/who",
+            &[
+                ("forwarded", "for=6.6.6.6"),
+                ("forwarded", "for=198.51.100.12"),
+            ],
+            b"",
+        )
+        .await
+        .unwrap();
+    let body = client.response(true).await.json();
+    assert_eq!(body["client"], "198.51.100.12");
+
+    server.stop().await;
+}
+
 /// A client over its budget gets 429 with a real `Retry-After`, and the connection survives
 /// the refusal — a rate limit is not a disconnect.
 #[tokio::test]
