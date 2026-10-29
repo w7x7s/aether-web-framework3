@@ -127,10 +127,12 @@ from that recount. (131 rows on 2026-10-20 after the TLS work; the previous 86/1
 
 The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-authentication middleware, directory listing, CSRF, and WebSocket
-compression/subprotocol negotiation/graceful-close-on-shutdown (19 `NOT_IMPLEMENTED` and 7
-`PARTIALLY_IMPLEMENTED` rows on 2026-10-29; custom and per-route middleware left this list when
-`route_sync_with`/`route_async_with`/`ws_with` landed in track 94).
+authentication middleware, directory listing, CSRF, and WebSocket compression (19
+`NOT_IMPLEMENTED` and 6 `PARTIALLY_IMPLEMENTED` rows on
+2026-10-29; custom and per-route middleware left this list when
+`route_sync_with`/`route_async_with`/`ws_with` landed in track 94, subprotocol negotiation
+left it in track 95 when `ws_subprotocols` and the echoed `Sec-WebSocket-Protocol` line landed,
+and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame).
 Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
 opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
 reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
@@ -563,7 +565,8 @@ external probe additionally covered status reasons, Arabic query decoding, JSON 
 compression negotiation, and traversal probes.
 
 **Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
-a real TLS proxy, WebSocket compression/subprotocols (not implemented), and any HTTP/3 behavior
+a real TLS proxy, WebSocket compression (not implemented; subprotocol negotiation is no longer in
+this list — track 95 delivered it), and any HTTP/3 behavior
 (not implemented). HTTP/2 is **no longer** in this list — it has 37 wire tests on the current tree
 (recounted 2026-10-25 with `grep -c 'tokio::test' tests/tests/http2_e2e.rs`) and its own addendum
 (§11). The external clients those §11 rows were measured with are now checked in beside the server
@@ -709,7 +712,8 @@ build took 44.26 s.
 8. **CSP is an opt-in static header**, with no nonce/hash support.
 9. **The receive deadline covers body upload**, so a legitimately slow large upload can be
     408'd; it is configurable only through the shared request-timeout setting.
-10. **WebSocket compression and subprotocol negotiation are not implemented.**
+10. **WebSocket compression is not implemented.** (Subprotocol negotiation was delivered in track
+    95, 2026-10-29.)
 11. **WebSocket sessions have no post-upgrade read/write deadline.** An idle or non-reading
     peer holds a connection permit until it closes or shutdown aborts the session; only the
     101 response itself is covered by the HTTP write timeout.
@@ -803,7 +807,10 @@ lockfile. No dependency was removed.
 6. ~~HTTP/2~~ **Delivered 2026-10-20/21** (over TLS by ALPN, over cleartext by opt-in
    `enable_h2c`, one serving core behind both frontends — see §11). **HTTP/3** is what remains: a
    QUIC connection engine, not a patch on this one.
-7. WebSocket permessage-deflate (owner-deferred) and subprotocol negotiation. The graceful
+7. WebSocket permessage-deflate (owner-deferred) and subprotocol negotiation — **negotiation
+   delivered 2026-10-29** (track 95: `ws_subprotocols` on the app and group, RFC 6455 §4.2.2
+   selection, the echoed `Sec-WebSocket-Protocol` line, `400` when a declared route cannot meet
+   the offer; five wire tests). The graceful
    close on shutdown was delivered 2026-10-27 (see §4.6).
 8. CSRF and authentication middleware. TLS termination landed on 2026-10-20 (`aether::tls`,
    rustls, same-port SNI, live reload); OCSP/CRL enforcement and a signed forwarded-client

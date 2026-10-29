@@ -38,9 +38,11 @@ audit against Axum and Actix Web, including everything that is missing.
   `AetherServer::serve_with_shutdown` API for tests and embedders.
 - JWT (HS256) validation with algorithm pinning, `exp`/`nbf`/`iat`/`iss`/`aud` checks, and
   constant-time signature verification.
-- WebSocket RFC 6455: validated opening handshake, fragmented message assembly, ping/pong,
-  close handshake, bounded frame/message sizes, and `app.ws()` routing. Compression and
-  subprotocol negotiation are not implemented.
+- WebSocket RFC 6455: validated opening handshake, subprotocol negotiation
+  (`app.ws_subprotocols(path, &["chat.v2"], ..)`, RFC 6455 §4.2.2 selection echoed in the `101`),
+  fragmented message assembly, ping/pong,
+  close handshake, bounded frame/message sizes, and `app.ws()` routing. Compression
+  (permessage-deflate) is not implemented.
 - Typed extractors on the `*_async` route methods: `Path<T>`, `Query<T>`, `Json<T>`,
   `Form<T>`, and `State<T>` for zero to four handler arguments, with typed rejections
   (400/415/500). A handler taking the context directly must now annotate it:

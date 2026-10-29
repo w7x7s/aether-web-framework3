@@ -20,9 +20,9 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **562 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-29 on the track-94 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
-  and the 88 tests added since are the slices recorded per track in
+- `cargo test --workspace` — **571 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-29 on the track-95 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+  and the 97 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
   replaced one pin with a contract test and added a scope test — took it to 459, PROB-0014's
@@ -83,14 +83,20 @@ row was exercised by tests or a live server check.
   never runs, composition with extractors, and a per-route chain agreeing with an empty-prefix
   group) plus two `http_e2e` WebSocket wire tests (a per-route middleware wrapping the upgrade
   request, and a per-route guard refusing the upgrade before any socket is handed over) plus one
-  `app.rs` doc test that compiles the guard example — took it to 562. Every
+  `app.rs` doc test that compiles the guard example — took it to 562, and track 95's nine — four
+  `aether-websocket` handshake unit tests (the route's declared order beating the client's, OWS and
+  case sensitivity, "no offer" kept distinct from "no match", and a name being echoed only when the
+  route declared it) plus five `http_e2e` wire tests (a negotiated name echoed from the route's
+  declaration over two connections, a route without a declaration ignoring the offer, an unmatched
+  offer refused with `400` while the socket keeps serving HTTP, a client that offers nothing still
+  upgraded, and the group registration path negotiating too) — took it to 571. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **310 unit tests** in the crates, **245 integration tests
-  across 19 checked-in targets** (`http_e2e` 56 raw-socket wire tests — the
+  **314 unit tests** in the crates, **250 integration tests
+  across 19 checked-in targets** (`http_e2e` 61 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
-  and shutdown sending a 1001 going-away close frame; plus the two
+  subprotocol negotiation and its `400` refusal, and shutdown sending a 1001 going-away close frame; plus the two
   buffer-limit-413
   delivery tests, one where the client half-closes after uploading and one where it neither shuts
   down nor drops its write half, plus one that pins the wire boundary itself — the same 1-byte-chunk
@@ -405,7 +411,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Message loop / connection driver | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Bounded `WebSocket`: fragmentation, interleaved control frames, auto-pong, close echo, UTF-8 and close-code validation, 16 MiB default message/frame caps; 19 driver tests in `websocket/src/connection.rs` (recounted from the file 2026-10-27) + E2E. Both directions carry an inactivity policy of the same shape: `WebSocketLimits::read_timeout` (120 s default) bounds a socket wait inside `recv` and fails the session with `WsError::IdleTimeout`, and `WebSocketLimits::write_timeout` (10 s default, added 2026-10-26 for PROB-0030) bounds how long a peer may leave an outgoing frame unconsumed before it fails with `WsError::WriteTimeout`. Either `None` disables that direction, and both bound an interval rather than a whole frame — an interval renews only after 1024 bytes have actually left, so a normally-consuming peer is never cut off mid-message and a trickling one is shed |
 | Message-size and buffer bounds | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Declared frame length rejected before payload is buffered; reassembled message cap; tests |
 | TLS transport (WSS) | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | VERIFIED_IMPLEMENTED | `WebSocket<S>` is generic over the transport and the server hands it the type-erased `aether::transport::Stream`, so an upgraded session runs over a rustls socket: TLS handshake, `101`, the RFC accept vector, an echoed frame and a close frame are all verified on one live WSS connection (`websocket_upgrade_and_echo_run_over_tls`). **Breaking API consequence:** the handler signature changed from `WebSocket<tokio::net::TcpStream>` to `WebSocket<aether::transport::Stream>` — explicit annotations are rare and nothing in-workspace or in the downstream probe annotates it, but embedders that do must update the type |
-| Subprotocol negotiation | NOT_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED | `Sec-WebSocket-Protocol` is not negotiated |
+| Subprotocol negotiation | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED | `AetherApp::ws_subprotocols` (and `RouteGroup::ws_subprotocols`) declare a route's protocols in its own preference order; `select_subprotocol` applies RFC 6455 §4.2.2 — the first declared name the client also offered is echoed in the `101`, whatever order the client listed it in — and only a declared name is ever echoed, so a client's bytes cannot reach a response header. A client that offers nothing gets the plain upgrade; one that offers protocols and matches none is answered `400` before any session starts, because a client that asked for a subprotocol is required to fail the connection when the `101` names none, so a `101` would only relocate that failure. Routes registered with `ws` declare nothing and ignore any offer, which is the pre-negotiation behaviour. **Stated limits:** the session is not told the selection (the handler knows its route; the raw offer is still in `RequestContext::header`), and a route declares its protocols through `ws_subprotocols` only — there is no separate `ws_with` + protocols combination. Pinned by four unit tests in `websocket/src/handshake.rs` (`selection_prefers_the_routes_declared_order`, `selection_ignores_ows_and_is_case_sensitive`, `no_offer_is_distinct_from_no_match`, `only_a_declared_name_is_ever_echoed`) and five wire tests (`an_offered_subprotocol_is_echoed_from_the_route_declaration`, `a_route_without_a_protocol_declaration_ignores_the_offer`, `an_offer_that_matches_no_declared_protocol_is_refused`, `a_client_that_offers_no_subprotocol_still_gets_the_route`, `a_group_websocket_route_negotiates_its_subprotocol`) |
 | Streaming / permessage-deflate | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | No compression or streaming API |
 | Graceful close on server shutdown | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Since 2026-10-27 an upgraded session whose server starts shutting down gets one close frame with status `1001` ("going away", RFC 6455 §7.4.1.1) carrying the reason `server shutting down`, then its write half is shut down so the frame cannot be lost to an RST. The socket writes it, not the connection task, because the task no longer owns the transport once the handler holds it: `WebSocket::recv` races the peer read against a `watch` receiver with `biased` select (so a reader that never blocks cannot starve the signal) and ends the session through the same `Ok(None)` the closing handshake returns, which is what makes the handler's loop return. `WS_SHUTDOWN_GRACE` (1 s, `app.rs`) bounds the wait for that return; a handler that never comes back to `recv` is still aborted, exactly as before the frame existed. A receiver cloned after the flag already flipped is handled by checking the current value before waiting on `changed()`, and a dropped sender resolves rather than parking. Pinned by `a_server_shutdown_closes_a_waiting_session_with_going_away`, `a_shutdown_that_started_before_the_upgrade_still_closes_the_session`, `a_session_closed_by_shutdown_refuses_further_sends`, `shutdown_sends_a_going_away_close_frame_and_ends_the_session` and `a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown` |
 
@@ -438,8 +444,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 107 |
-| PARTIALLY_IMPLEMENTED | 7 |
+| VERIFIED_IMPLEMENTED | 108 |
+| PARTIALLY_IMPLEMENTED | 6 |
 | NOT_IMPLEMENTED | 19 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -462,7 +468,9 @@ track-88/91 arithmetic is implicated. The row has been given its closing pipe in
 parsers agree. Track 94's changes are two rows moved from `PARTIALLY_IMPLEMENTED` to
 `VERIFIED_IMPLEMENTED` — *Per-route middleware/guards* and *Per-route middleware*, now that
 `route_sync_with`, `route_async_with` and `ws_with` exist with wire tests — so 105 / 9 becomes
-107 / 7 and the total stays 135.
+107 / 7 and the total stays 135. Track 95 moves one more row the same way — *Subprotocol
+negotiation*, now that `ws_subprotocols`, `select_subprotocol` and the echoed `101` line exist —
+so the table reads **108 / 6 / 19 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -479,7 +487,7 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    optional process-wide reporter — `aether::set_error_reporter`, given
    `aether::ErrorReport { request_id, status, code, detail }` — under the response's own
    `X-Request-ID`. The request serial is carried as a task-local through `tokio::spawn`
-   (`aether/src/serve.rs:596-603`), so the hot path allocates nothing; the id string is formatted only
+   (`aether/src/serve.rs:653-660`), so the hot path allocates nothing; the id string is formatted only
    on the failure path. A type that redacts stays silent until it opts in via `redacted_detail`,
    and a 4xx is never reported. Pinned by
    `a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_id`.
@@ -520,8 +528,10 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    request-scoped extensions (delivered 2026-10-21: `Extensions` type-map, `RequestContext`
    accessors, `Extension<T>` extractor, proven per-stream over HTTP/2 and non-leaking across
    keep-alive requests).
-9. WebSocket permessage-deflate and subprotocol negotiation (compression is owner-deferred;
-   subprotocol negotiation is still open). The graceful close frame on server shutdown was
+9. WebSocket permessage-deflate (compression is owner-deferred) and subprotocol negotiation —
+   negotiation delivered 2026-10-29 (track 95: `ws_subprotocols`, RFC 6455 §4.2.2 selection, the
+   echoed `Sec-WebSocket-Protocol` line, and `400` when a declared-protocol route cannot meet the
+   client's offer). The graceful close frame on server shutdown was
    delivered 2026-10-27: a session gets one `1001` going-away frame and ends on it, and only a
    handler that never returns to `recv` is aborted at a 1 s grace.
 
