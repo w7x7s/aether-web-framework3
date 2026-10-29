@@ -61,6 +61,7 @@ checked against the heading the row says sits there.
 | 98b | register heading | `## Track 98b`; roadmap §19 F-13 (row 98, F-12 still open as 98c) |
 | 98c | register heading | `## Track 98c`; roadmap §19 F-12 (row 98, closes the row) |
 | 99 | register heading | `## Track 99`; roadmap §19 F-09, F-10 (row 99, closes the row) |
+| 100 | register heading | `## Track 100`; roadmap §19 F-11 (row 100, closes the HTTP/1.1 half; the h2 half is 100b) |
 
 ## Rule from 2026-10-27
 

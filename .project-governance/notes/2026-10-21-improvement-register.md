@@ -4420,3 +4420,143 @@ cite 100 citations over 71 distinct spans in 15 live documents with 0 findings, 
 citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
 exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001
 open under a past ID) and nothing else. Nothing pushed.
+
+## Track 100 — a body the handler starts reading before it lands (2026-10-29)
+
+Roadmap §19 row 100: F-11, streaming request bodies. The row closes for HTTP/1.1. The HTTP/2
+frontend still collects DATA before it dispatches, so the matrix row moves
+`NOT_IMPLEMENTED` → `PARTIALLY_IMPLEMENTED` and says so in those words; the h2 half is track 100b,
+registered below rather than folded into this record.
+
+**Decisions.**
+
+- **Opt-in per route, keyed by handler id.** `AetherApp::route_stream` marks a registration's id in
+  `ServiceCore.streaming_routes`; the HTTP/1 loop re-parses a head only when that set is non-empty
+  (`has_streaming_routes`) and dispatches from it only when `streams_route(method, path)` names the
+  routed handler. An app that registers none keeps the buffered loop exactly as it was — no
+  second parse, no second head lifetime.
+- **Dispatch before the body, not after it.** The routing decision is made from the parsed head;
+  the handler is spawned with an empty `body` and a lane, so an upload whose handler refuses at
+  byte 10 never pays for bytes 10..N.
+- **Pull, one slot.** `request_body::lane()` gives the handler a `RequestBody` and the pump a
+  `BodyWriter` over one shared slot. The writer polls `poll_room` before decoding another chunk and
+  pushes exactly one; the reader takes it and wakes the writer. Memory is one chunk plus the
+  connection's own buffer — the same shape as the streamed *response* lane, in the other direction.
+- **One decoder, two framings.** A `Content-Length` body drains `conn_buf` directly; a chunked one
+  feeds the same `ChunkedBodyDecoder` the buffered path uses, through a new `stream_feed` that
+  appends decoded bytes and reports how many wire bytes it consumed, so nothing about chunk
+  grammar is re-implemented for streaming.
+- **Two ceilings, two owners.** `max_stream_body_bytes` is the transfer ceiling: a declared length
+  over it is refused `413` **before dispatch**, because the handler exists for bodies that size and
+  saying so afterwards would mean having already paid for a body the rule never allows. A chunked
+  body that crosses it mid-stream fails the *read* (`BodyError::TooLarge`) and the connection closes
+  after whatever the handler answers — the framework cannot answer for a handler that has not
+  returned, and it will not pretend the body was framed when it was not.
+- **The receive deadline, not the handler deadline.** `receive_timeout` counted from the head bounds
+  the body; expiry fails the lane with `BodyError::Timeout` and leaves the handler to answer
+  (the test maps it to `408`). Aborting the handler would make the deadline the frontend's decision
+  to make a status, which it is not.
+- **The socket's fate is decided after the answer.** `settle()` settles what is already buffered
+  without touching the socket: a body that finished its framing on its own terms keeps the
+  connection; a body that failed, or one that never finished, closes it — response, then FIN, then
+  a bounded discard (`discard_after_close`) so the peer's remaining bytes are read and dropped
+  instead of triggering an RST on Windows (the hazard already recorded on `refuse_over_budget`).
+  A failed body is **never** reusable: its unread tail is still on the wire, and reading it as the
+  next request is request smuggling.
+- **Priced chunk by chunk.** `check_budget` = the connection's buffered charge + the bytes the lane
+  currently holds (`BodyWriter::held`) + the decoder's capacity, re-priced at every chunk through
+  the same `reprice_conn_memory` the buffered path uses. The charge follows the bytes, not the
+  declared length.
+- **`100 Continue` before the body, from the streaming branch.** A streamed request that expects it
+  gets the interim response written before the pump starts, on the same `write_timeout` as every
+  other write.
+- **One response writer for both paths.** The buffered loop's response block became
+  `write_http1_response(..., close_after_response) -> Option<Answered>`; the streamed branch and the
+  buffered branch both call it. Duplicating ~250 lines of framing, HEAD handling and pricing would
+  have been the obvious way to ship this and the obvious place for the two paths to drift.
+
+**Defects found while testing, not while reading.**
+
+- The lane's terminal state was *consumed* by the first read, so a writer could still push after a
+  failure — the lane's own test `a_failure_is_reported_once_and_ends_the_body` failed. `poll_chunk`
+  now reports the error without taking it, and the terminal state outlives every report.
+- `settle()` first answered "reusable unless the peer is gone", which would have made a body that
+  failed mid-framing leave its tail to be parsed as the next request. `ended_clean` is now set only
+  by a body that reached its framing terminator.
+- The dispatch loop's body-pending flag had to become an `AtomicBool`: as a `Cell<bool>` it was not
+  `Sync`, and the spawned handler's `Send` bound failed through the h2 frontend's spawn site.
+
+**Evidence.** Eight socket tests in `framework/tests/tests/streaming_request.rs`: the handler runs
+before a 200 000-byte body is sent and reports an empty `body`
+(`a_streamed_route_is_dispatched_before_its_body_arrives`, the test blocks on a `Notify` the handler
+fires, so a buffering frontend deadlocks instead of passing); a chunked body delivered in 7 / 1000 /
+16 384-byte chunks decodes to the same bytes (`a_chunked_body_reaches_the_handler_decoded`); a
+declared length over the ceiling is `413` with `Connection: close` and the handler counter stays 0
+(`a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch`); a chunked body over the
+ceiling fails the read and closes (`a_body_past_the_ceiling_mid_stream_fails_the_read_and_closes`);
+an unread 64 KiB body answers and closes (`an_unread_body_closes_the_connection_after_the_response`);
+a 512-byte body that arrived with the head settles and the connection carries the next request
+(`a_small_early_answered_body_keeps_the_connection_alive`); a body that stops arriving fails the
+read as `Timeout` inside `max_receive_time` (`a_body_that_stops_arriving_times_out_for_the_handler`);
+and `Expect: 100-continue` is answered before the handler's body
+(`a_streaming_route_answers_100_continue_before_the_body`). Five lane unit tests in
+`request_body.rs` (`a_chunk_handed_over_before_the_handler_asks_is_delivered_once`,
+`the_lane_holds_one_chunk_and_reopens_when_it_is_taken`,
+`a_failure_is_reported_once_and_ends_the_body`, `the_pump_cannot_run_ahead_of_the_reader`,
+`read_to_end_refuses_a_body_past_the_cap`).
+
+**Sensitivity.** Each test was falsified by a mutation that must make it fail, run and then
+reverted: registering `route_stream` as buffered killed six of eight (everything except the chunked
+decode and the keep-alive case, which are behaviour the buffered path also owes); `settle()`
+returning `!gone` for a finished body killed the mid-stream-ceiling and timeout tests; disabling the
+`413` pre-dispatch killed the ceiling test at its status assertion; delivering raw `conn_buf` bytes
+instead of the decoded ones killed the chunked test at its checksum; a no-op `expire_body` killed
+the deadline test on its 5 s read; and `settle()` answering false for every finished body killed the
+two keep-alive assertions. The mutation that survived (`settle` false only on the already-settled
+`Content-Length` branch) is the one that showed the pump settles bodies during the handler's own
+await, which is why the finished-branch mutation was the one that mattered.
+
+**Pins.** `app.rs` +693/−295 (the streaming branch, `parts_from_view`, the extracted
+`write_http1_response` and `discard_after_close`), `serve.rs` +115/−15 (the dispatch loop's body
+deadline), `parser.rs` +136/−30 (`parse_request_head`, `is_complete`, `stream_feed`), `limits.rs`
++17, `config.rs` +23/−1, `http2.rs` +3, `lib.rs` +4. New files: `body_pump.rs` 372 lines,
+`request_body.rs` 320, `streaming_request.rs` 521. The design note is
+`notes/2026-10-29-track-100-streaming-request-body-design.md`.
+
+**Docs corrected.** The matrix's *Streaming request bodies* row moves to
+`PARTIALLY_IMPLEMENTED` with the mechanism, the eight tests and the h2 limit named; item 6 of its
+remaining-work list becomes "HTTP/2 request-body streaming", and the *Response body streaming* row
+no longer says request bodies are not implemented. The PRR's remaining-work item 3 is struck through
+and says what remains (h2 and `Json`/`Form`), its status table reads **117 / 6 / 11 / 0 / 0 / 0 / 2
+= 136** recounted from the rows, and the not-delivered paragraph moves its counts and its wording.
+`framework/README.md` gains a feature bullet and a *Streaming request bodies* section, and its
+"not implemented" list now names the h2 half instead of the feature.
+`AETHER_CORE_CAPABILITIES.md` gains the smuggling rule as a protected invariant with its tests.
+
+**Recount.** 697 tests / 0 failed / 1 ignored over 58 `test result:` lines: **389 unit across 20
+binaries + 296 integration across 23 targets + 12 doc tests over 15 doc runs**, up from 684 by the
+five lane unit tests and the eight socket tests, and one new integration target
+(`streaming_request`).
+
+**Settling the tree.** The seven-gate ladder went red on `govtests` and `cite` before it went green:
+track 100's own insertions moved 31 pinned spans across `app.rs`, `serve.rs`, `parser.rs` and
+`http2.rs`. The sweep re-derived every span the checker could place uniquely, then read the six it
+could not decide (three duplicate candidates, one range whose end moved 200 lines, the struct that
+grew a field, and the handler-timeout arm, whose `Err(_) =>` became `None =>`). Two of those reads
+found prose that had stopped being true, not just stale numbers: the per-request-version writer's
+second call site is the pre-upgrade `503` refusal, not a "normal response" (`docs/05`), and the loop
+excerpt in `docs/02` now passes through the `route_stream` head branch, which the note there says in
+one sentence. `docs/05`'s `RequestContext` excerpt also gains the `body_stream` field the struct
+grew. One code change came out of the sweep: the streaming `413` was the only refusal writing with
+the request's version (`write_http1_to_for_request_version`), while every other refusal exit writes
+`write_http1_to`; it now matches them, so the documented `HTTP/1.1`-on-refusal rule has no exception.
+Census after the sweep: 101 citations over 71 distinct spans in 15 live documents, 0 findings, plus
+the 61-citation snapshot line.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+697 passed / 0 failed / 1 ignored across 58 `test result:` lines; govtests 94 passed / 0 failed;
+cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
+citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly
+the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open
+under a past ID) and nothing else. Nothing pushed.
