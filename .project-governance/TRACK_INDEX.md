@@ -59,6 +59,7 @@ checked against the heading the row says sits there.
 | 97 | register heading | `## Track 97`; roadmap §19 F-07, F-08 |
 | 98a | register heading | `## Track 98a`; roadmap §19 F-14 (row 98, F-12 still open as 98c) |
 | 98b | register heading | `## Track 98b`; roadmap §19 F-13 (row 98, F-12 still open as 98c) |
+| 98c | register heading | `## Track 98c`; roadmap §19 F-12 (row 98, closes the row) |
 
 ## Rule from 2026-10-27
 

@@ -1028,6 +1028,29 @@ proves the command ran, not that it reached the file under review.**
   any narrower command: if the output does not name the crate under review, the reading says nothing
   about it.
 
+### B22. A dated-record marker exempted a document that later tracks kept editing — OPEN (annotated, not resolved by track 98c)
+`framework/docs/PRODUCTION_READINESS_REPORT.md` was named in `SNAPSHOTS` and given
+`<!-- cite-check: snapshot 2026-10-18 -->` by track 92, as a dated record whose coordinates cannot be
+re-checked against a later tree. Four later tracks then edited the same file (tracks 94, 95, 97 and
+98b: `6fc3375`, `5b1cdce`, `ca86b83`, `4e005f1`, `2cb2fc7`), and its body now mixes both kinds of
+claim: current-tense statements about today's matrix ("The 2026-10-29 recount reads …", "the matrix
+row at `FEATURE_COMPLETENESS_MATRIX.md:134` is the current statement") next to statements that were
+true of a named past tree and cannot be made true of this one ("on `e81efed` the assertion sits at
+`http2_e2e.rs:1502`", "the pre-existing `clippy::unused_io_amount` at `tls_e2e.rs:452`").
+- The consequence is that the document is neither honest as a record — it is edited as if live — nor
+  checked as a live document: its 22 citations are exempt, and an edit that silently broke one would
+  pass the gate. The same round found the marker's arithmetic had already drifted: §3 printed
+  135 rows / 112 / 5 / 16 and the export it describes had moved on.
+- **What track 98c did, and did not do.** It annotated the CSRF statements with the document's own
+  "Superseded …" pattern rather than rewriting history, corrected the two status counts to 136 rows /
+  115 / 5 / 14 as recounted from the matrix's own rows, and left the marker in place. Removing it now
+  would turn 22 citations red, most of them historical ones whose "correct" span no longer exists.
+- **The resolution is a dedicated track:** either split the file into a frozen 2026-10-18 report
+  (marker, no further edits) plus a live readiness page, or convert its historical citations to
+  commit-anchored prose and pin the live ones. Until then the marker is a claim to distrust, and the
+  file may not be edited silently again — an edit either carries a dated supersession note, as this
+  track's did, or rewrites the whole document and the marker together.
+
 ---
 
 ## C. Gate-5 claims that held up (with the measurement, so they can be re-checked)
@@ -4180,3 +4203,112 @@ aether-tests` forced the swept crates to rebuild, Windows 10.0.26200 x64 MSVC): 
 `--workspace --all-targets -- -D warnings` exit 0; tests **631 / 0 / 1**; govtests 94 / 0; cite
 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
 exactly the four pinned findings. Nothing pushed.
+
+## Track 98c — a token the browser sends twice, one half a page cannot forge (2026-10-29)
+
+Roadmap §19 row 98's third slice: F-12, CSRF, per
+`.project-governance/notes/2026-10-29-track-98-threat-note.md` §F-12. Row 98 closes with this slice
+after 98a (forwarded identity) and 98b (bearer authentication).
+
+**Decisions.**
+
+- **App-wide, not per route.** A per-route CSRF layer protects exactly the routes the operator
+  remembered to list, and the route forgotten is the one that changes state. `enable_csrf` installs
+  one layer on the serving core; a machine endpoint that must stay out is an explicit reviewed
+  exemption (`exempt_prefixes`), not an omission.
+- **Signed double-submit, not a session binding.** The cookie is `nonce.mac`: 16 random bytes and an
+  HMAC-SHA256 over their base64url text under a deployment secret. Double-submit alone would accept a
+  cookie the attacker planted by any means (a subdomain, a proxy that rewrites `Set-Cookie`); the MAC
+  makes "a cookie this server did not issue" distinguishable from "one it did", so a planted cookie is
+  replaced rather than trusted.
+- **One value checks itself.** A safe request is handed the token its cookie carries — or a fresh one
+  when the cookie is absent or unsigned — through the `CsrfToken` extension the page renders; an
+  unsafe request must echo it in exactly one `x-csrf-token` field, compared in constant time against
+  the cookie the same request carried. Page and check therefore read one value, and a request is never
+  checked against a token it was not itself issued.
+- **Reuse, not rotation.** Rotating on every safe response would invalidate every open form and break
+  a second tab; a valid cookie is reused and only its absence or invalidity produces a new
+  `Set-Cookie`. The consequence is stated rather than hidden: with `max_age` set, the window counts
+  from issuance, because a reused cookie is not re-sent. The module comment that said the opposite
+  ("refreshed by every safe response") was written with the design and was wrong — corrected here.
+- **One refusal shape, before the handler.** Missing cookie, missing header, two headers, an unsigned
+  or foreign-signed token, a one-byte near miss, a duplicated cookie (cookie tossing through a
+  sibling domain): every one is `403` with an empty body, no reason, no token echoed and no cookie
+  refreshed — the refusal leaves the browser with exactly what it had.
+- **Safe methods exempt by the method, not the route** (GET/HEAD/OPTIONS/TRACE, RFC 9110 §9.2.1): a
+  safe response is how a page receives its token, so gating one would deadlock the very first render.
+- **Attributes that a browser enforces.** `SameSite=Lax`, `Secure`, `Path=/`, no `Domain`, and not
+  `HttpOnly` — a script on the page must read the cookie to echo it. `SameSite=None` or a
+  `__Host-`/`__Secure-` name without `secure` is a browser that drops the cookie, so the constructor
+  panics instead; so do an empty secret, a name that is not an RFC 9110 `token`, and an exemption of
+  `/` or of a path that does not start with `/` — each of those is whole-app protection silently
+  turned off.
+- **Placement in the serving core.** Decided in step 3 beside host validation and rate limiting,
+  after routing and before CORS preflight and dispatch, so both frontends share one gate; issuance
+  lives in `post_process`, which HTTP/1 and HTTP/2 already share, and is skipped for a preflight and
+  for any status `>= 400`. The extension is inserted with `insert_sized`, so the token's heap is
+  registered against the handler job the way track 74 requires of every pre-admission entry.
+
+**Evidence.** Twenty unit tests in `framework/security/src/csrf.rs` (token shape and MAC; a fresh
+token verifying once echoed; a new nonce per issue; missing, ambiguous, duplicated and near-miss
+pairs; a foreign secret; reuse only of this secret's cookie; the extension handing the bytes over
+unchanged; the non-`nonce.mac` shapes; defaults and lowercase header; `__Host-` accepted when secure;
+raw-prefix exemptions; and the five constructor refusals), and nine wire tests in
+`framework/tests/tests/csrf.rs`: a failed response issues no token; a safe response issues the token it
+hands the page with the documented attributes and no `HttpOnly`/`Domain`; configured `SameSite` /
+`Max-Age` / `Secure` follow `CsrfConfig`; seven invalid credentials each get the same empty-bodied
+`403` with the handler counter at zero and no `Set-Cookie`; the page/cookie pair is accepted; a valid
+cookie is reused rather than rotated; a planted cookie is replaced by a signed one; safe methods are
+not gated; and an exempt prefix is not gated while its siblings are.
+
+**Sensitivity.** Twelve mutants applied one at a time to `csrf.rs` and `serve.rs`, each run against a
+named test and restored afterwards: (M1) drop the constant-time equality → `a_mismatched_pair_is_refused_including_a_one_byte_near_miss`;
+(M2) skip the MAC when reusing a cookie → `only_a_cookie_this_secret_signed_is_reused`;
+(M3) keep the first of two cookies → `a_missing_or_ambiguous_pair_is_refused`;
+(M4) issue `nonce.nonce` instead of a MAC → `a_fresh_token_verifies_once_it_is_echoed`;
+(M5) read the first header line instead of requiring one → `a_missing_or_ambiguous_pair_is_refused`;
+(M6) trim the trailing slash off an exemption → `exemptions_match_the_raw_prefix`;
+(M7) every method safe → `every_missing_or_mismatched_token_is_refused_before_the_handler`;
+(M8) no method safe → `safe_methods_are_not_gated`; (M9) rotate a valid cookie → `a_valid_cookie_is_reused_and_not_reissued`;
+(M10) issue on a failed response → `a_failed_response_does_not_issue_a_token`;
+(M11) issue the cookie `HttpOnly` → `a_safe_response_issues_the_token_it_hands_the_page`;
+(M12) ignore the exemption list → `an_exempt_prefix_is_not_gated`. All twelve were killed; sources were
+restored byte-identically (sha256) and the crate was rebuilt with `cargo clean -p aether-security -p
+aether -p aether-tests` before the passing run was taken again — track 98b's stale-artifact lesson,
+applied rather than repeated.
+
+**Pins.** The facade grew 41 lines in `app.rs` (one import, the `csrf` field and initializer, and the
+35-line builder) and 88 in `serve.rs` (the field, the step-3 decision block, the rejection arm, the
+`PostFix` field, the issuance block and `is_safe_method`), and `response.rs` gained `add_cookie` so the
+pipeline can add a cookie through `&mut Response`. Six pins above the `app.rs` field moved by +1 and
+five below it by +41, and the two `serve.rs` pins by +56. All 38 moved keys were re-derived from the
+working diff's hunks — `git diff --unified=0` old→new line map, each anchor verified at its mapped
+line — after an anchor-based sweep refused the job: the pattern `err_res.headers.push(("Connection",
+"close"` matches three lines, and a 1-of-3 hit is not evidence. Nine documents carried coordinates
+those moves shifted, and the CSRF sections add five spans of their own, so the table also gained an
+`app.rs` pin, three `csrf.rs` pins and the step-3 span; the census is now 100 citations over 71
+distinct spans in 15 live documents, 0 findings, plus the 61-citation snapshot line.
+
+**Docs corrected.** The matrix's *CSRF protection* row moves NOT_IMPLEMENTED → VERIFIED with what the
+layer issues, accepts and refuses; the status table reads **115 / 5 / 14 / 0 / 0 / 0 / 2 = 136**
+(recounted from the rows); the narrative records that track 98b's **114 / 4 / 16** was arithmetic on
+the wrong cell (it decremented `PARTIALLY_IMPLEMENTED`; the rows read 114 / 5 / 15) and then this
+track's 115 / 5 / 14; the remaining-work list closes its CSRF item and names what stays open (no
+session store to bind the token to); the suite claims move to 661 / 375 / 274 / 21. The
+production-readiness report gets the doc's own supersession pattern on items 3 and 8 and the matrix's
+recount in §3. `docs/09_api_reference.md` gains §7.5 with a compiling example and the operational
+facts (shared secret across processes, exemption semantics, `Max-Age` from issuance);
+`docs/04_security_and_rfc9112.md` gains §5 with the threat, the singleton rules and the stated limits.
+Register B22 records the dated-record marker this file still carries.
+
+**Recount.** 661 tests / 0 failed / 1 ignored over 56 `test result:` lines: **375 unit + 274
+integration across 21 checked-in targets + 12 doc**, up from 631 by twenty `csrf.rs` unit tests, nine
+`csrf` wire tests in a new target and one `enable_csrf` doc test.
+
+**Gates on the final tree** (2026-10-29, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+661 passed / 0 failed / 1 ignored across 56 `test result:` lines; govtests 94 passed / 0 failed; cite
+100 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot citations
+marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly the four
+pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open under a past
+ID) and nothing else. Nothing pushed.
