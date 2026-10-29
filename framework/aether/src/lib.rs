@@ -39,8 +39,8 @@ pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
 pub use aether_http::response::Response;
 pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
 pub use aether_middleware::{
-    CSP_NONCE_PLACEHOLDER, CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware,
-    LoggerMiddleware, SecurityHeadersMiddleware,
+    CSP_NONCE_PLACEHOLDER, ClientAddr, CompressionConfig, CompressionMiddleware, CorsConfig,
+    CorsMiddleware, LoggerMiddleware, SecurityHeadersMiddleware, TrustedProxies,
 };
 pub use aether_openapi as openapi;
 pub use aether_scheduler::{
@@ -91,9 +91,9 @@ pub mod prelude {
     pub use aether_http::response::Response;
     pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
     pub use aether_middleware::{
-        CSP_NONCE_PLACEHOLDER, CompressionConfig, CompressionMiddleware, CorsConfig,
+        CSP_NONCE_PLACEHOLDER, ClientAddr, CompressionConfig, CompressionMiddleware, CorsConfig,
         CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitCounters,
-        RateLimitDecision, RateLimiter, SecurityHeadersMiddleware,
+        RateLimitDecision, RateLimiter, SecurityHeadersMiddleware, TrustedProxies,
     };
     pub use aether_security::{CspNonce, csp_hash_sha256};
     pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};

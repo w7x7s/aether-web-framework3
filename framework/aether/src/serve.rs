@@ -25,8 +25,8 @@ use aether_http::method::Method;
 use aether_http::response::Response;
 use aether_http::url::percent_decode;
 use aether_middleware::{
-    CompressionMiddleware, CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitDecision,
-    RateLimiter, SecurityHeadersMiddleware,
+    ClientAddr, CompressionMiddleware, CorsMiddleware, HostValidation, LoggerMiddleware,
+    RateLimitDecision, RateLimiter, SecurityHeadersMiddleware, TrustedProxies,
 };
 use aether_router::trie::{MatchResult, RadixRouter};
 use aether_security::CspNonce;
@@ -34,7 +34,8 @@ use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
     AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestContext, RequestParts,
-    WsHandlerFn, connection_has_token, header_first, header_value_multi, wrap_with_middleware,
+    WsHandlerFn, connection_has_token, header_first, header_joined, header_value_multi,
+    wrap_with_middleware,
 };
 use crate::transport::Stream;
 
@@ -54,6 +55,7 @@ pub(crate) struct ServiceCore {
     pub compression: Option<Arc<CompressionMiddleware>>,
     pub security: Option<Arc<SecurityHeadersMiddleware>>,
     pub host_validation: Option<Arc<HostValidation>>,
+    pub trusted_proxies: Option<Arc<TrustedProxies>>,
     pub rate_limit: Option<Arc<RateLimiter>>,
     pub logger: Arc<LoggerMiddleware>,
     /// Whether the response carries the framework's `X-Request-ID` (the config's
@@ -215,7 +217,7 @@ impl ServiceCore {
     /// Route, guard, dispatch and post-process one request head.
     pub(crate) async fn serve(&self, head: Head, watch: &mut dyn PeerWatch) -> ServeOutcome {
         let Head {
-            parts,
+            mut parts,
             version,
             peer,
             allows_upgrade,
@@ -303,6 +305,22 @@ impl ServiceCore {
             }
         }
 
+        // The caller's address, resolved once: the limiter keys on it, and a configured proxy
+        // list makes it visible to handlers through the extension that backs `client_addr()`.
+        // With no list, the peer is the only address the server can vouch for and nothing is
+        // attached, so a request pays nothing for a feature it does not use.
+        let client_ip = match &self.trusted_proxies {
+            Some(trusted) => {
+                let forwarded = header_joined(header_multi, "forwarded");
+                let x_forwarded_for = header_joined(header_multi, "x-forwarded-for");
+                let client =
+                    trusted.client_ip(peer.ip(), forwarded.as_deref(), x_forwarded_for.as_deref());
+                parts.extensions.insert(ClientAddr(client));
+                client
+            }
+            None => peer.ip(),
+        };
+
         // 3. Security rejections. Both run before the handler, so a request they refuse
         // never reaches a handler, a static file, or the WebSocket upgrade path, and never
         // pays for router work either. Host first: it is a pure header comparison, while
@@ -323,7 +341,7 @@ impl ServiceCore {
             None => None,
         }
         .or_else(|| match &self.rate_limit {
-            Some(rl) => match rl.check(peer.ip(), Instant::now()) {
+            Some(rl) => match rl.check(client_ip, Instant::now()) {
                 RateLimitDecision::Allowed => None,
                 RateLimitDecision::Limited { retry_after } => {
                     // Never a zero: a client told to wait gets a real interval, so round

@@ -5,8 +5,8 @@ use aether_http::method::Method;
 use aether_http::response::Response;
 use aether_http::url::{form_decode, percent_decode_cow};
 use aether_middleware::{
-    CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimiter,
-    SecurityHeadersMiddleware,
+    ClientAddr, CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimiter,
+    SecurityHeadersMiddleware, TrustedProxies,
 };
 use aether_router::trie::RadixRouter;
 use aether_websocket::WebSocket;
@@ -520,9 +520,23 @@ impl RequestContext {
     /// `None` only for requests synthesized outside the listener (the in-process test
     /// helpers), which is why rate limiting keys off it rather than a `Host`-derived identity.
     /// This is the *transport* peer: behind a proxy it is the proxy, not the end client, so a
-    /// deployment that terminates elsewhere must forward the real address itself.
+    /// deployment that terminates elsewhere must forward the real address itself — and configure
+    /// [`AetherApp::enable_trusted_proxies`] so that [`Self::client_addr`] reports the caller.
     pub fn peer_addr(&self) -> Option<SocketAddr> {
         self.peer_addr
+    }
+
+    /// The caller's address, with a configured trusted-proxy chain resolved.
+    ///
+    /// Equal to [`Self::peer_addr`]'s address when no proxy list is configured, because the
+    /// transport peer is then the only address the server can vouch for. The value comes from the
+    /// forwarding headers only when the peer is a listed proxy and only up to the first hop that
+    /// is not one (see [`aether_middleware::TrustedProxies`]).
+    pub fn client_addr(&self) -> Option<std::net::IpAddr> {
+        self.extensions
+            .get::<ClientAddr>()
+            .map(|client| client.0)
+            .or_else(|| self.peer_addr.map(|peer| peer.ip()))
     }
 
     /// استخراج قيمة معلمة مسار ديناميكية (Dynamic Route Parameter) مثل `:id` أو `{id}`
@@ -799,6 +813,7 @@ pub struct AetherApp {
     compression: Option<aether_middleware::CompressionMiddleware>,
     security: Option<SecurityHeadersMiddleware>,
     host_validation: Option<HostValidation>,
+    trusted_proxies: Option<Arc<TrustedProxies>>,
     rate_limit: Option<Arc<RateLimiter>>,
     logger: LoggerMiddleware,
     user_middleware: Vec<MiddlewareEntry>,
@@ -838,6 +853,7 @@ impl AetherApp {
             compression: None,
             security: None,
             host_validation: None,
+            trusted_proxies: None,
             rate_limit: None,
             logger: LoggerMiddleware::new(),
             user_middleware: Vec::new(),
@@ -962,6 +978,31 @@ impl AetherApp {
     /// everyone is worse than not mitigating.
     pub fn enable_rate_limit(&mut self, config: RateLimitConfig) -> &mut Self {
         self.rate_limit = Some(Arc::new(RateLimiter::new(config)));
+        self
+    }
+
+    /// Believe forwarding headers (`Forwarded`, `X-Forwarded-For`) from these proxy networks.
+    ///
+    /// The transport peer is the last hop and is always true. A forwarding header is read only
+    /// when that peer is in `proxies`, and the chain is then walked right to left: each entry is
+    /// believed while the address to its right is a listed proxy, and the first address that is
+    /// not one is the caller. A malformed entry stops the walk. Without a list the headers are
+    /// ignored entirely, which is what stops a client naming its own rate-limit bucket.
+    ///
+    /// The rate limiter keys on the resolved address, and the same value reaches handlers as
+    /// [`RequestContext::client_addr`]; [`RequestContext::peer_addr`] keeps reporting the socket.
+    ///
+    /// Panics on a malformed entry, an empty list, or a `/0` block: the last two describe "trust
+    /// everyone", which makes a forwarded identity nothing but the client's own claim.
+    pub fn enable_trusted_proxies<I, S>(&mut self, proxies: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        match TrustedProxies::new(proxies) {
+            Ok(proxies) => self.trusted_proxies = Some(Arc::new(proxies)),
+            Err(error) => panic!("invalid trusted-proxy list: {error}"),
+        }
         self
     }
 
@@ -1873,6 +1914,7 @@ impl AetherServer {
             compression: app.compression.map(Arc::new),
             security: app.security.map(Arc::new),
             host_validation: app.host_validation.map(Arc::new),
+            trusted_proxies: app.trusted_proxies.clone(),
             rate_limit: app.rate_limit.clone(),
             logger: Arc::clone(&logger),
             request_id: app.config.x_request_id,
@@ -2841,6 +2883,24 @@ impl<'a> RouteGroup<'a> {
 /// ASCII-lowercase, so `name` must be given lowercase.
 pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
     headers.get(name).and_then(|values| values.first().cloned())
+}
+
+/// Every field line for `name`, joined into the single value RFC 9110 §5.2 says the repeated
+/// lines mean.
+///
+/// The forwarding fields are list-valued and append-only along a proxy chain, so the last
+/// element of the joined value is the hop nearest this server. Reading only the first line
+/// instead would let a client that plants its own `X-Forwarded-For` line decide the answer
+/// before the proxy's appended line is ever looked at.
+pub(crate) fn header_joined(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
+    let lines = headers.get(name)?;
+    let mut iter = lines.iter();
+    let mut joined = iter.next()?.clone();
+    for line in iter {
+        joined.push_str(", ");
+        joined.push_str(line);
+    }
+    Some(joined)
 }
 
 /// The connection's buffers are charged for the blocks they reserve as they grow (see
