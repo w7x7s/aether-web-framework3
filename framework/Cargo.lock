@@ -177,6 +177,7 @@ dependencies = [
  "h2",
  "http",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

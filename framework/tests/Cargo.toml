@@ -26,4 +26,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # self-confirming: every assertion in `http2_e2e.rs` is about what the *server* answers, and the
 # independent-implementation check (Node.js `http2`) is recorded separately in the docs.
 h2 = "0.4.20"
+# `bearer_auth.rs` mints its test tokens with the same HMAC the server verifies with;
+# the server itself never signs, so this stays out of the runtime dependency graph.
+ring.workspace = true
 http = "1"
