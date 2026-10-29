@@ -4,12 +4,90 @@
 //! output bytes slices to eliminate temporary allocations.
 
 use bytes::{Bytes, BytesMut};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+/// One chunk of a streamed response body.
+pub type Chunk = std::io::Result<Bytes>;
+
+/// A pull-based source of response-body chunks.
+///
+/// The writer asks for one chunk, sends it, and only then asks for the next, so a producer cannot
+/// outrun the client: what a streamed response holds is one chunk plus whatever the socket or the
+/// HTTP/2 send buffer has not drained. `None` ends the body. An empty chunk is legal and skipped by
+/// the writer, because a zero-length *frame* is the chunked terminator, never data.
+pub trait BodySource: Send + 'static {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>>;
+}
+
+/// A streaming response body, boxed so one `Response` type carries both shapes.
+pub struct BodyStream {
+    source: Box<dyn BodySource>,
+}
+
+impl BodyStream {
+    pub fn new(source: impl BodySource) -> Self {
+        Self {
+            source: Box::new(source),
+        }
+    }
+
+    /// A body made of pieces already in memory, sent one piece per write.
+    pub fn from_chunks(chunks: impl IntoIterator<Item = Bytes>) -> Self {
+        struct Chunks(std::vec::IntoIter<Bytes>);
+        impl BodySource for Chunks {
+            fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+                let next = self.0.next();
+                Box::pin(async move { next.map(Ok) })
+            }
+        }
+        Self::new(Chunks(chunks.into_iter().collect::<Vec<_>>().into_iter()))
+    }
+
+    /// The next chunk, or `None` at the end of the body.
+    pub async fn next_chunk(&mut self) -> Option<Chunk> {
+        self.source.next_chunk().await
+    }
+}
+
+/// A `BodyStream` is itself a source, so a stream can be nested, stored, or handed on without
+/// being unwrapped first.
+impl BodySource for BodyStream {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(BodyStream::next_chunk(self))
+    }
+}
+
+impl fmt::Debug for BodyStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BodyStream")
+    }
+}
+
+/// How a response's payload is framed on an HTTP/1 wire (RFC 9112 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyFraming {
+    /// The status forbids a body (1xx, 204, 304): neither length nor coding may be sent.
+    None,
+    /// `Content-Length: n` — the framing whenever the size is known up front.
+    ContentLength(u64),
+    /// `Transfer-Encoding: chunked` — an HTTP/1.1 stream of unknown length.
+    Chunked,
+    /// No framing field: the body ends when the connection closes, the only option an HTTP/1.0
+    /// stream of unknown length has (RFC 9112 §6.3).
+    UntilClose,
+}
 
 pub struct Response {
     pub status: u16,
     pub status_text: &'static str,
     pub headers: Vec<(&'static str, String)>,
     pub body: Bytes,
+    /// When set, the writers ignore `body` and drain this source instead. The constructors keep
+    /// `body` empty whenever a stream is attached, and the head writer decides the framing from
+    /// the declared length (if any) and the status.
+    pub stream: Option<BodyStream>,
 }
 
 /// Percent-encodes a Set-Cookie component. `is_value=false` applies the RFC 7230
@@ -63,6 +141,7 @@ impl Response {
             status_text: "OK",
             headers: Vec::with_capacity(6),
             body: Bytes::new(),
+            stream: None,
         }
     }
 
@@ -148,6 +227,7 @@ impl Response {
             status_text: msg,
             headers: Vec::with_capacity(4),
             body: Bytes::new(),
+            stream: None,
         }
     }
 
@@ -156,6 +236,76 @@ impl Response {
         let mut r = Self::status(status, canonical_reason(status));
         r.headers.push(("Location", location.into()));
         r
+    }
+
+    /// A streamed body of unknown length.
+    ///
+    /// HTTP/1.1 frames it with `Transfer-Encoding: chunked`; HTTP/1.0 has no chunked coding, so
+    /// the connection is closed to mark the end of the body. HTTP/2 has no chunked coding at all
+    /// and needs none: the source's chunks become DATA frames. Nothing buffers the whole body, so
+    /// what this response holds is one chunk plus what the wire has not drained.
+    pub fn stream(source: impl BodySource, content_type: &'static str) -> Self {
+        let mut r = Self::ok();
+        r.headers.push(("Content-Type", content_type.to_string()));
+        r.stream = Some(BodyStream::new(source));
+        r
+    }
+
+    /// A streamed body whose length is known in advance.
+    ///
+    /// `Content-Length` framing keeps the connection persistent and lets a client show progress.
+    /// A source that ends early or runs long cannot be repaired mid-body, so the writer closes the
+    /// connection rather than let the next response be read against the wrong boundary.
+    pub fn stream_with_length(
+        source: impl BodySource,
+        content_type: &'static str,
+        len: u64,
+    ) -> Self {
+        let mut r = Self::stream(source, content_type);
+        r.headers.push(("Content-Length", len.to_string()));
+        r
+    }
+
+    /// Whether the payload comes from a [`BodySource`] rather than `body`.
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    /// Take the stream out for the writer that drains it. The head must be serialised before this
+    /// call: afterwards the response no longer knows it was streaming.
+    pub fn take_stream(&mut self) -> Option<BodyStream> {
+        self.stream.take()
+    }
+
+    /// How this response's payload must be framed for the request version `minor`.
+    ///
+    /// The framing is derived, never trusted: a `Content-Length` in `headers` is honoured only when
+    /// a stream is attached (it is then the declared length of that stream), and every other
+    /// response is framed from `body.len()` exactly as before.
+    pub fn body_framing(&self, minor: u8) -> BodyFraming {
+        if status_forbids_body(self.status) {
+            return BodyFraming::None;
+        }
+        if self.stream.is_some() {
+            if let Some(len) = self.declared_content_length() {
+                return BodyFraming::ContentLength(len);
+            }
+            return if minor == 0 {
+                BodyFraming::UntilClose
+            } else {
+                BodyFraming::Chunked
+            };
+        }
+        BodyFraming::ContentLength(self.body.len() as u64)
+    }
+
+    /// The length a streaming response declared for itself, if it declared a usable one.
+    fn declared_content_length(&self) -> Option<u64> {
+        self.headers.iter().find_map(|(name, value)| {
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<u64>().ok())
+                .flatten()
+        })
     }
 
     /// Attaches a secure Cookie to the response (`Set-Cookie` header)
@@ -233,6 +383,11 @@ impl Response {
     /// `Content-Length` from a constructor or middleware would be a response-splitting vector, so
     /// the invariant is enforced here rather than trusted at every call site.
     ///
+    /// The one exception is a response that carries a [`BodyStream`]: its declared
+    /// `Content-Length`, when it has one, is the stream's length and is emitted verbatim, and the
+    /// payload itself is *not* written here — only the built-in frontends drain a stream, one
+    /// chunk at a time, after this call.
+    ///
     /// Header values are sanitised for the same reason. `Location` and `Set-Cookie` routinely
     /// carry caller- or client-derived data, and RFC 9110 §5.5 forbids CR, LF and NUL inside a
     /// field value — a value containing them would let an attacker inject whole response headers.
@@ -283,9 +438,10 @@ impl Response {
                 if k.eq_ignore_ascii_case("content-length") {
                     continue;
                 }
-                // The body is always Content-Length framed here; emitting a
-                // caller-set `Transfer-Encoding` alongside it would put the
-                // client in TE.CL response-desync territory.
+                // Framing is decided below, from the body shape: a caller-set
+                // `Transfer-Encoding` would either duplicate ours or contradict the framing the
+                // payload actually needs, and two framing fields put the client in
+                // TE.CL-desync territory.
                 if k.eq_ignore_ascii_case("transfer-encoding") {
                     continue;
                 }
@@ -302,9 +458,16 @@ impl Response {
             }
 
             // RFC 9110 §15.3.5 (204) and §15.4.5 (304): these responses carry no body, so a
-            // Content-Length must not be emitted. Same for 1xx informational responses.
-            if !status_forbids_body(self.status) {
-                let _ = write!(writer, "Content-Length: {}\r\n", self.body.len());
+            // Content-Length must not be emitted. Same for 1xx informational responses. A
+            // stream of unknown length is chunked on HTTP/1.1 and close-delimited on HTTP/1.0.
+            match self.body_framing(minor) {
+                BodyFraming::None | BodyFraming::UntilClose => {}
+                BodyFraming::ContentLength(len) => {
+                    let _ = write!(writer, "Content-Length: {}\r\n", len);
+                }
+                BodyFraming::Chunked => {
+                    let _ = write!(writer, "Transfer-Encoding: chunked\r\n");
+                }
             }
 
             let _ = write!(writer, "\r\n");
@@ -313,7 +476,10 @@ impl Response {
         // Content-Length header: stray bytes after the head would be parsed by the
         // client as the start of the next pipelined response, desynchronising the
         // connection for every request that follows on the same socket.
-        if include_body && !status_forbids_body(self.status) {
+        //
+        // A streamed body is drained by the caller one chunk at a time; serialising it here
+        // would buffer exactly what the stream exists to avoid.
+        if include_body && self.stream.is_none() && !status_forbids_body(self.status) {
             out.extend_from_slice(&self.body);
         }
     }
@@ -351,6 +517,31 @@ pub fn sanitize_field_value(value: &str) -> std::borrow::Cow<'_, str> {
 /// True for status codes that must not carry a message body.
 pub fn status_forbids_body(status: u16) -> bool {
     matches!(status, 204 | 304) || (100..200).contains(&status)
+}
+
+/// Append one chunk of a `Transfer-Encoding: chunked` body (RFC 9112 §7.1).
+///
+/// The chunk size is hex, then CRLF, the bytes, CRLF. An empty slice is skipped rather than
+/// encoded: a zero-length chunk *terminates* the body, so the writer's end-of-body signal is
+/// `None` from the source and never an empty chunk.
+pub fn encode_chunk(out: &mut BytesMut, chunk: &[u8]) {
+    use std::io::Write;
+    if chunk.is_empty() {
+        return;
+    }
+    let mut writer = bytes::BufMut::writer(out);
+    let _ = write!(writer, "{:x}\r\n", chunk.len());
+    let _ = writer.write_all(chunk);
+    let _ = writer.write_all(b"\r\n");
+}
+
+/// The zero-length chunk that ends a chunked body (RFC 9112 §7.1).
+///
+/// A chunked body that stops without this last chunk is truncated, and a client is entitled to
+/// treat the response as failed. The writer therefore sends it only when the source ended
+/// normally; on an error it closes the connection instead and never fabricates a terminator.
+pub fn encode_last_chunk(out: &mut BytesMut) {
+    out.extend_from_slice(b"0\r\n\r\n");
 }
 
 /// The IANA-registered reason phrase for a status code (RFC 9110 §15).
@@ -1001,6 +1192,99 @@ mod tests {
         assert!(
             matches!(sanitize_field_value("clean"), std::borrow::Cow::Borrowed(_)),
             "a value with nothing to strip must not allocate"
+        );
+    }
+
+    /// One chunk, one frame: the length is hex, the payload is verbatim, and an empty chunk is
+    /// no frame at all because a zero-length one *is* the terminator (RFC 9112 §7.1).
+    #[test]
+    fn test_chunk_encoding_is_the_wire_format() {
+        let mut out = BytesMut::new();
+        encode_chunk(&mut out, b"hello");
+        encode_chunk(&mut out, b"");
+        encode_chunk(&mut out, &[0xff; 16]);
+        encode_last_chunk(&mut out);
+        assert_eq!(
+            out,
+            Bytes::from_static(
+                b"5\r\nhello\r\n10\r\n\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\r\n0\r\n\r\n"
+            )
+        );
+    }
+
+    /// A declared length is the framing, and the head promises exactly that many bytes.
+    #[test]
+    fn test_a_stream_is_framed_by_its_declared_length() {
+        let response = Response::stream_with_length(
+            BodyStream::from_chunks([Bytes::from_static(b"abc")]),
+            "text/plain",
+            6,
+        );
+        assert_eq!(response.body_framing(1), BodyFraming::ContentLength(6));
+        let mut wire = BytesMut::new();
+        response.write_http1_to_for_request_version(&mut wire, 1, true);
+        let head = String::from_utf8_lossy(&wire);
+        assert!(head.contains("Content-Length: 6\r\n"), "{head}");
+        assert!(!head.contains("Transfer-Encoding"), "{head}");
+        // The head writer never drains the source: that is the whole point of a stream.
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+    }
+
+    /// An undeclared stream is chunked on 1.1 and close-delimited on 1.0 — the only two legal
+    /// framings for a body whose end is not known when the head is written.
+    #[test]
+    fn test_an_undeclared_stream_is_chunked_on_one_one_and_delimited_by_close_on_one_zero() {
+        let response = Response::stream(
+            BodyStream::from_chunks([Bytes::from_static(b"abc")]),
+            "text/plain",
+        );
+        assert_eq!(response.body_framing(1), BodyFraming::Chunked);
+        assert_eq!(response.body_framing(0), BodyFraming::UntilClose);
+
+        let mut one_one = BytesMut::new();
+        response.write_http1_to_for_request_version(&mut one_one, 1, true);
+        let head = String::from_utf8_lossy(&one_one);
+        assert!(head.contains("Transfer-Encoding: chunked\r\n"), "{head}");
+        assert!(!head.contains("Content-Length"), "{head}");
+
+        let mut one_zero = BytesMut::new();
+        response.write_http1_to_for_request_version(&mut one_zero, 0, true);
+        let head = String::from_utf8_lossy(&one_zero);
+        assert!(!head.contains("Transfer-Encoding"), "{head}");
+        assert!(!head.contains("Content-Length"), "{head}");
+    }
+
+    /// A status that forbids a body carries neither framing nor payload, whatever stream was
+    /// attached to it — the same rule the emitters apply to a buffered body.
+    #[test]
+    fn test_a_body_forbidding_status_ignores_a_stream() {
+        let mut response = Response::status(204, "No Content");
+        response.stream = Some(BodyStream::from_chunks([Bytes::from_static(b"nope")]));
+        assert_eq!(response.body_framing(1), BodyFraming::None);
+        let mut wire = BytesMut::new();
+        response.write_http1_to_for_request_version(&mut wire, 1, true);
+        let head = String::from_utf8_lossy(&wire);
+        assert!(!head.contains("Transfer-Encoding"), "{head}");
+        assert!(!head.contains("Content-Length"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+    }
+
+    /// A `HEAD` earns the GET's framing and no payload, so the stream is never drained.
+    #[test]
+    fn test_a_head_writes_the_streams_framing_and_no_payload() {
+        let response = Response::stream_with_length(
+            BodyStream::from_chunks([Bytes::from_static(b"abc")]),
+            "text/plain",
+            3,
+        );
+        let mut wire = BytesMut::new();
+        response.write_http1_to_for_request_version(&mut wire, 1, false);
+        let head = String::from_utf8_lossy(&wire);
+        assert!(head.contains("Content-Length: 3\r\n"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        assert!(
+            response.is_streaming(),
+            "serialising a head must not consume it"
         );
     }
 }

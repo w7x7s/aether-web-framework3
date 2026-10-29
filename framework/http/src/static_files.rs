@@ -7,6 +7,7 @@
 use crate::response::Response;
 use bytes::Bytes;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Determines MIME type from file extension without external runtime dependencies.
 pub fn mime_from_extension(ext: &str) -> &'static str {
@@ -225,12 +226,150 @@ fn parse_digits(value: &str) -> Option<u64> {
 
 /// Strong `If-Range` comparison (RFC 9110 §13.1.5).
 ///
-/// Only a strong entity-tag can match. Date validators are not supported because static
-/// responses currently expose no `Last-Modified`; an unmatched value simply disables the
-/// range, which is always a correct fallback (the client receives the full representation).
+/// Only a strong entity-tag can match. Date validators are handled by
+/// [`if_range_date_matches`], for files whose validator is the metadata one.
 pub fn if_range_matches(value: &str, etag: &str) -> bool {
     let value = value.trim();
     !value.starts_with("W/") && value == etag
+}
+
+/// A weak validator for a file that is streamed rather than hashed: its length and modification
+/// time (RFC 9110 §8.8.3.2).
+///
+/// A content hash cannot be published by a streamed answer — the validator has to be in the head,
+/// and the head goes out before the first byte is read — so the honest validator for such a file
+/// is a weak one over what the filesystem knows. It is labelled `W/` because size and mtime do not
+/// *guarantee* byte identity: a same-size edit that restores the mtime would produce the same tag.
+/// Weak comparison still revalidates correctly (`If-None-Match` matches it), and `If-Range` falls
+/// back to [`if_range_date_matches`] with `Last-Modified` instead of silently trusting it.
+pub fn file_etag(len: u64, modified: Option<SystemTime>) -> String {
+    match modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()) {
+        Some(age) => format!("W/\"{:x}-{:x}\"", len, age.as_nanos()),
+        None => format!("W/\"{:x}\"", len),
+    }
+}
+
+/// The `Last-Modified` value for a file, in IMF-fixdate form (RFC 9110 §8.8.2).
+pub fn last_modified(modified: SystemTime) -> Option<String> {
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|age| crate::response::format_http_date(age.as_secs()))
+}
+
+/// Date-form `If-Range` comparison: the client's date must equal `Last-Modified` exactly
+/// (RFC 9110 §13.1.5).
+///
+/// This is what keeps a resumable download resumable now that a streamed file's ETag is weak: a
+/// weak entity-tag may not satisfy `If-Range`, but a date the origin itself published may. A
+/// value that is not the exact date (a stale one, or an entity-tag) disables the range, and the
+/// client receives the full representation — the correct fallback.
+pub fn if_range_date_matches(value: &str, last_modified: &str) -> bool {
+    let value = value.trim();
+    !value.starts_with("W/") && !value.starts_with('"') && value == last_modified.trim()
+}
+
+/// A static file answer decided from metadata alone: status, headers, and the byte range that
+/// must be streamed from the file.
+///
+/// Deciding before opening the file is what lets a streamed answer publish a `Content-Length` and
+/// a validator, answer a conditional request without touching the body, and keep the whole
+/// representation out of memory.
+#[derive(Debug)]
+pub struct FilePlan {
+    pub status: u16,
+    pub status_text: &'static str,
+    pub headers: Vec<(&'static str, String)>,
+    /// `(offset, length)` of the bytes to stream; `None` when the answer carries no body.
+    pub body: Option<(u64, u64)>,
+}
+
+/// Plan the answer for one file from its metadata.
+///
+/// The rules mirror [`serve_static_with_range`] — the same 304 / 206 / 416 / 200 decisions — with
+/// two differences forced by the single pass: the validator is [`file_etag`] over metadata instead
+/// of a content hash, and `If-Range` also accepts the `Last-Modified` date this function publishes.
+pub fn plan_file(
+    filename: &str,
+    len: u64,
+    modified: Option<SystemTime>,
+    if_none_match: Option<&str>,
+    if_range: Option<&str>,
+    range: Option<&str>,
+    max_age_secs: u32,
+) -> FilePlan {
+    let ext = filename.rsplit('.').next().unwrap_or("");
+    let mime = mime_from_extension(ext);
+    let etag = file_etag(len, modified);
+    let last_modified = modified.and_then(last_modified);
+    let cache_control = format!("public, max-age={}", max_age_secs);
+
+    let mut common = Vec::with_capacity(5);
+    common.push(("ETag", etag.clone()));
+    if let Some(ref date) = last_modified {
+        common.push(("Last-Modified", date.clone()));
+    }
+    common.push(("Cache-Control", cache_control));
+    common.push(("Accept-Ranges", "bytes".to_string()));
+
+    // Conditional GET: 304 Not Modified (weak comparison, RFC 9110 §13.1.2).
+    if let Some(req_etag) = if_none_match
+        && etag_matches(req_etag, &etag)
+    {
+        return FilePlan {
+            status: 304,
+            status_text: "Not Modified",
+            headers: common,
+            body: None,
+        };
+    }
+
+    let range_usable = if_range.is_none_or(|candidate| {
+        if_range_matches(candidate, &etag)
+            || last_modified
+                .as_deref()
+                .is_some_and(|date| if_range_date_matches(candidate, date))
+    });
+    let decision = match range {
+        Some(value) if range_usable => parse_range_header(value, len),
+        _ => RangeDecision::Ignore,
+    };
+
+    match decision {
+        RangeDecision::Unsatisfiable => FilePlan {
+            status: 416,
+            status_text: "Range Not Satisfiable",
+            headers: {
+                let mut headers = common;
+                headers.push(("Content-Range", format!("bytes */{}", len)));
+                headers
+            },
+            body: None,
+        },
+        RangeDecision::Satisfiable { start, end } => FilePlan {
+            status: 206,
+            status_text: "Partial Content",
+            headers: {
+                let mut headers = common;
+                headers.push(("Content-Type", mime.to_string()));
+                headers.push(("Content-Range", format!("bytes {}-{}/{}", start, end, len)));
+                headers.push(("Content-Length", (end - start + 1).to_string()));
+                headers
+            },
+            body: Some((start, end - start + 1)),
+        },
+        RangeDecision::Ignore => FilePlan {
+            status: 200,
+            status_text: "OK",
+            headers: {
+                let mut headers = common;
+                headers.push(("Content-Type", mime.to_string()));
+                headers.push(("Content-Length", len.to_string()));
+                headers
+            },
+            body: Some((0, len)),
+        },
+    }
 }
 
 /// Builds an optimized Response for static files with caching.
@@ -526,5 +665,145 @@ mod tests {
                 .map(|(_, v)| v.as_str()),
             Some("public, max-age=60")
         );
+    }
+
+    fn header<'a>(plan: &'a FilePlan, name: &str) -> Option<&'a str> {
+        plan.headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn file_time(secs: u64) -> SystemTime {
+        UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn a_metadata_validator_is_weak_and_names_the_length_and_the_mtime() {
+        let modified = file_time(1_700_000_000);
+        let etag = file_etag(10, Some(modified));
+        assert!(etag.starts_with("W/\""), "{etag}");
+        assert!(etag.starts_with("W/\"a-"), "{etag}");
+        // Without an mtime the length is all the filesystem knows.
+        assert_eq!(file_etag(10, None), "W/\"a\"");
+        // A weak tag must never satisfy a strong comparison.
+        assert!(!if_range_matches(&etag, &etag));
+        assert!(if_range_matches(&etag[2..], &etag[2..]));
+        // The published date is the same IMF-fixdate `Date` uses.
+        assert_eq!(
+            last_modified(modified).as_deref(),
+            Some("Tue, 14 Nov 2023 22:13:20 GMT")
+        );
+        assert_eq!(
+            last_modified(UNIX_EPOCH - std::time::Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_planned_file_answer_publishes_the_metadata_validator_and_the_length() {
+        let modified = file_time(1_700_000_000);
+        let etag = file_etag(10, Some(modified));
+
+        let full = plan_file("a.txt", 10, Some(modified), None, None, None, 60);
+        assert_eq!(full.status, 200);
+        assert_eq!(header(&full, "ETag"), Some(etag.as_str()));
+        assert_eq!(
+            header(&full, "Last-Modified"),
+            Some("Tue, 14 Nov 2023 22:13:20 GMT")
+        );
+        assert_eq!(
+            header(&full, "Content-Type"),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(header(&full, "Content-Length"), Some("10"));
+        assert_eq!(header(&full, "Accept-Ranges"), Some("bytes"));
+        assert_eq!(header(&full, "Cache-Control"), Some("public, max-age=60"));
+        assert_eq!(full.body, Some((0, 10)));
+
+        // Revalidation is a weak comparison: the tag the server published matches as sent.
+        let not_modified = plan_file("a.txt", 10, Some(modified), Some(&etag), None, None, 60);
+        assert_eq!(not_modified.status, 304);
+        assert_eq!(not_modified.body, None);
+        assert_eq!(header(&not_modified, "ETag"), Some(etag.as_str()));
+        assert_eq!(header(&not_modified, "Content-Length"), None);
+
+        let partial = plan_file(
+            "a.txt",
+            10,
+            Some(modified),
+            None,
+            None,
+            Some("bytes=2-5"),
+            60,
+        );
+        assert_eq!(partial.status, 206);
+        assert_eq!(header(&partial, "Content-Range"), Some("bytes 2-5/10"));
+        assert_eq!(header(&partial, "Content-Length"), Some("4"));
+        assert_eq!(partial.body, Some((2, 4)));
+
+        let unsatisfiable = plan_file(
+            "a.txt",
+            10,
+            Some(modified),
+            None,
+            None,
+            Some("bytes=99-"),
+            60,
+        );
+        assert_eq!(unsatisfiable.status, 416);
+        assert_eq!(header(&unsatisfiable, "Content-Range"), Some("bytes */10"));
+        assert_eq!(unsatisfiable.body, None);
+    }
+
+    #[test]
+    fn a_weak_etag_does_not_satisfy_if_range_but_the_published_date_does() {
+        let modified = file_time(1_700_000_000);
+        let etag = file_etag(10, Some(modified));
+        let date = last_modified(modified).unwrap();
+
+        // The validator this route publishes is weak, so it may not satisfy `If-Range`
+        // (RFC 9110 §13.1.5) — the client gets the full representation instead of a range
+        // whose bytes it cannot verify.
+        let weak = plan_file(
+            "a.txt",
+            10,
+            Some(modified),
+            None,
+            Some(&etag),
+            Some("bytes=0-1"),
+            60,
+        );
+        assert_eq!(weak.status, 200);
+        assert_eq!(weak.body, Some((0, 10)));
+
+        // The date the same answer published can, and this is what keeps a resumable
+        // download resumable.
+        let dated = plan_file(
+            "a.txt",
+            10,
+            Some(modified),
+            None,
+            Some(&date),
+            Some("bytes=0-1"),
+            60,
+        );
+        assert_eq!(dated.status, 206);
+        assert_eq!(dated.body, Some((0, 2)));
+
+        let stale = plan_file(
+            "a.txt",
+            10,
+            Some(modified),
+            None,
+            Some("Tue, 14 Nov 2023 22:13:21 GMT"),
+            Some("bytes=0-1"),
+            60,
+        );
+        assert_eq!(stale.status, 200);
+
+        assert!(if_range_date_matches(&date, &date));
+        assert!(!if_range_date_matches(&format!("W/{date}"), &date));
+        assert!(!if_range_date_matches(&etag, &date));
     }
 }
