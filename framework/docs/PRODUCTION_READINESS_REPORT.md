@@ -703,8 +703,10 @@ build took 44.26 s.
    that never calls it still answers any `Host`, which is what every other framework here does
    too — but the redirect/cache decisions that trust this header are then unprotected.
 3. **No CSRF protection.**
-4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer, so one bucket per
-   proxy). **No authentication middleware** (JWT is a library, not middleware).
+4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer — or, once
+   `enable_trusted_proxies` names the proxies in front, on the forwarded caller the chain
+   resolves to, so one bucket per client rather than per proxy). **No authentication middleware**
+   (JWT is a library, not middleware).
 5. **~~Generic handler errors map to 400, not 500~~ — closed 2026-10-24.** The blanket bound is now
    `E: IntoResponseError`, so the error type declares its status: `AetherError::Io` answers 500 and
    `Timeout` 504 with the internal message redacted, while `&'static str`/`String` keep the 400 they

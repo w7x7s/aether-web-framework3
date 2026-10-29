@@ -129,8 +129,13 @@ Notes that matter in production:
   and then stalls costs a task and a socket buffer for that long, no longer. The HTTP/2 handshake
   that follows is bounded by `read_timeout` on both paths (ALPN-`h2` and h2c), so a connection that
   sends the preface and stops mid-settings is closed rather than held open.
-- Behind a TLS-terminating proxy this is still the proxy you see in `peer_addr()`; rate limiting
-  keyed on it therefore has one bucket per proxy until signed forwarded-client identity exists.
+- Behind a TLS-terminating proxy this is still the proxy you see in `peer_addr()`. A caller that
+  needs the client's own address calls `AetherApp::enable_trusted_proxies` with the CIDR blocks of
+  every proxy in front of it; the chain is then walked right to left and stops at the first hop
+  that is not itself listed, `RequestContext::client_addr()` returns that address, and the rate
+  limiter keys on it (`peer_addr()` keeps naming the socket). The headers are unsigned, so the
+  list is what makes them believable: without one every forwarded claim is ignored, and a chain
+  that crosses a proxy you did not list is not transparent.
 
 Verified by 9 unit tests in `framework/aether/src/tls.rs` and 9 wire tests in
 `framework/tests/tests/tls_e2e.rs`, which mint a throwaway CA and leaf per run with `rcgen`

@@ -20,8 +20,8 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **604 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-29 on the track-97 tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+- `cargo test --workspace` — **617 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-29 on the track-98a tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
   and the 97 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
@@ -108,10 +108,11 @@ row was exercised by tests or a live server check.
   `accepts_identity` unit test (only an explicit `identity;q=0` or a bare `*;q=0` refuses the
   stored representation) plus three `http_e2e` wire tests (`directory_listing_is_opt_in_and_never_widens_the_resolver`,
   `a_directory_with_an_index_page_is_still_that_page`, `precompressed_variants_are_selected_by_accept_encoding`)
-  plus one `app.rs` doc test for `static_dir_with_options` — took it to 604. Every
+  plus one `app.rs` doc test for `static_dir_with_options` — took it to 604, and track 98a's ten
+  `forwarded` unit tests plus three `http_e2e` wire tests took it to 617. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **336 unit tests** in the crates, **259 integration tests
-  across 19 checked-in targets** (`http_e2e` 70 raw-socket wire tests — the
+  **346 unit tests** in the crates, **262 integration tests
+  across 19 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -351,7 +352,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Deterministic pipeline order | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Fixed order: security → CORS → compression → log |
 | User-defined middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `AetherApp::use_middleware` / `RouteGroup::use_middleware`: `Fn(RequestContext, Next) -> Future<Response>`; registration-order execution, short-circuit support; 13 wire tests in `tests/tests/user_middleware.rs` (eight app-wide/group, five per-route since track 94). Chain composes at registration time, so it wraps routes added afterwards only if they are added afterwards. Since PROB-0017 it also wraps a WebSocket route's **upgrade request** (see the WebSocket section) |
 | Per-route middleware | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `route_sync_with`, `route_async_with` and `ws_with` (delivered 2026-10-29, track 94); the empty-prefix group stays as the prefix-scoped form and produces the same wire result |
-| Rate limiting | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_rate_limit(RateLimitConfig)`: per-client token bucket keyed on the TCP peer, applied before routing, 429 with a non-zero `Retry-After` and the connection kept; dead-client sweep, fail-open (counted on `AetherApp::rate_limiter()`) at the tracked-client ceiling. 10 unit + 2 wire tests. Behind a proxy one bucket covers every client |
+| Rate limiting | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_rate_limit(RateLimitConfig)`: per-client token bucket applied before routing, keyed on the caller `RequestContext::client_addr()` resolves — the peer when no proxy list is configured, the forwarded identity otherwise (see *Forwarded client identity*) — with 429, a non-zero `Retry-After` and the connection kept; dead-client sweep, fail-open (counted on `AetherApp::rate_limiter()`) at the tracked-client ceiling. 10 unit + 4 wire tests. Two of the wire tests are the proxy split: one forwarded client cannot spend another's budget, and a claim from an unlisted peer buys no second bucket |
+| Forwarded client identity | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_trusted_proxies`: the list is a CIDR set (`TrustedProxies`), a hop is believed only when the address that delivered it is on the list, and the chain is walked right to left, so the resolved caller is the nearest untrusted hop. `Forwarded` (RFC 7239) wins over `X-Forwarded-For` when both are present rather than the two being mixed; repeated field lines are joined into one value in wire order before the walk (RFC 9110 §5.2), so a line the client planted cannot outrank the line a proxy appended; a malformed element stops the walk and nothing to its left is believed; 32-hop cap; ports, brackets and IPv4-mapped IPv6 canonicalised. The value reaches handlers as `RequestContext::client_addr()` while `peer_addr()` keeps naming the socket, and the limiter keys on it. Registration refuses an empty list and `0.0.0.0/0`/`::/0`. 10 unit tests in `framework/middleware/src/forwarded.rs` + 3 wire tests |
 | Host validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_host_validation(&[…])`: allow-list where `*.example.com` is sub-at-any-depth and never the apex, ports/trailing root dot normalised, scheme/path/userinfo refused, 400 with a body that never echoes the host, applied before routing. Panics on an unparsable entry so a typo cannot silently widen the list. 7 unit + 1 wire test |
 | Authentication middleware | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | JWT **validator** exists, but no middleware integration |
 
@@ -414,7 +416,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 336 in-crate tests, re-measured 2026-10-29 on the track-97 tree (`cargo test --workspace`: 604 passed / 0 failed / 1 ignored, incl. 259 integration + 9 doc) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 346 in-crate tests, re-measured 2026-10-29 on the track-98a tree (`cargo test --workspace`: 617 passed / 0 failed / 1 ignored, incl. 262 integration + 9 doc) |
 | Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 259 tests across 19 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29), largest being `tests/http_e2e.rs` (70 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, the opt-in directory listing and pre-compressed static selection, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
@@ -465,7 +467,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 112 |
+| VERIFIED_IMPLEMENTED | 113 |
 | PARTIALLY_IMPLEMENTED | 5 |
 | NOT_IMPLEMENTED | 16 |
 | BROKEN | 0 |
@@ -473,7 +475,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | UNWIRED_IMPLEMENTATION | 0 |
 | NOT_APPLICABLE | 2 |
 
-Total: 135 rows.
+Total: 136 rows.
 
 The totals are the literal row counts in the table above — every five-column `| Feature | Aether | … |`
 row, with `cells[1]` taken as the status word before its first parenthesis. Recounted 2026-10-29 by
@@ -497,8 +499,10 @@ was left at 108 / 6 / 19, so for one track the section and the table it summaris
 same defect class the register's B11 records, found here while recounting (the file itself read
 110 / 5 / 18 at track 96's tree). Track 97 moves the two rows it implemented — *Directory listing*
 and *Pre-compressed `.gz`/`.br` assets* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, so the
-table now reads **112 / 5 / 16 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file with
-the rule above on the track-97 tree.
+table read **112 / 5 / 16 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file with
+the rule above on the track-97 tree. Track 98a adds a row rather than moving one — *Forwarded
+client identity* — so the total grows to 136 and the first cell to 113: **113 / 5 / 16 / 0 / 0 /
+0 / 2 = 136**, recounted the same way on the track-98a tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -515,7 +519,7 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    optional process-wide reporter — `aether::set_error_reporter`, given
    `aether::ErrorReport { request_id, status, code, detail }` — under the response's own
    `X-Request-ID`. The request serial is carried as a task-local through `tokio::spawn`
-   (`aether/src/serve.rs:708-715`), so the hot path allocates nothing; the id string is formatted only
+   (`aether/src/serve.rs:726-733`), so the hot path allocates nothing; the id string is formatted only
    on the failure path. A type that redacts stays silent until it opts in via `redacted_detail`,
    and a 4xx is never reported. Pinned by
    `a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_id`.

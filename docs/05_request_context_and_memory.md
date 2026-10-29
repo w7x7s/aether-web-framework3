@@ -22,7 +22,7 @@
 
 الكتلة أدناه هي `framework/aether/src/app.rs:378-417` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
 من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:299`
-و`lines_for` دالة خاصة عند `app.rs:665`):
+و`lines_for` دالة خاصة عند `app.rs:679`):
 
 ```rust
 pub struct RequestContext {
@@ -73,6 +73,9 @@ impl RequestContext {
 > تُبنى من نفس الحلقة ولكن بحقل واحد لكل اسم، ولا يقرأ منها أي منطق داخلي.
 > الحقول `peer_addr` و`extensions` أُضيفا بعد كتابة هذه الصفحة أول مرة؛ ترك القائمة عليهما كان
 > يجعلها تصف بنيةً لم تعد موجودة.
+> و`peer_addr` يبقى عنوان المقبس أبداً؛ الهوية التي عُزي إليها الطلب تُقرأ من `ctx.client_addr()`،
+> وهي `peer_addr` نفسها ما لم تسمِّ `enable_trusted_proxies` الوكلاء الموثوقين، وعندها فقط تُحل من
+> سلسلة `Forwarded`/`X-Forwarded-For`.
 
 ---
 
@@ -125,8 +128,8 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
   `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:246-255`
-  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:2237` و`app.rs:2331`).
-  أما مخارج الأخطاء والرفض (`app.rs:1981` و`:2490` و`:2540` و`:2940`)
+  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:2279` و`app.rs:2373`).
+  أما مخارج الأخطاء والرفض (`app.rs:2023` و`:2532` و`:2582` و`:3000`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.
