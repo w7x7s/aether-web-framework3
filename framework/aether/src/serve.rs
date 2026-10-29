@@ -44,6 +44,9 @@ pub(crate) struct ServiceCore {
     pub ws_handlers: HashMap<u32, WsHandlerFn>,
     /// The middleware each registered WebSocket route carries, in app-then-group order.
     pub ws_middleware: HashMap<u32, Arc<Vec<MiddlewareEntry>>>,
+    /// The subprotocols each registered WebSocket route accepts, in preference order. A route
+    /// absent here declared none, so any client offer is ignored rather than refused.
+    pub ws_subprotocols: HashMap<u32, Arc<Vec<String>>>,
     pub state: Arc<AppStateContainer>,
     pub limits: Arc<ServerLimits>,
     pub cors: Option<Arc<CorsMiddleware>>,
@@ -197,6 +200,9 @@ pub(crate) enum ServeOutcome {
         ctx: RequestContext,
         handler: WsHandlerFn,
         ws_memory: u64,
+        /// The subprotocol the route agreed with this client, if the route declares any and the
+        /// client offered one. The frontend echoes it in the `101`.
+        protocol: Option<String>,
     },
     /// The peer left while the handler was running: the handler was aborted, no response was
     /// produced, and there is nobody left to write one to. The frontend closes what remains of
@@ -464,25 +470,76 @@ impl ServiceCore {
                                         key.as_deref(),
                                     ) {
                                         Ok(accept) => {
-                                            // A WS session keeps its reassembly buffers for the
-                                            // whole negotiated life (default 16 MiB message + 16
-                                            // MiB frame), an order of magnitude above the HTTP
-                                            // charge. This is the session's own headroom on top
-                                            // of what the connection already holds; the frontend
-                                            // adds it to its re-pricing.
-                                            let ws_memory = ws.max_message_bytes as u64
-                                                + ws.max_frame_bytes as u64
-                                                + 16 * 1024;
-                                            return ServeOutcome::WebSocketUpgrade {
-                                                accept,
-                                                ctx,
-                                                // `WsHandlerFn` already *is* an `Arc<dyn Fn..>` and
-                                                // the map holds one per route, so the entry is
-                                                // `&Arc<WsHandlerFn>` and cloning it is the cheap
-                                                // refcount bump the frontend needs.
-                                                handler: ws_handler_ref.clone(),
-                                                ws_memory,
+                                            // RFC 6455 §4.2.2: the server picks at most one of
+                                            // the client's offered subprotocols and echoes it.
+                                            // A route that declares none ignores the offer, which
+                                            // is the pre-negotiation behaviour every existing
+                                            // route keeps. A route that declares some must refuse
+                                            // an offer it cannot meet: a client that asked for a
+                                            // subprotocol is required to fail the connection when
+                                            // the `101` names none, so answering `101` would only
+                                            // move that failure somewhere the client cannot
+                                            // explain. Only a route-declared name is ever echoed.
+                                            let mut unmatched = false;
+                                            let protocol = match self
+                                                .ws_subprotocols
+                                                .get(&handler_id)
+                                            {
+                                                None => None,
+                                                Some(supported) => {
+                                                    let declared: Vec<&str> = supported
+                                                        .iter()
+                                                        .map(String::as_str)
+                                                        .collect();
+                                                    let offered_values =
+                                                        ctx.header_values("sec-websocket-protocol");
+                                                    let offered = if offered_values.is_empty() {
+                                                        None
+                                                    } else {
+                                                        Some(offered_values.join(", "))
+                                                    };
+                                                    match aether_websocket::select_subprotocol(
+                                                        offered.as_deref(),
+                                                        &declared,
+                                                    ) {
+                                                        aether_websocket::ProtocolSelection::Agreed(
+                                                            name,
+                                                        ) => Some(name.to_string()),
+                                                        aether_websocket::ProtocolSelection::NoMatch => {
+                                                            unmatched = true;
+                                                            None
+                                                        }
+                                                        aether_websocket::ProtocolSelection::NotOffered => {
+                                                            None
+                                                        }
+                                                    }
+                                                }
                                             };
+                                            if unmatched {
+                                                Response::status(400, "Bad Request")
+                                            } else {
+                                                // A WS session keeps its reassembly buffers for
+                                                // the whole negotiated life (default 16 MiB
+                                                // message + 16 MiB frame), an order of magnitude
+                                                // above the HTTP charge. This is the session's own
+                                                // headroom on top of what the connection already
+                                                // holds; the frontend adds it to its re-pricing.
+                                                let ws_memory = ws.max_message_bytes as u64
+                                                    + ws.max_frame_bytes as u64
+                                                    + 16 * 1024;
+                                                return ServeOutcome::WebSocketUpgrade {
+                                                    accept,
+                                                    ctx,
+                                                    // `WsHandlerFn` already *is* an
+                                                    // `Arc<dyn Fn..>` and the map holds one per
+                                                    // route, so the entry is `&Arc<WsHandlerFn>`
+                                                    // and cloning it is the cheap refcount bump
+                                                    // the frontend needs.
+                                                    handler: ws_handler_ref.clone(),
+                                                    ws_memory,
+                                                    protocol,
+                                                };
+                                            }
                                         }
                                         Err(HandshakeError::UnsupportedVersion) => {
                                             let mut res = Response::status(426, "Upgrade Required");

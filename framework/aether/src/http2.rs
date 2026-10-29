@@ -1072,6 +1072,7 @@ mod tests {
             handlers,
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
+            ws_subprotocols: HashMap::new(),
             state: Arc::new(AppStateContainer::default()),
             limits: Arc::new(ServerLimits {
                 keep_alive_timeout: budget,
@@ -1273,6 +1274,7 @@ mod tests {
             handlers,
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
+            ws_subprotocols: HashMap::new(),
             state: Arc::new(AppStateContainer::default()),
             limits: Arc::new(ServerLimits {
                 write_timeout,

@@ -1,9 +1,10 @@
 //! # Aether WebSocket (RFC 6455)
 //!
-//! Opening handshake validation, strict structural frame parsing, and a bounded connection
-//! driver with fragmentation assembly, automatic pong replies, and the closing handshake.
+//! Opening handshake validation, subprotocol selection, strict structural frame parsing, and a
+//! bounded connection driver with fragmentation assembly, automatic pong replies, and the
+//! closing handshake.
 //!
-//! Extensions (permessage-deflate) and subprotocol negotiation are not implemented.
+//! Extensions (permessage-deflate) are not implemented.
 
 use aether_core::error::AetherError;
 
@@ -11,7 +12,10 @@ pub mod connection;
 pub mod handshake;
 
 pub use connection::{Message, WebSocket, WebSocketLimits, WsError};
-pub use handshake::{HandshakeError, WS_GUID, accept_for_key, validate_handshake};
+pub use handshake::{
+    HandshakeError, ProtocolSelection, WS_GUID, accept_for_key, select_subprotocol,
+    validate_handshake,
+};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum WsOpcode {

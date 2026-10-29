@@ -89,6 +89,80 @@ pub fn validate_handshake(
     Ok(accept_for_key(key))
 }
 
+/// What the server should put in the response's `Sec-WebSocket-Protocol`, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolSelection<'a> {
+    /// The client offered no subprotocol: the response carries no `Sec-WebSocket-Protocol`.
+    NotOffered,
+    /// The client offered this name and the route supports it; echo it in the `101`.
+    Agreed(&'a str),
+    /// The client offered at least one subprotocol and the route supports none of them.
+    NoMatch,
+}
+
+/// Selects the subprotocol to echo, per RFC 6455 §4.2.2.
+///
+/// `supported` is the route's declaration in its own preference order, and the first entry the
+/// client offered wins regardless of where the client listed it. Only a string from `supported`
+/// is ever returned — never a client-supplied token — so the echoed value cannot carry bytes the
+/// client chose. Names are case-sensitive tokens (RFC 6455 §4.1); OWS around each offered token
+/// is ignored, and an offer that is empty once split counts as no offer at all. A declared name
+/// that is not a valid HTTP token is skipped, so a bad declaration cannot split the response.
+pub fn select_subprotocol<'a>(
+    offered: Option<&str>,
+    supported: &[&'a str],
+) -> ProtocolSelection<'a> {
+    let Some(offered) = offered else {
+        return ProtocolSelection::NotOffered;
+    };
+    for candidate in supported {
+        if !is_http_token(candidate) {
+            continue;
+        }
+        for token in offered.split(',') {
+            let token = token.trim_matches([' ', '\t']);
+            if !token.is_empty() && token == *candidate {
+                return ProtocolSelection::Agreed(candidate);
+            }
+        }
+    }
+    // Re-scan only to tell "the client offered nothing" from "nothing matched"; the second
+    // answer is the one a route with a declared protocol list has to refuse.
+    if offered
+        .split(',')
+        .any(|token| !token.trim_matches([' ', '\t']).is_empty())
+    {
+        ProtocolSelection::NoMatch
+    } else {
+        ProtocolSelection::NotOffered
+    }
+}
+
+/// RFC 9110 §5.6.2 `tchar`, the only bytes a subprotocol name may contain.
+fn is_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 /// Computes `Sec-WebSocket-Accept` for a client key, without validating it.
 pub fn accept_for_key(key: &str) -> String {
     let mut input = Vec::with_capacity(key.len() + WS_GUID.len());
@@ -299,5 +373,76 @@ mod tests {
         assert_eq!(base64_decode("T==="), None);
         assert_eq!(base64_decode("TQ="), None);
         assert_eq!(base64_decode("TQ==="), None);
+    }
+
+    #[test]
+    fn selection_prefers_the_routes_declared_order() {
+        // The client's order is not the tie-breaker: `supported` is the route's preference.
+        assert_eq!(
+            select_subprotocol(Some("superchat, chat"), &["chat", "superchat"]),
+            ProtocolSelection::Agreed("chat")
+        );
+        assert_eq!(
+            select_subprotocol(Some("superchat"), &["chat", "superchat"]),
+            ProtocolSelection::Agreed("superchat")
+        );
+    }
+
+    #[test]
+    fn selection_ignores_ows_and_is_case_sensitive() {
+        assert_eq!(
+            select_subprotocol(Some(" chat ,\tsuperchat "), &["superchat"]),
+            ProtocolSelection::Agreed("superchat")
+        );
+        // Subprotocol names are case-sensitive tokens, not HTTP field names.
+        assert_eq!(
+            select_subprotocol(Some("CHAT"), &["chat"]),
+            ProtocolSelection::NoMatch
+        );
+        assert_eq!(
+            select_subprotocol(Some("chat, chat"), &["chat"]),
+            ProtocolSelection::Agreed("chat")
+        );
+    }
+
+    #[test]
+    fn no_offer_is_distinct_from_no_match() {
+        assert_eq!(
+            select_subprotocol(None, &["chat"]),
+            ProtocolSelection::NotOffered
+        );
+        for empty in ["", "   ", ",\t,"] {
+            assert_eq!(
+                select_subprotocol(Some(empty), &["chat"]),
+                ProtocolSelection::NotOffered,
+                "offer {empty:?} carries no token"
+            );
+        }
+        assert_eq!(
+            select_subprotocol(Some("superchat"), &["chat"]),
+            ProtocolSelection::NoMatch
+        );
+        assert_eq!(
+            select_subprotocol(Some("superchat"), &[]),
+            ProtocolSelection::NoMatch
+        );
+    }
+
+    #[test]
+    fn only_a_declared_name_is_ever_echoed() {
+        // A client token that the route did not declare is never the answer, and neither is a
+        // declared name that is not a valid token (which could otherwise split the response).
+        assert_eq!(
+            select_subprotocol(Some("chat\r\nX-Injected: 1"), &["chat"]),
+            ProtocolSelection::NoMatch
+        );
+        assert_eq!(
+            select_subprotocol(Some("chat"), &["ch at"]),
+            ProtocolSelection::NoMatch
+        );
+        assert_eq!(
+            select_subprotocol(Some("chat"), &["chat\r\nX-Injected: 1"]),
+            ProtocolSelection::NoMatch
+        );
     }
 }

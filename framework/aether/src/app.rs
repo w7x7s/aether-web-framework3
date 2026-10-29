@@ -758,6 +758,9 @@ pub struct AetherApp {
     /// Stored per route and unfolded at serve time, because the chain's terminal here hands the
     /// request to the socket instead of answering it, so it cannot be pre-bound at registration.
     ws_middleware: HashMap<u32, Arc<Vec<MiddlewareEntry>>>,
+    /// The subprotocols a WebSocket route accepts, in the route's preference order. Absent means
+    /// the route declared none, so a client's offer is ignored rather than negotiated.
+    ws_subprotocols: HashMap<u32, Arc<Vec<String>>>,
     next_id: u32,
     limits: ServerLimits,
     state: AppStateContainer,
@@ -796,6 +799,7 @@ impl AetherApp {
             handlers: HashMap::new(),
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
+            ws_subprotocols: HashMap::new(),
             next_id: 1,
             limits,
             state: AppStateContainer::new(),
@@ -1238,7 +1242,37 @@ impl AetherApp {
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.ws_scoped(path, handler, &[])
+        self.ws_scoped(path, handler, &[], &[])
+    }
+
+    /// [`ws`](Self::ws) that negotiates a subprotocol with the client.
+    ///
+    /// `protocols` is this route's declaration in **its** preference order (RFC 6455 §4.2.2
+    /// leaves the choice to the server). If the client's `Sec-WebSocket-Protocol` offer names
+    /// any of them, the first declared name that the client also offered is echoed in the
+    /// `101`, whatever order the client listed them in. Only a declared name is ever echoed, so
+    /// a client cannot put its own bytes on the response.
+    ///
+    /// A client that offers no subprotocol gets the plain upgrade. A client that offers some and
+    /// matches none gets **`400 Bad Request`** and no session: a client that asked for a
+    /// subprotocol is required to fail the connection when the `101` names none, so a `101`
+    /// would only relocate that failure. Routes registered with [`ws`](Self::ws) declare
+    /// nothing and ignore any offer, which is what every existing route does.
+    ///
+    /// The session is not told which subprotocol was selected: the handler already knows the
+    /// route it serves, and the client's choice is in the request headers the guard chain sees
+    /// ([`RequestContext::header`]) if it needs the raw offer.
+    pub fn ws_subprotocols<F, Fut>(
+        &mut self,
+        path: &str,
+        protocols: &[&str],
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.ws_scoped(path, handler, &[], protocols)
     }
 
     /// [`ws`](Self::ws) whose chain is the app-wide middleware followed by `middleware` for this
@@ -1258,13 +1292,20 @@ impl AetherApp {
         MFut: Future<Output = O> + Send + 'static,
         O: IntoResponse + Send + 'static,
     {
-        self.ws_scoped(path, handler, &[middleware_entry(middleware)])
+        self.ws_scoped(path, handler, &[middleware_entry(middleware)], &[])
     }
 
     /// `ws` with the extra middleware a [`RouteGroup`] contributes, in the same order as
     /// [`route_sync_scoped`](Self::route_sync_scoped) composes it: app middleware first, then
-    /// group middleware.
-    fn ws_scoped<F, Fut>(&mut self, path: &str, handler: F, scoped: &[MiddlewareEntry]) -> &mut Self
+    /// group middleware. `protocols` is the route's subprotocol declaration in preference order;
+    /// see [`ws_subprotocols`](Self::ws_subprotocols).
+    fn ws_scoped<F, Fut>(
+        &mut self,
+        path: &str,
+        handler: F,
+        scoped: &[MiddlewareEntry],
+        protocols: &[&str],
+    ) -> &mut Self
     where
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -1276,6 +1317,12 @@ impl AetherApp {
         chain.extend(self.user_middleware.iter().map(Arc::clone));
         chain.extend(scoped.iter().map(Arc::clone));
         self.ws_middleware.insert(id, Arc::new(chain));
+        if !protocols.is_empty() {
+            self.ws_subprotocols.insert(
+                id,
+                Arc::new(protocols.iter().map(|name| name.to_string()).collect()),
+            );
+        }
         let handler = Arc::new(handler);
         self.ws_handlers.insert(
             id,
@@ -1726,6 +1773,7 @@ impl AetherServer {
             handlers: app.handlers,
             ws_handlers: app.ws_handlers,
             ws_middleware: app.ws_middleware,
+            ws_subprotocols: app.ws_subprotocols,
             state: Arc::new(app.state),
             limits: Arc::clone(&limits),
             cors: app.cors.map(Arc::new),
@@ -2164,6 +2212,7 @@ impl AetherServer {
                                         ctx,
                                         handler,
                                         ws_memory,
+                                        protocol,
                                     } => {
                                         // A WS session keeps its reassembly buffers for the
                                         // whole negotiated life, an order of magnitude above
@@ -2206,11 +2255,22 @@ impl AetherServer {
                                             }
                                             return;
                                         }
+                                        // RFC 6455 §4.2.2 only allows the response to name a
+                                        // subprotocol the client offered, and the core already
+                                        // picked one from the route's own declaration — so this
+                                        // line never carries client bytes.
+                                        let protocol_line = match &protocol {
+                                            Some(name) => {
+                                                format!("Sec-WebSocket-Protocol: {name}\r\n")
+                                            }
+                                            None => String::new(),
+                                        };
                                         let handshake = format!(
                                             "HTTP/1.1 101 Switching Protocols\r\n\
                                              Upgrade: websocket\r\n\
                                              Connection: Upgrade\r\n\
-                                             Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                                             Sec-WebSocket-Accept: {accept}\r\n\
+                                             {protocol_line}\r\n"
                                         );
                                         let handshake_write = async {
                                             stream.write_all(handshake.as_bytes()).await?;
@@ -2660,7 +2720,26 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app.ws_scoped(&full_path, handler, &self.middleware);
+        self.app
+            .ws_scoped(&full_path, handler, &self.middleware, &[]);
+        self
+    }
+
+    /// Register a WebSocket endpoint that negotiates a subprotocol, under the group prefix and
+    /// with the group's middleware. See [`AetherApp::ws_subprotocols`].
+    pub fn ws_subprotocols<F, Fut>(
+        &mut self,
+        path: &str,
+        protocols: &[&str],
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let full_path = format!("{}{}", self.prefix, path);
+        self.app
+            .ws_scoped(&full_path, handler, &self.middleware, protocols);
         self
     }
 }
