@@ -69,9 +69,10 @@ rather than only by an external harness.
 ## Not implemented (selected)
 
 HTTP/3, HTTP/2 server push, the `Upgrade: h2c` exchange (deprecated by RFC 9113 §3.1; cleartext
-HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming
-request/response bodies, static-file `sendfile`, a dedicated single-route middleware API, authentication
-middleware, and directory listing. Certificate revocation (OCSP/CRL) is not enforced. This list is not exhaustive; the matrix is.
+HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming *request* bodies
+(response bodies and static files stream), literal `sendfile(2)`, and WebSocket
+permessage-deflate. Certificate revocation (OCSP/CRL) is not enforced. This list is not exhaustive;
+the matrix is.
 
 ## Typed extractors
 
@@ -232,9 +233,12 @@ the number that bites. `max_connections`, `read_timeout` and `tls_handshake_time
 app.static_dir_with_cache("/files", "./public", 3600);
 ```
 
-Directories return 404 (no listing). Files are read into memory; there is no `sendfile` or
-pre-compressed variant selection. Single and suffix byte ranges are supported with `206`,
-`416`, `Content-Range`, and strong `If-Range` handling. `.`/`..` traversal, percent-encoded
+Directories return 404 unless `StaticDirOptions::directory_listing` is on, and a
+pre-compressed `.br`/`.gz` sibling is served when `precompressed` is set. Files are streamed from
+disk in 64 KiB chunks rather than read into memory, so a `HEAD`, `304` or `416` never opens the
+payload. Single and suffix byte ranges are supported with `206`, `416`, `Content-Range`, and
+`If-Range` matching the published `Last-Modified` date (the ETag is a weak metadata validator and
+does not satisfy `If-Range`). `.`/`..` traversal, percent-encoded
 traversal, Windows alternate data streams, reserved device names, and trailing dots/spaces are
 rejected.
 

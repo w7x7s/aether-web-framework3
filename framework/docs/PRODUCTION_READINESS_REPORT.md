@@ -104,9 +104,9 @@ Status counts (136 audited rows, recounted mechanically on 2026-10-29 on the tra
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 115 |
+| VERIFIED_IMPLEMENTED | 117 |
 | PARTIALLY_IMPLEMENTED | 5 |
-| NOT_IMPLEMENTED | 14 |
+| NOT_IMPLEMENTED | 12 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -123,17 +123,19 @@ awk -F'|' '/^\|/ && NF>3 {gsub(/^ +| +$/,"",$3); print $3}' docs/FEATURE_COMPLET
 That command is the one this report is held to, and it is why the numbers here move: the paragraph
 that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table beside it printed
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
-one section, neither re-derived. The 2026-10-29 recount reads 115 / 5 / 14 / 0 / 0 / 0 / 2 over 136
-rows: tracks 88–98c moved rows between statuses and added the row that had lost its closing pipe
+one section, neither re-derived. The 2026-10-29 recount reads 117 / 5 / 12 / 0 / 0 / 0 / 2 over 136
+rows: tracks 88–99 moved rows between statuses and added the row that had lost its closing pipe
 (131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows
 predated the transport/TLS stage).
 
-The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
+The rows not fully delivered include HTTP/3, streaming request bodies, HTTP/2
 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-and WebSocket compression (14
+and WebSocket compression (12
 `NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
 2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
-improvement register records; directory listing and pre-compressed static selection left the list
+improvement register records, and response streaming plus static-file `sendfile` left the list in
+track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed; directory
+listing and pre-compressed static selection left the list
 in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
 per-route middleware left this list when
 `route_sync_with`/`route_async_with`/`ws_with` landed in track 94, subprotocol negotiation
@@ -313,8 +315,11 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   `416 Range Not Satisfiable` with `Content-Range: bytes */len`, and `Accept-Ranges: bytes`.
 - Malformed or multiple ranges are ignored (full 200 response); weak `If-Range` validators
   never match, so a changed representation is never sliced under a stale validator.
-- Files are still read fully into memory; streaming remains missing. 4 range-specific unit
-  tests plus E2E checks for 206/304/416 and If-Range.
+- A streamed file answer now plans its status and headers from metadata (`plan_file`), opens
+  the payload only for a `200`/`206`, and reads it in 64 KiB chunks (`FileBody`); `HEAD`, `304` and
+  `416` never read the file. The validator is weak (`W/"len-mtime"`) and published with
+  `Last-Modified`, so `If-Range` matches the date and never the weak tag. 7 `static_files.rs`
+  tests plus E2E checks for 206/304/416/If-Range and a live range resume.
 
 ### 4.11 Duplicate headers and checked-in end-to-end tests
 
@@ -807,7 +812,8 @@ lockfile. No dependency was removed.
    `a_pipelined_request_does_not_look_like_a_disconnect`,
    `a_client_that_stays_connected_is_not_cancelled` and
    `a_tls_client_that_half_closes_still_gets_its_response`.
-3. Streaming request bodies, streaming responses, and static-file `sendfile`.
+3. Streaming request bodies (response streaming and static-file `sendfile` landed 2026-10-29,
+   track 99).
 4. Custom middleware **delivered 2026-10-18** (app-wide and group-scoped `use_middleware` with a
    `Next` continuation). The dedicated **per-route** middleware/guard API — `route_sync_with`,
    `route_async_with`, `ws_with` — is **delivered 2026-10-29** (track 94), with five

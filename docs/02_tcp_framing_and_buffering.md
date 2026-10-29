@@ -52,8 +52,8 @@ Check conn_buf again (Instant loop for pipelined requests!)
 - يتم فصل الشريحة التي تم استهلاكها بالكامل بـ $O(1)$ ودون أي عمليات نسخ للذاكرة (Zero-Copy pointer slicing).
 - البايتات المتبقية في `conn_buf` تصبح هي بداية الطلب التالي مباشرة.
 - `split_to` لا يُصغّر الكتلة المحجوزة: بافر ضاعفه جسمٌ كبير يبقى مضاعَفاً لبقية عمر المقبس،
-  لذلك يعيد `app.rs:2533-2537` بناءه بحجمه الابتدائي عندما يفرغ، ويُسعَّر الحجز حسب
-  `capacity()` لا حسب عدد البايتات المكتوبة (`app.rs:2964-2966`).
+  لذلك يعيد `app.rs:2700-2704` بناءه بحجمه الابتدائي عندما يفرغ، ويُسعَّر الحجز حسب
+  `capacity()` لا حسب عدد البايتات المكتوبة (`app.rs:3131-3133`).
 - `aether_core::RequestArena` (تصفير بـ $O(1)$ عبر `arena.reset()`) كائن مُختبَر
   (`framework/tests/src/lib.rs`) لكنه ليس في حلقة الخدمة الحيّة: مكانه الوحيد الذي يُستخدم فيه
   هو `framework/runtime/src/worker.rs:24` داخل حلقة نموذجية قديمة لا يستدعيها شيء
@@ -64,8 +64,8 @@ Check conn_buf again (Instant loop for pipelined requests!)
 ## 3. كود المعالجة في الـ Runtime (`app.rs`)
 
 هذا المقتطف مركّب من حلقة الخدمة الفعلية: رأس الحلقة ونداء المحلل عند
-`framework/aether/src/app.rs:2150-2160`، وتقديم البافر بـ `split_to(consumed)` عند `:2524`،
-وفرعا `Ok(None)` و`Err(err)` عند `app.rs:2564` و`app.rs:2615` (حُذف منه جسم تنفيذ الطلب وأسباب الخطأ)،
+`framework/aether/src/app.rs:2154-2164`، وتقديم البافر بـ `split_to(consumed)` عند `:2691`،
+وفرعا `Ok(None)` و`Err(err)` عند `app.rs:2731` و`app.rs:2782` (حُذف منه جسم تنفيذ الطلب وأسباب الخطأ)،
 وهو ليُقرأ لا ليُترجَم: الدالة التي تُحلّل الرأس هي
 `parse_request_incremental` وليست `RequestView::parse` (الأخيرة موجودة في
 `framework/http/src/parser.rs:44` لكنها تخصّ حلقة `runtime/worker.rs` القديمة):

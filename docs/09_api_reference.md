@@ -244,6 +244,13 @@ pub trait IntoResponse: Send {
 * `.header("Key", "Value")`: إضافة ترويسة جديدة للاستجابة.
 * `.set_cookie(name, value, http_only, secure, same_site, max_age_secs)`: إضافة ملف تعريف ارتباط آمن مع ترويسة `Set-Cookie`.
 
+### تدفق الجسم (Response streaming)
+
+* `Response::stream(source, content_type)`: جسم غير معلوم الطول يأتي قطعةً قطعة من `BodySource` (الطريقة `next_chunk()`). يُرسل على HTTP/1.1 بـ`Transfer-Encoding: chunked`، وعلى HTTP/1.0 بجسم ينتهي بإغلاق الاتصال (`Connection: close`)، وعلى HTTP/2 كإطارات `DATA` بلا ترويسة تأطير.
+* `Response::stream_with_length(source, content_type, len)`: الجسم نفسه مع `Content-Length` معلن؛ يبقى الاتصال قابلاً لإعادة الاستخدام، ومصدر ينتهي قبل الطول أو يتجاوزه يُغلق الاتصال، لأن التأطير لا يُعاد التفاوض عليه بعد كتابة الرأس.
+* `BodyStream::from_chunks([Bytes, ...])`: تكييف سلسلة قطع جاهزة إلى مصدر، و`BodyStream` نفسه `BodySource`، فأي مصدر يمكن تغليفه.
+* `HEAD` والحالات `204`/`304`: يُسقطان المصدر دون استدعاء `next_chunk()` إطلاقاً. والملفات الثابتة التي يخدمها `static_dir`/`static_file` تُدفّق بهذه الطريقة تلقائياً بقطع 64 كيلوبايت.
+
 ---
 
 ## 5. مجموعات المسارات والمسارات الثابتة (`RouteGroup & Static Assets`)

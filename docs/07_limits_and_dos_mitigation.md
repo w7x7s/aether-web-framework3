@@ -28,7 +28,7 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2655-2665`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2822-2832`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
 لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
 
@@ -52,8 +52,8 @@ match read_result {
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2678` ثم يُضمّ المخزون بعد
-خدمة الطلب عند `app.rs:2533-2537`.)
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2845` ثم يُضمّ المخزون بعد
+خدمة الطلب عند `app.rs:2700-2704`.)
 إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
 انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
 
@@ -69,7 +69,7 @@ match read_result {
 
 ### 3. سقف الاتصالات المتزامنة (Connection Limiting via Semaphore):
 يتم تقييد حلقة الاستقبال `accept()` بـ `tokio::sync::Semaphore`. كما في
-`framework/aether/src/app.rs:1995-2002`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
+`framework/aether/src/app.rs:1999-2006`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
 الإيقاف، وفشل الـ acquire يُنهي حلقة القبول ولا يفشل الخدمة بـ `unwrap`:
 
 ```rust
@@ -92,10 +92,10 @@ let permit = tokio::select! {
 - **المفكوك (decoded):** المحلّل يفحص حجم الجسم بعد فك الترميز ضد `max_body_bytes` (2 MB
   افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:262`) ولل chunked
   التراكمي (`framework/http/src/parser.rs:647`، `:664`)، وللـ DATA على HTTP/2
-  (`framework/aether/src/http2.rs:473`).
+  (`framework/aether/src/http2.rs:474`).
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
-  (`framework/aether/src/app.rs:2678`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
+  (`framework/aether/src/app.rs:2845`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
   أن يكبر البافر أكثر. هذا هو الحدّ الذي يحمي الذاكرة، لأن البايتات على الأسلاك والإسخة المفكوكة
   كلاهما مقيم في الطلب حتى يكتمل.
 
