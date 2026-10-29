@@ -29,7 +29,7 @@ use aether_middleware::{
     RateLimitDecision, RateLimiter, SecurityHeadersMiddleware, TrustedProxies,
 };
 use aether_router::trie::{MatchResult, RadixRouter};
-use aether_security::CspNonce;
+use aether_security::{CspNonce, CsrfToken, CsrfTokens};
 use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
@@ -57,6 +57,9 @@ pub(crate) struct ServiceCore {
     pub host_validation: Option<Arc<HostValidation>>,
     pub trusted_proxies: Option<Arc<TrustedProxies>>,
     pub rate_limit: Option<Arc<RateLimiter>>,
+    /// The signed double-submit layer, app-wide: the gate below refuses an unsafe request that
+    /// cannot echo a token this secret signed, and a safe response hands the page one.
+    pub csrf: Option<Arc<CsrfTokens>>,
     pub logger: Arc<LoggerMiddleware>,
     /// Whether the response carries the framework's `X-Request-ID` (the config's
     /// `x_request_id`).
@@ -321,11 +324,61 @@ impl ServiceCore {
             None => peer.ip(),
         };
 
-        // 3. Security rejections. Both run before the handler, so a request they refuse
-        // never reaches a handler, a static file, or the WebSocket upgrade path, and never
-        // pays for router work either. Host first: it is a pure header comparison, while
-        // the limiter takes a lock, and the cheapest refusal should be the one an off-list
-        // host gets.
+        // 3. Security rejections: host allow-list, rate limit, CSRF. All run before the handler,
+        // so a request they refuse never reaches a handler, a static file, or the WebSocket
+        // upgrade path, and never pays for router work either. Host first: it is a pure header
+        // comparison, while the limiter takes a lock, and the cheapest refusal should be the one
+        // an off-list host gets.
+        //
+        // CSRF is decided here in one place: an unsafe request is checked against the token the
+        // browser echoes, and a safe one is handed the token its page must render. Computing
+        // both from the same cookie means a request can never be checked against a token it was
+        // not itself issued.
+        let (csrf_refused, csrf_token, csrf_minted) = match &self.csrf {
+            Some(csrf) if !csrf.is_exempt(&path_str) => {
+                let cookies = header_multi
+                    .get("cookie")
+                    .map_or(&[][..], |lines| lines.as_slice());
+                if is_safe_method(method_enum) {
+                    match csrf.valid_cookie(cookies) {
+                        // Reuse the token already in the browser: two tabs opened before either
+                        // response keep one cookie, and a form already on the user's screen
+                        // keeps working. Rotating here would invalidate every open form.
+                        Some(token) => (false, Some(token.to_owned()), false),
+                        // No token, or one this server did not sign (a planted cookie): issue a
+                        // fresh one. The `Set-Cookie` replaces the planted value.
+                        None => match csrf.issue() {
+                            Ok(token) => (false, Some(token), true),
+                            // No OS entropy is no token, not a failed response: a safe response
+                            // without one is still correct, and the next unsafe request is the
+                            // one that reports the absence.
+                            Err(_) => (false, None, false),
+                        },
+                    }
+                } else {
+                    let headers = header_multi
+                        .get(csrf.header_name())
+                        .map_or(&[][..], |lines| lines.as_slice());
+                    if csrf.checks(cookies, headers) {
+                        (false, None, false)
+                    } else {
+                        // Empty body, no reason, no token echoed, no cookie refreshed: nothing a
+                        // page can distinguish, so nothing an attacker can iterate on.
+                        (true, None, false)
+                    }
+                }
+            }
+            _ => (false, None, false),
+        };
+        // The token to hand the browser, only for the request that had none of its own.
+        let csrf_cookie = csrf_minted.then(|| csrf_token.clone()).flatten();
+        if let Some(token) = csrf_token {
+            // Priced at dispatch: the map is built before the handler job is admitted, and the
+            // attach is when every pre-admission entry is registered against that job.
+            let heap = token.len();
+            parts.extensions.insert_sized(CsrfToken::new(token), heap);
+        }
+
         // The host value is only needed by the validator, so it is read inside its arm:
         // an app with no host allow-list should not pay a String per request for a check
         // it never runs.
@@ -356,7 +409,8 @@ impl ServiceCore {
                 }
             },
             None => None,
-        });
+        })
+        .or_else(|| csrf_refused.then(|| Response::status(403, "Forbidden")));
 
         // 4. CORS preflight. Only when the application has not registered its own OPTIONS
         // route for this path — the previous blanket 204 made user-registered OPTIONS
@@ -673,6 +727,8 @@ impl ServiceCore {
                 // The bare token, never the quoted source expression: the middleware owns the
                 // quoting, so a policy that writes `{nonce}` unquoted is rendered the same way.
                 csp_nonce: csp_nonce.as_ref().map(CspNonce::as_str),
+                // A token to hand the browser, only when this request had none it was issued.
+                csrf: csrf_cookie.as_deref(),
             },
         );
 
@@ -799,6 +855,22 @@ impl ServiceCore {
         {
             c.apply_for_origin(response, fix.origin);
         }
+        // A token is issued on a safe response that had none, and never on a refusal: the
+        // refusal's job is to leave the browser with exactly what it had. Not `HttpOnly` by
+        // design — a script on the page has to read the cookie to echo it in the header.
+        if !fix.is_preflight
+            && response.status < 400
+            && let (Some(token), Some(csrf)) = (fix.csrf, &self.csrf)
+        {
+            response.add_cookie(
+                csrf.cookie_name(),
+                token,
+                false,
+                csrf.secure(),
+                csrf.same_site(),
+                csrf.max_age(),
+            );
+        }
         if let Some(ref s) = self.security {
             s.apply_with_nonce(response, fix.csp_nonce);
         }
@@ -849,4 +921,15 @@ struct PostFix<'a> {
     response_can_close: bool,
     /// This request's CSP nonce, if its policy asked for one.
     csp_nonce: Option<&'a str>,
+    /// The CSRF token this response must set as a cookie, when the request carried none.
+    csrf: Option<&'a str>,
+}
+
+/// RFC 9110 §9.2.1 safe methods: a page may make the browser send one cross-origin without the
+/// target's consent, so a token check on them protects nothing and breaks every link and probe.
+fn is_safe_method(method: Method) -> bool {
+    matches!(
+        method,
+        Method::Get | Method::Head | Method::Options | Method::Trace
+    )
 }

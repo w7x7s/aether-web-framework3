@@ -9,6 +9,7 @@ use aether_middleware::{
     SecurityHeadersMiddleware, TrustedProxies,
 };
 use aether_router::trie::RadixRouter;
+use aether_security::CsrfTokens;
 use aether_websocket::WebSocket;
 use bytes::{Bytes, BytesMut};
 use std::any::{Any, TypeId};
@@ -815,6 +816,9 @@ pub struct AetherApp {
     host_validation: Option<HostValidation>,
     trusted_proxies: Option<Arc<TrustedProxies>>,
     rate_limit: Option<Arc<RateLimiter>>,
+    /// The CSRF layer, app-wide when configured: a per-route opt-in would leave every route the
+    /// operator forgot to list unprotected, which is the opposite of what this layer is for.
+    csrf: Option<Arc<CsrfTokens>>,
     logger: LoggerMiddleware,
     user_middleware: Vec<MiddlewareEntry>,
     config: AetherConfig,
@@ -855,6 +859,7 @@ impl AetherApp {
             host_validation: None,
             trusted_proxies: None,
             rate_limit: None,
+            csrf: None,
             logger: LoggerMiddleware::new(),
             user_middleware: Vec::new(),
             config,
@@ -978,6 +983,41 @@ impl AetherApp {
     /// everyone is worse than not mitigating.
     pub fn enable_rate_limit(&mut self, config: RateLimitConfig) -> &mut Self {
         self.rate_limit = Some(Arc::new(RateLimiter::new(config)));
+        self
+    }
+
+    /// Protect every unsafe request with a signed double-submit token.
+    ///
+    /// The layer is app-wide rather than per-route: a state-changing route the operator forgot to
+    /// guard is exactly the one an attacker uses, so the default has to be "protected" and the
+    /// escape hatch has to be explicit (`CsrfConfig::exempt_prefixes`, for webhooks that
+    /// authenticate by their own signature and not by an ambient cookie).
+    ///
+    /// On a safe request the token is issued in a cookie and handed to the handler as
+    /// [`aether_security::CsrfToken`] in the request extensions — a form renders that value, and
+    /// the browser echoes the cookie with it. An unsafe request must repeat it in the configured
+    /// header; a missing, mismatched, duplicated or planted token is refused with `403` and an
+    /// empty body before the handler runs.
+    ///
+    /// `GET`, `HEAD`, `OPTIONS` and `TRACE` are exempt because RFC 9110 §9.2.1 makes them safe.
+    /// The token is signed with the secret passed to [`aether_security::CsrfTokens::new`], so a
+    /// deployment with more than one node must pass the same secret to all of them.
+    ///
+    /// ```rust,no_run
+    /// # use aether::prelude::*;
+    /// # fn example(app: &mut AetherApp) {
+    /// app.enable_csrf(CsrfTokens::new(
+    ///     std::env::var("CSRF_SECRET").expect("a shared secret"),
+    ///     CsrfConfig::default(),
+    /// ));
+    /// app.get("/form", |req: RequestContext| {
+    ///     let token = req.extension::<CsrfToken>().map(CsrfToken::as_str).unwrap_or("");
+    ///     format!("<form method=\"post\"><input name=\"_csrf\" value=\"{token}\"></form>")
+    /// });
+    /// # }
+    /// ```
+    pub fn enable_csrf(&mut self, csrf: CsrfTokens) -> &mut Self {
+        self.csrf = Some(Arc::new(csrf));
         self
     }
 
@@ -1916,6 +1956,7 @@ impl AetherServer {
             host_validation: app.host_validation.map(Arc::new),
             trusted_proxies: app.trusted_proxies.clone(),
             rate_limit: app.rate_limit.clone(),
+            csrf: app.csrf.clone(),
             logger: Arc::clone(&logger),
             request_id: app.config.x_request_id,
             scheduling: app.scheduling.clone(),

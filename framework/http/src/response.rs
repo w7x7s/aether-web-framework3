@@ -175,6 +175,21 @@ impl Response {
         same_site: &str,
         max_age_secs: Option<u64>,
     ) -> Self {
+        self.add_cookie(name, value, http_only, secure, same_site, max_age_secs);
+        self
+    }
+
+    /// As [`Self::set_cookie`], for an owner that holds `&mut Response` — the serving pipeline's
+    /// own post-processing being the one that has no value to consume and return.
+    pub fn add_cookie(
+        &mut self,
+        name: &str,
+        value: &str,
+        http_only: bool,
+        secure: bool,
+        same_site: &str,
+        max_age_secs: Option<u64>,
+    ) {
         let same_site = if same_site.eq_ignore_ascii_case("strict") {
             "Strict"
         } else if same_site.eq_ignore_ascii_case("none") {
@@ -198,7 +213,6 @@ impl Response {
             cookie_str.push_str(&format!("; Max-Age={}", age));
         }
         self.headers.push(("Set-Cookie", cookie_str));
-        self
     }
 
     /// Adds a custom header (builder pattern)
