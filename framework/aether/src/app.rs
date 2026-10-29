@@ -318,6 +318,13 @@ pub(crate) struct RequestParts {
     pub headers: HashMap<String, String>,
     pub header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
+    /// The lane a streaming route reads its body from; `None` on every buffered request.
+    ///
+    /// `Some` means the frontend dispatched this request as soon as its head was complete, so
+    /// [`Self::body`] is empty by construction and the body arrives through
+    /// [`RequestContext::body_stream`]. A frontend that cannot stream (HTTP/2 today) never sets
+    /// it, and a streaming route then reads the buffered body instead.
+    pub body_stream: Option<crate::request_body::RequestBody>,
     pub request_id: String,
     /// The numeric half of [`Self::request_id`], kept so a redacted error can reconstruct the
     /// id on the failure path instead of copying the string on every request.
@@ -404,6 +411,7 @@ pub struct RequestContext {
     pub headers: HashMap<String, String>,
     header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
+    body_stream: Option<crate::request_body::RequestBody>,
     pub request_id: String,
     /// The numeric half of the id above; see [`RequestParts::request_serial`].
     request_serial: u64,
@@ -432,6 +440,7 @@ impl RequestContext {
             headers: parts.headers,
             header_multi: parts.header_multi,
             body: parts.body,
+            body_stream: parts.body_stream,
             request_id: parts.request_id,
             request_serial: parts.request_serial,
             state: Arc::clone(state),
@@ -725,6 +734,38 @@ impl RequestContext {
         serde_json::from_slice(&self.body)
     }
 
+    /// The lane a streaming route reads its body from, if this request is being streamed.
+    ///
+    /// `Some` only on a route registered with [`AetherApp::route_stream`](crate::AetherApp::route_stream)
+    /// and only on a frontend that streams (HTTP/1.1 today; the HTTP/2 frontend still collects the
+    /// body first, so it answers `None` there). A handler written for both reads
+    /// [`Self::read_body`], which takes the lane when there is one and the buffered body otherwise.
+    ///
+    /// On a streamed request [`Self::body`] is **empty**: the bytes have not arrived when the
+    /// handler starts. Neither `Json<T>` nor `Form<T>` works on such a route for the same reason.
+    pub fn body_stream(&mut self) -> Option<&mut crate::request_body::RequestBody> {
+        self.body_stream.as_mut()
+    }
+
+    /// The whole request body, up to `max` bytes, from the lane if this request is streamed and
+    /// from the buffered copy otherwise.
+    ///
+    /// `max` is the handler's own ceiling: a route that parses a document knows how large a
+    /// document it will take. The server-wide ceiling (`max_stream_body_bytes`) still applies
+    /// underneath.
+    ///
+    /// `413` is the answer for [`BodyError::TooLarge`], and it is the handler's to give — the
+    /// framework cannot answer for a handler that has not returned yet. A body over `max` is also
+    /// abandoned at this point: the unread remainder cannot be framed as another request, so the
+    /// connection closes after the response.
+    pub async fn read_body(&mut self, max: usize) -> Result<Bytes, crate::request_body::BodyError> {
+        match self.body_stream.as_mut() {
+            Some(stream) => stream.read_to_end(max).await,
+            None if self.body.len() > max => Err(crate::request_body::BodyError::TooLarge),
+            None => Ok(self.body.clone()),
+        }
+    }
+
     /// استرجاع مرجع الخدمة أو الحالة المشتركة المحقونة بنظام الـ DI عبر نوعها `T`.
     pub fn state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         self.state.get::<T>()
@@ -807,6 +848,9 @@ pub struct AetherApp {
     /// The subprotocols a WebSocket route accepts, in the route's preference order. Absent means
     /// the route declared none, so a client's offer is ignored rather than negotiated.
     ws_subprotocols: HashMap<u32, Arc<Vec<String>>>,
+    /// Routes registered to consume their body as it arrives. Empty unless `route_stream` is
+    /// used, and the HTTP/1 loop checks the emptiness before it looks at any head twice.
+    streaming_routes: std::collections::HashSet<u32>,
     next_id: u32,
     limits: ServerLimits,
     state: AppStateContainer,
@@ -850,6 +894,7 @@ impl AetherApp {
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
             ws_subprotocols: HashMap::new(),
+            streaming_routes: std::collections::HashSet::new(),
             next_id: 1,
             limits,
             state: AppStateContainer::new(),
@@ -1208,7 +1253,7 @@ impl AetherApp {
         F: Handler<Args>,
         Args: 'static,
     {
-        self.route_async_scoped(method, path, handler, &[])
+        self.route_async_scoped(method, path, handler, &[], false)
     }
 
     fn route_async_scoped<F, Args>(
@@ -1217,8 +1262,56 @@ impl AetherApp {
         path: &str,
         handler: F,
         scoped: &[MiddlewareEntry],
+        streamed: bool,
     ) -> &mut Self
     where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        self.register_async(method, path, handler, scoped, streamed);
+        self
+    }
+
+    /// Register an asynchronous route that reads its request body **as it arrives**.
+    ///
+    /// The body is not buffered before the handler runs: the frontend dispatches as soon as the
+    /// head is complete and the handler pulls chunks from
+    /// [`RequestContext::body_stream`](RequestContext::body_stream) — or reads the whole thing with
+    /// [`RequestContext::read_body`](RequestContext::read_body). This is what makes an upload that
+    /// is larger than the server's held memory possible: the resident set is one read window, one
+    /// chunk and the decoder's own window, whatever the body's length.
+    ///
+    /// What that buys, it also costs, and the costs are the contract:
+    ///
+    /// - [`RequestContext::body`](RequestContext::body) is **empty** on this route. So are the
+    ///   `Json<T>` and `Form<T>` extractors, which read it. Read the body yourself.
+    /// - The body must arrive inside `receive_timeout` (counted from the head) and must not
+    ///   exceed `max_stream_body_bytes`, which is a transfer ceiling rather than a memory price;
+    ///   `Content-Length` over it is refused `413` before the handler is dispatched.
+    /// - A body the handler did not finish reading closes the connection after the response. The
+    ///   bytes that are left cannot be framed as another request, and guessing is request
+    ///   smuggling.
+    /// - HTTP/1.1 streams. The HTTP/2 frontend still collects the body first, so on h2 the same
+    ///   handler sees a buffered body and `body_stream()` answers `None`; `read_body` covers both.
+    ///
+    /// An app that registers no streaming route keeps the buffered path byte for byte: the loop
+    /// checks whether this set is empty before it looks at any head twice.
+    pub fn route_stream<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        self.route_async_scoped(method, path, handler, &[], true)
+    }
+
+    fn register_async<F, Args>(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: F,
+        scoped: &[MiddlewareEntry],
+        streamed: bool,
+    ) where
         F: Handler<Args>,
         Args: 'static,
     {
@@ -1232,7 +1325,9 @@ impl AetherApp {
             id,
             wrap_with_middleware(crate::handler::erase(handler), &chain),
         );
-        self
+        if streamed {
+            self.streaming_routes.insert(id);
+        }
     }
 
     /// Register a synchronous handler whose chain is the app-wide middleware followed by
@@ -1297,7 +1392,13 @@ impl AetherApp {
         Fut: Future<Output = O> + Send + 'static,
         O: IntoResponse + Send + 'static,
     {
-        self.route_async_scoped(method, path, handler, &[middleware_entry(middleware)])
+        self.route_async_scoped(
+            method,
+            path,
+            handler,
+            &[middleware_entry(middleware)],
+            false,
+        )
     }
 
     /// Register a WebSocket endpoint at `path` (RFC 6455).
@@ -1814,6 +1915,7 @@ impl AetherApp {
     fn limits_for(config: &AetherConfig) -> ServerLimits {
         ServerLimits {
             max_body_bytes: config.max_body_bytes,
+            max_stream_body_bytes: config.max_stream_body_bytes,
             max_header_bytes: config.max_header_bytes,
             max_headers_count: config.max_headers_count,
             max_concurrent_streams: config.max_concurrent_streams,
@@ -1949,6 +2051,7 @@ impl AetherServer {
         let core = Arc::new(crate::serve::ServiceCore {
             router: app.router,
             handlers: app.handlers,
+            streaming_routes: app.streaming_routes,
             ws_handlers: app.ws_handlers,
             ws_middleware: app.ws_middleware,
             ws_subprotocols: app.ws_subprotocols,
@@ -2156,6 +2259,202 @@ impl AetherServer {
                             break;
                         }
 
+                        // A route registered with `route_stream` is served from its head: the body
+                        // arrives while the handler runs, so the buffered parser is never asked
+                        // for the whole thing. An app with no streaming route pays one empty-set
+                        // check; one that has any pays one extra head parse per request, which is
+                        // why the gate is the set and not the parse.
+                        let streamed = if core.has_streaming_routes() {
+                            aether_http::parser::parse_request_head(&conn_buf, &limits_clone)
+                                .ok()
+                                .flatten()
+                                .filter(|head| core.streams_route(head.view.method, head.view.path))
+                                .map(|head| {
+                                    let (request_body, writer) = crate::request_body::lane();
+                                    let (parts, _) = parts_from_view(
+                                        &head.view,
+                                        Bytes::new(),
+                                        Some(request_body),
+                                        peer,
+                                    );
+                                    let version = if head.view.version_minor == 0 {
+                                        crate::serve::Version::Http10
+                                    } else {
+                                        crate::serve::Version::Http11
+                                    };
+                                    (
+                                        parts,
+                                        head.framing,
+                                        head.header_len,
+                                        writer,
+                                        head.view.method,
+                                        version,
+                                    )
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some((parts, framing, header_len, writer, method, version)) = streamed
+                        {
+                            // A declared length over the streaming ceiling is refused before
+                            // dispatch. The handler exists for bodies that large, so telling it
+                            // afterwards would only mean the refuse path had already paid for a
+                            // body it never allows.
+                            if let aether_http::parser::BodyFraming::ContentLength(len) = framing
+                                && len > limits_clone.max_stream_body_bytes
+                            {
+                                let mut refusal = Response::status(
+                                    413,
+                                    aether_http::response::canonical_reason(413),
+                                );
+                                refusal.headers.push(("Connection", "close".to_string()));
+                                write_buf.clear();
+                                refusal.write_http1_to(&mut write_buf);
+                                let _ = tokio::time::timeout(
+                                    limits_clone.write_timeout,
+                                    stream.write_all(&write_buf),
+                                )
+                                .await;
+                                let _ = stream.shutdown().await;
+                                discard_after_close(&mut stream, &mut temp_buf, &limits_clone)
+                                    .await;
+                                if let Some(g) = conn_guard.take() {
+                                    g.complete();
+                                }
+                                return;
+                            }
+                            // RFC 9112 §9.3.3: answer the expectation before the handler runs,
+                            // for the same reason the buffered path does — the client is paused
+                            // and the handler is about to become the one waiting on it.
+                            if !continue_sent
+                                && aether_http::parser::awaits_100_continue(
+                                    &conn_buf,
+                                    &limits_clone,
+                                )
+                                && tokio::time::timeout(
+                                    limits_clone.write_timeout,
+                                    stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"),
+                                )
+                                .await
+                                .map_or(true, |r| r.is_err())
+                                {
+                                    return;
+                                }
+                            // Everything left in `conn_buf` is body, and how much of it is framed
+                            // is the pump's decision, not this loop's.
+                            let _ = conn_buf.split_to(header_len);
+                            let deadline = Instant::now() + limits_clone.receive_timeout;
+                            let mut pump = crate::body_pump::Http1Body::new(
+                                &mut stream,
+                                &mut conn_buf,
+                                writer,
+                                framing,
+                                &limits_clone,
+                                deadline,
+                                &conn_guard,
+                                &mut conn_charged,
+                            );
+                            let outcome = core
+                                .serve(
+                                    crate::serve::Head {
+                                        parts,
+                                        version,
+                                        peer,
+                                        // A streaming route is an HTTP handler, not a
+                                        // WebSocket one: an upgrade from here has no route to
+                                        // belong to.
+                                        allows_upgrade: false,
+                                    },
+                                    &mut pump,
+                                )
+                                .await;
+                            // The handler answered before it read the whole body. What the peer
+                            // already sent can still be settled without touching the socket;
+                            // what cannot is a body this connection may not carry past the
+                            // response, because the leftovers cannot be framed as another
+                            // request (RFC 9112 §6.3).
+                            let reusable = pump.settle();
+                            drop(pump);
+                            match outcome {
+                                crate::serve::ServeOutcome::ClientGone => {
+                                    let _ = stream.shutdown().await;
+                                    return;
+                                }
+                                crate::serve::ServeOutcome::Response {
+                                    response,
+                                    close_after_response,
+                                } => {
+                                    let close = close_after_response || !reusable;
+                                    match write_http1_response(
+                                        &mut stream,
+                                        &conn_buf,
+                                        &mut write_buf,
+                                        &conn_guard,
+                                        &mut conn_charged,
+                                        &limits_clone,
+                                        version,
+                                        method,
+                                        response,
+                                        close,
+                                    )
+                                    .await
+                                    {
+                                        None => return,
+                                        Some(Answered::Close) => {
+                                            if let Some(g) = conn_guard.take() {
+                                                g.complete();
+                                            }
+                                            // Response, then FIN, then a bounded discard: closing
+                                            // over bytes this side never read makes Windows reset
+                                            // the connection and destroy the answer the client is
+                                            // still reading (see `refuse_over_budget`).
+                                            let _ = stream.shutdown().await;
+                                            discard_after_close(
+                                                &mut stream,
+                                                &mut temp_buf,
+                                                &limits_clone,
+                                            )
+                                            .await;
+                                            return;
+                                        }
+                                        Some(Answered::KeepAlive) => {}
+                                    }
+                                }
+                                crate::serve::ServeOutcome::WebSocketUpgrade { .. } => {
+                                    // Unreachable by construction: `streams_route` matched a
+                                    // route in `streaming_routes`, and a WebSocket registration
+                                    // never enters that set. Answering a 101 here would hand a
+                                    // raw stream to a handler registered for HTTP.
+                                    let _ = stream.shutdown().await;
+                                    return;
+                                }
+                            }
+                            // The pump's decoder belongs to the body it just read; the buffered
+                            // parser must not resume from a state it never drove.
+                            chunked_body = aether_http::parser::ChunkedBodyDecoder::new();
+                            if conn_buf.is_empty()
+                                && conn_buf.capacity() > 2 * CONN_BUF_INITIAL_CAPACITY
+                            {
+                                conn_buf = BytesMut::with_capacity(CONN_BUF_INITIAL_CAPACITY);
+                            }
+                            if let Reprice::Updated(value) = reprice_conn_memory(
+                                &conn_guard,
+                                conn_charged,
+                                conn_buffered_charge(&conn_buf, &write_buf),
+                                0,
+                            ) {
+                                conn_charged = value;
+                            }
+                            served_any = true;
+                            continue_sent = false;
+                            recv_started = if conn_buf.is_empty() {
+                                None
+                            } else {
+                                Some(Instant::now())
+                            };
+                            continue;
+                        }
+
                         let parse_result = match aether_http::parser::parse_request_incremental(
                             &conn_buf,
                             &limits_clone,
@@ -2167,41 +2466,7 @@ impl AetherServer {
                                 let query_str = req.query_str.map(|s| s.to_string());
                                 let method = req.method;
                                 let version_minor = req.version_minor;
-                                let mut header_map = HashMap::with_capacity(req.headers.len());
-                                let mut header_multi: HashMap<String, HeaderLines> =
-                                    HashMap::with_capacity(req.headers.len());
-                                for h in req.headers.iter() {
-                                    // A field value holding a non-UTF-8 byte must stay
-                                    // visible: `httparse` accepts it, and discarding the
-                                    // whole line would also discard a `close` directive or
-                                    // the `Origin` the CORS decision is made on.
-                                    let val = String::from_utf8_lossy(h.value);
-                                    let name = h.name.to_string();
-                                    // `into_owned` reserves exactly the value's length. The
-                                    // `Display` path that `to_string()` takes on a `Cow`
-                                    // starts from a zero-capacity `String` and grows, which
-                                    // charges one or two extra allocations to every header
-                                    // line for the same bytes.
-                                    let owned = val.into_owned();
-                                    // Repeated field lines share one lowercase key, so
-                                    // `Cookie` and `cookie` are correctly merged.
-                                    let entry = header_multi
-                                        .entry(name.to_ascii_lowercase())
-                                        .or_default();
-                                    let is_first_line = entry.is_empty();
-                                    // First line wins, matching `RequestContext::header`
-                                    // and RFC 9110 §5.2's order-preserving combination, so
-                                    // middleware and handler never disagree about a
-                                    // duplicated single-value field such as `Origin`. The
-                                    // vacancy is decided on the lowercased key, not the
-                                    // wire casing, otherwise `X-Dup` and `x-dup` would both
-                                    // appear in `headers` with different values while
-                                    // `header()` reports only the first.
-                                    if is_first_line {
-                                        header_map.insert(name, owned.clone());
-                                    }
-                                    entry.push(owned);
-                                }
+                                let (header_map, header_multi) = header_stores(&req.headers);
                                 // Chunked bodies are decoded into an owned buffer; framed
                                 // bodies are copied out of the reused connection buffer.
                                 let body = match owned_body {
@@ -2246,6 +2511,7 @@ impl AetherServer {
                                     headers: header_map,
                                     header_multi,
                                     body: body_bytes,
+                                    body_stream: None,
                                     request_id: req_id_str,
                                     request_serial,
                                     peer_addr: Some(peer),
@@ -2291,263 +2557,39 @@ impl AetherServer {
                                         return;
                                     }
                                     crate::serve::ServeOutcome::Response {
-                                        mut response,
+                                        response,
                                         close_after_response,
                                     } => {
-                                        // Framing is decided before the head is serialised: it is
-                                        // what puts `Transfer-Encoding: chunked` on the wire, and
-                                        // a stream of unknown length answered to HTTP/1.0 has no
-                                        // framing field at all — the close *is* the end of the
-                                        // message (RFC 9112 §6.3), so the socket cannot outlive
-                                        // the body it carries.
-                                        let framing = response.body_framing(version.minor());
-                                        let mut close_after_response = close_after_response
-                                            || framing
-                                                == aether_http::response::BodyFraming::UntilClose;
-                                        // HTTP/1 keeps the socket's fate in a header, so the
-                                        // frontend — not the core — states it. A response that
-                                        // already carries a `Connection` field (a 504 from the
-                                        // handler timeout, the 1.0 rejection path) keeps its
-                                        // own wording; the check is on the wire casing the
-                                        // emitter used, matching what the client reads.
-                                        if !response
-                                            .headers
-                                            .iter()
-                                            .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
-                                        {
-                                            if close_after_response {
-                                                response.add_header("Connection", "close");
-                                            } else if version == crate::serve::Version::Http10 {
-                                                // A persisted HTTP/1.0 connection must advertise it.
-                                                response.add_header("Connection", "keep-alive");
-                                            }
-                                        }
-                                        write_buf.clear();
-                                        // HEAD carries the GET headers (including
-                                        // Content-Length) but no payload, whether the route
-                                        // was explicit or fell back. The status line echoes
-                                        // the request version: a 1.0 client that read
-                                        // `HTTP/1.1` would assume persistence the server has
-                                        // already decided against (RFC 9110 §9.6 permits
-                                        // either, so this is the interoperable choice, not a
-                                        // legality fix).
-                                        response.write_http1_to_for_request_version(
+                                        match write_http1_response(
+                                            &mut stream,
+                                            &conn_buf,
                                             &mut write_buf,
-                                            version.minor(),
-                                            method_enum != Method::Head,
-                                        );
-                                        // The block this answer needs is priced before the
-                                        // bytes go to the socket, because a client that stops
-                                        // reading leaves the whole serialized response in
-                                        // `write_buf` for as long as the write takes. A budget
-                                        // that refuses is not a reason to withhold an answer
-                                        // the handler already produced: the charge is
-                                        // best-effort, the response is not.
-                                        if write_buffer_charge(&write_buf) > 0
-                                            && let Reprice::Updated(value) = reprice_conn_memory(
-                                                &conn_guard,
-                                                conn_charged,
-                                                conn_buffered_charge(&conn_buf, &write_buf),
-                                                0,
-                                            )
-                                        {
-                                            conn_charged = value;
-                                        }
-                                        let write_future = async {
-                                            stream.write_all(&write_buf).await?;
-                                            stream.flush().await
-                                        };
-                                        // A mid-write IO error (client gone) must end the
-                                        // keep-alive loop; continuing would silently swallow
-                                        // later pipelined responses on a dead socket.
-                                        if tokio::time::timeout(
-                                            limits_clone.write_timeout,
-                                            write_future,
+                                            &conn_guard,
+                                            &mut conn_charged,
+                                            &limits_clone,
+                                            version,
+                                            method_enum,
+                                            response,
+                                            close_after_response,
                                         )
                                         .await
-                                        .map_or(true, |result| result.is_err())
                                         {
-                                            return;
-                                        }
-                                        // The bytes are on the wire, so the block that held
-                                        // them is dead weight: hand it back and report the drop
-                                        // before the next decision is priced.
-                                        if write_buffer_charge(&write_buf) > 0 {
-                                            release_oversized_write_buf(&mut write_buf);
-                                            if let Reprice::Updated(value) = reprice_conn_memory(
-                                                &conn_guard,
-                                                conn_charged,
-                                                conn_buffered_charge(&conn_buf, &write_buf),
-                                                0,
-                                            ) {
-                                                conn_charged = value;
-                                            }
-                                        }
-                                        // The head is on the wire, so the body must follow it.
-                                        // From here the framing is a promise the writer cannot
-                                        // renegotiate: every way a body can fail — a source
-                                        // error, a file that shrank, more bytes than the
-                                        // declared length — ends the *connection* instead of the
-                                        // message, because a client cannot be told mid-body that
-                                        // the length it read is wrong. A `HEAD` and a status that
-                                        // forbids a body never poll the source at all.
-                                        let carries_body = method_enum != Method::Head
-                                            && framing != aether_http::response::BodyFraming::None;
-                                        if carries_body
-                                            && let Some(mut body) = response.take_stream()
-                                        {
-                                            let declared = match framing {
-                                                aether_http::response::BodyFraming::ContentLength(
-                                                    len,
-                                                ) => Some(len),
-                                                _ => None,
-                                            };
-                                            let chunked = framing
-                                                == aether_http::response::BodyFraming::Chunked;
-                                            let mut sent: u64 = 0;
-                                            let mut empty_polls = 0u32;
-                                            loop {
-                                                let chunk = match body.next_chunk().await {
-                                                    None => break,
-                                                    Some(Ok(chunk)) if chunk.is_empty() => {
-                                                        // A zero-length *frame* is the chunked
-                                                        // terminator, never data, so an empty
-                                                        // chunk cannot be forwarded. A source that
-                                                        // keeps answering empty without producing
-                                                        // a byte is spinning, and this loop would
-                                                        // spin with it.
-                                                        empty_polls += 1;
-                                                        if empty_polls > MAX_EMPTY_CHUNKS {
-                                                            close_after_response = true;
-                                                            break;
-                                                        }
-                                                        continue;
-                                                    }
-                                                    Some(Ok(chunk)) => {
-                                                        empty_polls = 0;
-                                                        chunk
-                                                    }
-                                                    Some(Err(_)) => {
-                                                        close_after_response = true;
-                                                        break;
-                                                    }
-                                                };
-                                                // Never one byte past a declared length: the head
-                                                // already said how many follow, and the extra
-                                                // would be read as the next response.
-                                                let chunk = match declared {
-                                                    Some(len) => {
-                                                        let room = len.saturating_sub(sent);
-                                                        if room == 0 {
-                                                            close_after_response = true;
-                                                            break;
-                                                        }
-                                                        if chunk.len() as u64 > room {
-                                                            close_after_response = true;
-                                                            chunk.slice(..room as usize)
-                                                        } else {
-                                                            chunk
-                                                        }
-                                                    }
-                                                    None => chunk,
-                                                };
-                                                sent += chunk.len() as u64;
-                                                write_buf.clear();
-                                                if chunked {
-                                                    aether_http::response::encode_chunk(
-                                                        &mut write_buf,
-                                                        &chunk,
-                                                    );
-                                                } else {
-                                                    write_buf.extend_from_slice(&chunk);
+                                            // The socket failed mid-write: a keep-alive loop on it
+                                            // would silently swallow the next response.
+                                            None => return,
+                                            Some(Answered::Close) => {
+                                                // The connection finished its negotiated life;
+                                                // count it complete before leaving the task.
+                                                if let Some(g) = conn_guard.take() {
+                                                    g.complete();
                                                 }
-                                                // Priced before it is written, exactly like the
-                                                // head: a chunk the budget cannot cover is a body
-                                                // this connection may not hold, and after the
-                                                // head the only honest answer is to close.
-                                                match reprice_conn_memory(
-                                                    &conn_guard,
-                                                    conn_charged,
-                                                    conn_buffered_charge(&conn_buf, &write_buf),
-                                                    0,
-                                                ) {
-                                                    Reprice::OverBudget => {
-                                                        close_after_response = true;
-                                                        break;
-                                                    }
-                                                    Reprice::Updated(value) => conn_charged = value,
-                                                    Reprice::Unchanged => {}
-                                                }
-                                                if !write_buf_to_socket(
-                                                    &mut stream,
-                                                    &write_buf,
-                                                    limits_clone.write_timeout,
-                                                )
-                                                .await
-                                                {
-                                                    return;
-                                                }
-                                                release_stream_write_buf(&mut write_buf);
-                                                if let Reprice::Updated(value) = reprice_conn_memory(
-                                                    &conn_guard,
-                                                    conn_charged,
-                                                    conn_buffered_charge(&conn_buf, &write_buf),
-                                                    0,
-                                                ) {
-                                                    conn_charged = value;
-                                                }
-                                                if declared.is_some_and(|len| sent >= len) {
-                                                    break;
-                                                }
+                                                // Graceful FIN: pipelined bytes may still sit unread
+                                                // in the receive buffer, and a bare close would make
+                                                // Windows RST and discard the response just written.
+                                                let _ = stream.shutdown().await;
+                                                return;
                                             }
-                                            // The terminator is sent only for a body that ended
-                                            // on its own terms. A truncated chunked body stays
-                                            // unterminated on purpose: that is how the client is
-                                            // told the payload is incomplete.
-                                            if chunked && !close_after_response {
-                                                write_buf.clear();
-                                                aether_http::response::encode_last_chunk(
-                                                    &mut write_buf,
-                                                );
-                                                if !write_buf_to_socket(
-                                                    &mut stream,
-                                                    &write_buf,
-                                                    limits_clone.write_timeout,
-                                                )
-                                                .await
-                                                {
-                                                    return;
-                                                }
-                                            }
-                                            // A source that ended before its declared length
-                                            // leaves the head's promise unmet; closing is what
-                                            // keeps the next response from being read as the rest
-                                            // of this body.
-                                            if declared.is_some_and(|len| sent < len) {
-                                                close_after_response = true;
-                                            }
-                                            release_stream_write_buf(&mut write_buf);
-                                            if let Reprice::Updated(value) = reprice_conn_memory(
-                                                &conn_guard,
-                                                conn_charged,
-                                                conn_buffered_charge(&conn_buf, &write_buf),
-                                                0,
-                                            ) {
-                                                conn_charged = value;
-                                            }
-                                        }
-                                        if close_after_response {
-                                            // The connection finished its negotiated life;
-                                            // count it complete before leaving the task.
-                                            if let Some(g) = conn_guard.take() {
-                                                g.complete();
-                                            }
-                                            // Graceful FIN: pipelined bytes may still sit
-                                            // unread in the receive buffer, and a bare close
-                                            // would make Windows RST and discard the response
-                                            // just written.
-                                            let _ = stream.shutdown().await;
-                                            return;
+                                            Some(Answered::KeepAlive) => {}
                                         }
                                     }
                                     crate::serve::ServeOutcome::WebSocketUpgrade {
@@ -2964,7 +3006,7 @@ impl<'a> RouteGroup<'a> {
     {
         let full_path = format!("{}{}", self.prefix, path);
         self.app
-            .route_async_scoped(Method::Get, &full_path, handler, &self.middleware);
+            .route_async_scoped(Method::Get, &full_path, handler, &self.middleware, false);
         self
     }
 
@@ -2986,7 +3028,7 @@ impl<'a> RouteGroup<'a> {
     {
         let full_path = format!("{}{}", self.prefix, path);
         self.app
-            .route_async_scoped(Method::Post, &full_path, handler, &self.middleware);
+            .route_async_scoped(Method::Post, &full_path, handler, &self.middleware, false);
         self
     }
 
@@ -3008,7 +3050,7 @@ impl<'a> RouteGroup<'a> {
     {
         let full_path = format!("{}{}", self.prefix, path);
         self.app
-            .route_async_scoped(Method::Put, &full_path, handler, &self.middleware);
+            .route_async_scoped(Method::Put, &full_path, handler, &self.middleware, false);
         self
     }
 
@@ -3030,7 +3072,7 @@ impl<'a> RouteGroup<'a> {
     {
         let full_path = format!("{}{}", self.prefix, path);
         self.app
-            .route_async_scoped(Method::Delete, &full_path, handler, &self.middleware);
+            .route_async_scoped(Method::Delete, &full_path, handler, &self.middleware, false);
         self
     }
 
@@ -3052,7 +3094,20 @@ impl<'a> RouteGroup<'a> {
     {
         let full_path = format!("{}{}", self.prefix, path);
         self.app
-            .route_async_scoped(Method::Patch, &full_path, handler, &self.middleware);
+            .route_async_scoped(Method::Patch, &full_path, handler, &self.middleware, false);
+        self
+    }
+
+    /// Register a streaming route under the group prefix, with the group's middleware.
+    /// See [`AetherApp::route_stream`].
+    pub fn route_stream<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let full_path = format!("{}{}", self.prefix, path);
+        self.app
+            .route_async_scoped(method, &full_path, handler, &self.middleware, true);
         self
     }
 
@@ -3087,6 +3142,69 @@ impl<'a> RouteGroup<'a> {
     }
 }
 
+/// The two header stores the core reads, built once for both request paths.
+///
+/// A field value holding a non-UTF-8 byte must stay visible: `httparse` accepts it, and discarding
+/// the whole line would also discard a `close` directive or the `Origin` the CORS decision is made
+/// on. `into_owned` reserves exactly the value's length — the `Display` path `to_string()` takes on
+/// a `Cow` starts from a zero-capacity `String` and grows, charging one or two extra allocations
+/// per line for the same bytes.
+///
+/// Repeated field lines share one lowercase key in the multi store, so `Cookie` and `cookie` are
+/// correctly merged; the single store keeps the first line under its wire casing, matching
+/// `RequestContext::header` and RFC 9110 §5.2's order-preserving combination, so middleware and
+/// handler never disagree about a duplicated single-value field such as `Origin`. The vacancy is
+/// decided on the lowercased key, not the wire casing, otherwise `X-Dup` and `x-dup` would both
+/// appear in the single store with different values while `header()` reports only the first.
+fn header_stores(
+    headers: &[aether_http::header::HeaderView<'_>],
+) -> (HashMap<String, String>, HashMap<String, HeaderLines>) {
+    let mut single: HashMap<String, String> = HashMap::with_capacity(headers.len());
+    let mut multi: HashMap<String, HeaderLines> = HashMap::with_capacity(headers.len());
+    for h in headers {
+        let owned = String::from_utf8_lossy(h.value).into_owned();
+        let entry = multi.entry(h.name.to_ascii_lowercase()).or_default();
+        if entry.is_empty() {
+            single.insert(h.name.to_string(), owned.clone());
+        }
+        entry.push(owned);
+    }
+    (single, multi)
+}
+
+/// Own everything a parsed head borrows from the connection buffer.
+///
+/// The streamed path hands that buffer to the body pump and advances it while the handler runs, so
+/// nothing the head borrowed can outlive this call. `body_stream: Some` means the body arrives as
+/// the handler reads it; the `body` copy is then empty by contract.
+fn parts_from_view(
+    view: &aether_http::parser::RequestView<'_>,
+    body: Bytes,
+    body_stream: Option<crate::request_body::RequestBody>,
+    peer: std::net::SocketAddr,
+) -> (RequestParts, u8) {
+    let (headers, header_multi) = header_stores(&view.headers);
+    let (request_serial, request_id) = crate::app::next_request_id();
+    (
+        RequestParts {
+            raw_uri: view.raw_uri.to_string(),
+            path: view.path.to_string(),
+            query_str: view.query_str.map(str::to_string),
+            method: view.method,
+            param_map: HashMap::new(),
+            headers,
+            header_multi,
+            body,
+            body_stream,
+            request_id,
+            request_serial,
+            peer_addr: Some(peer),
+            extensions: crate::extensions::Extensions::new(),
+        },
+        view.version_minor,
+    )
+}
+
 /// First field-line value for `name`, in wire order. Keys of the multi map are stored
 /// ASCII-lowercase, so `name` must be given lowercase.
 pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
@@ -3117,7 +3235,7 @@ pub(crate) fn header_joined(headers: &HashMap<String, HeaderLines>, name: &str) 
 use crate::scheduling::{CONN_BASE_MEMORY, CONN_BUF_INITIAL_CAPACITY, WRITE_BUF_INITIAL_CAPACITY};
 
 /// Outcome of re-pricing a connection's memory registration.
-enum Reprice {
+pub(crate) enum Reprice {
     /// Nothing to do, or scheduling is off and no registration exists to change.
     Unchanged,
     /// Registration now equals this many bytes.
@@ -3128,7 +3246,7 @@ enum Reprice {
 
 /// The buffered part of a connection's charge: what its read buffer reserves beyond the
 /// block that [`CONN_BASE_MEMORY`] already pays for.
-fn conn_buffer_charge(buf: &BytesMut) -> u64 {
+pub(crate) fn conn_buffer_charge(buf: &BytesMut) -> u64 {
     (buf.capacity().saturating_sub(CONN_BUF_INITIAL_CAPACITY)) as u64
 }
 
@@ -3200,6 +3318,280 @@ async fn write_buf_to_socket(
     })
     .await
     .is_ok_and(|result| result.is_ok())
+}
+
+/// What a written HTTP/1 response leaves for the connection to do.
+enum Answered {
+    /// The message is complete and the socket may carry another request.
+    KeepAlive,
+    /// The response was the last thing this connection may carry.
+    Close,
+}
+
+/// Serialise `response` for HTTP/1 and write it, body included.
+///
+/// One implementation for both request paths: a buffered request and a streamed one differ in
+/// how the request body arrived, not in how the answer leaves. `None` means the socket failed
+/// mid-write and the caller must end the connection task.
+#[allow(clippy::too_many_arguments)]
+async fn write_http1_response(
+    stream: &mut crate::transport::Stream,
+    conn_buf: &BytesMut,
+    write_buf: &mut BytesMut,
+    conn_guard: &Option<crate::scheduling::AdmissionGuard>,
+    conn_charged: &mut u64,
+    limits_clone: &ServerLimits,
+    version: crate::serve::Version,
+    method_enum: Method,
+    mut response: Response,
+    close_after_response: bool,
+) -> Option<Answered> {
+    // Framing is decided before the head is serialised: it is
+    // what puts `Transfer-Encoding: chunked` on the wire, and
+    // a stream of unknown length answered to HTTP/1.0 has no
+    // framing field at all — the close *is* the end of the
+    // message (RFC 9112 §6.3), so the socket cannot outlive
+    // the body it carries.
+    let framing = response.body_framing(version.minor());
+    let mut close_after_response =
+        close_after_response || framing == aether_http::response::BodyFraming::UntilClose;
+    // HTTP/1 keeps the socket's fate in a header, so the
+    // frontend — not the core — states it. A response that
+    // already carries a `Connection` field (a 504 from the
+    // handler timeout, the 1.0 rejection path) keeps its
+    // own wording; the check is on the wire casing the
+    // emitter used, matching what the client reads.
+    if !response
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("connection"))
+    {
+        if close_after_response {
+            response.add_header("Connection", "close");
+        } else if version == crate::serve::Version::Http10 {
+            // A persisted HTTP/1.0 connection must advertise it.
+            response.add_header("Connection", "keep-alive");
+        }
+    }
+    write_buf.clear();
+    // HEAD carries the GET headers (including
+    // Content-Length) but no payload, whether the route
+    // was explicit or fell back. The status line echoes
+    // the request version: a 1.0 client that read
+    // `HTTP/1.1` would assume persistence the server has
+    // already decided against (RFC 9110 §9.6 permits
+    // either, so this is the interoperable choice, not a
+    // legality fix).
+    response.write_http1_to_for_request_version(
+        write_buf,
+        version.minor(),
+        method_enum != Method::Head,
+    );
+    // The block this answer needs is priced before the
+    // bytes go to the socket, because a client that stops
+    // reading leaves the whole serialized response in
+    // `write_buf` for as long as the write takes. A budget
+    // that refuses is not a reason to withhold an answer
+    // the handler already produced: the charge is
+    // best-effort, the response is not.
+    if write_buffer_charge(write_buf) > 0
+        && let Reprice::Updated(value) = reprice_conn_memory(
+            conn_guard,
+            *conn_charged,
+            conn_buffered_charge(conn_buf, write_buf),
+            0,
+        )
+    {
+        *conn_charged = value;
+    }
+    let write_future = async {
+        stream.write_all(write_buf).await?;
+        stream.flush().await
+    };
+    // A mid-write IO error (client gone) must end the
+    // keep-alive loop; continuing would silently swallow
+    // later pipelined responses on a dead socket.
+    if tokio::time::timeout(limits_clone.write_timeout, write_future)
+        .await
+        .map_or(true, |result| result.is_err())
+    {
+        return None;
+    }
+    // The bytes are on the wire, so the block that held
+    // them is dead weight: hand it back and report the drop
+    // before the next decision is priced.
+    if write_buffer_charge(write_buf) > 0 {
+        release_oversized_write_buf(write_buf);
+        if let Reprice::Updated(value) = reprice_conn_memory(
+            conn_guard,
+            *conn_charged,
+            conn_buffered_charge(conn_buf, write_buf),
+            0,
+        ) {
+            *conn_charged = value;
+        }
+    }
+    // The head is on the wire, so the body must follow it.
+    // From here the framing is a promise the writer cannot
+    // renegotiate: every way a body can fail — a source
+    // error, a file that shrank, more bytes than the
+    // declared length — ends the *connection* instead of the
+    // message, because a client cannot be told mid-body that
+    // the length it read is wrong. A `HEAD` and a status that
+    // forbids a body never poll the source at all.
+    let carries_body =
+        method_enum != Method::Head && framing != aether_http::response::BodyFraming::None;
+    if carries_body && let Some(mut body) = response.take_stream() {
+        let declared = match framing {
+            aether_http::response::BodyFraming::ContentLength(len) => Some(len),
+            _ => None,
+        };
+        let chunked = framing == aether_http::response::BodyFraming::Chunked;
+        let mut sent: u64 = 0;
+        let mut empty_polls = 0u32;
+        loop {
+            let chunk = match body.next_chunk().await {
+                None => break,
+                Some(Ok(chunk)) if chunk.is_empty() => {
+                    // A zero-length *frame* is the chunked
+                    // terminator, never data, so an empty
+                    // chunk cannot be forwarded. A source that
+                    // keeps answering empty without producing
+                    // a byte is spinning, and this loop would
+                    // spin with it.
+                    empty_polls += 1;
+                    if empty_polls > MAX_EMPTY_CHUNKS {
+                        close_after_response = true;
+                        break;
+                    }
+                    continue;
+                }
+                Some(Ok(chunk)) => {
+                    empty_polls = 0;
+                    chunk
+                }
+                Some(Err(_)) => {
+                    close_after_response = true;
+                    break;
+                }
+            };
+            // Never one byte past a declared length: the head
+            // already said how many follow, and the extra
+            // would be read as the next response.
+            let chunk = match declared {
+                Some(len) => {
+                    let room = len.saturating_sub(sent);
+                    if room == 0 {
+                        close_after_response = true;
+                        break;
+                    }
+                    if chunk.len() as u64 > room {
+                        close_after_response = true;
+                        chunk.slice(..room as usize)
+                    } else {
+                        chunk
+                    }
+                }
+                None => chunk,
+            };
+            sent += chunk.len() as u64;
+            write_buf.clear();
+            if chunked {
+                aether_http::response::encode_chunk(write_buf, &chunk);
+            } else {
+                write_buf.extend_from_slice(&chunk);
+            }
+            // Priced before it is written, exactly like the
+            // head: a chunk the budget cannot cover is a body
+            // this connection may not hold, and after the
+            // head the only honest answer is to close.
+            match reprice_conn_memory(
+                conn_guard,
+                *conn_charged,
+                conn_buffered_charge(conn_buf, write_buf),
+                0,
+            ) {
+                Reprice::OverBudget => {
+                    close_after_response = true;
+                    break;
+                }
+                Reprice::Updated(value) => *conn_charged = value,
+                Reprice::Unchanged => {}
+            }
+            if !write_buf_to_socket(stream, write_buf, limits_clone.write_timeout).await {
+                return None;
+            }
+            release_stream_write_buf(write_buf);
+            if let Reprice::Updated(value) = reprice_conn_memory(
+                conn_guard,
+                *conn_charged,
+                conn_buffered_charge(conn_buf, write_buf),
+                0,
+            ) {
+                *conn_charged = value;
+            }
+            if declared.is_some_and(|len| sent >= len) {
+                break;
+            }
+        }
+        // The terminator is sent only for a body that ended
+        // on its own terms. A truncated chunked body stays
+        // unterminated on purpose: that is how the client is
+        // told the payload is incomplete.
+        if chunked && !close_after_response {
+            write_buf.clear();
+            aether_http::response::encode_last_chunk(write_buf);
+            if !write_buf_to_socket(stream, write_buf, limits_clone.write_timeout).await {
+                return None;
+            }
+        }
+        // A source that ended before its declared length
+        // leaves the head's promise unmet; closing is what
+        // keeps the next response from being read as the rest
+        // of this body.
+        if declared.is_some_and(|len| sent < len) {
+            close_after_response = true;
+        }
+        release_stream_write_buf(write_buf);
+        if let Reprice::Updated(value) = reprice_conn_memory(
+            conn_guard,
+            *conn_charged,
+            conn_buffered_charge(conn_buf, write_buf),
+            0,
+        ) {
+            *conn_charged = value;
+        }
+    }
+    // The connection finished its negotiated life. The caller reports the completion and sends the
+    // FIN: pipelined bytes may still sit unread in the receive buffer, and a bare close would make
+    // Windows reset and discard the response just written.
+    if close_after_response {
+        return Some(Answered::Close);
+    }
+    Some(Answered::KeepAlive)
+}
+
+/// Discard what the peer already sent, after the answer and the FIN have gone out.
+///
+/// A response written before the request body was read leaves bytes in the socket's receive queue.
+/// Dropping the socket over them makes Windows reset it and destroy the answer the client is still
+/// reading, so the frontend half-closes first and only then throws the leftovers away. The wait is
+/// bounded by `read_timeout`, the same bound a request that has not finished arriving gets, and
+/// the discard allocates nothing: every pass reads into the caller's fixed read buffer.
+async fn discard_after_close(
+    stream: &mut crate::transport::Stream,
+    temp_buf: &mut [u8],
+    limits: &ServerLimits,
+) {
+    let _ = tokio::time::timeout(limits.read_timeout, async {
+        loop {
+            match stream.read(temp_buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
 }
 
 /// Refuse the request this connection can no longer hold, and make sure the client reads the
@@ -3274,7 +3666,7 @@ async fn refuse_over_budget(
 ///
 /// Callers pass what the buffer *reserves*, not what it has written: `BytesMut` grows by
 /// doubling, so a 1.5 MiB body sits in a 2 MiB block and only the block is real RSS.
-fn reprice_conn_memory(
+pub(crate) fn reprice_conn_memory(
     guard: &Option<crate::scheduling::AdmissionGuard>,
     charged: u64,
     buffered: u64,

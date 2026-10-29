@@ -21,6 +21,14 @@ pub struct AetherConfig {
     /// [`aether_http::limits::ServerLimits::max_body_bytes`] states the arithmetic and names the
     /// test that pins it.
     pub max_body_bytes: usize,
+    /// The ceiling for a body that a route registered with [`AetherApp::route_stream`] consumes as
+    /// it arrives. It is a transfer bound, not a memory one: the memory a streamed body occupies is
+    /// the connection's registration, re-priced per chunk. Leave it well above
+    /// [`AetherConfig::max_body_bytes`] — a streaming route exists to carry the uploads the buffered
+    /// path cannot hold.
+    ///
+    /// [`AetherApp::route_stream`]: crate::AetherApp::route_stream
+    pub max_stream_body_bytes: usize,
     /// The request-head budget, and the first term of the wire budget above. HTTP/1 answers an
     /// over-budget section with 431.
     pub max_header_bytes: usize,
@@ -63,7 +71,8 @@ impl Default for AetherConfig {
             port: 3000,
             environment: "development".to_string(),
             max_body_bytes: 2 * 1024 * 1024, // 2MB
-            max_header_bytes: 8 * 1024,      // 8KB
+            max_stream_body_bytes: limits.max_stream_body_bytes,
+            max_header_bytes: 8 * 1024, // 8KB
             max_headers_count: limits.max_headers_count,
             max_concurrent_streams: limits.max_concurrent_streams,
             workers: num_cpus::get().max(1),
@@ -102,6 +111,19 @@ impl AetherConfig {
             cfg.max_body_bytes = body_str
                 .parse::<usize>()
                 .map_err(|_| format!("Invalid AETHER_MAX_BODY_BYTES: '{}'", body_str))?;
+        }
+
+        if let Ok(stream_str) = env::var("AETHER_MAX_STREAM_BODY_BYTES") {
+            let bytes = stream_str
+                .parse::<usize>()
+                .map_err(|_| format!("Invalid AETHER_MAX_STREAM_BODY_BYTES: '{}'", stream_str))?;
+            if bytes == 0 {
+                return Err(
+                    "Invalid AETHER_MAX_STREAM_BODY_BYTES: '0' (a streaming route could not read a body)"
+                        .to_string(),
+                );
+            }
+            cfg.max_stream_body_bytes = bytes;
         }
 
         // These four were configurable as struct fields but silently ignored by `from_env`,

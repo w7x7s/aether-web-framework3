@@ -14,6 +14,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -43,6 +44,10 @@ use crate::transport::Stream;
 pub(crate) struct ServiceCore {
     pub router: RadixRouter,
     pub handlers: HashMap<u32, AsyncHandlerFn>,
+    /// The routes registered to consume their request body as it arrives. Empty for an app that
+    /// never calls `route_stream`, and the HTTP/1 loop reads that emptiness first: a route that is
+    /// not streaming keeps the buffered path byte for byte, including its cost.
+    pub streaming_routes: std::collections::HashSet<u32>,
     pub ws_handlers: HashMap<u32, WsHandlerFn>,
     /// The middleware each registered WebSocket route carries, in app-then-group order.
     pub ws_middleware: HashMap<u32, Arc<Vec<MiddlewareEntry>>>,
@@ -108,6 +113,28 @@ impl Version {
 /// gone, and the request deadline remains the bound for it.
 pub(crate) trait PeerWatch: Send {
     fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<()>;
+
+    /// Advance a streamed request body. `Ready` means the body reached its terminal state — a
+    /// clean end or a failure — so dispatch stops polling this arm and waits for the handler.
+    ///
+    /// The default is "this frontend has no body to pump", which every frontend without one
+    /// keeps: `body_pending` answers `false`, so this is never polled.
+    fn poll_body(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
+    }
+
+    /// Whether a streamed body is still owed to the handler.
+    fn body_pending(&self) -> bool {
+        false
+    }
+
+    /// The instant the body must have finished arriving by, measured from its head.
+    fn body_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// The body's own deadline fired: fail the lane so the handler can answer, and stop pumping.
+    fn expire_body(&mut self) {}
 }
 
 /// Watches a peer by reading ahead into the connection's own buffer.
@@ -147,6 +174,12 @@ impl<'a> ReadAheadWatch<'a> {
             settled: true,
         }
     }
+
+    /// Whether this watch has reached its final state (an error, or EOF with nothing behind it).
+    /// A caller that re-creates one per poll uses this to stop asking the socket.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.settled
+    }
 }
 
 impl PeerWatch for ReadAheadWatch<'_> {
@@ -183,6 +216,15 @@ impl PeerWatch for ReadAheadWatch<'_> {
     }
 }
 
+/// Which connection-side event ended a poll of [`PeerWatch`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionWake {
+    /// The peer left: the handler was aborted and there is nobody to answer.
+    Gone,
+    /// A streamed body reached its terminal state; the handler still owes an answer.
+    BodyHandedOver,
+}
+
 /// What the caller must do next with what the core produced.
 #[expect(
     clippy::large_enum_variant,
@@ -217,6 +259,25 @@ pub(crate) enum ServeOutcome {
 }
 
 impl ServiceCore {
+    /// True when some route on this app reads its body as it arrives. An app that registers none
+    /// pays one empty-set check per request, and the frontend never looks at a head twice.
+    pub(crate) fn has_streaming_routes(&self) -> bool {
+        !self.streaming_routes.is_empty()
+    }
+
+    /// Whether the route a parsed head resolves to is a streaming one.
+    ///
+    /// The frontend asks *before* the body arrives, which is the whole point: it must decide
+    /// whether to hand the handler a lane instead of a buffer. The same lookup runs again inside
+    /// [`Self::serve`], which is what makes the two answers impossible to disagree — routing is
+    /// deterministic for a method and path.
+    pub(crate) fn streams_route(&self, method: Method, path: &str) -> bool {
+        match self.router.find(method, path) {
+            MatchResult::Found { handler_id, .. } => self.streaming_routes.contains(&handler_id),
+            _ => false,
+        }
+    }
+
     /// Route, guard, dispatch and post-process one request head.
     pub(crate) async fn serve(&self, head: Head, watch: &mut dyn PeerWatch) -> ServeOutcome {
         let Head {
@@ -780,7 +841,7 @@ impl ServiceCore {
             ctx.extensions_mut().insert(nonce.clone());
         }
         let request_serial = ctx.request_serial();
-        let task_handle = tokio::spawn(async move {
+        let mut task_handle = tokio::spawn(async move {
             // Success must count as completed so handler runs feed the adaptive baselines;
             // on panic or abort the guard still releases via Drop.
             //
@@ -793,21 +854,60 @@ impl ServiceCore {
             result
         });
         let abort_handle = task_handle.abort_handle();
-        // The peer watch is checked first: once it fires, a response would be written to a
-        // socket nobody is reading. The handler is aborted exactly as the deadline aborts it,
-        // and the frontend closes the connection without a byte.
-        let gone = std::future::poll_fn(|cx| watch.poll_gone(cx));
-        match tokio::select! {
-            biased;
-            _ = gone => {
-                abort_handle.abort();
-                return None;
+        // The handler deadline is built once and reused: a body that streams in must not restart
+        // the handler's budget on every pump step.
+        let handler_deadline = tokio::time::sleep(self.limits.request_timeout);
+        tokio::pin!(handler_deadline);
+        // The body's own budget: `receive_timeout` counted from the head, the same one the
+        // buffered path applies to a request that has not finished arriving. It fails the lane
+        // rather than aborting the handler, because the handler is still the party that answers.
+        let mut body_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = watch
+            .body_deadline()
+            .map(|at| Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at))));
+        let body_pending = std::sync::atomic::AtomicBool::new(watch.body_pending());
+        // One future for the connection side: the peer's departure, the body's progress and the
+        // body's deadline all borrow the watch, so they are polled together rather than as three
+        // select arms competing for the same `&mut`.
+        let outcome = loop {
+            let connection = std::future::poll_fn(|cx| {
+                if body_pending.load(Ordering::Relaxed)
+                    && let Some(deadline) = body_deadline.as_mut()
+                    && deadline.as_mut().poll(cx).is_ready()
+                {
+                    body_deadline = None;
+                    body_pending.store(false, Ordering::Relaxed);
+                    watch.expire_body();
+                }
+                // Gone first: once the peer has left, a body it is still owing can never arrive,
+                // and a response would be written to a socket nobody is reading.
+                if watch.poll_gone(cx).is_ready() {
+                    return Poll::Ready(ConnectionWake::Gone);
+                }
+                if body_pending.load(Ordering::Relaxed) && watch.poll_body(cx).is_ready() {
+                    body_pending.store(false, Ordering::Relaxed);
+                    body_deadline = None;
+                    return Poll::Ready(ConnectionWake::BodyHandedOver);
+                }
+                Poll::Pending
+            });
+            tokio::select! {
+                biased;
+                wake = connection => {
+                    if wake == ConnectionWake::Gone {
+                        abort_handle.abort();
+                        return None;
+                    }
+                    // The body reached its terminal state (or its deadline fired) and the handler
+                    // is still running: keep waiting for it under the handler deadline.
+                }
+                result = &mut task_handle => break Some(result),
+                _ = &mut handler_deadline => break None,
             }
-            result = tokio::time::timeout(self.limits.request_timeout, task_handle) => result,
-        } {
-            Ok(Ok(r)) => Some(r),
-            Ok(Err(_)) => Some(Response::status(500, "Internal Server Error")),
-            Err(_) => {
+        };
+        match outcome {
+            Some(Ok(r)) => Some(r),
+            Some(Err(_)) => Some(Response::status(500, "Internal Server Error")),
+            None => {
                 abort_handle.abort();
                 let mut r = Response::status(504, "Gateway Timeout");
                 r.headers.push(("Connection", "close".to_string()));

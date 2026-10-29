@@ -353,6 +353,7 @@ async fn serve_request(
                     headers,
                     header_multi,
                     body: body_bytes,
+                    body_stream: None,
                     request_id,
                     request_serial,
                     peer_addr: Some(peer),
@@ -1225,6 +1226,7 @@ mod tests {
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
             ws_subprotocols: HashMap::new(),
+            streaming_routes: std::collections::HashSet::new(),
             state: Arc::new(AppStateContainer::default()),
             limits: Arc::new(ServerLimits {
                 keep_alive_timeout: budget,
@@ -1429,6 +1431,7 @@ mod tests {
             ws_handlers: HashMap::new(),
             ws_middleware: HashMap::new(),
             ws_subprotocols: HashMap::new(),
+            streaming_routes: std::collections::HashSet::new(),
             state: Arc::new(AppStateContainer::default()),
             limits: Arc::new(ServerLimits {
                 write_timeout,

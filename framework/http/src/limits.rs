@@ -26,6 +26,20 @@ pub struct ServerLimits {
     /// pins both sides of that boundary. Raising this field raises the wire budget with it, since the
     /// budget is the sum of the two.
     pub max_body_bytes: usize,
+    /// The ceiling for a body that a streaming route consumes as it arrives.
+    ///
+    /// `max_body_bytes` is the *buffered* ceiling: it exists because a body the server holds is
+    /// resident memory, and the wire budget above (`max_header_bytes + max_body_bytes`) is what an
+    /// incomplete HTTP/1.1 request may occupy. A streamed body is never held: the handler reads a
+    /// chunk, the frontend reads the next one only when the lane is empty, and the bytes leave the
+    /// connection buffer as soon as they are framed. So the server needs a *transfer* ceiling
+    /// instead — the largest body a route is willing to process — and it is deliberately larger
+    /// than `max_body_bytes`, because otherwise streaming would buy nothing.
+    ///
+    /// Enforced on cumulative payload, so a chunked body meets it on its decoded bytes rather than
+    /// on its framing. A declared `Content-Length` over it is refused with `413` before dispatch,
+    /// without reading the body.
+    pub max_stream_body_bytes: usize,
     pub max_headers_count: usize,
     /// How many streams one HTTP/2 connection may have open at once, sent as
     /// `SETTINGS_MAX_CONCURRENT_STREAMS`. A bound the peer can violate cheaply is worth naming:
@@ -57,6 +71,9 @@ impl Default for ServerLimits {
         Self {
             max_header_bytes: 8 * 1024,      // 8 KB max header budget
             max_body_bytes: 2 * 1024 * 1024, // 2 MB max body
+            // 32x the buffered ceiling: a streamed upload is bounded by time and by this number,
+            // never by resident memory, so the two limits answer different questions.
+            max_stream_body_bytes: 64 * 1024 * 1024,
             // 100 field lines, the same ceiling hyper's `httparse` configuration uses. The
             // real bound on a header section is `max_header_bytes` above; this one exists to
             // stop a per-line work amplification attack, and 64 rejected legitimate clients

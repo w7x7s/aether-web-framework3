@@ -19,12 +19,14 @@
 
 pub mod app;
 pub mod auth;
+mod body_pump;
 pub mod config;
 pub mod diagnostics;
 pub mod extensions;
 pub mod extract;
 pub mod handler;
 pub(crate) mod http2;
+pub mod request_body;
 pub mod scheduling;
 pub(crate) mod serve;
 mod static_dir;
@@ -66,6 +68,7 @@ pub use diagnostics::{ErrorReport, ReporterAlreadySet, set_error_reporter};
 pub use extensions::Extensions;
 pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;
+pub use request_body::BodyError;
 pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SchedulingLayer, SliceProgress};
 pub use static_dir::StaticDirOptions;
 pub use test_client::{TestClient, TestRequest, TestResponse};
@@ -84,6 +87,7 @@ pub mod prelude {
         Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State,
     };
     pub use crate::handler::Handler;
+    pub use crate::request_body::BodyError;
     pub use crate::static_dir::StaticDirOptions;
     pub use crate::test_client::{TestClient, TestRequest, TestResponse};
     pub use crate::tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};

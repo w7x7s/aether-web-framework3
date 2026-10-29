@@ -328,6 +328,103 @@ pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
 /// (a chunked body is assembled outside the buffer), and how many buffer bytes it consumed.
 pub type ParsedRequest<'req> = (RequestView<'req>, Option<Vec<u8>>, usize);
 
+/// How a request body is framed on the wire, decided from the head alone.
+///
+/// A streaming frontend dispatches as soon as the head is complete, so this is the only thing it
+/// knows about the body it is about to receive. Every rule that decides it — the `Transfer-Encoding`
+/// checks, the duplicate-framing refusal — lives in [`body_framing`], which
+/// [`parse_request_incremental`] also uses, so a streamed and a buffered request cannot disagree
+/// about where their body ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyFraming {
+    /// No body: neither `Content-Length` nor `Transfer-Encoding` was present.
+    None,
+    /// Exactly this many payload bytes follow the head.
+    ContentLength(usize),
+    /// `Transfer-Encoding: chunked`.
+    Chunked,
+}
+
+/// A complete request head whose body may still be arriving.
+#[derive(Debug)]
+pub struct StreamingHead<'req> {
+    /// The parsed head. Its `body` is empty by construction: the body has not been delivered.
+    pub view: RequestView<'req>,
+    /// Bytes of the buffer the head occupies; the body starts here.
+    pub header_len: usize,
+    pub framing: BodyFraming,
+}
+
+/// Validate the parts of the head that decide framing, exactly as the buffered path does.
+///
+/// RFC 9112 §3.2: every HTTP/1.1 request must carry exactly one Host field. A missing Host leaves
+/// virtual-host routing undefined; a duplicated one is a smuggling vector, because an upstream that
+/// keeps the first value and a downstream that keeps the last disagree on the target. HTTP/1.0
+/// requests predate the rule and stay accepted.
+fn validate_head(head: &RequestHead<'_>) -> Result<(), AetherError> {
+    if head.version == 1 && head.version_minor >= 1 {
+        let mut host_values = head
+            .headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("host"));
+        let Some(first) = host_values.next() else {
+            return Err(AetherError::MalformedRequest);
+        };
+        if host_values.next().is_some() {
+            return Err(AetherError::MalformedRequest);
+        }
+        if ows_trim(std::str::from_utf8(first.value).unwrap_or("")).is_empty() {
+            return Err(AetherError::MalformedRequest);
+        }
+    }
+    Ok(())
+}
+
+/// The framing the head declares, refusing the combinations RFC 9112 §6.1 forbids: `chunked` must
+/// be the sole coding, it exists only in HTTP/1.1, and duplicate `Transfer-Encoding` fields are
+/// refused rather than merged.
+fn body_framing(head: &RequestHead<'_>) -> Result<BodyFraming, AetherError> {
+    if head.te_count == 0 {
+        return Ok(match head.content_length.unwrap_or(0) {
+            0 => BodyFraming::None,
+            len => BodyFraming::ContentLength(len),
+        });
+    }
+    if head.version != 1
+        || head.version_minor < 1
+        || head.te_count != 1
+        || head.te_chunked != 1
+        || head.te_other
+    {
+        return Err(AetherError::MalformedRequest);
+    }
+    Ok(BodyFraming::Chunked)
+}
+
+/// Parse a complete request head without waiting for its body.
+///
+/// This is the streaming entry point: the head carries everything routing and the security gates
+/// need, and [`StreamingHead::framing`] says how the body that follows is delimited. The same
+/// validation runs as in [`parse_request_incremental`], so a head accepted here is a head that
+/// path would also have accepted.
+///
+/// `Ok(None)` means the head itself is not complete yet.
+pub fn parse_request_head<'req>(
+    buf: &'req [u8],
+    limits: &ServerLimits,
+) -> Result<Option<StreamingHead<'req>>, AetherError> {
+    let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
+        return Ok(None);
+    };
+    validate_head(&head)?;
+    let framing = body_framing(&head)?;
+    Ok(Some(StreamingHead {
+        view: RequestView::from_head(head, &[]),
+        header_len,
+        framing,
+    }))
+}
+
 /// Parses a request whose body may still be arriving, decoding a chunked body through
 /// caller-owned [`ChunkedBodyDecoder`] state.
 ///
@@ -343,28 +440,14 @@ pub fn parse_request_incremental<'req>(
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
         return Ok(None);
     };
+    validate_head(&head)?;
+    let framing = body_framing(&head)?;
 
-    // RFC 9112 §3.2: every HTTP/1.1 request must carry exactly one Host field. A missing
-    // Host leaves virtual-host routing undefined; a duplicated one is a smuggling vector,
-    // because an upstream that keeps the first value and a downstream that keeps the last
-    // disagree on the target. HTTP/1.0 requests predate the rule and stay accepted.
-    if head.version == 1 && head.version_minor >= 1 {
-        let host_values: Vec<&str> = head
-            .headers
-            .iter()
-            .filter(|h| h.name.eq_ignore_ascii_case("host"))
-            .map(|h| std::str::from_utf8(h.value).unwrap_or(""))
-            .collect();
-        // Exactly one, and non-empty after OWS: `Host:` with a bare value leaves
-        // origin-form routing undefined and is refused by strict frontends, so
-        // accepting it here would re-open a CL.TE-style disagreement.
-        if host_values.len() != 1 || ows_trim(host_values[0]).is_empty() {
-            return Err(AetherError::MalformedRequest);
-        }
+    if framing == BodyFraming::None {
+        return Ok(Some((RequestView::from_head(head, &[]), None, header_len)));
     }
 
-    if head.te_count == 0 {
-        let cl = head.content_length.unwrap_or(0);
+    if let BodyFraming::ContentLength(cl) = framing {
         let total = header_len
             .checked_add(cl)
             .ok_or(AetherError::BodyLimitExceeded)?;
@@ -376,17 +459,6 @@ pub fn parse_request_incremental<'req>(
             None,
             total,
         )));
-    }
-
-    // RFC 9112 §6.1: `chunked` must be the sole coding and only HTTP/1.1 supports it.
-    // Duplicate Transfer-Encoding fields are refused rather than merged.
-    if head.version != 1
-        || head.version_minor < 1
-        || head.te_count != 1
-        || head.te_chunked != 1
-        || head.te_other
-    {
-        return Err(AetherError::MalformedRequest);
     }
 
     // Resume where the last read stopped. The remembered offset is unusable when it points
@@ -547,6 +619,40 @@ impl ChunkedBodyDecoder {
 
     fn take_body(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.body)
+    }
+
+    /// True once the zero-size chunk and its trailer section have been validated: no further
+    /// byte can belong to this body.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Streaming mode: validate `buf` from its **front**, hand the newly decoded payload to `out`,
+    /// and return how many wire bytes at the front of `buf` the caller may now drop.
+    ///
+    /// This is the same state machine as [`Self::feed`], so a streamed and a buffered chunked body
+    /// can never disagree about what a valid chunk is. The difference is only in who keeps the
+    /// payload: here it leaves as soon as it is decoded, and the caller advances its buffer by the
+    /// returned count, which keeps resident memory at "one wire window + one decoded window"
+    /// instead of "the whole body".
+    ///
+    /// The returned count is always a point the decoder can resume from: it is either the start of
+    /// a line it has not fully buffered yet, or a point inside a chunk whose remaining length it
+    /// still remembers.
+    pub fn stream_feed(
+        &mut self,
+        buf: &[u8],
+        limits: &ServerLimits,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, AetherError> {
+        self.feed(buf, limits)?;
+        let consumed = self.pos;
+        out.extend_from_slice(&self.body);
+        self.body.clear();
+        // The caller drops exactly `consumed` bytes from the front, so the next call starts at
+        // offset zero again. `in_chunk`, `chunk_remaining` and the trailer state carry the rest.
+        self.pos = 0;
+        Ok(consumed)
     }
 
     /// Validate and decode `data[self.pos..]`, leaving `pos` at the first byte that is not
