@@ -4560,3 +4560,152 @@ cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, 
 citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly
 the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open
 under a past ID) and nothing else. Nothing pushed.
+
+## Track 100b — the HTTP/2 handler is handed its body while it arrives (2026-10-30)
+
+Roadmap §19 row 100b closes F-11's second half and the F-11 row itself. The HTTP/2 frontend no
+longer collects DATA before dispatch: `serve_request` resolves the route from the parsed head and,
+when `core.streams_route` names a `route_stream` registration, hands the stream to
+`serve_streamed` instead of the buffered read below it. Every other route keeps that buffered path
+byte for byte, so an app that registers no streaming route is untouched on both frontends.
+
+**Decisions.**
+
+- **The head decides, exactly as it does on HTTP/1.1.** Route, header maps, declared length and
+  the lane are all settled before the first DATA frame; the handler is spawned with an empty
+  `body` and `body_stream: Some(lane)`. A `Content-Length` over `max_stream_body_bytes` is `413`
+  before dispatch for the reason track 100 recorded: the handler exists for bodies that size, and
+  refusing afterwards would mean having already paid for a body the rule never allows. Header
+  maps over the line budget are `431` on the same footing.
+- **A second pump behind the same trait, not a second lane.** `Http2Body<'a>` implements
+  `PeerWatch`, the interface the HTTP/1 dispatcher already polls, so the core does not learn that
+  HTTP/2 exists: `poll_body` is one DATA frame, `poll_gone` is `response.poll_reset`, the body
+  deadline is `receive_timeout` counted from the head, and `expire_body` fails the lane with
+  `BodyError::Timeout` so the *handler* answers `408` (the test sends its own body to prove which
+  party answered).
+- **One frame per poll, after the lane has room.** `step` asks `BodyWriter::poll_room` before it
+  asks `h2` for data, pushes exactly one frame, and stops. Backpressure is therefore the stream's
+  flow-control window rather than a queue here: a handler that stops reading stops crediting the
+  peer, and memory is one frame plus the window, never the body.
+- **`release_capacity` per frame.** HTTP/2's receive window is the application's to credit, and a
+  pump that never does reads one window (65,535 bytes by default) and then waits forever for
+  bytes flow control forbids. This is the same defect the buffered path's `read_body_buffer`
+  records, met again in a new place; the receive-windows test crosses four windows for that
+  reason.
+- **One ceiling on the whole body.** `max_stream_body_bytes` bounds cumulative payload across
+  frames, not one frame; crossing it mid-stream fails the *read* with `BodyError::TooLarge` and
+  the handler answers. An empty DATA frame carries no payload and no capacity to return, so it is
+  skipped rather than counted.
+- **Priced per frame.** `StreamCharge::buffer_set(writer.held())` re-sets the stream's
+  registration to its base block plus what the lane holds, on every frame, through the same
+  `Layer::adjust_memory` the buffered path uses. `buffer_set` adds `STREAM_BASE_MEMORY` itself, so
+  the call states the variable half only.
+- **The tail is abandoned by dropping the `RecvStream`.** A handler that answers without reading
+  leaves DATA on the stream; on HTTP/2 that costs one stream, never the connection, because `h2`
+  ignores DATA for a stream nobody reads and returns its capacity. The response is sent *after*
+  the pump is dropped, so the abandoned stream cannot race the answer.
+- **`RST_STREAM(NO_ERROR)` is deliberately not sent, and that is measured.** RFC 9113 §8.1's own
+  way to end an answered request is a reset; `h2` implements a reset by dropping the stream's
+  queued frames, so a reset issued just after the response is queued destroys the response it was
+  meant to follow. Reintroducing it turned every early answer here into a client-side `Reset`
+  error, which is what mutation M5 reproduces below. The note at the send site carries the
+  measurement so the next reader does not "fix" it back.
+- **A reset stream still cancels its handler.** `poll_reset` keeps the behaviour tracks 85 and 87
+  bought: when the peer resets, `ServeOutcome::ClientGone` returns before anything is written. A
+  DATA read error sets `gone` and fails the lane with `BodyError::Aborted`, so the handler stops
+  instead of waiting on a body that cannot arrive.
+- **The WebSocket arm stays unreachable by construction.** `allows_upgrade: false` makes the core
+  answer `400` for an upgrade route, and the streamed branch keeps the buffered branch's `500`
+  guard in case the core changes underneath this frontend.
+
+**Defects found while testing, not while reading.**
+
+- The first run of the dispatch mutation left three of the six tests green. They asserted output
+  that the buffered path also produces — a 200, the body's checksum, a 408 — so they proved the
+  bytes arrived, not that they arrived *while* the handler waited. Each now asserts something
+  only the streamed path can print: the handler fires its `Notify` before any DATA is sent (a
+  buffering frontend deadlocks instead of passing and prints `buffered=0`), the receive-windows
+  answer carries `lane=true bytes=262144 sum=…`, the unread-body answer is `done-streamed`, and
+  the timeout answer is the handler's own `{"by":"handler"}` body rather than a framework 408.
+- The `serve_streamed` doc comment claimed the reset was sent while the code (correctly) did not.
+  Prose ahead of the implementation is the failure mode the citation gate exists for; the comment
+  now names the drop and points at the send-site note.
+
+**Evidence.** Six wire tests in `framework/tests/tests/http2_e2e.rs`, all against a real TLS/h2
+client, plus a `checksum` helper so a corrupted or reordered body cannot pass on length alone:
+`a_streamed_h2_route_is_dispatched_before_its_body_arrives` (the handler signals before 100 000
+bytes exist and carries `buffered=0`; the connection serves `GET /fast` afterwards);
+`a_streamed_h2_body_arrives_whole_across_receive_windows` (256 KiB in 16 KiB frames across four
+default windows, asserted as `lane=true bytes=262144 sum=…`);
+`a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch_over_h2` (handler counter
+never moves); `an_h2_body_past_the_ceiling_mid_stream_fails_the_read` (no declared length, four
+50-byte frames against a 64-byte ceiling, handler answers `413`, connection survives);
+`an_unread_h2_body_answers_and_the_connection_stays_usable` (a 64 KiB body nobody reads;
+`done-streamed`, then `GET /fast` on the same connection);
+`a_streamed_h2_body_that_stops_arriving_times_out_for_the_handler` (three of ten declared bytes,
+`max_receive_time` 300 ms, the handler's `{"by":"handler"}` 408 inside the test's own 5 s bound).
+
+**Sensitivity.** Five mutations, each applied to the final tree, run against the six tests, and
+reverted (the restored file is byte-identical to the pre-mutation blob), 2026-10-30:
+
+| mutation | what it changes | tests it kills |
+| --- | --- | --- |
+| M1 | `streams_route` branch disabled (`if false &&`) — route served buffered | 6 of 6 |
+| M2 | `release_capacity` never called | 2 (`…dispatched_before_its_body_arrives`, `…whole_across_receive_windows`) |
+| M3 | `expire_body` a no-op — deadline ignored | 1 (`…stops_arriving_times_out_for_the_handler`) |
+| M4 | the pre-dispatch `413` disabled | 1 (`…413_before_dispatch_over_h2`) |
+| M5 | `RST_STREAM(NO_ERROR)` after the response | 5 (every test but the pre-dispatch `413`, which returns before the send site) |
+
+M1 killing all six is the property the earlier pass lacked: a buffered frontend now fails every
+test rather than half of them. M2's two are the bodies larger than one window plus the dispatch
+test's 100 000 bytes; the remaining four send less than 65,535 bytes and cannot see the mutation.
+The test commit's body (`5783bcc`) says "six mutations"; this table is the record and lists five —
+the six is the number of tests M1 kills.
+
+**Pins.** `http2.rs` +329/−1 (`serve_streamed`, `declared_length`, `Http2Body` with its
+`PeerWatch` impl, the branch in `serve_request`), `http2_e2e.rs` +363/−0 (six tests and
+`checksum`), `app.rs` +18/−13 (rustdoc only: `body_stream` on both `RequestParts` and
+`RequestContext`, `read_body`'s h2 tail and the h2 lane, `route_stream`'s bullets). No public API
+changed — `route_stream` already existed; this track only makes h2 honour it.
+
+**Docs corrected.** The matrix's *Streaming request bodies* row moves to
+`VERIFIED_IMPLEMENTED` with the h2 mechanism, the shared ceiling and the six tests named, and item
+6 of its remaining-work list is struck through. The PRR's §3 table reads **118 / 5 / 11 / 0 / 0 / 0
+/ 2 = 136** rows, recounted from the rows after the row flipped — the table and the paragraph
+below it had disagreed by one row each (117/6/11 versus 117/5/12) and both now come from one run;
+§9 item 3 says both frontends and names the six tests; §10's `http2_e2e` count moves 40 → 43 → 49.
+The matrix's own *Status count* section had been left at 115 / 5 / 14 by tracks 99 and 100 while the
+rows above it already read 117 / 5 / 12 and then 117 / 6 / 11 — the same section-versus-table drift
+that section records for tracks 96 and 98b — so it is re-run from the rows here and reads
+118 / 5 / 11 / 0 / 0 / 0 / 2 = 136, with the three missed moves named.
+`framework/README.md`'s streaming section, its *not implemented* list and its per-target counts are
+re-derived (73 / 49 / 11 / 8 / 1 / 19 / 41 / 57 / 18), and the root `README.md`'s verified line
+moves to 703 tests with 73 raw-socket and 49 HTTP/2 wire tests. `AETHER_CORE_CAPABILITIES.md`'s
+no-smuggling row gains the h2 clause and the three tests that pin it.
+
+**Recount.** 703 tests / 0 failed / 1 ignored over 58 `test result:` lines: **389 unit across 20
+binaries + 302 integration across 23 targets + 12 doc tests over 15 doc runs**, up from 697 by the
+six wire tests. `http2_e2e` holds 49 tests, up from 43.
+
+**Settling the tree.** The ladder went red on `fmt` first: three of this track's lines were not
+`rustfmt`'s shape (the streamed call, the `is_some_and` ceiling condition, one closure). Then
+`govtests` and `cite` went red. `govtests` was the index row naming `## Track 100b` before this
+entry existed — the heading is the fix, not a waiver. `cite` reported 32 findings: +329 lines of
+`http2.rs` moved its three pinned spans, and the `app.rs` rustdoc corrections moved 21 more spans
+by +1 (the `RequestParts::body_stream` line), +3 (by line 1064) and +5 (by line 2102). Every span
+the checker could place uniquely was re-derived from its suggested coordinate; the three it could
+not decide were read against the code: both `00_framework_specification` languages cite the
+`Connection: close` line that follows the 431/413/400 match (`2830` → `2835`), and `docs/05`'s
+chain of two `write_http1_to` exits resolves to `2787` and `2837` — the two sites are the same
+line of code in two branches, so only the order the document lists them in decides which is
+which. Census after the sweep: 101
+citations over 71 distinct spans in 15 live documents, 0 findings, plus the 61-citation snapshot
+line.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+703 passed / 0 failed / 1 ignored across 58 `test result:` lines; govtests 94 passed / 0 failed;
+cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
+citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly
+the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open
+under a past ID) and nothing else. Nothing pushed.
