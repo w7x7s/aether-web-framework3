@@ -30,7 +30,7 @@
 
 1. **المسارات الثابتة أولاً (Exact Static Match)**: مثل `/users/me`
 2. **المعلمات الديناميكية ثانياً (Parameterized Match)**: مثل `/users/{id}` — الصيغة الوحيدة التي
-   يقرأها `router/src/trie.rs:100` كمعلمة هي المقطع المحاط بأقواس معقوفة؛ `:id` يبقى مقطعًا ثابتًا
+   يقرأها `router/src/trie.rs:117` كمعلمة هي المقطع المحاط بأقواس معقوفة؛ `:id` يبقى مقطعًا ثابتًا
    حرفيًا ويُطابَق كنص لا كمتغيّر.
 3. **المسارات الشاملة ثالثاً (Wildcard / Catch-All)**: مثل `/static/*filepath`
 
@@ -75,7 +75,7 @@ impl Method {
   ```
 - إرجاع خطأ `405 Method Not Allowed` فوراً مع قائمة الأساليب المسموحة بدقة
   (`MatchResult::MethodNotAllowed { allowed_bitmask }` في `framework/router/src/trie.rs:24-26`،
-  و`RadixRouter::bitmask_to_allow_header` عند `trie.rs:38` تبني ترويسة `Allow` من نفس القناع).
+  و`RadixRouter::bitmask_to_allow_header` عند `trie.rs:55` تبني ترويسة `Allow` من نفس القناع).
 
 ---
 

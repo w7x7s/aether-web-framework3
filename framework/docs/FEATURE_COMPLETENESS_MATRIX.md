@@ -89,14 +89,27 @@ row was exercised by tests or a live server check.
   route declared it) plus five `http_e2e` wire tests (a negotiated name echoed from the route's
   declaration over two connections, a route without a declaration ignoring the offer, an unmatched
   offer refused with `400` while the socket keeps serving HTTP, a client that offers nothing still
-  upgraded, and the group registration path negotiating too) — took it to 571. Every
+  upgraded, and the group registration path negotiating too) — took it to 571, and track 96's
+  twenty-one — one `trie.rs` unit test pinning the `Allow` value a target really answers (a `GET`
+  route's `HEAD`, a `POST` route's absence of it, `OPTIONS` always, no duplication), seven `csp.rs`
+  unit tests for the nonce and hash primitives (a generated token's shape, two draws never equal, a
+  clone surviving the original, the source expression carrying its quotes, a token that would break
+  out of those quotes refused, and the known SHA-256 of the empty source), six `security.rs` unit
+  tests for the policy renderer (a policy without the placeholder emitted verbatim, the placeholder
+  substituted, and the expression removed rather than emitted empty when there is no nonce), four
+  `http_e2e` wire tests for the generic `OPTIONS` answer and the `Allow` on both a `405` and a
+  WebSocket route's refusal, two `http_e2e` wire tests for the nonce (the header and the handler
+  rendering the same value, a second response drawing a different one, and no nonce attached when
+  the policy names none) and one `app.rs` doc test — took it to 592. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **314 unit tests** in the crates, **250 integration tests
-  across 19 checked-in targets** (`http_e2e` 61 raw-socket wire tests — the
+  **328 unit tests** in the crates, **256 integration tests
+  across 19 checked-in targets** (`http_e2e` 67 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
-  subprotocol negotiation and its `400` refusal, and shutdown sending a 1001 going-away close frame; plus the two
+  subprotocol negotiation and its `400` refusal, shutdown sending a 1001 going-away close frame,
+  the generic `OPTIONS` answer with its `Allow`, and a CSP nonce reaching both the header and the
+  handler; plus the two
   buffer-limit-413
   delivery tests, one where the client half-closes after uploading and one where it neither shuts
   down nor drops its write half, plus one that pins the wire boundary itself — the same 1-byte-chunk
@@ -110,7 +123,7 @@ row was exercised by tests or a live server check.
   **`response_exit` 5**, **`extensions_e2e` 8**, **`facade_wiring` 4**, `memory_reprice` 4,
   `stress` 2,
   `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
-  and **7 doc tests**.
+  and **8 doc tests**.
   Inside the 61-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
   TLS unit tests, `app.rs` 17, `extensions.rs` 17, `transport.rs` 3 and `http2.rs` 14 HTTP/2 unit tests (5 request-head
   translation, 2 response-body pricing over a scheduled connection, 1 drain deadline, 4 added 2026-10-26
@@ -278,7 +291,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Duplicate-route detection | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Registration panics with a diagnostic instead of silently shadowing |
 | Nested routers / independent sub-apps | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Prefix grouping (`RouteGroup`) plus group-scoped middleware; no nested state and no mountable sub-app, so a group cannot carry its own state container or its own router. This row said "no nested state or middleware" while the next row delivered the group middleware — corrected 2026-10-27 (track 88) |
 | Per-route middleware/guards | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | App-wide (`AetherApp::use_middleware`), group-scoped (`RouteGroup::use_middleware`) and per-route (`AetherApp::route_sync_with`, `route_async_with`, `ws_with`), which binds the chain to one registration: another method on the same path and every other route keep the app-wide stack only. A guard is a middleware that answers without calling `next` |
-| Automatic OPTIONS / CORS preflight | PARTIALLY_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Automatic only when CORS is enabled; arbitrary OPTIONS can be registered manually; no generic OPTIONS responder |
+| Automatic OPTIONS / CORS preflight | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | A routable path answers `OPTIONS` with `204`, an empty body and an `Allow` listing what the target really serves — `GET` and `HEAD` when a `GET` route exists (RFC 9110 §9.3.2), `OPTIONS` itself, and no `HEAD` on a WebSocket route; a registered `OPTIONS` route wins over the generic answer, and a CORS preflight is answered by the CORS layer first. Wire tests: `an_options_request_answers_the_methods_a_path_serves`, `a_405_allow_header_names_the_methods_the_server_answers`, `options_on_a_websocket_route_lists_get_without_head`, `a_registered_options_route_wins_over_the_generic_answer` |
 
 ## Request extraction
 
@@ -345,7 +358,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Concurrent-connection cap | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 10 000 default via semaphore |
 | Path-traversal protection | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `safe_resolve_path`; Windows ADS/device-name/trailing-dot rejection; live traversal checks |
 | CSRF protection | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No token middleware |
-| CSP | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Static opt-in header only; no nonce/hash generation |
+| CSP | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in `Content-Security-Policy` header applied by `SecurityHeadersMiddleware`, emitted byte for byte as configured and never duplicated over a handler's own header. A policy may name `{nonce}`: the serving core draws 16 random bytes per request (`aether_security::CspNonce`, base64url), substitutes the same token into the header and into the request extensions the handler reads, and refuses the request with `500` rather than serve a guessable nonce when the OS RNG fails; with no nonce available the source expression is removed rather than emitted empty. `csp_hash_sha256` renders a `'sha256-…'` source expression for markup that cannot carry an attribute. Verified by `a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it`, `a_policy_without_the_nonce_placeholder_draws_nothing` and the `csp.rs`/`security.rs` unit tests. Not implemented: `Content-Security-Policy-Report-Only` and `report-to`/`report-uri`, and there is no template engine to inject the nonce into markup automatically — the handler renders it |
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
 | TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 11 wire tests in `tests/tls_e2e.rs`, plus live runs against clients that are not rustls: Windows curl/Schannel (built **without** HTTP/2 — `--http2` is refused by that binary) negotiated ALPN `http/1.1` and received `HTTP/1.1 200 OK` through the TLS record on the same port an `h2` client was using, and Python/OpenSSL did the same. Node.js `http2` negotiated `h2` and completed the HTTP/2 exchange over **both TLS 1.3 (`TLS_AES_128_GCM_SHA256`) and TLS 1.2 (`ECDHE-ECDSA-AES128-GCM-SHA256`)** (`examples/h2_interop_server`). Untrusted CA ⇒ curl exit 60; a h2c preface ⇒ immediate EOF until `enable_h2c` opts that listener in |
 | SNI / multiple certificates on one port | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | A `ResolvesServerCert` picks the identity per handshake from a name table; names are normalised (lowercase, trailing root dot, length, IP literals refused) and a hello with an unknown or absent name gets the catch-all rather than a failed handshake. Exactly one catch-all is required at build time, so a table that cannot answer every client hello is refused with an error instead of silently aborting. webpki exposes no public SAN accessor, so names are operator-supplied, never parsed out of the DER (`sni_chooses_the_named_identity_and_unknown_names_use_the_default`) |
@@ -487,7 +500,7 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    optional process-wide reporter — `aether::set_error_reporter`, given
    `aether::ErrorReport { request_id, status, code, detail }` — under the response's own
    `X-Request-ID`. The request serial is carried as a task-local through `tokio::spawn`
-   (`aether/src/serve.rs:653-660`), so the hot path allocates nothing; the id string is formatted only
+   (`aether/src/serve.rs:708-715`), so the hot path allocates nothing; the id string is formatted only
    on the failure path. A type that redacts stays silent until it opts in via `redacted_detail`,
    and a 4xx is never reported. Pinned by
    `a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_id`.

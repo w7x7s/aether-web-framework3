@@ -125,8 +125,8 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
   `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:246-255`
-  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:2144` و`app.rs:2238`).
-  أما مخارج الأخطاء والرفض (`app.rs:1888` و`:2397` و`:2447` و`:2847`)
+  هو ما تستخدمه الاستجابات العادية (`framework/aether/src/app.rs:2173` و`app.rs:2267`).
+  أما مخارج الأخطاء والرفض (`app.rs:1917` و`:2426` و`:2476` و`:2876`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.
