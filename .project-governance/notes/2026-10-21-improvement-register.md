@@ -3974,3 +3974,99 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 `--workspace --all-targets -- -D warnings` exit 0; tests **604 / 0 / 1**; govtests 94 / 0; cite
 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
 exactly the four pinned findings. Nothing pushed.
+## Track 98a — the caller behind the proxy, and the line a client plants (2026-10-29)
+
+Roadmap §19 row 98 carries three security features (F-12 CSRF, F-13 bearer auth, F-14 forwarded
+identity) that share one attacker position but touch three different layers, so the row is split
+into 98a/98b/98c and the threat note
+`.project-governance/notes/2026-10-29-track-98-threat-note.md` was written before any code, which
+was the roadmap's own precondition. This entry is 98a = F-14. Row 98 stays open for 98b and 98c.
+
+**Decisions.**
+
+- **A configured trust list, not a signature.** RFC 7239 `Forwarded` is unsigned: nothing in the
+  header can be verified, so the only sound rule is to believe a hop when the address that
+  *delivered* it is one the operator listed. `TrustedProxies::new` takes CIDRs, canonicalises
+  IPv4-mapped IPv6 (adjusting an explicit prefix by −96 rather than rejecting `/108` after
+  canonicalisation), and refuses an empty list and every `/0` — each of those would believe every
+  claim while looking like configuration.
+- **Right to left, stopping at the first unlisted hop.** The walk starts at the transport peer and
+  takes the chain's rightmost entry, continuing only while the address it just accepted is itself
+  a proxy. That is what makes a forged left entry useless: the honest proxy's own appended entry
+  is read first, and the forged one is never reached. A malformed element stops the walk where it
+  stands, so an attacker cannot blank a hop to shift the chain's meaning (`6.6.6.6, garbage`
+  resolves to the peer). The chain is capped at 32 hops.
+- **`Forwarded` wins over `X-Forwarded-For` when both are present**, rather than the two being
+  merged. They do not share a semantics for "what came before this hop", and reading one while the
+  other disagrees produces two different answers to "who is this".
+- **Repeated field lines are joined in wire order before the walk** (RFC 9110 §5.2). This one was
+  found by the mutant sweep, not by reading the code: the serving core keeps repeated field lines
+  as separate entries and `header_first` returns only the first, so a client that planted
+  `X-Forwarded-For: 6.6.6.6` and let a proxy append its own line had the forgery adopted as the
+  client address — the proxy's appended line was never read. `header_joined` implements the
+  joining; the two mutants that revert either field to `header_first` are killed by assertions.
+- **The identity is published; the socket stays named.** The resolved address is inserted as a
+  `ClientAddr` extension (only when a list is configured, so an app that never uses the feature
+  pays nothing), read through `ctx.client_addr()`, and `ctx.peer_addr()` keeps returning the
+  transport address. The rate limiter keys on the resolved identity in both cases: without a list
+  that is the peer, with one it is the caller, which is what stops every client behind a proxy
+  from sharing one bucket.
+- **A bad list panics at registration**, the policy host validation already set: a typo must not
+  silently widen the set of addresses the server believes.
+
+**Evidence.** Ten unit tests in `framework/middleware/src/forwarded.rs` (CIDR parsing including a
+mapped block, the untrusted-peer refusal for both header forms, rightmost-untrusted resolution,
+the forged left entry, the malformed stop, port and bracket forms, a quoted comma that is not a
+separator, `Forwarded` precedence, the hop cap) and three `http_e2e` wire tests:
+`a_trusted_proxy_gives_each_forwarded_client_its_own_budget`,
+`an_untrusted_peer_cannot_name_its_own_bucket` (both shapes of "untrusted": no list, and a list
+that does not contain the peer) and `the_forwarding_chain_resolves_to_what_the_handler_sees`
+(forged left entry, precedence, malformed stop, port form, and the repeated-line join).
+
+**Sensitivity.** Nine mutants, applied one at a time to the real sources and restored from a
+byte-for-byte copy, each run against a named test: (M1) always believe the claim →
+`an_untrusted_peer…`; (M2) key the limiter on `peer.ip()` → `a_trusted_proxy…`; (M3) skip a
+malformed hop instead of stopping → `the_forwarding_chain…`; (M4) read `X-Forwarded-For` first;
+(M5) walk the chain left to right; (M6) refuse a hop carrying a port; (M7) resolve but never insert
+the extension; (M8) read only the first `X-Forwarded-For` line; (M9) read only the first
+`Forwarded` line. **M1 survived the first sweep**, and the reason was a coverage hole rather than a
+weak assertion: an app with no proxy list never reaches `client_ip` at all, so the test proved only
+that the facade ignores headers when the feature is off. The test now also configures a list the
+peer is not in — the case where a direct connection forges a header — and M1 is killed. M8 and M9
+exist because the joined-header defect was invisible to the design review; both now abort on an
+assertion.
+
+**The insertions moved 23 pins and 31 citations.** `app.rs` grew by 42 lines above the first
+pinned span (the `enable_trusted_proxies` method, the `trusted_proxies` field and its
+construction, `client_addr()`, `header_joined`), `serve.rs` by 18 and `http_e2e.rs` by 190 (two
+insertion points, above two pinned test coordinates). Two defects in the migration tooling itself
+were caught before anything was written, and both were refusals rather than half-applied writes:
+
+- the pin table rewrite collided with itself, because keys are renumbered **chained**: the move
+  `2490 → 2532` wrote the text of a key that the loop then met again as the *old* `2532 → 2574`,
+  which the unique-occurrence check refused. The rewrite now edits one pin line at a time, so a
+  substitution never becomes another key's input;
+- the document rewrite keyed its output by document **line number**, so a line carrying three
+  citations kept only the last edit and silently reverted the other two (`05_request_context…`
+  line 129 carries three). The checker caught it as three unpinned citations; the repair paired
+  each reader with the moved pin whose pattern still matched at its *committed* coordinate, with
+  difflib breaking the one tie where two pins share a pattern.
+
+After the rewrite: 93 citations over 66 distinct spans in 15 live documents, 0 findings, plus the
+61-citation snapshot line — the same shape track 97 left.
+
+**Docs corrected while recounting.** `DEPLOYMENT.md` said one bucket per proxy "until signed
+forwarded-client identity exists", and the production-readiness report said the same; both now
+describe the trust list, including the fact that the headers are unsigned and the list is what
+makes them believable. The matrix's *Rate limiting* row claimed "Behind a proxy one bucket covers
+every client", which is no longer true, and a new *Forwarded client identity* row records the
+feature; the status table grows to **113 / 5 / 16 / 0 / 0 / 0 / 2 = 136** (it was 112 / 5 / 16 at
+track 97, and this track added a row rather than moving one). The suite moved 604 → 617 (**346
+unit + 262 integration across 19 checked-in targets + 9 doc**, over 54 `test result:` lines;
+`aether-middleware` lib 66 → 76 for the ten `forwarded` tests, `http_e2e` 70 → 73), recounted from
+the gate log rather than from arithmetic on the previous number.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **617 / 0 / 1**; govtests 94 / 0; cite
+93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
+exactly the four pinned findings. Nothing pushed.

@@ -589,7 +589,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted, and 88�
 | 95 | F-04 (WS subprotocol) | no | RFC 6455 §4.2.2 selection rule — done 2026-10-29: the route's declaration order is the preference, five wire tests plus four unit tests, see the improvement register's track-95 record |
 | 96 | F-05, F-06 (OPTIONS, CSP nonce) | no | done 2026-10-29: the generic `OPTIONS` answer with a truthful `Allow`, and per-response CSP nonces that reach the handler and the header as one value; twenty-one tests, two matrix rows flipped |
 | 97 | F-07, F-08 (directory listing, pre-compressed) | no | traversal tests first — done 2026-10-29: `StaticDirOptions` on `static_dir_with_options`, nine sensitivity mutants each rejected by a named assertion, twelve tests, two matrix rows flipped, and the matrix's own status section corrected from 108 / 6 / 19 to 112 / 5 / 16 |
-| 98 | F-12, F-13, F-14 (CSRF, auth, forwarded identity) | no, but the proxy allow-list is security-sensitive | written threat note before code |
+| 98 | F-12, F-13, F-14 (CSRF, auth, forwarded identity) | no, but the proxy allow-list is security-sensitive | written threat note before code — split 98a/98b/98c; **98a done 2026-10-29**: `enable_trusted_proxies` (CIDR list, right-to-left walk, `Forwarded` precedence, repeated lines joined per RFC 9110 §5.2, 32-hop cap), `client_addr()`, limiter keyed on the resolved caller, ten unit + three wire tests, nine sensitivity mutants; 98b and 98c still open |
 | 99 | F-09, F-10 (streaming responses, sendfile) | no | the memory budget is the design constraint |
 | 100 | F-11 (streaming requests) | no | the wire budget is the design constraint |
 | 101 | F-15 (OCSP/CRL) | no | offline behaviour first |
