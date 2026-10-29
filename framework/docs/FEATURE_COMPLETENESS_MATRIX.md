@@ -20,8 +20,8 @@ row was exercised by tests or a live server check.
 
 **Evidence used**
 
-- `cargo test --workspace` — **617 tests, 0 failed, 1 ignored** on the current tree (re-measured
-  2026-10-29 on the track-98a tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
+- `cargo test --workspace` — **631 tests, 0 failed, 1 ignored** on the current tree (re-measured
+  2026-10-29 on the track-98b tree; the same per-target recount was 474 on 2026-10-23, twice, identical,
   and the 97 tests added since are the slices recorded per track in
   `.project-governance/WORKING_CONTEXT.md`. The
   2026-10-21 tree measured 455, the four behaviour tests took it to 458, the `101` fix — which
@@ -109,10 +109,12 @@ row was exercised by tests or a live server check.
   stored representation) plus three `http_e2e` wire tests (`directory_listing_is_opt_in_and_never_widens_the_resolver`,
   `a_directory_with_an_index_page_is_still_that_page`, `precompressed_variants_are_selected_by_accept_encoding`)
   plus one `app.rs` doc test for `static_dir_with_options` — took it to 604, and track 98a's ten
-  `forwarded` unit tests plus three `http_e2e` wire tests took it to 617. Every
+  `forwarded` unit tests plus three `http_e2e` wire tests took it to 617, and track 98b's eight
+  `aether-security/src/auth.rs` unit tests, one facade unit test, three `bearer_auth` wire tests
+  and two doc tests took it to 631. Every
   number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **346 unit tests** in the crates, **262 integration tests
-  across 19 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
+  **355 unit tests** in the crates, **265 integration tests
+  across 20 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -355,7 +357,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Rate limiting | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_rate_limit(RateLimitConfig)`: per-client token bucket applied before routing, keyed on the caller `RequestContext::client_addr()` resolves — the peer when no proxy list is configured, the forwarded identity otherwise (see *Forwarded client identity*) — with 429, a non-zero `Retry-After` and the connection kept; dead-client sweep, fail-open (counted on `AetherApp::rate_limiter()`) at the tracked-client ceiling. 10 unit + 4 wire tests. Two of the wire tests are the proxy split: one forwarded client cannot spend another's budget, and a claim from an unlisted peer buys no second bucket |
 | Forwarded client identity | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_trusted_proxies`: the list is a CIDR set (`TrustedProxies`), a hop is believed only when the address that delivered it is on the list, and the chain is walked right to left, so the resolved caller is the nearest untrusted hop. `Forwarded` (RFC 7239) wins over `X-Forwarded-For` when both are present rather than the two being mixed; repeated field lines are joined into one value in wire order before the walk (RFC 9110 §5.2), so a line the client planted cannot outrank the line a proxy appended; a malformed element stops the walk and nothing to its left is believed; 32-hop cap; ports, brackets and IPv4-mapped IPv6 canonicalised. The value reaches handlers as `RequestContext::client_addr()` while `peer_addr()` keeps naming the socket, and the limiter keys on it. Registration refuses an empty list and `0.0.0.0/0`/`::/0`. 10 unit tests in `framework/middleware/src/forwarded.rs` + 3 wire tests |
 | Host validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in `AetherApp::enable_host_validation(&[…])`: allow-list where `*.example.com` is sub-at-any-depth and never the apex, ports/trailing root dot normalised, scheme/path/userinfo refused, 400 with a body that never echoes the host, applied before routing. Panics on an unparsable entry so a typo cannot silently widen the list. 7 unit + 1 wire test |
-| Authentication middleware | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | JWT **validator** exists, but no middleware integration |
+| Authentication middleware | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in layer `require_bearer(&BearerAuth)`, registered per route, per group or app-wide (delivered 2026-10-29, track 98b): reads every `Authorization` field line and requires exactly one, the `Bearer` scheme case-insensitively (RFC 9110 §11.1) and a `token68` credential (RFC 7235 §2.1); verifies signature and claims with `JwtValidator` and attaches the verified `Principal` (subject plus claims, the claims' heap priced into the request's memory registration) before the handler runs. Zero lines, two lines, another scheme, a malformed credential, a bad signature, an expired token and an `alg` mismatch are one refusal: `401` with `WWW-Authenticate: Bearer error="invalid_token"` and an empty body. 8 unit tests in `aether-security/src/auth.rs`, 1 facade unit test, and 3 wire tests in `tests/tests/bearer_auth.rs` |
 
 ## Security
 
@@ -375,7 +377,7 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | Live certificate reload (no restart) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE (ecosystem) | NOT_APPLICABLE (ecosystem) | `TlsAcceptor::replace_certificates` validates a complete new table first and then swaps one `Arc` under a lock: success is visible to the next handshake, failure leaves the currently-served chain byte-identical (asserted by `Arc::ptr_eq` before/after a rejected reload). A cert renewed by a cron job therefore needs no restart, and a bad reload cannot take TLS down. For Axum/Actix this is the TLS library's job, not a framework feature |
 | OCSP stapling / revocation | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | `TlsCertSet::with_ocsp` attaches a response to the served `CertifiedKey`, but this build neither fetches nor verifies one and enforces no CRL/OCSP — stated as a limit, not implied by the type existing |
 | `Host` header validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Same feature as the middleware table row: opt-in `AetherApp::enable_host_validation`, applied after the head parses and before routing, static-file work or upgrade; 400 whose body never echoes the refused host. This row was stale (it still said "no host allow-list") while the feature and its wire test existed |
-| JWT validation (HS256) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | Reachable from the facade as `aether::JwtValidator` and `aether::JwtValidationOptions` (the crate is also nameable as `aether::security` since track 91): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check. 7 unit tests in `aether-security` plus `a_jwt_verifies_through_the_facade`, which imports only `aether::`, verifies a precomputed HS256 token, and rejects the same claims under another key |
+| JWT validation (HS256) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | Reachable from the facade as `aether::JwtValidator` and `aether::JwtValidationOptions` (the crate is also nameable as `aether::security` since track 91): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check. 7 unit tests in `aether-security` plus `a_jwt_verifies_through_the_facade`, which imports only `aether::`, verifies a precomputed HS256 token, and rejects the same claims under another key. The middleware that consumes it is the *Authentication middleware* row (track 98b) |
 | Constant-time comparison | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether::constant_time_eq` (and the module path `aether::security::constant_time_eq`) compares equal-length byte strings without early exit; the JWT path's tag check is `ring::hmac::verify`, also constant-time. Pinned by `constant_time_comparison_is_reachable_through_the_facade` |
 | Request desync audit | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether::audit_request_desync` takes an `aether::header::HeaderMap` (the header vocabulary is re-exported with it, so a caller needs no second dependency) and rejects a head carrying both `Content-Length` and `Transfer-Encoding`, or a repeated `Content-Length`. It remains an audit, not the enforcement point: the parser's own rejection rules (the request-smuggling rows above) are what run on every request, and nothing in `aether` calls this one. Added to the matrix 2026-10-27 (track 88); reachable and facade-tested 2026-10-28 (track 91, `the_desync_audit_rejects_conflicting_framing_through_the_facade`) |
 | Secret management | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Environment variables only |
@@ -416,8 +418,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 346 in-crate tests, re-measured 2026-10-29 on the track-98a tree (`cargo test --workspace`: 617 passed / 0 failed / 1 ignored, incl. 262 integration + 9 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 259 tests across 19 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29), largest being `tests/http_e2e.rs` (70 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 355 in-crate tests, re-measured 2026-10-29 on the track-98b tree (`cargo test --workspace`: 631 passed / 0 failed / 1 ignored, incl. 265 integration across 20 targets + 11 doc) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 265 tests across 20 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29, track-98b tree), largest being `tests/http_e2e.rs` (73 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, the opt-in directory listing and pre-compressed static selection, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
 | Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
@@ -467,8 +469,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 113 |
-| PARTIALLY_IMPLEMENTED | 5 |
+| VERIFIED_IMPLEMENTED | 114 |
+| PARTIALLY_IMPLEMENTED | 4 |
 | NOT_IMPLEMENTED | 16 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -502,7 +504,9 @@ and *Pre-compressed `.gz`/`.br` assets* — from `NOT_IMPLEMENTED` to `VERIFIED_
 table read **112 / 5 / 16 / 0 / 0 / 0 / 2 = 135**, recounted mechanically from the file with
 the rule above on the track-97 tree. Track 98a adds a row rather than moving one — *Forwarded
 client identity* — so the total grows to 136 and the first cell to 113: **113 / 5 / 16 / 0 / 0 /
-0 / 2 = 136**, recounted the same way on the track-98a tree.
+0 / 2 = 136**, recounted the same way on the track-98a tree. Track 98b moves one row —
+*Authentication middleware* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, taking it to
+**114 / 4 / 16 / 0 / 0 / 0 / 2 = 136**, recounted mechanically from the file on the track-98b tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -541,9 +545,10 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
    `a_dropped_h2_connection_cancels_its_running_handlers`, `a_tls_client_that_leaves_cancels_the_running_handler`,
    and in the not-gone direction by `a_pipelined_request_does_not_look_like_a_disconnect`,
    `a_client_that_stays_connected_is_not_cancelled` and `a_tls_client_that_half_closes_still_gets_its_response`.
-4. **CSRF and authentication middleware.** TLS termination is now in-process (see the security
-   table); rate limiting and Host validation are opt-in `AetherApp` features. These two remain
-   absent.
+4. **CSRF middleware.** TLS termination is now in-process (see the security table); rate limiting,
+   Host validation and bearer authentication are opt-in features. CSRF remains absent — a verified
+   bearer token travels in a header, not a cookie, so it is not an ambient credential and is not a
+   CSRF target; the gap is the cookie-authenticated form.
 
 ### Feature completeness
 5. HTTP/3 (a new connection engine: QUIC + `quinn`, no TLS-in-crate path applies). HTTP/2 is

@@ -130,15 +130,17 @@ predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3, response streaming, streaming request bodies, HTTP/2
 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-authentication middleware, CSRF, and WebSocket compression (16
-`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
+CSRF, and WebSocket compression (16
+`NOT_IMPLEMENTED` and 4 `PARTIALLY_IMPLEMENTED` rows on
 2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
 improvement register records; directory listing and pre-compressed static selection left the list
 in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
 per-route middleware left this list when
 `route_sync_with`/`route_async_with`/`ws_with` landed in track 94, subprotocol negotiation
 left it in track 95 when `ws_subprotocols` and the echoed `Sec-WebSocket-Protocol` line landed,
-and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame).
+and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame;
+authentication middleware left it in track 98b when `require_bearer` and the verified `Principal`
+landed).
 Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
 opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
 reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
@@ -705,8 +707,10 @@ build took 44.26 s.
 3. **No CSRF protection.**
 4. **Rate limiting is opt-in** (`enable_rate_limit`, keyed on the TCP peer — or, once
    `enable_trusted_proxies` names the proxies in front, on the forwarded caller the chain
-   resolves to, so one bucket per client rather than per proxy). **No authentication middleware**
-   (JWT is a library, not middleware).
+   resolves to, so one bucket per client rather than per proxy). **Authentication is opt-in**:
+   `require_bearer(&BearerAuth)` verifies an HS256 token from `Authorization: Bearer` and attaches
+   a `Principal`, registered per route, per group or app-wide (track 98b) — it is off unless a
+   route asks for it, so a public route stays public.
 5. **~~Generic handler errors map to 400, not 500~~ — closed 2026-10-24.** The blanket bound is now
    `E: IntoResponseError`, so the error type declares its status: `AetherError::Io` answers 500 and
    `Timeout` 504 with the internal message redacted, while `&'static str`/`String` keep the 400 they
@@ -822,10 +826,11 @@ lockfile. No dependency was removed.
    selection, the echoed `Sec-WebSocket-Protocol` line, `400` when a declared route cannot meet
    the offer; five wire tests). The graceful
    close on shutdown was delivered 2026-10-27 (see §4.6).
-8. CSRF and authentication middleware. TLS termination landed on 2026-10-20 (`aether::tls`,
-   rustls, same-port SNI, live reload); OCSP/CRL enforcement and a signed forwarded-client
-   identity (so rate limiting works behind a proxy) are still open. (Host validation and rate
-   limiting landed on 2026-10-20 too.)
+8. CSRF middleware. TLS termination landed on 2026-10-20 (`aether::tls`, rustls, same-port SNI,
+   live reload); bearer authentication and the forwarded-client identity (tracks 98b and 98a)
+   made cookie-less APIs authenticable and rate limiting correct behind a proxy, which leaves the
+   cookie-authenticated form as the remaining CSRF target. OCSP/CRL enforcement is still open.
+   (Host validation and rate limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
 10. Run the fuzz target for a sustained period.
