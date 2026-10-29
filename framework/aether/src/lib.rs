@@ -18,6 +18,7 @@
 //! allocation but is not used by the default server path.
 
 pub mod app;
+pub mod auth;
 pub mod config;
 pub mod diagnostics;
 pub mod extensions;
@@ -49,8 +50,8 @@ pub use aether_scheduler::{
 };
 pub use aether_security as security;
 pub use aether_security::{
-    CspNonce, InvalidNonce, JwtValidationOptions, JwtValidator, VerifiedJwt, audit_request_desync,
-    constant_time_eq, csp_hash_sha256,
+    BearerAuth, BearerError, CspNonce, InvalidNonce, JwtValidationOptions, JwtValidator, Principal,
+    VerifiedJwt, audit_request_desync, constant_time_eq, csp_hash_sha256,
 };
 pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
@@ -58,6 +59,7 @@ pub use app::{
     AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError, MiddlewareEntry,
     Next, RequestContext, RouteGroup, WsHandlerFn,
 };
+pub use auth::require_bearer;
 pub use config::AetherConfig;
 pub use diagnostics::{ErrorReport, ReporterAlreadySet, set_error_reporter};
 pub use extensions::Extensions;
@@ -74,6 +76,7 @@ pub mod prelude {
         AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError,
         MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn,
     };
+    pub use crate::auth::require_bearer;
     pub use crate::config::AetherConfig;
     pub use crate::extensions::Extensions;
     pub use crate::extract::{
@@ -95,6 +98,9 @@ pub mod prelude {
         CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitCounters,
         RateLimitDecision, RateLimiter, SecurityHeadersMiddleware, TrustedProxies,
     };
-    pub use aether_security::{CspNonce, csp_hash_sha256};
+    pub use aether_security::{
+        BearerAuth, BearerError, CspNonce, JwtValidationOptions, JwtValidator, Principal,
+        csp_hash_sha256,
+    };
     pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 }
