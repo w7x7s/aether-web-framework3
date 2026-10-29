@@ -420,7 +420,7 @@ app.get("/form", |ctx: RequestContext| {
 app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1064`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1067`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:242-247`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا

@@ -47,7 +47,7 @@ audit against Axum and Actix Web, including everything that is missing.
   `Form<T>`, and `State<T>` for zero to four handler arguments, with typed rejections
   (400/415/500). A handler taking the context directly must now annotate it:
   `|req: RequestContext| async { .. }`.
-- Streamed request bodies over HTTP/1.1: `app.route_stream(...)` dispatches before the body
+- Streamed request bodies over both frontends: `app.route_stream(...)` dispatches before the body
   arrives, and the handler reads it with `RequestContext::read_body` or pulls chunks from
   `body_stream()`, bounded by `max_stream_body_bytes` and `max_receive_time`. See
   *Streaming request bodies* below.
@@ -58,10 +58,11 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 54 checked-in raw-socket end-to-end tests
+The regression suite includes 73 checked-in raw-socket end-to-end tests
 (`tests/tests/http_e2e.rs`), 11 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 40 HTTP/2 wire tests
-(`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`), which cover
+tests (`tests/tests/extensions_e2e.rs`) and 49 HTTP/2 wire tests
+(`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`
+on 2026-10-30), which cover
 TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
 the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
 stops at the preface. Some of them hand-frame HEADERS/DATA/SETTINGS at the byte level, some also send
@@ -73,8 +74,7 @@ rather than only by an external harness.
 ## Not implemented (selected)
 
 HTTP/3, HTTP/2 server push, the `Upgrade: h2c` exchange (deprecated by RFC 9113 §3.1; cleartext
-HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming *request* bodies over
-HTTP/2 (the HTTP/1.1 frontend streams them; so do response bodies and static files), literal
+HTTP/2 is served by prior knowledge through `enable_h2c` instead), literal
 `sendfile(2)`, and WebSocket permessage-deflate. Certificate revocation (OCSP/CRL) is not enforced.
 This list is not exhaustive; the matrix is.
 
@@ -104,7 +104,9 @@ buffered copy. The body is bounded by `max_stream_body_bytes` — a declared `Co
 it is `413` before the handler runs — and by `max_receive_time` counted from the head. A handler
 that answers without consuming the body makes the server close the connection after the response,
 since the unread tail cannot be framed as another request; a body that finished arriving keeps
-keep-alive.
+keep-alive. Both frontends stream: on HTTP/2 the pump releases flow-control capacity per DATA
+frame, so a body larger than the 65,535-byte default window still arrives whole, and an unread
+body costs only its own stream — the connection keeps serving.
 
 ## Typed extractors
 
@@ -378,15 +380,15 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-27 on the track-86 tree) is **540 tests, 0 failures, 1 ignored** — 308 unit +
-226 integration + 6 doc tests — with
-the integration half spread over 16 checked-in targets: 54 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 40 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
+The suite (re-measured 2026-10-30 on the track-100b tree) is **703 tests, 0 failures, 1 ignored** — 389 unit +
+302 integration + 12 doc tests over 58 `test result:` lines — with
+the integration half spread over 23 checked-in targets: 73 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 49 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
 installed `aether::set_error_reporter` under the response's own `X-Request-ID`),
-19 extractor tests; 36 integration tests put at least one middleware in the chain (13 in
-`http_e2e.rs`, 8 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 8 in `extensions_e2e.rs` — counted as
+19 extractor tests; 41 integration tests put at least one middleware in the chain (13 in
+`http_e2e.rs`, 13 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 8 in `extensions_e2e.rs` — counted as
 test functions whose app ends up with a middleware, whether the `use_middleware` call is written in
 the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; earlier lines
 here said "20 (8 + 12)", then "27", then 32 with 5 in `http2_e2e.rs`, then 34 with 7, none of which
@@ -397,8 +399,11 @@ app comes from `build_app(None)`, which installs no middleware); 57 tests for th
 `aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 18 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
-track-72/73 recount; the counts above are re-derived from the current tree's per-target
-`test result:` lines.
+track-72/73 recount, then 540 from the 2026-10-27 track-86 tree; the counts above are re-derived
+from the current tree's per-target `test result:` lines. The middleware-chain count was re-read
+per app on 2026-10-30: it moved with `user_middleware.rs` (8 → 13 when track 94 added the
+per-route cases, two of which install their chain through the per-route API rather than
+`use_middleware`), and `extensions_e2e.rs`'s eighth arrives through its `extractor_app` builder.
 
 ## Documentation
 

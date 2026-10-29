@@ -100,12 +100,12 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-29 on the track-100 tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-100b tree):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 117 |
-| PARTIALLY_IMPLEMENTED | 6 |
+| VERIFIED_IMPLEMENTED | 118 |
+| PARTIALLY_IMPLEMENTED | 5 |
 | NOT_IMPLEMENTED | 11 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
@@ -123,20 +123,21 @@ awk -F'|' '/^\|/ && NF>3 {gsub(/^ +| +$/,"",$3); print $3}' docs/FEATURE_COMPLET
 That command is the one this report is held to, and it is why the numbers here move: the paragraph
 that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table beside it printed
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
-one section, neither re-derived. The 2026-10-29 recount reads 117 / 5 / 12 / 0 / 0 / 0 / 2 over 136
-rows: tracks 88–99 moved rows between statuses and added the row that had lost its closing pipe
-(131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows
-predated the transport/TLS stage).
+one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
+117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
+The 2026-10-30 recount reads 118 / 5 / 11 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
+between statuses and added the row that had lost its closing pipe (131 rows on 2026-10-20 after the
+TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
 
-The rows not fully delivered include HTTP/3, streaming request bodies on the HTTP/2 frontend,
+The rows not fully delivered include HTTP/3,
 HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
 and WebSocket compression (11
-`NOT_IMPLEMENTED` and 6 `PARTIALLY_IMPLEMENTED` rows on
-2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
+`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
+2026-10-30 — the 19/6 this paragraph carried was off by one in each column, the same drift the
 improvement register records, and response streaming plus static-file `sendfile` left the list in
 track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed;
-HTTP/1.1 request streaming moved this row from `NOT_IMPLEMENTED` to `PARTIALLY_IMPLEMENTED` in
-track 100, leaving only the h2 frontend in the not-delivered half; directory
+request-body streaming left it in track 100b when the HTTP/2 frontend stopped collecting DATA
+before dispatch, so both frontends now hand the body to the handler as it arrives; directory
 listing and pre-compressed static selection left the list
 in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
 per-route middleware left this list when
@@ -814,8 +815,9 @@ lockfile. No dependency was removed.
    `a_pipelined_request_does_not_look_like_a_disconnect`,
    `a_client_that_stays_connected_is_not_cancelled` and
    `a_tls_client_that_half_closes_still_gets_its_response`.
-3. ~~Streaming request bodies.~~ **Delivered for HTTP/1.1 on 2026-10-29** (track 100), together
-   with response streaming and static-file `sendfile` in track 99. `AetherApp::route_stream`
+3. ~~Streaming request bodies.~~ **Delivered on both frontends** — HTTP/1.1 on 2026-10-29 in track 100, HTTP/2 on
+   2026-10-30 in track 100b — together with response streaming and static-file `sendfile`
+   in track 99. `AetherApp::route_stream`
    dispatches a route from its parsed head, before the body is read; the handler pulls chunks from
    `RequestContext::body_stream()` or reads the whole body with `read_body(max)`. The body is
    bounded by `max_stream_body_bytes` (a declared length over it is `413` before dispatch; a
@@ -824,9 +826,13 @@ lockfile. No dependency was removed.
    `Expect: 100-continue` is answered before the body. An answer that leaves the body unfinished
    closes the connection after the response, so the tail cannot be read as a next request; a body
    that finished its framing keeps it alive. Eight socket tests in
-   `framework/tests/tests/streaming_request.rs`. **What remains:** the HTTP/2 frontend still
-   collects DATA before dispatch, so a streaming route sees a buffered body there and
-   `body_stream()` answers `None` (track 100b).
+   `framework/tests/tests/streaming_request.rs`. On HTTP/2 the same route set branches in
+   `serve_request` to `serve_streamed` + `Http2Body`: DATA is pulled into the same lane as it
+   arrives, capacity is returned per frame so a body larger than the 65,535-byte window completes,
+   the same ceiling and deadline apply, and an unread body is abandoned by dropping the
+   `RecvStream` — `h2` ignores further DATA and returns the capacity, so the connection serves the
+   next stream (`RST_STREAM(NO_ERROR)` is not sent: `h2` drops the stream's queued response frames
+   on a reset). Six h2 socket tests in `framework/tests/tests/http2_e2e.rs`.
 4. Custom middleware **delivered 2026-10-18** (app-wide and group-scoped `use_middleware` with a
    `Next` continuation). The dedicated **per-route** middleware/guard API — `route_sync_with`,
    `route_async_with`, `ws_with` — is **delivered 2026-10-29** (track 94), with five
@@ -878,8 +884,9 @@ cleanup of scratch files:
   `500`, and that refusal's scope).
 - `framework/tests/tests/tls_e2e.rs` — 11 TLS handshake/wire tests (recounted 2026-10-27 after
   track 85's abrupt-departure and `close_notify`-half-close pair).
-- `framework/tests/tests/http2_e2e.rs` — 40 HTTP/2 wire tests (recounted from the test attributes on
-  2026-10-27: 38 after track 75, then track 85's per-stream-reset and dropped-connection pair), over TLS with ALPN `h2`, over
+- `framework/tests/tests/http2_e2e.rs` — 49 HTTP/2 wire tests (recounted from the test attributes on
+  2026-10-30: 40 on 2026-10-27, three added by tracks 86–99, and track 100b's six request-streaming
+  tests), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
   client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at
   the byte level, several also send a plaintext HTTP/1.1 request to show the same port is still
