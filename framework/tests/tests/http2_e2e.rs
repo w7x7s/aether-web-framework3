@@ -705,6 +705,369 @@ async fn a_stalled_body_gets_a_response_instead_of_a_hang() {
     server.stop().await;
 }
 
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().enumerate().fold(0u64, |acc, (index, byte)| {
+        acc.wrapping_add((*byte as u64).wrapping_mul(index as u64 + 1))
+    })
+}
+
+/// A `route_stream` route is dispatched from its head on HTTP/2, exactly as it is on HTTP/1. The
+/// handler signals before it has read a byte and the test waits for that signal before sending
+/// any DATA, so a frontend that collected the body first would deadlock here rather than pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_route_is_dispatched_before_its_body_arrives() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&entered);
+    let mut app = AetherApp::new();
+    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+        let signal = Arc::clone(&signal);
+        async move {
+            signal.notify_one();
+            let buffered = req.body.len();
+            let mut chunks = 0usize;
+            let mut bytes = 0usize;
+            let mut all = Vec::new();
+            while let Some(chunk) = req.body_stream().expect("lane").next_chunk().await {
+                match chunk {
+                    Ok(chunk) => {
+                        chunks += 1;
+                        bytes += chunk.len();
+                        all.extend_from_slice(&chunk);
+                    }
+                    Err(error) => return Response::text_dynamic(format!("error: {error}")),
+                }
+            }
+            Response::text_dynamic(format!(
+                "buffered={buffered} chunks={chunks} bytes={bytes} sum={}",
+                checksum(&all)
+            ))
+        }
+    });
+    app.get("/fast", |_| Response::text("fast"));
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/up"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+
+    tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        .await
+        .expect("the handler was not dispatched before the body was sent");
+
+    let body: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    send_stream
+        .send_data(Bytes::from(body.clone()), true)
+        .expect("body accepted by flow control");
+
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert!(
+        response.body.starts_with("buffered=0 "),
+        "a streamed request must carry an empty body copy: {}",
+        response.body
+    );
+    assert!(
+        response.body.contains(&format!("bytes={} ", body.len()))
+            && response.body.ends_with(&format!("sum={}", checksum(&body))),
+        "the handler must receive the whole body it pulled: {}",
+        response.body
+    );
+
+    // The handler read the body to its end, so this stream's framing is complete and the
+    // connection is untouched.
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (after.status, after.body.as_str()),
+        (200, "fast"),
+        "the connection must still serve after a streamed request"
+    );
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// The streamed body crosses the default 65,535-byte receive window four times. It can only
+/// arrive whole if the pump credits the peer as the handler takes chunks: a pump that never calls
+/// `release_capacity` reads one window and then waits forever for bytes flow control forbids.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_body_arrives_whole_across_receive_windows() {
+    let mut app = AetherApp::new();
+    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+        // Reported so a frontend that buffered the body instead of streaming it cannot pass by
+        // producing the same bytes in the same order.
+        let lane = req.body_stream().is_some();
+        match req.read_body(usize::MAX).await {
+            Ok(body) => Response::text_dynamic(format!(
+                "lane={lane} bytes={} sum={}",
+                body.len(),
+                checksum(&body)
+            )),
+            Err(error) => Response::text_dynamic(format!("error: {error}")),
+        }
+    });
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/up"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+
+    let body: Vec<u8> = (0..256 * 1024u32).map(|i| (i % 199) as u8).collect();
+    for chunk in body.chunks(16 * 1024) {
+        send_stream
+            .send_data(Bytes::copy_from_slice(chunk), false)
+            .expect("chunk accepted");
+    }
+    send_stream.send_data(Bytes::new(), true).expect("end");
+
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(
+        response.body,
+        format!("lane=true bytes={} sum={}", body.len(), checksum(&body)),
+        "the body reached the handler truncated, corrupted, or already buffered"
+    );
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// A `content-length` the streaming ceiling forbids is refused before dispatch, the same rule
+/// HTTP/1 applies. The handler is what proves it: its counter never moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch_over_h2() {
+    let dispatched = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&dispatched);
+    let mut app = AetherApp::with_config(AetherConfig {
+        max_stream_body_bytes: 128,
+        ..AetherConfig::default()
+    });
+    app.route_stream(Method::Post, "/up", move |req: RequestContext| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            format!("{}", req.body.len())
+        }
+    });
+    app.get("/fast", |_| Response::text("fast"));
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/up"))
+        .header("content-length", "4096")
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, send_stream) = send.send_request(request, false).expect("stream");
+
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(response.status, 413, "{}", response.body);
+    assert_eq!(
+        dispatched.load(Ordering::SeqCst),
+        0,
+        "the handler must not run for a body its route already refused by length"
+    );
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        after.status, 200,
+        "the refusal belongs to the stream, not to the connection"
+    );
+    assert_eq!(after.body, "fast");
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// A body that crosses the ceiling while it arrives fails the handler's read, and the handler
+/// answers `413` itself — the framework cannot answer for a handler that has not returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_h2_body_past_the_ceiling_mid_stream_fails_the_read() {
+    let mut app = AetherApp::with_config(AetherConfig {
+        max_stream_body_bytes: 64,
+        ..AetherConfig::default()
+    });
+    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+        match req.read_body(4096).await {
+            Ok(body) => Response::text_dynamic(format!("{}", body.len())),
+            Err(BodyError::TooLarge) => Response::status(413, "Payload Too Large"),
+            Err(_) => Response::status(400, "Bad Request"),
+        }
+    });
+    app.get("/fast", |_| Response::text("fast"));
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/up"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+    // No declared length: the ceiling has to be met while the body is arriving, which is the case
+    // a real upload hits.
+    for _ in 0..4 {
+        send_stream
+            .send_data(Bytes::from_static(&[b'x'; 50]), false)
+            .expect("chunk accepted");
+    }
+
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(response.status, 413, "{}", response.body);
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(after.status, 200, "the connection survived the refusal");
+    assert_eq!(after.body, "fast");
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// A handler that answers without reading its body leaves DATA on the stream. On HTTP/1 that
+/// closes the connection (the tail cannot be framed as another request); on HTTP/2 the stream
+/// carries its own framing, so the connection serves the next stream normally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unread_h2_body_answers_and_the_connection_stays_usable() {
+    let mut app = AetherApp::new();
+    app.route_stream(
+        Method::Post,
+        "/ignore",
+        |mut req: RequestContext| async move {
+            // Which path served this request is the whole point: a buffered frontend has already
+            // collected the body, so it answers `done-buffered` even though it never read it here.
+            if req.body_stream().is_some() {
+                "done-streamed"
+            } else {
+                "done-buffered"
+            }
+        },
+    );
+    app.get("/fast", |_| Response::text("fast"));
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/ignore"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+    send_stream
+        .send_data(Bytes::from(vec![b'y'; 64 * 1024]), true)
+        .expect("body accepted");
+
+    let response = read_body(response_future.await.expect("response head")).await;
+    assert_eq!(
+        (response.status, response.body.as_str()),
+        (200, "done-streamed"),
+        "an answer that never read the body must still be written, from the streamed path"
+    );
+
+    let after = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (after.status, after.body.as_str()),
+        (200, "fast"),
+        "an unread body costs one stream on HTTP/2, never the connection"
+    );
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
+/// A body that stops arriving is the streamed route's `receive_timeout`, and the handler — not
+/// the framework — is the party that answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_body_that_stops_arriving_times_out_for_the_handler() {
+    let mut app = AetherApp::with_config(AetherConfig {
+        max_receive_time: Duration::from_millis(300),
+        ..AetherConfig::default()
+    });
+    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+        match req.read_body(1024).await {
+            Ok(body) => Response::text_dynamic(format!("{}", body.len())),
+            // The body distinguishes this answer from one the framework writes when *it* times a
+            // stalled body out: only the handler's read returns `BodyError::Timeout`.
+            Err(BodyError::Timeout) => Response::json_status(
+                408,
+                "Request Timeout",
+                Bytes::from_static(b"{\"by\":\"handler\"}"),
+            ),
+            Err(_) => Response::status(400, "Bad Request"),
+        }
+    });
+
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(client.uri("/up"))
+        .header("content-length", "10")
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
+    // Three of ten declared bytes, and the stream is left open: the rest never arrives.
+    send_stream
+        .send_data(Bytes::from_static(b"abc"), false)
+        .expect("chunk accepted");
+
+    let started = Instant::now();
+    let response = tokio::time::timeout(Duration::from_secs(5), response_future)
+        .await
+        .expect("a stalled body must be answered, not waited on forever")
+        .expect("response head");
+    let response = read_body(response).await;
+    assert_eq!(response.status, 408, "{}", response.body);
+    assert_eq!(
+        response.body, "{\"by\":\"handler\"}",
+        "the deadline has to reach the handler's read, not answer for it"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "the answer came before the deadline it is supposed to be enforcing"
+    );
+
+    drop(send_stream);
+    drop(send);
+    client.close().await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plaintext_http1_still_shares_the_port_with_h2() {
     let pki = pki("aether-h2.test");
