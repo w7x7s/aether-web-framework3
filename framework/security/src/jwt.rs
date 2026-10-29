@@ -198,7 +198,7 @@ fn numeric_claim(claims: &serde_json::Value, name: &str) -> Result<Option<u64>, 
 }
 
 /// Decodes standard base64url (RFC 4648 §5) into raw bytes.
-fn decode_base64url(input: &str) -> Result<Vec<u8>, ()> {
+pub(crate) fn decode_base64url(input: &str) -> Result<Vec<u8>, ()> {
     fn decode_char(c: u8) -> Result<u8, ()> {
         match c {
             b'A'..=b'Z' => Ok(c - b'A'),
