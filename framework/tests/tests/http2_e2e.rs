@@ -11,7 +11,9 @@
 //!
 //! Certificates are minted per run by `rcgen`; nothing here is secret and nothing is committed.
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -2561,4 +2563,139 @@ async fn an_h2_body_is_priced_by_the_block_the_allocator_handed_out() {
         0,
         "a served stream kept its body charge"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Streamed response bodies on HTTP/2: DATA frames under both framings, and a `HEAD` that must
+// never ask the source for a byte it is not going to send.
+// ---------------------------------------------------------------------------------------------
+
+/// A source that counts how many times it was asked for a chunk.
+struct StreamedPieces {
+    pieces: std::vec::IntoIter<Bytes>,
+    polls: Arc<AtomicUsize>,
+}
+
+impl BodySource for StreamedPieces {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            self.pieces.next().map(Ok)
+        })
+    }
+}
+
+fn streamed_app(polls: Arc<AtomicUsize>) -> AetherApp {
+    let mut app = build_app(None);
+    app.get_async("/streamed", |_req: RequestContext| async {
+        Response::stream(
+            BodyStream::from_chunks([
+                Bytes::from_static(b"hello"),
+                Bytes::from_static(b" "),
+                Bytes::from_static(b"world"),
+            ]),
+            "text/plain; charset=utf-8",
+        )
+    });
+    app.get_async("/streamed-sized", |_req: RequestContext| async {
+        Response::stream_with_length(
+            BodyStream::from_chunks([Bytes::from_static(b"hello"), Bytes::from_static(b"!")]),
+            "text/plain; charset=utf-8",
+            6,
+        )
+    });
+    app.get_async("/counted", move |_req: RequestContext| {
+        let polls = Arc::clone(&polls);
+        async move {
+            Response::stream_with_length(
+                StreamedPieces {
+                    pieces: vec![Bytes::from_static(b"abcdef")].into_iter(),
+                    polls,
+                },
+                "text/plain; charset=utf-8",
+                6,
+            )
+        }
+    });
+    app
+}
+
+/// An undeclared stream has no framing field to fall back on: no `content-length` (which would
+/// have to name a length nobody knows) and no `transfer-encoding`, which HTTP/2 does not define.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_body_arrives_whole_with_no_framing_field() {
+    let pki = pki("aether-h2.test");
+    let polls = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(streamed_app(polls).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client.request("GET", "/streamed", None, &[]).await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.body, "hello world",
+        "the chunks must arrive in order"
+    );
+    assert!(
+        !response.has("content-length"),
+        "an undeclared stream must not promise a length: {:?}",
+        response.header("content-length")
+    );
+    assert!(
+        !response.has("transfer-encoding"),
+        "HTTP/2 has no transfer coding: {:?}",
+        response.header("transfer-encoding")
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// A declared length is a promise, and HTTP/2 carries it in `content-length` like HTTP/1.1 does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declared_stream_length_is_the_length_the_peer_is_told() {
+    let pki = pki("aether-h2.test");
+    let polls = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(streamed_app(polls).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let response = client.request("GET", "/streamed-sized", None, &[]).await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "hello!");
+    assert_eq!(response.header("content-length"), Some("6"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// `HEAD` earns the GET's metadata and no payload, so the source is dropped unpolled — the same
+/// rule the HTTP/1 writer is held to, proven here against a source that counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_head_over_h2_never_polls_the_stream() {
+    let pki = pki("aether-h2.test");
+    let polls = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(streamed_app(Arc::clone(&polls)).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let head = client.request("HEAD", "/counted", None, &[]).await;
+
+    assert_eq!(head.status, 200);
+    assert_eq!(head.body, "", "HEAD must not carry a payload");
+    assert_eq!(head.header("content-length"), Some("6"));
+    assert_eq!(
+        polls.load(Ordering::SeqCst),
+        0,
+        "serialising a HEAD polled the stream"
+    );
+
+    let get = client.request("GET", "/counted", None, &[]).await;
+    assert_eq!(get.body, "abcdef");
+    assert!(
+        polls.load(Ordering::SeqCst) > 0,
+        "a GET must actually pull the source"
+    );
+
+    client.close().await;
+    server.stop().await;
 }

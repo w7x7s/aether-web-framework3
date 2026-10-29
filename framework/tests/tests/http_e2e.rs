@@ -669,6 +669,14 @@ async fn static_files_support_conditional_and_range_requests() {
         .header("ETag")
         .expect("static response has an ETag")
         .to_string();
+    assert!(
+        etag.starts_with("W/\""),
+        "a validator built from file metadata is weak, never a strong content tag: {etag}"
+    );
+    let last_modified = full
+        .header("Last-Modified")
+        .expect("a streamed file answer publishes the date its ETag was built from")
+        .to_string();
 
     client
         .send_request("GET", "/assets/data.txt", &[("If-None-Match", &etag)], b"")
@@ -685,6 +693,8 @@ async fn static_files_support_conditional_and_range_requests() {
     assert_eq!(partial.body, b"2345");
     assert_eq!(partial.header("Content-Range"), Some("bytes 2-5/10"));
 
+    // A weak validator never satisfies `If-Range` (RFC 9110 §13.1.5), so the range is ignored and
+    // the whole representation comes back — 200, not a 206 that happens to carry every byte.
     client
         .send_request(
             "GET",
@@ -694,7 +704,30 @@ async fn static_files_support_conditional_and_range_requests() {
         )
         .await
         .unwrap();
-    assert_eq!(client.response(true).await.body, b"0123456789");
+    let weak_if_range = client.response(true).await;
+    assert_eq!(
+        weak_if_range.status, 200,
+        "a weak ETag must not earn a partial answer"
+    );
+    assert_eq!(weak_if_range.body, b"0123456789");
+
+    // The date the answer published is a strong-enough validator for this purpose, so the same
+    // range with `Last-Modified` as `If-Range` earns the partial answer.
+    client
+        .send_request(
+            "GET",
+            "/assets/data.txt",
+            &[("Range", "bytes=2-5"), ("If-Range", &last_modified)],
+            b"",
+        )
+        .await
+        .unwrap();
+    let date_if_range = client.response(true).await;
+    assert_eq!(
+        date_if_range.status, 206,
+        "the published date must satisfy If-Range"
+    );
+    assert_eq!(date_if_range.body, b"2345");
 
     client
         .send_request("GET", "/assets/data.txt", &[("Range", "bytes=99-")], b"")
