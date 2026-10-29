@@ -12,4 +12,4 @@ pub use cors::{CorsConfig, CorsMiddleware};
 pub use host_validation::HostValidation;
 pub use logger::LoggerMiddleware;
 pub use rate_limit::{RateLimitConfig, RateLimitCounters, RateLimitDecision, RateLimiter};
-pub use security::SecurityHeadersMiddleware;
+pub use security::{CSP_NONCE_PLACEHOLDER, SecurityHeadersMiddleware};

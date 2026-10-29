@@ -39,8 +39,8 @@ pub use aether_http::multipart::{MultipartError, MultipartForm, Part};
 pub use aether_http::response::Response;
 pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
 pub use aether_middleware::{
-    CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, LoggerMiddleware,
-    SecurityHeadersMiddleware,
+    CSP_NONCE_PLACEHOLDER, CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware,
+    LoggerMiddleware, SecurityHeadersMiddleware,
 };
 pub use aether_openapi as openapi;
 pub use aether_scheduler::{
@@ -49,7 +49,8 @@ pub use aether_scheduler::{
 };
 pub use aether_security as security;
 pub use aether_security::{
-    JwtValidationOptions, JwtValidator, VerifiedJwt, audit_request_desync, constant_time_eq,
+    CspNonce, InvalidNonce, JwtValidationOptions, JwtValidator, VerifiedJwt, audit_request_desync,
+    constant_time_eq, csp_hash_sha256,
 };
 pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
@@ -88,9 +89,10 @@ pub mod prelude {
     pub use aether_http::response::Response;
     pub use aether_http::static_files::{generate_etag, mime_from_extension, serve_static};
     pub use aether_middleware::{
-        CompressionConfig, CompressionMiddleware, CorsConfig, CorsMiddleware, HostValidation,
-        LoggerMiddleware, RateLimitConfig, RateLimitCounters, RateLimitDecision, RateLimiter,
-        SecurityHeadersMiddleware,
+        CSP_NONCE_PLACEHOLDER, CompressionConfig, CompressionMiddleware, CorsConfig,
+        CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimitCounters,
+        RateLimitDecision, RateLimiter, SecurityHeadersMiddleware,
     };
+    pub use aether_security::{CspNonce, csp_hash_sha256};
     pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 }

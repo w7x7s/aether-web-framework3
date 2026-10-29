@@ -866,6 +866,35 @@ impl AetherApp {
         self
     }
 
+    /// Enable security headers from a configuration the caller built.
+    ///
+    /// This is how a policy that needs a per-response nonce is installed: when
+    /// `content_security_policy` names [`crate::CSP_NONCE_PLACEHOLDER`], the server draws one
+    /// nonce per request, substitutes it into the header, and hands the same value to the handler
+    /// as [`crate::CspNonce`] in the request extensions — so an inline `<script nonce="…">` and
+    /// the header that authorises it can never disagree.
+    ///
+    /// ```rust,no_run
+    /// # use aether::prelude::*;
+    /// # fn example(app: &mut AetherApp) {
+    /// app.enable_security_headers_with(SecurityHeadersMiddleware {
+    ///     content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
+    ///     ..SecurityHeadersMiddleware::default()
+    /// });
+    /// app.get("/page", |req: RequestContext| {
+    ///     let nonce = req.extension::<CspNonce>().map(CspNonce::as_str).unwrap_or("");
+    ///     format!("<script nonce=\"{nonce}\">go()</script>")
+    /// });
+    /// # }
+    /// ```
+    pub fn enable_security_headers_with(
+        &mut self,
+        middleware: SecurityHeadersMiddleware,
+    ) -> &mut Self {
+        self.security = Some(middleware);
+        self
+    }
+
     pub fn enable_compression(&mut self) -> &mut Self {
         self.compression = Some(aether_middleware::CompressionMiddleware::default());
         self

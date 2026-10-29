@@ -29,6 +29,7 @@ use aether_middleware::{
     RateLimiter, SecurityHeadersMiddleware,
 };
 use aether_router::trie::{MatchResult, RadixRouter};
+use aether_security::CspNonce;
 use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
@@ -270,6 +271,25 @@ impl ServiceCore {
             }
         };
 
+        // A policy that names `{nonce}` gets one fresh value per request, drawn before dispatch so
+        // the handler can render it onto its tags and the response header can name the same value.
+        // An app whose policy does not ask for one pays nothing: no draw, no extension, no clone.
+        let csp_nonce: Option<CspNonce> = match &self.security {
+            Some(s) if s.needs_nonce() => match CspNonce::generate() {
+                Ok(nonce) => Some(nonce),
+                // No OS entropy means no unpredictable token, and a guessable nonce is worse
+                // than an error page: it makes the policy look enforced while allowing injected
+                // markup. Refuse the request instead of serving a page that claims protection.
+                Err(_) => {
+                    return ServeOutcome::Response {
+                        response: Response::status(500, "Internal Server Error"),
+                        close_after_response,
+                    };
+                }
+            },
+            _ => None,
+        };
+
         // 2. Route match against the radix trie.
         let mut match_result = self.router.find(method_enum, &path_str);
 
@@ -438,7 +458,13 @@ impl ServiceCore {
                                 wrap_with_middleware(terminal, middleware.as_slice())
                             };
                             let Some(chain_response) = self
-                                .dispatch(&guard, parts.with_params(param_map), &self.state, watch)
+                                .dispatch(
+                                    &guard,
+                                    parts.with_params(param_map),
+                                    &self.state,
+                                    watch,
+                                    csp_nonce.as_ref(),
+                                )
                                 .await
                             else {
                                 return ServeOutcome::ClientGone;
@@ -577,6 +603,7 @@ impl ServiceCore {
                                 parts.with_params(param_map),
                                 &self.state,
                                 watch,
+                                csp_nonce.as_ref(),
                             )
                             .await
                         else {
@@ -625,6 +652,9 @@ impl ServiceCore {
                 path: &path_str,
                 logger_start: start_time,
                 response_can_close: version != Version::Http2,
+                // The bare token, never the quoted source expression: the middleware owns the
+                // quoting, so a policy that writes `{nonce}` unquoted is rendered the same way.
+                csp_nonce: csp_nonce.as_ref().map(CspNonce::as_str),
             },
         );
 
@@ -645,6 +675,7 @@ impl ServiceCore {
         parts: RequestParts,
         state: &Arc<AppStateContainer>,
         watch: &mut dyn PeerWatch,
+        nonce: Option<&CspNonce>,
     ) -> Option<Response> {
         let handler = Arc::clone(handler);
         // Handler execution admission (opt-in scheduling): bounded concurrent handlers,
@@ -667,6 +698,12 @@ impl ServiceCore {
         let mut ctx = RequestContext::from_parts(parts, state);
         if let (Some(l), Some(g)) = (&self.scheduling, &guard) {
             ctx.attach_extension_charge(Arc::clone(l), g.id());
+        }
+        // After the charge is attached, so the entry is priced against this request's job. The
+        // value is the same token the response header will carry — a handler that renders a
+        // different one renders a value the policy does not allow.
+        if let Some(nonce) = nonce {
+            ctx.extensions_mut().insert(nonce.clone());
         }
         let request_serial = ctx.request_serial();
         let task_handle = tokio::spawn(async move {
@@ -745,7 +782,7 @@ impl ServiceCore {
             c.apply_for_origin(response, fix.origin);
         }
         if let Some(ref s) = self.security {
-            s.apply(response);
+            s.apply_with_nonce(response, fix.csp_nonce);
         }
         if let Some(ref comp) = self.compression {
             comp.apply(response, fix.accept_encoding);
@@ -792,4 +829,6 @@ struct PostFix<'a> {
     /// `false` on HTTP/2, where a `Connection` field in a response is invalid and a
     /// response can never decide to close a multiplexed connection.
     response_can_close: bool,
+    /// This request's CSP nonce, if its policy asked for one.
+    csp_nonce: Option<&'a str>,
 }

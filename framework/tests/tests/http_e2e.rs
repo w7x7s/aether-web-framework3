@@ -982,6 +982,110 @@ async fn cors_preflight_is_scoped_to_real_routes() {
     server.stop().await;
 }
 
+/// A CSP nonce is only worth anything if the header and the markup carry the *same* value: a
+/// policy that names one nonce and a page that renders another blocks the page's own script.
+/// This is the end-to-end claim — one value drawn by the server, substituted into the header,
+/// and reachable by the handler.
+#[tokio::test]
+async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
+    let mut app = AetherApp::new();
+    app.enable_security_headers_with(SecurityHeadersMiddleware {
+        content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
+        ..SecurityHeadersMiddleware::default()
+    });
+    app.get("/page", |req: RequestContext| {
+        let nonce = req
+            .extension::<CspNonce>()
+            .map(|nonce| nonce.as_str().to_string())
+            .unwrap_or_default();
+        format!("<script nonce=\"{nonce}\">go()</script>")
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    async fn fetch(client: &mut Client) -> (String, String) {
+        client.send_request("GET", "/page", &[], b"").await.unwrap();
+        let response = client.response(true).await;
+        assert_eq!(response.status, 200);
+        let policy = response
+            .header("Content-Security-Policy")
+            .expect("the configured policy is applied")
+            .to_string();
+        assert!(
+            !policy.contains("{nonce}"),
+            "the placeholder must never reach the wire: {policy}"
+        );
+        let nonce = policy
+            .split("'nonce-")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+            .unwrap_or_else(|| panic!("no nonce source expression in {policy}"))
+            .to_string();
+        (
+            nonce,
+            String::from_utf8(response.body).expect("the page is utf-8"),
+        )
+    }
+
+    let (first_nonce, first_body) = fetch(&mut client).await;
+    assert_eq!(first_nonce.len(), 22, "16 random bytes as base64url");
+    assert_eq!(
+        first_body,
+        format!("<script nonce=\"{first_nonce}\">go()</script>"),
+        "the handler rendered a different nonce than the header names"
+    );
+
+    // Freshness is the protection: a value reused across responses is one an injected markup
+    // could carry just as well as the application's own.
+    let (second_nonce, second_body) = fetch(&mut client).await;
+    assert_ne!(first_nonce, second_nonce, "two responses shared a nonce");
+    assert_eq!(
+        second_body,
+        format!("<script nonce=\"{second_nonce}\">go()</script>")
+    );
+
+    server.stop().await;
+}
+
+/// The opt-out half: a policy that does not name the placeholder is emitted exactly as written
+/// and no nonce is drawn or attached, so an application that never asked pays nothing.
+#[tokio::test]
+async fn a_policy_without_the_nonce_placeholder_draws_nothing() {
+    let mut app = AetherApp::new();
+    app.enable_security_headers_with(SecurityHeadersMiddleware {
+        content_security_policy: Some("default-src 'self'"),
+        ..SecurityHeadersMiddleware::default()
+    });
+    app.get("/plain", |req: RequestContext| {
+        match req.extension::<CspNonce>() {
+            Some(_) => "attached".to_string(),
+            None => "none".to_string(),
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send_request("GET", "/plain", &[], b"")
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("Content-Security-Policy"),
+        Some("default-src 'self'")
+    );
+    assert_eq!(
+        String::from_utf8(response.body).expect("utf-8"),
+        "none",
+        "a policy without the placeholder must not attach a nonce to the request"
+    );
+
+    server.stop().await;
+}
+
 /// RFC 9110 §9.3.7: OPTIONS asks what the target supports, so a routable path answers it even
 /// when no OPTIONS route was registered — answering `405` for a method the server does support
 /// is false, and `404` for a path that exists is worse. The `GET` that follows on the same
