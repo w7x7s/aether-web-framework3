@@ -39,7 +39,7 @@ Aether executes requests along an explicit, non-blocking asynchronous pipeline d
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
-│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:338`): RFC 9112 validation & Smuggling defense
+│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:435`): RFC 9112 validation & Smuggling defense
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
@@ -72,7 +72,7 @@ TCP is a byte-stream protocol. A single HTTP request may arrive across multiple 
 
 ### The Aether Solution:
 - **Fast-Path (Stack-Read):** Reads into a local 8 KB stack buffer.
-- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2159` for the call, `app.rs:2822-2832` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
+- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2458` for the call, `app.rs:2864-2874` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
 - **Zero-Copy Slicing (`split_to`):** Once a request of length $N$ is consumed, `conn_buf.split_to(consumed)` advances the buffer in $O(1)$ time without memory reallocation, immediately evaluating any remaining pipelined bytes.
 
 ---
@@ -198,16 +198,16 @@ The variants are `HeaderTooLarge`, `BodyLimitExceeded`, `MalformedRequest`, `Rou
 `MethodNotAllowed`, `ValidationFailed(String)`, `DependencyCycleDetected(String)`, `Timeout`,
 `Io`, `Serialization(String)`, `Custom(String)` (`framework/core/src/error.rs:5-16`). There is no
 `PayloadTooLarge` variant. What the parse loop does with them is a three-arm match at
-`framework/aether/src/app.rs:2783-2787`:
+`framework/aether/src/app.rs:2825-2829`:
 
 - `AetherError::HeaderTooLarge` -> Returns `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> Returns `413 Content Too Large`.
 - any other parse error -> Returns `400 Bad Request`.
-- every one of the three is written with `Connection: close` (`app.rs:2788`), so the socket is not
+- every one of the three is written with `Connection: close` (`app.rs:2830`), so the socket is not
   reused after a framing error.
 - `AetherError::Timeout` is not answered by that match: a handler that overruns
   `request_timeout` gets `504 Gateway Timeout` plus `Connection: close` from the serve layer
-  (`framework/aether/src/serve.rs:810-815`), and its task is aborted.
+  (`framework/aether/src/serve.rs:910-915`), and its task is aborted.
 
 ---
 

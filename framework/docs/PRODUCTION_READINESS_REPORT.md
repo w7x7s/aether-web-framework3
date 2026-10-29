@@ -100,13 +100,13 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-29 on the track-98c tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-29 on the track-100 tree):
 
 | Status | Rows |
 |---|---|
 | VERIFIED_IMPLEMENTED | 117 |
-| PARTIALLY_IMPLEMENTED | 5 |
-| NOT_IMPLEMENTED | 12 |
+| PARTIALLY_IMPLEMENTED | 6 |
+| NOT_IMPLEMENTED | 11 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -128,13 +128,15 @@ rows: tracks 88–99 moved rows between statuses and added the row that had lost
 (131 rows on 2026-10-20 after the TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows
 predated the transport/TLS stage).
 
-The rows not fully delivered include HTTP/3, streaming request bodies, HTTP/2
-server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-and WebSocket compression (12
-`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
+The rows not fully delivered include HTTP/3, streaming request bodies on the HTTP/2 frontend,
+HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
+and WebSocket compression (11
+`NOT_IMPLEMENTED` and 6 `PARTIALLY_IMPLEMENTED` rows on
 2026-10-29 — the 19/6 this paragraph carried was off by one in each column, the same drift the
 improvement register records, and response streaming plus static-file `sendfile` left the list in
-track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed; directory
+track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed;
+HTTP/1.1 request streaming moved this row from `NOT_IMPLEMENTED` to `PARTIALLY_IMPLEMENTED` in
+track 100, leaving only the h2 frontend in the not-delivered half; directory
 listing and pre-compressed static selection left the list
 in track 97 when `StaticDirOptions` gained `directory_listing` and `precompressed`; custom and
 per-route middleware left this list when
@@ -812,8 +814,19 @@ lockfile. No dependency was removed.
    `a_pipelined_request_does_not_look_like_a_disconnect`,
    `a_client_that_stays_connected_is_not_cancelled` and
    `a_tls_client_that_half_closes_still_gets_its_response`.
-3. Streaming request bodies (response streaming and static-file `sendfile` landed 2026-10-29,
-   track 99).
+3. ~~Streaming request bodies.~~ **Delivered for HTTP/1.1 on 2026-10-29** (track 100), together
+   with response streaming and static-file `sendfile` in track 99. `AetherApp::route_stream`
+   dispatches a route from its parsed head, before the body is read; the handler pulls chunks from
+   `RequestContext::body_stream()` or reads the whole body with `read_body(max)`. The body is
+   bounded by `max_stream_body_bytes` (a declared length over it is `413` before dispatch; a
+   chunked body that crosses it fails the read) and by `receive_timeout` counted from the head,
+   its held bytes are charged to the connection's memory registration chunk by chunk, and
+   `Expect: 100-continue` is answered before the body. An answer that leaves the body unfinished
+   closes the connection after the response, so the tail cannot be read as a next request; a body
+   that finished its framing keeps it alive. Eight socket tests in
+   `framework/tests/tests/streaming_request.rs`. **What remains:** the HTTP/2 frontend still
+   collects DATA before dispatch, so a streaming route sees a buffered body there and
+   `body_stream()` answers `None` (track 100b).
 4. Custom middleware **delivered 2026-10-18** (app-wide and group-scoped `use_middleware` with a
    `Next` continuation). The dedicated **per-route** middleware/guard API — `route_sync_with`,
    `route_async_with`, `ws_with` — is **delivered 2026-10-29** (track 94), with five

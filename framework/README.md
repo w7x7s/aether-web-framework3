@@ -47,6 +47,10 @@ audit against Axum and Actix Web, including everything that is missing.
   `Form<T>`, and `State<T>` for zero to four handler arguments, with typed rejections
   (400/415/500). A handler taking the context directly must now annotate it:
   `|req: RequestContext| async { .. }`.
+- Streamed request bodies over HTTP/1.1: `app.route_stream(...)` dispatches before the body
+  arrives, and the handler reads it with `RequestContext::read_body` or pulls chunks from
+  `body_stream()`, bounded by `max_stream_body_bytes` and `max_receive_time`. See
+  *Streaming request bodies* below.
 - User-defined middleware: `app.use_middleware(...)` app-wide and
   `RouteGroup::use_middleware(...)` per group, composed around the handler with a `Next`
   continuation; middleware runs in registration order and may short-circuit.
@@ -69,10 +73,38 @@ rather than only by an external harness.
 ## Not implemented (selected)
 
 HTTP/3, HTTP/2 server push, the `Upgrade: h2c` exchange (deprecated by RFC 9113 §3.1; cleartext
-HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming *request* bodies
-(response bodies and static files stream), literal `sendfile(2)`, and WebSocket
-permessage-deflate. Certificate revocation (OCSP/CRL) is not enforced. This list is not exhaustive;
-the matrix is.
+HTTP/2 is served by prior knowledge through `enable_h2c` instead), streaming *request* bodies over
+HTTP/2 (the HTTP/1.1 frontend streams them; so do response bodies and static files), literal
+`sendfile(2)`, and WebSocket permessage-deflate. Certificate revocation (OCSP/CRL) is not enforced.
+This list is not exhaustive; the matrix is.
+
+## Streaming request bodies
+
+`route_stream` registers a route whose handler runs as soon as the head has been parsed, before
+the body has arrived. The handler pulls the body itself, so an upload costs one chunk of memory
+rather than its whole length:
+
+```rust
+use aether::prelude::*;
+use bytes::Bytes;
+
+app.route_stream(Method::Post, "/upload", |mut req: RequestContext| async move {
+    match req.read_body(16 * 1024 * 1024).await {
+        Ok(body) => Response::json(Bytes::from(format!("{}", body.len()))),
+        Err(BodyError::TooLarge) => Response::status(413, "Payload Too Large"),
+        Err(_) => Response::status(400, "Bad Request"),
+    }
+});
+```
+
+`read_body(max)` is the whole-body form; `body_stream()` gives the pull loop when a handler wants
+to act on each chunk (`while let Some(chunk) = req.body_stream()?.next_chunk().await {}`). On a
+streaming route `req.body` is empty and `Json<T>`/`Form<T>` do not work, because both read that
+buffered copy. The body is bounded by `max_stream_body_bytes` — a declared `Content-Length` over
+it is `413` before the handler runs — and by `max_receive_time` counted from the head. A handler
+that answers without consuming the body makes the server close the connection after the response,
+since the unread tail cannot be framed as another request; a body that finished arriving keeps
+keep-alive.
 
 ## Typed extractors
 
