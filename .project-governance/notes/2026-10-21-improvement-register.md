@@ -3198,7 +3198,8 @@ and could not tell a restart from a crash. RFC 6455 §7.4.1.1 exists for this ca
   its path changed, and both failing tests assume a handler slot and the queue keep their shape
   while eighteen four-worker runtimes share eight cores — a premise a workspace-wide run with an
   ambient load on the box can starve. Making the bounds looser would hide the next real regression,
-  so the follow-up is a serial guard for that binary, not a bigger timeout. **Nothing pushed.**
+  so the follow-up is a serial guard for that binary, not a bigger timeout — delivered 2026-10-29
+  by track 93. **Nothing pushed.**
 
 ## Track 87 — the error contract is delivered, and the documents that teach it said otherwise (2026-10-27)
 
@@ -3531,3 +3532,46 @@ green under the new checker and all 84 tests. One failure appeared only in the e
 when the tree is extracted to `C:/tmp`, and the same four fail on the base commit's export — that
 is the export location meeting `evidence_check`'s absolute-path rule, not this track. At the
 repository's own path evidence is 33 / 0, above.
+
+## Track 93 — the scheduling binary stops competing with itself (2026-10-29)
+
+Roadmap §19.7 row 93 (D-13). The row's first step was to run `framework/tests/tests/scheduling.rs`
+under a concurrent load twice before touching it, and this sitting it did not fail: 18 / 18 green at
+3.51 s alone (default eight test threads), 2.25–2.50 s in two concurrent copies (twice), 2.14–2.41 s
+under eight CPU-saturating processes, 2.63–2.89 s beside a full `http_e2e` binary (which was itself
+54 / 0 both times), 2.12–2.21 s with all eighteen tests started at once (`--test-threads=18`), and
+2.30–2.69 s in three copies at eighteen threads (twice). No reproduction is recorded, because there
+was none.
+
+The recorded failures are still explained, and the explanation is read from the code rather than
+guessed: the 503 those nine clients received comes from connection admission (the `sched_conn.admit`
+arm in `app.rs`), whose only clock-bound rejection is `AdmitFailure::TimedOut` after `max_queue_wait`
+— 5 s in `scheduler/src/config.rs` — because `max_queue` is 1,024 and 120 clients cannot fill it,
+and 120 × 32 KiB of connection overhead cannot approach the 256 MiB default budget.
+`stress_120_concurrent_clients_over_scheduled_server` drains 120 clients through two handler slots
+sleeping 5 ms, so its nominal critical path is about 300 ms: a 16–17× margin against that 5 s wait.
+The recorded run took 48.65 s against 2.04 s — a 24× slowdown of the host — which lands past the
+margin and makes the tail of the queue time out, and the framework answers with exactly the 503 it is
+designed to answer. The same starvation is what pushed two tests into `Elapsed(())` at their 30 s
+bounds. That failure was true to the host and false to the test's subject.
+
+So the remedy is the row's: `SERVER_TURN`, a process-wide `tokio::sync::Mutex<()>` built with
+`Mutex::const_new` so it needs no lazy initialisation, acquired at the top of `SchedServer::start`
+and released by the `_turn` guard field when the server drops — which unwinding also runs, and which
+`stop()` also reaches on its early `?`. All 17 start sites keep one server at a time and stop it
+before the next begins (the policy sweep starts and stops in a loop), so the guard cannot deadlock.
+Nothing else changed: the 30 s client bounds, the 5 s queue wait and every assertion are where they
+were, because a looser bound stops catching the slowdown that is worth catching.
+
+What the guard buys is measurable in the same binary: before, eighteen tests overlapped roughly three
+times their serial critical path (2.1–3.5 s parallel against 7.3–7.8 s serialised, four runs each
+way), and on a host with more cores libtest would start all eighteen at once — eighteen four-worker
+runtimes, up to eighteen servers, up to eighteen 120-client surges. After, the binary asks a shared
+host for one server's workload whatever its core count. It does not make a starved host fast; it
+removes this binary's own contribution to the starvation, which is the only lever a test has. The
+cost is the binary's wall time, 2.1–3.5 s to 7.3–7.8 s, on a suite whose totals are unchanged.
+
+Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **554 / 0 / 1** over 54 `test result:`
+lines; govtests 84 / 0; cite 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents /
+0; validate exit 1 with exactly the four pinned findings. Nothing pushed.
