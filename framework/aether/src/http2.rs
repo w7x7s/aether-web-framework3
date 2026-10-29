@@ -43,7 +43,8 @@ use aether_http::response::{
 use aether_scheduler::JobId;
 
 use crate::app::{HeaderLines, RequestParts};
-use crate::serve::{Head, ServeOutcome, ServiceCore, Version};
+use crate::request_body::{BodyError, BodyWriter};
+use crate::serve::{Head, PeerWatch, ServeOutcome, ServiceCore, Version};
 use crate::transport::Stream;
 
 /// What one live HTTP/2 stream reserves against the scheduler's memory budget before it has
@@ -293,6 +294,24 @@ async fn serve_request(
         return;
     };
 
+    // The route decides how the body is read, and that decision is taken from the head alone: a
+    // `route_stream` route is dispatched before its first DATA frame arrives, exactly as the
+    // HTTP/1 loop dispatches it. Every other route keeps the buffered path below unchanged.
+    if core.streams_route(method, parts.uri.path()) {
+        serve_streamed(
+            &core,
+            peer,
+            method,
+            parts,
+            &mut body,
+            &mut response,
+            charge,
+            &limits,
+        )
+        .await;
+        return;
+    }
+
     // A stream whose body never finishes is the h2 form of a trickling upload: bounded by the
     // same receive timeout that bounds the HTTP/1 receive phase.
     let deadline = Instant::now() + limits.receive_timeout;
@@ -397,6 +416,315 @@ async fn serve_request(
             )
             .await;
         }
+    }
+}
+
+/// Serve one HTTP/2 stream whose route reads its body as it arrives.
+///
+/// The head decides everything: the route (already resolved by the caller), the declared length,
+/// and the lane. The body is never collected — the handler runs against a lane that dispatch pumps
+/// while it waits for it, so the resident set is one DATA frame plus whatever `h2` holds for this
+/// stream inside its receive window, not the body.
+///
+/// A body the handler did not read to its end is *not* a connection problem on HTTP/2, unlike
+/// HTTP/1: the stream carries its own framing, so the connection keeps serving. The tail is
+/// abandoned by dropping the `RecvStream` when this returns — `h2` then ignores DATA for a stream
+/// nobody reads and returns its capacity to the connection. RFC 9113 §8.1's `RST_STREAM(NO_ERROR)`
+/// is the textbook way to say that, and this frontend deliberately does not send it: see the note
+/// at the send site, where the measurement is recorded.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the frontend's whole state for one stream: core, peer, head, body, response, budget, limits"
+)]
+async fn serve_streamed(
+    core: &Arc<ServiceCore>,
+    peer: SocketAddr,
+    method: Method,
+    parts: http::request::Parts,
+    body: &mut RecvStream,
+    response: &mut SendResponse<Bytes>,
+    charge: &mut Charge,
+    limits: &ServerLimits,
+) {
+    let Some((headers, header_multi)) = header_maps(&parts, limits) else {
+        send(
+            response,
+            method,
+            AetherResponse::status(431, "Request Header Fields Too Large"),
+            limits.write_timeout,
+            None,
+        )
+        .await;
+        return;
+    };
+
+    // A declared length the transfer ceiling forbids is answered *before* dispatch, the same rule
+    // HTTP/1 applies: the handler exists for bodies that size, and saying so afterwards would mean
+    // having already paid for a body the rule never allows.
+    if declared_length(&parts.headers).is_some_and(|len| len > limits.max_stream_body_bytes as u64)
+    {
+        send(
+            response,
+            method,
+            AetherResponse::status(413, canonical_reason(413)),
+            limits.write_timeout,
+            None,
+        )
+        .await;
+        return;
+    }
+
+    let path = parts.uri.path().to_string();
+    let query_str = parts.uri.query().map(str::to_string);
+    let raw_uri = match &query_str {
+        Some(q) => format!("{path}?{q}"),
+        None => path.clone(),
+    };
+    let deadline = Instant::now() + limits.receive_timeout;
+    let (request_serial, request_id) = crate::app::next_request_id();
+
+    let (reader, writer) = crate::request_body::lane();
+    // Re-borrowed, not moved: the same registration prices the response once the pump is gone.
+    let mut stream_charge = match charge {
+        Charge::Held(c) => Some(c),
+        _ => None,
+    };
+    let mut pump = Http2Body::new(
+        &mut *body,
+        &mut *response,
+        writer,
+        deadline,
+        limits.max_stream_body_bytes as u64,
+        stream_charge.as_deref_mut(),
+    );
+    let outcome = core
+        .serve(
+            Head {
+                parts: RequestParts {
+                    raw_uri,
+                    path,
+                    query_str,
+                    method,
+                    param_map: HashMap::new(),
+                    headers,
+                    header_multi,
+                    // A streamed route reads the lane; the buffered copy is empty by contract.
+                    body: Bytes::new(),
+                    body_stream: Some(reader),
+                    request_id,
+                    request_serial,
+                    peer_addr: Some(peer),
+                    extensions: crate::extensions::Extensions::new(),
+                },
+                version: Version::Http2,
+                peer,
+                allows_upgrade: false,
+            },
+            &mut pump,
+        )
+        .await;
+    // The pump borrows the stream and the response; both are needed below.
+    drop(pump);
+
+    let out = match outcome {
+        // The peer reset this stream while the handler ran: the handler was aborted with it.
+        ServeOutcome::ClientGone => return,
+        ServeOutcome::Response { response: out, .. } => out,
+        // Unreachable by construction, as on the buffered path: `allows_upgrade: false` makes the
+        // core answer 400 for a WebSocket route.
+        ServeOutcome::WebSocketUpgrade { .. } => {
+            AetherResponse::status(500, "Internal Server Error")
+        }
+    };
+    // A body that never reached END_STREAM is abandoned when this returns, exactly as the buffered
+    // refusal abandons one: dropping the `RecvStream` makes `h2` ignore DATA for a stream nobody
+    // reads while handing its capacity back to the connection, so an unused tail costs neither a
+    // drain nor the connection's receive window.
+    //
+    // `RST_STREAM(NO_ERROR)` — RFC 9113 §8.1's own way to end an answered request — is *not* sent,
+    // and that is a measured decision: `h2` implements a reset by dropping the stream's queued
+    // frames, so a reset issued just after the response is queued destroys the response it was
+    // meant to follow. Reintroducing it turned every early answer here into a client-side `Reset`
+    // error (`an_unread_h2_body_answers_and_the_connection_stays_usable`).
+    send(response, method, out, limits.write_timeout, stream_charge).await;
+}
+
+/// The payload length the head promised, when it named one.
+///
+/// `h2` does not compare DATA against this field, so its one use here is the decision the frontend
+/// takes before dispatch: whether the transfer ceiling already forbids this body. A value that is
+/// not a length is not a promise this frontend can enforce; the body is then bounded by the
+/// ceiling as it arrives instead.
+fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
+    headers
+        .get(http::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The HTTP/2 pump behind a streamed request body.
+///
+/// Dispatch polls this while the handler runs, in place of watching the stream for a reset alone.
+/// Each poll hands the lane at most one DATA frame and stops the moment the lane is full, so a
+/// handler that stops reading stops crediting the peer: `h2`'s stream window — not a queue here —
+/// is the backpressure, and memory is one frame plus that window, never the body.
+///
+/// The frame is charged to the stream's registration for exactly as long as this task holds it,
+/// then the lane charges it for as long as it holds it, then the next frame replaces the
+/// registration. `h2`'s own receive buffer is outside what this stream can name; it is bounded by
+/// the flow-control window, which only moves when this pump credits bytes the handler consumed.
+struct Http2Body<'a> {
+    body: &'a mut RecvStream,
+    response: &'a mut SendResponse<Bytes>,
+    writer: BodyWriter,
+    /// `max_stream_body_bytes`: the ceiling on the *whole* body, not on one frame.
+    cap: u64,
+    received: u64,
+    deadline: Instant,
+    charge: Option<&'a mut StreamCharge>,
+    finished: bool,
+    /// The stream or the connection failed while the body was arriving; dispatch cancels the
+    /// handler, which has nobody left to answer.
+    gone: bool,
+    /// The peer's `RST_STREAM` has been observed, so the reset poll is never asked again.
+    settled: bool,
+}
+
+impl<'a> Http2Body<'a> {
+    fn new(
+        body: &'a mut RecvStream,
+        response: &'a mut SendResponse<Bytes>,
+        writer: BodyWriter,
+        deadline: Instant,
+        cap: u64,
+        charge: Option<&'a mut StreamCharge>,
+    ) -> Self {
+        Self {
+            body,
+            response,
+            writer,
+            cap,
+            received: 0,
+            deadline,
+            charge,
+            finished: false,
+            gone: false,
+            settled: false,
+        }
+    }
+
+    /// Keep the stream's registration equal to what it now holds: the lane's chunk, if any.
+    fn check_budget(&mut self) -> bool {
+        match self.charge.as_mut() {
+            Some(charge) => charge.buffer_set(self.writer.held() as u64),
+            None => true,
+        }
+    }
+
+    fn finish_clean(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            self.writer.finish();
+        }
+    }
+
+    fn fail(&mut self, error: BodyError) {
+        if !self.finished {
+            self.finished = true;
+            self.writer.fail(error);
+        }
+    }
+
+    /// One step of the pump. `Ready` means the body reached its terminal state.
+    fn step(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.finished {
+            return Poll::Ready(());
+        }
+        loop {
+            if self.writer.poll_room(cx).is_pending() {
+                return Poll::Pending;
+            }
+            match self.body.poll_data(cx) {
+                Poll::Pending => return Poll::Pending,
+                // The peer ended the stream: `h2` delivers every DATA frame before this, so what
+                // arrived is the whole body.
+                Poll::Ready(None) => {
+                    self.finish_clean();
+                    return Poll::Ready(());
+                }
+                // The peer reset the stream, or the connection failed under it. The response can
+                // no longer be watched from `poll_gone`, and the handler has nobody to answer.
+                Poll::Ready(Some(Err(_))) => {
+                    self.gone = true;
+                    self.fail(BodyError::Aborted);
+                    return Poll::Ready(());
+                }
+                Poll::Ready(Some(Ok(chunk))) => {
+                    let taken = chunk.len();
+                    // An empty DATA frame carries no payload and no capacity to return.
+                    if taken == 0 {
+                        continue;
+                    }
+                    if self.received.saturating_add(taken as u64) > self.cap {
+                        self.fail(BodyError::TooLarge);
+                        return Poll::Ready(());
+                    }
+                    self.received += taken as u64;
+                    // Crediting the peer is the application's job on HTTP/2 as well: without this
+                    // the client stalls one window into an upload, which is the defect
+                    // `read_body_buffer` records for the buffered path.
+                    if self.body.flow_control().release_capacity(taken).is_err() {
+                        self.gone = true;
+                        self.fail(BodyError::Aborted);
+                        return Poll::Ready(());
+                    }
+                    self.writer.push(chunk);
+                    if !self.check_budget() {
+                        self.fail(BodyError::TooLarge);
+                        return Poll::Ready(());
+                    }
+                    // The handler may already have taken the previous chunk, so the lane is free
+                    // again; the loop asks for room before the next frame.
+                }
+            }
+        }
+    }
+}
+
+impl PeerWatch for Http2Body<'_> {
+    fn poll_gone(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.gone {
+            return Poll::Ready(());
+        }
+        if self.settled {
+            return Poll::Pending;
+        }
+        match self.response.poll_reset(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(_) => {
+                self.settled = true;
+                Poll::Ready(())
+            }
+        }
+    }
+
+    fn poll_body(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.step(cx)
+    }
+
+    fn body_pending(&self) -> bool {
+        !self.finished
+    }
+
+    fn body_deadline(&self) -> Option<Instant> {
+        (!self.finished).then_some(self.deadline)
+    }
+
+    fn expire_body(&mut self) {
+        self.fail(BodyError::Timeout);
     }
 }
 

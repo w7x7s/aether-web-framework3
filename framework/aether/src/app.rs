@@ -322,8 +322,9 @@ pub(crate) struct RequestParts {
     ///
     /// `Some` means the frontend dispatched this request as soon as its head was complete, so
     /// [`Self::body`] is empty by construction and the body arrives through
-    /// [`RequestContext::body_stream`]. A frontend that cannot stream (HTTP/2 today) never sets
-    /// it, and a streaming route then reads the buffered body instead.
+    /// [`RequestContext::body_stream`]. Both frontends set it for a `route_stream` route — the
+    /// HTTP/1.1 loop reads the socket into the lane, the HTTP/2 pump reads DATA frames into it —
+    /// and every other route is buffered, with `body` holding the bytes.
     pub body_stream: Option<crate::request_body::RequestBody>,
     pub request_id: String,
     /// The numeric half of [`Self::request_id`], kept so a redacted error can reconstruct the
@@ -736,10 +737,11 @@ impl RequestContext {
 
     /// The lane a streaming route reads its body from, if this request is being streamed.
     ///
-    /// `Some` only on a route registered with [`AetherApp::route_stream`](crate::AetherApp::route_stream)
-    /// and only on a frontend that streams (HTTP/1.1 today; the HTTP/2 frontend still collects the
-    /// body first, so it answers `None` there). A handler written for both reads
-    /// [`Self::read_body`], which takes the lane when there is one and the buffered body otherwise.
+    /// `Some` exactly when the route was registered with
+    /// [`AetherApp::route_stream`](crate::AetherApp::route_stream) — on both frontends: the HTTP/1.1
+    /// loop and the HTTP/2 one dispatch such a route from its head and pump DATA/DATA frames into
+    /// the same lane. A handler written for both reads [`Self::read_body`], which takes the lane
+    /// when there is one and the buffered body otherwise.
     ///
     /// On a streamed request [`Self::body`] is **empty**: the bytes have not arrived when the
     /// handler starts. Neither `Json<T>` nor `Form<T>` works on such a route for the same reason.
@@ -756,8 +758,9 @@ impl RequestContext {
     ///
     /// `413` is the answer for [`BodyError::TooLarge`], and it is the handler's to give — the
     /// framework cannot answer for a handler that has not returned yet. A body over `max` is also
-    /// abandoned at this point: the unread remainder cannot be framed as another request, so the
-    /// connection closes after the response.
+    /// abandoned at this point: on HTTP/1.1 the unread remainder cannot be framed as another
+    /// request, so the connection closes after the response; on HTTP/2 the remainder belongs to
+    /// the one stream, which the peer's own framing closes, and the connection stays usable.
     pub async fn read_body(&mut self, max: usize) -> Result<Bytes, crate::request_body::BodyError> {
         match self.body_stream.as_mut() {
             Some(stream) => stream.read_to_end(max).await,
@@ -1288,11 +1291,13 @@ impl AetherApp {
     /// - The body must arrive inside `receive_timeout` (counted from the head) and must not
     ///   exceed `max_stream_body_bytes`, which is a transfer ceiling rather than a memory price;
     ///   `Content-Length` over it is refused `413` before the handler is dispatched.
-    /// - A body the handler did not finish reading closes the connection after the response. The
-    ///   bytes that are left cannot be framed as another request, and guessing is request
-    ///   smuggling.
-    /// - HTTP/1.1 streams. The HTTP/2 frontend still collects the body first, so on h2 the same
-    ///   handler sees a buffered body and `body_stream()` answers `None`; `read_body` covers both.
+    /// - A body the handler did not finish reading costs the rest of the exchange: on HTTP/1.1 the
+    ///   connection closes after the response, because the bytes left cannot be framed as another
+    ///   request and guessing is request smuggling. On HTTP/2 the stream carries its own framing,
+    ///   so the abandoned tail costs that one stream — `h2` ignores DATA for a stream nobody reads
+    ///   and hands its window back — and the connection serves the next stream normally.
+    /// - Both frontends stream. The HTTP/2 pump credits the peer as the handler takes chunks
+    ///   (`release_capacity`), so a body larger than the 65,535-byte default window arrives whole.
     ///
     /// An app that registers no streaming route keeps the buffered path byte for byte: the loop
     /// checks whether this set is empty before it looks at any head twice.
