@@ -14,19 +14,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, MutexGuard, oneshot};
 
 type ServeResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+/// One scheduled server runs at a time across this whole test binary.
+///
+/// Each test here owns a four-worker multi-thread runtime and its own server, and several
+/// drive a 120-client surge through two handler slots. That surge drains in about 300 ms
+/// when the host keeps up, against `max_queue_wait`'s 5 s, so the overflow 503 this suite
+/// asserts elsewhere is what a starved host produces on the tail of the queue instead: two
+/// recorded runs of this binary took 48.65 s against 2.04–2.27 s and read nine of the 120
+/// as refusals, plus two `Elapsed(())` at the 30 s bounds. Both were host speed leaking into
+/// an assertion, not a defect in what is being asserted. Serialising the servers bounds what
+/// the binary asks of a shared host — one runtime's workload instead of eighteen — while the
+/// bounds themselves stay where they are, because a looser bound would stop catching a real
+/// slowdown. Released by a field's `Drop`, which unwinding also runs.
+static SERVER_TURN: Mutex<()> = Mutex::const_new(());
 
 struct SchedServer {
     addr: SocketAddr,
     layer: Arc<SchedulingLayer>,
     shutdown: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<ServeResult>,
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl SchedServer {
     async fn start(app: AetherApp, scfg: SchedulingConfig, rcfg: SchedulingResourceConfig) -> Self {
+        let turn = SERVER_TURN.lock().await;
         let mut app = app;
         app.with_scheduling_resources(scfg, rcfg);
         let layer = app.scheduling().expect("scheduling enabled");
@@ -45,6 +61,7 @@ impl SchedServer {
             layer,
             shutdown: Some(shutdown),
             task,
+            _turn: turn,
         }
     }
 
