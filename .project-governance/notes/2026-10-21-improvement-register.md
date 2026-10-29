@@ -4070,3 +4070,113 @@ Gates on the final tree (`bash gates.sh`, Windows 10.0.26200 x64 MSVC): fmt exit
 `--workspace --all-targets -- -D warnings` exit 0; tests **617 / 0 / 1**; govtests 94 / 0; cite
 93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
 exactly the four pinned findings. Nothing pushed.
+
+## Track 98b — a token a browser does not send on its own (2026-10-29)
+
+Roadmap §19 row 98's second slice: F-13, bearer authentication, per
+`.project-governance/notes/2026-10-29-track-98-threat-note.md` §F-13. Row 98 stays open for 98c
+(F-12, CSRF).
+
+**Decisions.**
+
+- **Verification is a library layer; the facade only adapts it.** `aether-security` gains
+  `BearerAuth`, which owns an `Arc<JwtValidator>` and the `JwtValidationOptions` and turns the
+  request's `Authorization` field lines into a `Principal` (subject plus the verified claims). The
+  facade's `require_bearer` is a chain entry that calls it and attaches the result. The split is
+  where the failures are enumerable in unit tests, and it lets a WebSocket handshake, a CLI tool or
+  a test reuse the same check without the serving core. `Principal` is not `PartialEq` on purpose:
+  its claims are an arbitrary JSON value, and equality on it would invite a handler to compare a
+  whole principal when it means one claim.
+- **One credential or none.** `Authorization` is a singleton field (RFC 9110 §11.6.2), so the
+  layer refuses an empty list *and* a list of two. "Whichever line is looked at first" is a
+  smuggling-shaped answer the moment two layers disagree. The scheme is case-insensitive
+  (RFC 9110 §11.1); exactly one SP separates it from a `token68` credential
+  (RFC 7235 §2.1); spaces after the first are extra separation, as the grammar's `1*SP` permits;
+  and anything else — `Basic`, a two-segment JWT, an empty token, a character outside the
+  `token68` set — is refused before any HMAC is computed.
+- **One refusal shape.** Missing field, wrong scheme, malformed credential, forged signature,
+  expired token, `nbf` in the future, `alg: none`, `alg: HS512` against the HS256 pin: every one is
+  `401` with `WWW-Authenticate: Bearer error="invalid_token"` and an empty body. Telling an
+  attacker which guess was closer is free information; the issuer tells the legitimate client
+  through the token itself. The facade's unit test pins the exact header set, so a future
+  "helpful" message is a test failure rather than a quiet weakening.
+- **The principal is priced before it is stored.** `RequestContext::insert_extension_sized` takes
+  the payload's owned heap, so `Principal::owned_heap()` counts the subject string and walks the
+  claims value — arrays, objects, keys, nested values — under the rule track 74 set for extension
+  payloads. An authenticated request therefore keeps the connection's memory registration honest
+  even when the token carries a large custom claim.
+- **Opt-in per route or per group.** `require_bearer` is just a `Fn(RequestContext, Next)`, so it
+  composes with `route_sync_with`, `route_async_with`, `ws_with` and `RouteGroup::use_middleware`.
+  Registration order is chain order: an app-wide layer protects what is registered after it and not
+  what came before, which is why the documentation points at the per-route form for leaving public
+  routes alone. Authentication is not authorisation — a handler that needs a role reads
+  `Principal::claims` — and replay (a stolen token is good until `exp`), revocation, refresh tokens
+  and asymmetric algorithms / JWKS are out of scope, stated in the module docs rather than left to
+  be discovered.
+
+**Evidence.** Eight unit tests in `framework/security/src/auth.rs` (verified subject and claims;
+scheme case and spacing; twelve malformed shapes including two credential lines; forged, expired,
+not-yet-valid, `alg:none` and `alg:HS512`; the `token68` grammar including trailing `=` padding;
+issuer and audience pins applied to this layer; the priced heap; a validator shared by two layers),
+one facade unit test pinning the refusal, and three wire tests in `framework/tests/tests/bearer_auth.rs`:
+nine invalid shapes each asserted to be the *same* 401 with a handler counter still at zero; a valid
+token reaching the handler as `{subject, role}` (and a lowercase `bearer` scheme); and a per-route
+layer over `/public`, `/private` and `/also-public` proving that routes registered without it stay
+open. Two new doc tests compile the module and function examples.
+
+**Sensitivity.** Nine mutants applied one at a time to the real sources and restored from a
+byte-for-byte copy, each run against a named test: (M1) accept any scheme →
+`every_malformed_credential_is_the_same_refusal`; (M2) take the first credential line instead of
+refusing two → the same wire test's two-line case; (M3) skip the `token68` check → **survived the
+first sweep**; (M4) refuse the extra spaces → `the_scheme_is_case_insensitive_and_extra_spaces_are_a_separator`;
+(M5) stringify the subject → the verified-claims test; (M6) leave `owned_heap` at zero →
+`the_owned_heap_counts_the_subject_and_nested_claims`; (M7) verify but do not attach the principal
+→ the wire test that reads it in the handler; (M8) refuse without the challenge header → the facade
+refusal test and every wire case; (M9) put a reason in the refusal → the facade refusal test. **M3
+was a coverage hole, not a weak assertion**: once the scheme and count checks passed, no test fed a
+credential containing a character outside the `token68` set, so
+`the_credential_must_be_a_token68` was added and M3 is now killed. The sweep script also had a
+defect of its own: it backed up both `auth.rs` files under one basename, so the restore after M7
+wrote the facade's text into `aether-security` and destroyed the untracked module. It was rebuilt
+with distinct backup names and a sha256 restore check — every later restore verified byte-identical
+— but the lesson is the one track 98a also learned: the tooling that proves a tree is clean needs
+at least as much scrutiny as the tree.
+
+**The restore was byte-identical and still wrong.** The rebuilt sweep copied the backup back with
+its *original* mtime (the pre-sweep write time), so cargo's freshness check — source older than
+output — treated the test binary built from the last mutant as current, and a later
+`cargo test -p aether-security` reused it. The owned-heap assertion failed on code that reads
+correctly, and only `touch`ing the file made the failure disappear. Byte-identical content is not
+a restored build tree: the sweep now touches every restored file, and the figure below was
+re-established from a forced rebuild, not from the tree that had just carried nine mutants. The
+lesson for future sweeps is in the same place: verify the *artifact*, not only the source hash.
+
+**Pins.** The two `lib.rs` files and the new modules carry no pinned spans, so nothing moved; the
+citation gate is unchanged at 93 citations over 66 spans in 15 documents, 0 findings. The test
+harness gains `ring` as a **dev-dependency only** — the wire tests mint their own tokens with the
+same HMAC the server verifies with, and the runtime graph does not gain a signer the server never
+uses.
+
+**Docs corrected.** The matrix's *Authentication middleware* row moves from PARTIAL to VERIFIED
+(opt-in `require_bearer`, the singleton field, the `token68` grammar, one refusal, the priced
+principal, the three test layers); the *JWT validation* row now names it as the consumer; the
+remaining-work list drops it and keeps only CSRF. The production-readiness report's "no
+authentication middleware" line becomes the opt-in description, and item 8 narrows to CSRF.
+`docs/09_api_reference.md` gains `ctx.extension` / `ctx.insert_extension` and an Arabic bearer
+section with a compiling example; `docs/04_security_and_rfc9112.md` gains the refusal-shape
+section. Status table: **114 / 4 / 16 / 0 / 0 / 0 / 2 = 136** (98a was 113 / 5; 98b moved one row
+rather than adding one). The recount also exposed the matrix's *Integration tests* row still
+carrying track 97's 259 tests / 19 targets while the narrative had already moved to 262 / 19 at
+98a; it now reads 265 tests / 20 targets with `http_e2e` at 73, re-derived from the same gate log
+rather than by adding this track's delta to a stale number.
+
+**Recount.** 631 tests / 0 failed / 1 ignored over 55 `test result:` lines: **355 unit + 265
+integration across 20 checked-in targets + 11 doc**, up from 617 by eight `aether-security` unit
+tests, one facade unit test, three `bearer_auth` wire tests and two doc tests (355 unit + 265 + 11
+= 631).
+
+Gates on the final tree (`bash gates.sh` after `cargo clean -p aether-security -p aether -p
+aether-tests` forced the swept crates to rebuild, Windows 10.0.26200 x64 MSVC): fmt exit 0; clippy
+`--workspace --all-targets -- -D warnings` exit 0; tests **631 / 0 / 1**; govtests 94 / 0; cite
+93 / 66 / 0 plus the 61-citation snapshot line; evidence 33 documents / 0; validate exit 1 with
+exactly the four pinned findings. Nothing pushed.
