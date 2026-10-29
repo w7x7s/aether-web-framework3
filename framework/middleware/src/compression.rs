@@ -192,7 +192,11 @@ fn is_precompressed_content_type(response: &Response) -> bool {
         })
 }
 
-fn add_vary(response: &mut Response) {
+/// Append `Accept-Encoding` to a response's `Vary` field, without duplicating it.
+///
+/// A response whose body depends on the request's `Accept-Encoding` must say so, or a shared
+/// cache can hand a gzip body to a client that never asked for one (RFC 9111 §4.1).
+pub fn add_vary(response: &mut Response) {
     if let Some((_, existing)) = response
         .headers
         .iter_mut()
@@ -220,39 +224,17 @@ pub fn select_encoding(
     gzip_enabled: bool,
     brotli_enabled: bool,
 ) -> Option<&'static str> {
-    let mut gzip_q: Option<f32> = None;
-    let mut br_q: Option<f32> = None;
-    let mut wildcard_q: Option<f32> = None;
-
-    for item in accept.split(',') {
-        let mut parts = item.split(';');
-        let Some(raw) = parts.next() else { continue };
-        let coding = raw.trim();
-        if coding.is_empty() {
-            continue;
-        }
-
-        let mut q: f32 = 1.0;
-        for param in parts {
-            if let Some(v) = param.trim().strip_prefix("q=") {
-                // An unparsable q-value is treated as "not acceptable" rather than trusted.
-                q = v.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
-            }
-        }
-
-        if coding.eq_ignore_ascii_case("*") {
-            wildcard_q = Some(wildcard_q.map_or(q, |old| old.max(q)));
-        } else if coding.eq_ignore_ascii_case("gzip") {
-            gzip_q = Some(gzip_q.map_or(q, |old| old.max(q)));
-        } else if coding.eq_ignore_ascii_case("br") {
-            br_q = Some(br_q.map_or(q, |old| old.max(q)));
-        }
-    }
-
-    // An explicit q (including q=0) overrides the wildcard.
-    let resolve = |explicit: Option<f32>| explicit.unwrap_or_else(|| wildcard_q.unwrap_or(0.0));
-    let gzip_score = if gzip_enabled { resolve(gzip_q) } else { 0.0 };
-    let br_score = if brotli_enabled { resolve(br_q) } else { 0.0 };
+    let preferences = AcceptEncoding::parse(accept);
+    let gzip_score = if gzip_enabled {
+        preferences.q(preferences.gzip)
+    } else {
+        0.0
+    };
+    let br_score = if brotli_enabled {
+        preferences.q(preferences.br)
+    } else {
+        0.0
+    };
 
     if br_score > 0.0 && br_score >= gzip_score {
         Some("br")
@@ -260,6 +242,79 @@ pub fn select_encoding(
         Some("gzip")
     } else {
         None
+    }
+}
+
+/// Whether the identity coding (the representation as stored) is acceptable.
+///
+/// RFC 9110 §12.5.1: identity is acceptable unless the field excludes it — `identity;q=0`, or a
+/// wildcard `*;q=0` with no more specific entry for `identity`. A field that names only `gzip`
+/// still permits identity, which is what makes an unconfigured server correct by default.
+pub fn accepts_identity(accept: &str) -> bool {
+    let preferences = AcceptEncoding::parse(accept);
+    match preferences.identity {
+        Some(q) => q > 0.0,
+        None => preferences.wildcard != Some(0.0),
+    }
+}
+
+/// The q-values an `Accept-Encoding` field assigns, one slot per coding this server speaks.
+struct AcceptEncoding {
+    gzip: Option<f32>,
+    br: Option<f32>,
+    identity: Option<f32>,
+    wildcard: Option<f32>,
+}
+
+impl AcceptEncoding {
+    fn parse(accept: &str) -> Self {
+        let mut parsed = Self {
+            gzip: None,
+            br: None,
+            identity: None,
+            wildcard: None,
+        };
+        for item in accept.split(',') {
+            let mut parts = item.split(';');
+            let Some(raw) = parts.next() else { continue };
+            let coding = raw.trim();
+            if coding.is_empty() {
+                continue;
+            }
+
+            let mut q: f32 = 1.0;
+            for param in parts {
+                // Parameter names are case-insensitive (RFC 9110 §5.6.6), so `;Q=0` weighs
+                // the same as `;q=0`.
+                let Some((name, value)) = param.trim().split_once('=') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("q") {
+                    // An unparsable q-value is treated as "not acceptable" rather than trusted.
+                    q = value.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 1.0);
+                }
+            }
+
+            // A repeated coding names the same coding twice; the client's strongest statement wins.
+            let slot = if coding.eq_ignore_ascii_case("*") {
+                &mut parsed.wildcard
+            } else if coding.eq_ignore_ascii_case("gzip") {
+                &mut parsed.gzip
+            } else if coding.eq_ignore_ascii_case("br") {
+                &mut parsed.br
+            } else if coding.eq_ignore_ascii_case("identity") {
+                &mut parsed.identity
+            } else {
+                continue;
+            };
+            *slot = Some(slot.map_or(q, |old| old.max(q)));
+        }
+        parsed
+    }
+
+    /// An explicit q (including q=0) overrides the wildcard.
+    fn q(&self, explicit: Option<f32>) -> f32 {
+        explicit.unwrap_or_else(|| self.wildcard.unwrap_or(0.0))
     }
 }
 
@@ -576,6 +631,28 @@ mod tests {
         // A malformed q must not be treated as full-quality acceptance.
         assert_eq!(select_encoding("gzip;q=abc", true, false), None);
         assert_eq!(select_encoding("gzip;q=-1", true, false), None);
+    }
+
+    /// `identity` is acceptable unless it is explicitly refused: an absent header, a header
+    /// that names only other codings, and `*` all leave the plain representation usable.
+    /// Only `identity;q=0` and a bare `*;q=0` (which covers identity) make it unacceptable —
+    /// RFC 9110 §12.5.1, and the case where answering 406 is the honest answer.
+    #[test]
+    fn test_accepts_identity_only_refuses_explicit_zero() {
+        assert!(accepts_identity(""));
+        assert!(accepts_identity("gzip"));
+        assert!(accepts_identity("gzip;q=0"));
+        assert!(accepts_identity("*"));
+        assert!(accepts_identity("br, gzip;q=0.5"));
+        assert!(!accepts_identity("identity;q=0"));
+        assert!(!accepts_identity("identity;q=0.0"));
+        assert!(!accepts_identity("*;q=0"));
+        assert!(!accepts_identity("gzip;q=1, *;q=0"));
+        // An explicit identity q overrides the wildcard in both directions.
+        assert!(accepts_identity("*;q=0, identity;q=1"));
+        assert!(!accepts_identity("identity;q=0, *;q=1"));
+        // Case-insensitive, like every other coding token.
+        assert!(!accepts_identity("IDENTITY;Q=0"));
     }
 
     /// Already-compressed media must not be recompressed.

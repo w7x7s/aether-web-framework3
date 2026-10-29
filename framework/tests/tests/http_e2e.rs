@@ -766,6 +766,328 @@ async fn static_file_serves_disk_content_over_async_route() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A directory with no `index.html` stays a `404` until the operator opts in: publishing the
+/// file names under a root is a decision, and the listing must not widen the resolver.
+#[tokio::test]
+async fn directory_listing_is_opt_in_and_never_widens_the_resolver() {
+    let base = temp_dir("listing");
+    let public = base.join("docs_root");
+    let sub = public.join("guide");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(public.join("a.txt"), b"a").unwrap();
+    std::fs::write(public.join("rock&roll.txt"), b"ampersand").unwrap();
+    std::fs::write(public.join(".hidden"), b"dot").unwrap();
+    std::fs::write(sub.join("guide.txt"), b"guide").unwrap();
+    std::fs::write(base.join("secret.txt"), b"secret").unwrap();
+
+    let mut closed = AetherApp::new();
+    closed.static_dir("/assets", public.clone());
+    let server = TestServer::start(closed).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send_request("GET", "/assets/guide/", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(
+        client.response(true).await.status,
+        404,
+        "a listing was rendered without being asked for"
+    );
+    client
+        .send_request("GET", "/assets/", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(
+        client.response(true).await.status,
+        404,
+        "the tree root answered without a listing being asked for"
+    );
+    server.stop().await;
+
+    let mut open = AetherApp::new();
+    open.static_dir_with_options(
+        "/assets",
+        public.clone(),
+        StaticDirOptions {
+            directory_listing: true,
+            ..Default::default()
+        },
+    );
+    let server = TestServer::start(open).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("GET", "/assets/guide/", &[], b"")
+        .await
+        .unwrap();
+    let listing = client.response(true).await;
+    assert_eq!(listing.status, 200);
+    assert!(
+        listing
+            .header("Content-Type")
+            .unwrap()
+            .starts_with("text/html"),
+        "{:?}",
+        listing.header("Content-Type")
+    );
+    assert_eq!(listing.header("Cache-Control"), Some("no-cache"));
+    let html = String::from_utf8(listing.body).unwrap();
+    assert!(
+        html.contains("<a href=\"guide.txt\">guide.txt</a>"),
+        "{html}"
+    );
+    assert!(html.contains("<a href=\"../\">../</a>"), "{html}");
+    assert!(
+        html.contains("<title>Index of /assets/guide</title>"),
+        "{html}"
+    );
+
+    client
+        .send_request("GET", "/assets/", &[], b"")
+        .await
+        .unwrap();
+    let root = String::from_utf8(client.response(true).await.body).unwrap();
+    assert!(root.contains("rock&amp;roll.txt"), "{root}");
+    assert!(
+        root.contains("href=\"rock%26roll.txt\""),
+        "the href must be requestable as written: {root}"
+    );
+    assert!(!root.contains(".hidden"), "a dotfile was listed: {root}");
+    assert!(
+        !root.contains("secret.txt"),
+        "the listing escaped its root: {root}"
+    );
+    assert!(
+        !root.contains("href=\"../\""),
+        "the root listing has no parent to link to: {root}"
+    );
+
+    // The tree's own root is reachable: it redirects to the slash-terminated form, which lists.
+    client
+        .send_request("GET", "/assets", &[], b"")
+        .await
+        .unwrap();
+    let root_redirect = client.response(true).await;
+    assert_eq!(root_redirect.status, 301);
+    assert_eq!(root_redirect.header("Location"), Some("/assets/"));
+
+    // The escaped href round-trips: the same bytes the listing published are served.
+    client
+        .send_request("GET", "/assets/rock%26roll.txt", &[], b"")
+        .await
+        .unwrap();
+    let round_trip = client.response(true).await;
+    assert_eq!(round_trip.status, 200);
+    assert_eq!(round_trip.body, b"ampersand");
+
+    // Reached without its trailing slash, a directory redirects: every relative link on a
+    // listing resolves against the final segment, and that segment is empty only after `/`.
+    client
+        .send_request("GET", "/assets/guide", &[], b"")
+        .await
+        .unwrap();
+    let redirect = client.response(true).await;
+    assert_eq!(redirect.status, 301);
+    assert_eq!(redirect.header("Location"), Some("/assets/guide/"));
+
+    for hostile in [
+        "/assets/%2e%2e/secret.txt",
+        "/assets/..%2fsecret.txt",
+        "/assets/../secret.txt",
+    ] {
+        client.send_request("GET", hostile, &[], b"").await.unwrap();
+        assert_eq!(
+            client.response(true).await.status,
+            404,
+            "the listing opened {hostile}"
+        );
+    }
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An `index.html` is the directory's own answer: switching listing on must not replace a page
+/// the application ships.
+#[tokio::test]
+async fn a_directory_with_an_index_page_is_still_that_page() {
+    let base = temp_dir("listing_index");
+    let public = base.join("site");
+    let sub = public.join("app");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("index.html"), b"<h1>app</h1>").unwrap();
+    std::fs::write(sub.join("other.txt"), b"other").unwrap();
+
+    let mut app = AetherApp::new();
+    app.static_dir_with_options(
+        "/assets",
+        public.clone(),
+        StaticDirOptions {
+            directory_listing: true,
+            ..Default::default()
+        },
+    );
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    for path in ["/assets/app/", "/assets/app"] {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        let page = client.response(true).await;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body, b"<h1>app</h1>", "{path}");
+    }
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The `.br`/`.gz` siblings are opt-in, chosen by q-value, labelled with `Content-Encoding`, and
+/// the answer carries `Vary` so a cache never replays one encoding as another.
+#[tokio::test]
+async fn precompressed_variants_are_selected_by_accept_encoding() {
+    let base = temp_dir("precompressed");
+    let public = base.join("static");
+    std::fs::create_dir_all(&public).unwrap();
+    std::fs::write(public.join("app.js"), b"console.log('plain');").unwrap();
+    std::fs::write(public.join("app.js.br"), b"fake-brotli").unwrap();
+    std::fs::write(public.join("app.js.gz"), b"fake-gzip").unwrap();
+    std::fs::write(public.join("plain.txt"), b"plain-body").unwrap();
+
+    let mut off = AetherApp::new();
+    off.static_dir("/assets", public.clone());
+    let server = TestServer::start(off).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send_request(
+            "GET",
+            "/assets/app.js",
+            &[("Accept-Encoding", "br, gzip")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let uncompressed = client.response(true).await;
+    assert_eq!(uncompressed.status, 200);
+    assert_eq!(uncompressed.body, b"console.log('plain');");
+    assert_eq!(uncompressed.header("Content-Encoding"), None);
+    assert_eq!(
+        uncompressed.header("Vary"),
+        None,
+        "a route that never varies must not claim to"
+    );
+    server.stop().await;
+
+    let mut app = AetherApp::new();
+    app.static_dir_with_options(
+        "/assets",
+        public.clone(),
+        StaticDirOptions {
+            precompressed: true,
+            ..Default::default()
+        },
+    );
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("GET", "/assets/app.js", &[("Accept-Encoding", "br")], b"")
+        .await
+        .unwrap();
+    let brotli = client.response(true).await;
+    assert_eq!(brotli.status, 200);
+    assert_eq!(brotli.body, b"fake-brotli");
+    assert_eq!(brotli.header("Content-Encoding"), Some("br"));
+    assert!(
+        brotli
+            .header("Content-Type")
+            .unwrap()
+            .starts_with("application/javascript"),
+        "{:?}",
+        brotli.header("Content-Type")
+    );
+    assert_eq!(brotli.header("Vary"), Some("Accept-Encoding"));
+
+    // A tie prefers Brotli, and gzip is still reachable on its own.
+    client
+        .send_request(
+            "GET",
+            "/assets/app.js",
+            &[("Accept-Encoding", "gzip, br")],
+            b"",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        client.response(true).await.header("Content-Encoding"),
+        Some("br")
+    );
+
+    client
+        .send_request("GET", "/assets/app.js", &[("Accept-Encoding", "gzip")], b"")
+        .await
+        .unwrap();
+    let gzip = client.response(true).await;
+    assert_eq!(gzip.body, b"fake-gzip");
+    assert_eq!(gzip.header("Content-Encoding"), Some("gzip"));
+
+    // No preference stated is no reason to hand out a compressed body the client never asked
+    // for, but the answer still varies, so a cache keeps the two apart.
+    client
+        .send_request("GET", "/assets/app.js", &[], b"")
+        .await
+        .unwrap();
+    let identity = client.response(true).await;
+    assert_eq!(identity.body, b"console.log('plain');");
+    assert_eq!(identity.header("Content-Encoding"), None);
+    assert_eq!(identity.header("Vary"), Some("Accept-Encoding"));
+
+    // The entity-tag names the representation that was actually sent.
+    let br_etag = brotli
+        .header("ETag")
+        .expect("a variant answer has an ETag")
+        .to_string();
+    client
+        .send_request(
+            "GET",
+            "/assets/app.js",
+            &[("Accept-Encoding", "br"), ("If-None-Match", &br_etag)],
+            b"",
+        )
+        .await
+        .unwrap();
+    let not_modified = client.response(true).await;
+    assert_eq!(not_modified.status, 304);
+    assert_eq!(not_modified.header("Content-Encoding"), None);
+    assert_eq!(not_modified.header("Vary"), Some("Accept-Encoding"));
+
+    // Refusing identity is honoured, with a variant or without one.
+    for path in ["/assets/app.js", "/assets/plain.txt"] {
+        client
+            .send_request("GET", path, &[("Accept-Encoding", "identity;q=0")], b"")
+            .await
+            .unwrap();
+        let refusal = client.response(true).await;
+        assert_eq!(refusal.status, 406, "{path}");
+        assert_eq!(refusal.header("Vary"), Some("Accept-Encoding"), "{path}");
+    }
+    // `identity` stays acceptable while only other codings are excluded.
+    client
+        .send_request(
+            "GET",
+            "/assets/app.js",
+            &[("Accept-Encoding", "br;q=0, gzip;q=0")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let plain_chosen = client.response(true).await;
+    assert_eq!(plain_chosen.status, 200);
+    assert_eq!(plain_chosen.body, b"console.log('plain');");
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[tokio::test]
 async fn http10_requests_close_after_one_response_by_default() {
     let mut app = AetherApp::new();

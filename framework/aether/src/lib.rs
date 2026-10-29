@@ -64,6 +64,7 @@ pub use extensions::Extensions;
 pub use extract::{Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State};
 pub use handler::Handler;
 pub use scheduling::{AdmissionGuard, AdmitFailure, QueueDiag, SchedulingLayer, SliceProgress};
+pub use static_dir::StaticDirOptions;
 pub use test_client::{TestClient, TestRequest, TestResponse};
 pub use tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
 pub use transport::Stream;
@@ -79,6 +80,7 @@ pub mod prelude {
         Extension, Form, FromRequest, FromRequestParts, Json, Path, Query, State,
     };
     pub use crate::handler::Handler;
+    pub use crate::static_dir::StaticDirOptions;
     pub use crate::test_client::{TestClient, TestRequest, TestResponse};
     pub use crate::tls::{TlsAcceptor, TlsAcceptorBuilder, TlsCertSet, TlsError, TlsIdentity};
     pub use crate::transport::Stream;

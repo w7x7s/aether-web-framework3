@@ -25,6 +25,7 @@ use tokio::signal;
 
 use crate::config::AetherConfig;
 use crate::handler::Handler;
+use crate::static_dir::{StaticDirOptions, StaticRequest};
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -330,6 +331,36 @@ impl RequestParts {
     pub(crate) fn with_params(mut self, param_map: HashMap<String, String>) -> Self {
         self.param_map = param_map;
         self
+    }
+}
+
+/// One `static_dir` registration, shared by the catch-all route and the tree's root route.
+struct StaticTree {
+    root: Arc<std::path::PathBuf>,
+    prefix: Arc<str>,
+    options: StaticDirOptions,
+}
+
+impl StaticTree {
+    async fn answer(&self, req: RequestContext, relative: String) -> Response {
+        let if_none_match = req.header("if-none-match").map(str::to_string);
+        let if_range = req.header("if-range").map(str::to_string);
+        let range = req.header("range").map(str::to_string);
+        let accept_encoding = req.header("accept-encoding").map(str::to_string);
+        crate::static_dir::serve_from_dir(
+            &self.root,
+            &self.prefix,
+            &StaticRequest {
+                relative: &relative,
+                path: &req.path,
+                if_none_match: if_none_match.as_deref(),
+                if_range: if_range.as_deref(),
+                range: range.as_deref(),
+                accept_encoding: accept_encoding.as_deref(),
+            },
+            self.options,
+        )
+        .await
     }
 }
 
@@ -1412,7 +1443,8 @@ impl AetherApp {
     ///
     /// Requests are resolved through `safe_resolve_path`, so `..`, encoded traversal,
     /// Windows device names, and alternate data streams cannot escape `root_dir`.
-    /// Directory listings are disabled and unknown paths return 404.
+    /// Directory listings are disabled, pre-compressed variants are ignored, and unknown
+    /// paths return 404; [`Self::static_dir_with_options`] turns either on.
     pub fn static_dir(
         &mut self,
         route_prefix: &str,
@@ -1428,32 +1460,64 @@ impl AetherApp {
         root_dir: impl Into<std::path::PathBuf>,
         max_age_secs: u32,
     ) -> &mut Self {
-        let root = Arc::new(root_dir.into());
-        let prefix = route_prefix.trim_end_matches('/');
-        let route = if prefix.is_empty() {
-            "/*filepath".to_string()
-        } else {
-            format!("{prefix}/*filepath")
-        };
+        self.static_dir_with_options(
+            route_prefix,
+            root_dir,
+            StaticDirOptions::with_max_age(max_age_secs),
+        )
+    }
 
+    /// Same as [`Self::static_dir`], with an explicit [`StaticDirOptions`].
+    ///
+    /// ```rust,no_run
+    /// # use aether::prelude::*;
+    /// # fn example(app: &mut AetherApp) {
+    /// app.static_dir_with_options(
+    ///     "/assets",
+    ///     "./public",
+    ///     StaticDirOptions { directory_listing: true, precompressed: true, ..Default::default() },
+    /// );
+    /// # }
+    /// ```
+    pub fn static_dir_with_options(
+        &mut self,
+        route_prefix: &str,
+        root_dir: impl Into<std::path::PathBuf>,
+        options: StaticDirOptions,
+    ) -> &mut Self {
+        let tree = Arc::new(StaticTree {
+            root: Arc::new(root_dir.into()),
+            prefix: Arc::from(route_prefix.trim_end_matches('/')),
+            options,
+        });
+
+        let catch_all = Arc::clone(&tree);
+        let route = format!("{}/*filepath", tree.prefix);
         self.get_async(&route, move |req: RequestContext| {
-            let root = Arc::clone(&root);
+            let tree = Arc::clone(&catch_all);
             async move {
                 let relative = req.param("filepath").unwrap_or("").to_string();
-                let if_none_match = req.header("if-none-match").map(str::to_string);
-                let if_range = req.header("if-range").map(str::to_string);
-                let range = req.header("range").map(str::to_string);
-                crate::static_dir::serve_from_dir(
-                    &root,
-                    &relative,
-                    if_none_match.as_deref(),
-                    if_range.as_deref(),
-                    range.as_deref(),
-                    max_age_secs,
-                )
-                .await
+                tree.answer(req, relative).await
             }
         });
+
+        if options.directory_listing {
+            // A catch-all needs at least one character after the prefix, so the root of the tree
+            // is the one directory the route above can never reach — and the one a developer who
+            // switched listings on is most likely to open. `find` trims trailing slashes, so this
+            // registration answers both `/assets` (with a redirect) and `/assets/` (with the
+            // listing).
+            let root_route = if tree.prefix.is_empty() {
+                "/".to_string()
+            } else {
+                tree.prefix.to_string()
+            };
+            let at_root = Arc::clone(&tree);
+            self.get_async(&root_route, move |req: RequestContext| {
+                let tree = Arc::clone(&at_root);
+                async move { tree.answer(req, String::new()).await }
+            });
+        }
         self
     }
 
