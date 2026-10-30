@@ -14,18 +14,23 @@
 use aether_fuzz::{Config, campaign};
 use std::time::Duration;
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: http_parse_fuzz [--seconds N] [--iterations N] [--seed N] \
+/// `--help` is a request, not a mistake, so it answers on stdout and exits 0; every other
+/// caller of this block is a usage error.
+fn usage(code: i32) -> ! {
+    let text = "usage: http_parse_fuzz [--seconds N] [--iterations N] [--seed N] \
          [--max-input-len N] [--no-heartbeat] [--help]\n\
          \n\
          --seconds N        wall-clock budget (default 60)\n\
          --iterations N     also stop after N executions (0 = clock only, the default)\n\
          --seed N           generator seed, decimal or 0x-prefixed (default 0x51eed1ce20261030)\n\
          --max-input-len N  cap on a mutated input (default 8192)\n\
-         --no-heartbeat     do not print progress every 10 s"
-    );
-    std::process::exit(2);
+         --no-heartbeat     do not print progress every 10 s";
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    std::process::exit(code);
 }
 
 /// Unsigned flags accept decimal or `0x`-prefixed hex, so a seed copied from a register entry
@@ -37,7 +42,7 @@ fn unsigned(flag: &str, value: Option<&String>) -> u64 {
     });
     parsed.unwrap_or_else(|| {
         eprintln!("{flag} needs an unsigned number, got {value:?}");
-        usage()
+        usage(2)
     })
 }
 
@@ -47,7 +52,7 @@ fn seconds(flag: &str, value: Option<&String>) -> f64 {
         .filter(|s| s.is_finite() && *s >= 0.0)
         .unwrap_or_else(|| {
             eprintln!("{flag} needs a non-negative number of seconds, got {value:?}");
-            usage()
+            usage(2)
         })
 }
 
@@ -57,7 +62,7 @@ fn main() {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
-            "--help" | "-h" => usage(),
+            "--help" | "-h" => usage(0),
             "--seconds" => {
                 index += 1;
                 config.seconds = seconds("--seconds", args.get(index));
@@ -78,7 +83,7 @@ fn main() {
             "--no-heartbeat" => config.heartbeat = None,
             other => {
                 eprintln!("unknown argument {other}");
-                usage();
+                usage(2);
             }
         }
         index += 1;
