@@ -22,7 +22,7 @@ Track 92 extended the sweep to the teaching set under `framework/docs/`: 27 cita
 spans, 21 of them spans the root set never cited; 10 coordinates were corrected, and a
 comma-separated pair (`error.rs:33,37`) rewritten as two citations the parser can read. Track 98c
 taught the CSRF layer in `docs/04` and `docs/09` and pinned the five spans those sections name, so
-the census after all three sweeps is 100 citations over 71 distinct spans in 15 live documents.
+the census after all three sweeps is 101 citations over 71 distinct spans in 15 live documents.
 
 A dated record is the one legitimate exception. It states the tree as it stood on its date, so its
 coordinates cannot be re-checked against today's source, and "fixing" them would falsify the
@@ -192,7 +192,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/04 - the limits a unit test of that parser builds; pinned line carries the meaning.
     ("framework/http/src/parser.rs", 795, 795): r"^\s*let limits = ServerLimits::default\(\);$",
     # docs/04, docs/10 - HMAC verification, constant time by construction of `ring`.
-    ("framework/security/src/jwt.rs", 84, 84): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
+    ("framework/security/src/jwt.rs", 95, 95): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
     # docs/04, docs/10 - the project's own constant-time comparison helper.
     ("framework/security/src/constant_time.rs", 6, 6): r"pub fn constant_time_eq\(a: &\[u8\], b: &\[u8\]\) -> bool \{",
     # docs/05 - the request context the accessors are the API for.
@@ -314,15 +314,15 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r'println!\(".*\[Aether\] \{\} \{\} -> \{\}", method, path, status\)'
     ),
     # docs/04, docs/09 - the CSRF layer: what it issues, what it accepts, and where it gates.
-    ("framework/security/src/csrf.rs", 242, 247): (
+    ("framework/security/src/csrf.rs", 262, 267): (
         r"pub fn issue\(&self\) -> Result<String, CsrfError> \{",
         r"Ok\(format!\(\"\{nonce\}\.\{\}\", encode_base64url\(mac\.as_ref\(\)\)\)\)$",
     ),
-    ("framework/security/src/csrf.rs", 292, 300): (
+    ("framework/security/src/csrf.rs", 312, 320): (
         r"pub fn checks\(&self, cookies: &\[String\], headers: &\[String\]\) -> bool \{",
         r"^ {4}\}$",
     ),
-    ("framework/security/src/csrf.rs", 310, 324): (
+    ("framework/security/src/csrf.rs", 330, 344): (
         r"fn mac_verifies\(&self, token: &str\) -> bool \{",
         r"^ {4}\}$",
     ),

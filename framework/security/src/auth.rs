@@ -75,6 +75,15 @@ impl fmt::Display for BearerError {
 impl std::error::Error for BearerError {}
 
 /// Verifies `Authorization: Bearer <token>` against a shared [`JwtValidator`].
+///
+/// It wraps the validator and therefore the key, and it implements no `Debug`: the compiled
+/// assertion below fails the doc tests if one is ever added.
+///
+/// ```compile_fail,E0277
+/// use aether_security::{BearerAuth, JwtValidationOptions};
+/// let auth = BearerAuth::new(b"a shared secret", JwtValidationOptions::default());
+/// let _ = format!("{auth:?}");
+/// ```
 #[derive(Clone)]
 pub struct BearerAuth {
     validator: Arc<JwtValidator>,

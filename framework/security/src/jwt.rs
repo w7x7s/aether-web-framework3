@@ -7,6 +7,17 @@ use aether_core::error::AetherError;
 use ring::hmac;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Verifies an HMAC-SHA256 tag under a key given at construction.
+///
+/// The key is not reachable from outside and the type implements no `Debug`, so a configuration
+/// struct that derives one cannot print the key by accident. The block below is a compiled
+/// assertion of that: it must not compile (E0277 is the missing `Debug` bound), and the doc tests
+/// fail if a `Debug` impl is ever added.
+///
+/// ```compile_fail,E0277
+/// let validator = aether_security::JwtValidator::new(b"a shared secret");
+/// let _ = format!("{validator:?}");
+/// ```
 pub struct JwtValidator {
     key: hmac::Key,
 }

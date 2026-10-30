@@ -1077,6 +1077,106 @@ mod tests {
         ));
     }
 
+    /// The private key's DER, so a test can search a rendering for it. The key is consumed when
+    /// the set is built, which is exactly why this reads it back out of the PEM the test minted.
+    fn private_key_der(pem: &[u8]) -> Vec<u8> {
+        let mut reader = io::BufReader::new(pem);
+        match rustls_pemfile::read_one(&mut reader).expect("a readable PEM") {
+            Some(rustls_pemfile::Item::Pkcs8Key(key)) => key.secret_pkcs8_der().to_vec(),
+            Some(rustls_pemfile::Item::Pkcs1Key(key)) => key.secret_pkcs1_der().to_vec(),
+            Some(rustls_pemfile::Item::Sec1Key(key)) => key.secret_sec1_der().to_vec(),
+            other => panic!("expected one private key block, got {other:?}"),
+        }
+    }
+
+    /// `Der`'s `Debug` prints `0x` once and then lowercase hex for the whole payload; a plain
+    /// `Vec<u8>` prints decimal numbers in brackets. Both shapes are searched below, so the
+    /// windows here carry no `0x` of their own: inside a rendering it only appears at the front.
+    fn hex(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        for byte in bytes {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
+    }
+
+    /// The derived `Debug` on the TLS types renders the certificate chain — public data, and the
+    /// positive control below insists it is still there — plus rustls' signing key, whose `Debug`
+    /// prints the algorithm only. This pins the whole rendering: no window of the private key
+    /// appears, in the PEM's base64 text, in DER hex, or in the decimal byte-array shape a
+    /// `Vec<u8>` field would produce. A `Debug` that gained the key, or a rustls upgrade whose
+    /// backend printed it, fails here.
+    #[test]
+    fn the_debug_rendering_carries_no_private_key_bytes() {
+        let pki = test_pki("localhost");
+        let set = pki.set();
+        let identity = TlsIdentity::for_name("localhost", set.clone()).expect("a DNS name");
+
+        let leaf = set.certified.cert[0].as_ref();
+        let cert_window = &leaf[leaf.len() / 2..leaf.len() / 2 + 12];
+
+        let key_der = private_key_der(&pki.key_pem);
+        // Both the key's DER and the PEM bytes the operator supplied: a field that kept either one
+        // would print it as decimal numbers in a derived `Debug`. A window that also occurs in the
+        // public chain cannot tell a key leak apart from the certificate rendering — the shared
+        // ASN.1 algorithm identifiers do exactly that — so only key-unique windows are probes.
+        let secret: Vec<u8> = [key_der.as_slice(), pki.key_pem.as_slice()].concat();
+        let public: Vec<u8> = set
+            .certified
+            .cert
+            .iter()
+            .flat_map(|cert| cert.as_ref().to_vec())
+            .collect();
+        let probes: Vec<&[u8]> = secret
+            .windows(12)
+            .step_by(4)
+            .filter(|window| !public.windows(12).any(|bytes| bytes == *window))
+            .collect();
+        assert!(
+            probes.len() >= 5,
+            "only {} key-unique windows to probe; the scan would be vacuous",
+            probes.len()
+        );
+
+        let pem_text = String::from_utf8(pki.key_pem.clone()).expect("PEM is ASCII");
+        let body: String = pem_text
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let pem_window = &body[body.len() / 2..body.len() / 2 + 24];
+
+        for rendered in [format!("{set:?}"), format!("{identity:?}")] {
+            assert!(
+                rendered.contains(&hex(cert_window)),
+                "positive control: the public certificate must still be rendered: {rendered}"
+            );
+            assert!(
+                !rendered.contains(pem_window),
+                "the private key's PEM text must not be rendered: {rendered}"
+            );
+            for window in &probes {
+                // A byte slice renders as `[45, 45, …]`, so a leaked window is surrounded by
+                // `[`/`]` or `, ` on each side. Anchoring on those boundaries is what keeps the
+                // probe honest: searching for the bare digits would match inside a longer number.
+                let digits = window
+                    .iter()
+                    .map(|byte| byte.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let decimals = [
+                    format!("[{digits}, "),
+                    format!(", {digits}, "),
+                    format!(", {digits}]"),
+                ];
+                assert!(
+                    !decimals.iter().any(|form| rendered.contains(form))
+                        && !rendered.contains(&hex(window)),
+                    "private key bytes must not be rendered: {window:?}"
+                );
+            }
+        }
+    }
+
     /// The order is the promise: `h2` first means a client offering both gets HTTP/2, and
     /// `http/1.1` last means a client offering only that still gets served.
     #[test]

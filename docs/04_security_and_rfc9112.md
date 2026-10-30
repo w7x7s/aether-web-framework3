@@ -87,7 +87,7 @@ if let Some(cl) = content_length {
 
 عند التحقق من تواقيع JWT أو رموز الأمان:
 - لا يتم استخدام مقارنة السلاسل النصية القياسية `==` (والتي تخرج مبكراً عند أول بايت غير متطابق مسببة تسريب توقيت - Timing Attack).
-- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:84`)، وهي مقارنة ثابتة التوقيت
+- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:95`)، وهي مقارنة ثابتة التوقيت
   فوق الوسم بالكامل، إضافةً إلى مساعد المشروع نفسه
   `aether_security::constant_time::constant_time_eq` للمقارنات فوق البايتات
   (`framework/security/src/constant_time.rs:6`). لا يعتمد المشروع على crate اسمه `subtle`.
@@ -120,10 +120,10 @@ if let Some(cl) = content_length {
 `AetherApp::enable_csrf` يضيف الشرط الثاني: القيمة نفسها تُقرأ من كوكي ومن ترويسة، والكوكي موقّع
 بمفتاح لا يعرفه العميل.
 
-- **الكوكي لا يُقبل إلا موقّعاً** (`framework/security/src/csrf.rs:310-324`): القيمة `nonce.mac`،
+- **الكوكي لا يُقبل إلا موقّعاً** (`framework/security/src/csrf.rs:330-344`): القيمة `nonce.mac`،
   والوسم HMAC-SHA256 على نص النونس يُتحقق بـ`ring::hmac::verify`، فكوكي زرعه موقع آخر لا يمر.
 - **المطابقة تامة وأحادية**: كوكي واحد (اثنان بنفس الاسم محاولة تثبيت عبر نطاق شقيق ← رفض) وترويسة
-  واحدة (الحقل singleton)، والمقارنة ثابتة التوقيت (`framework/security/src/csrf.rs:292-300`).
+  واحدة (الحقل singleton)، والمقارنة ثابتة التوقيت (`framework/security/src/csrf.rs:312-320`).
 - **الرفض موحّد ومبكر**: `403` بجسم فارغ، قبل تشغيل المعالج، ودون كوكي جديد
   (`framework/aether/src/serve.rs:398-435`) — فلا يفرّق المهاجم بين تخمين وتخمين.
 - **الطرق الآمنة معفاة** (GET/HEAD/OPTIONS/TRACE، RFC 9110 §9.2.1) وتُسلَّم التوكن لترسمه الصفحة.

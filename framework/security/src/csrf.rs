@@ -117,8 +117,18 @@ impl std::error::Error for CsrfError {}
 /// carries — an existing valid one, or the one this response is about to set. A handler that
 /// renders a form reads it here instead of parsing the request's own `Cookie` field, so the page
 /// and the cookie cannot disagree even when the response replaces a planted cookie.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CsrfToken(String);
+
+impl fmt::Debug for CsrfToken {
+    /// The token is a live credential for this response: a form renders it, and a `{:?}` that
+    /// carried it into a log would hand the value to everyone who can read the log. Debug exists
+    /// so the type can sit in a struct that derives one; [`Self::as_str`] is the deliberate way to
+    /// read the text.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CsrfToken(<redacted>)")
+    }
+}
 
 impl CsrfToken {
     /// Wrap a token this layer issued.
@@ -143,6 +153,16 @@ impl CsrfToken {
 /// less than it says: a name that is not a token, a `__Host-`/`__Secure-` name with `secure`
 /// off, `SameSite=None` without `secure`, an empty or `/` exemption, an empty secret. The same
 /// secret must be passed on every node, or a token issued by one is refused by the next.
+///
+/// The secret is copied into the HMAC key and the type implements no `Debug`, so a configuration
+/// struct that derives one cannot print it by accident; the compiled assertion below fails the
+/// doc tests if a `Debug` impl is ever added.
+///
+/// ```compile_fail,E0277
+/// use aether_security::{CsrfConfig, CsrfTokens};
+/// let csrf = CsrfTokens::new(b"a shared secret", CsrfConfig::default());
+/// let _ = format!("{csrf:?}");
+/// ```
 pub struct CsrfTokens {
     key: hmac::Key,
     rng: SystemRandom,

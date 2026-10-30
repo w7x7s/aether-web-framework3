@@ -423,11 +423,11 @@ app.post("/submit", |_| "accepted");
 * التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1067`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
-  بمفتاحك (`framework/security/src/csrf.rs:242-247`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
+  بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
   `Domain`، وبلا `HttpOnly` لأن سكربت الصفحة يجب أن يقرأه ليكرر القيمة في الترويسة.
 * الطريقة غير الآمنة (كل ما ليس GET/HEAD/OPTIONS/TRACE، RFC 9110 §9.2.1) يجب أن تكرر القيمة في حقل
   واحد `x-csrf-token`. الفحص يقبل كوكي واحداً وُقّع بمفتاحك وترويسة واحدة تطابقه تماماً
-  (`framework/security/src/csrf.rs:292-300`)، والمقارنة ثابتة التوقيت.
+  (`framework/security/src/csrf.rs:312-320`)، والمقارنة ثابتة التوقيت.
 * كل رفض — غياب الكوكي أو الترويسة، قيمة ناقصة، توقيع غريب، كوكي مكرر، ترويستان — هو `403` واحد
   بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:398-435`).
 * الطرق الآمنة تُسلَّم التوكن في امتداد `CsrfToken` لترسمه الصفحة، والتوكن الصالح يُعاد استخدامه ولا
