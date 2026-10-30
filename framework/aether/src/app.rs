@@ -1656,6 +1656,36 @@ impl AetherApp {
         self
     }
 
+    /// Derive an OpenAPI 3.1 document from the routes registered so far.
+    ///
+    /// The document is built from the router's own listing, so it describes what the server
+    /// actually answers rather than what a description file claims: routes added through a
+    /// [`group`](Self::group) or a mounted [`Router`] are already in that table with their
+    /// prefixes, a [`static_dir`](Self::static_dir) appears as the `{filepath}` catch-all it
+    /// registered as, and a [`ws`](Self::ws) route carries the upgrade statuses instead of `200`.
+    ///
+    /// What it cannot know is anything the route table does not hold. No handler is consulted, so
+    /// the document carries no request or response schema, no media type, and none of the statuses
+    /// a guard, a middleware or the handler itself produces. `HEAD` and the generic `OPTIONS`
+    /// answer are absent for the same reason: the server gives them without a registration.
+    ///
+    /// Call it after the routes are registered. The output depends on the table alone, so writing
+    /// it to a file in a build step and diffing that file in review is what this is for.
+    pub fn openapi_spec(&self, title: &str, version: &str) -> aether_openapi::OpenApiSpec {
+        let listing = self.router.route_listing();
+        let routes: Vec<aether_openapi::RouteDeclaration<'_>> = listing
+            .iter()
+            .map(|route| aether_openapi::RouteDeclaration {
+                method: route.method.as_str(),
+                path: &route.path,
+                // The upgrade is chosen by the handler behind the registration, not by the
+                // method: a WebSocket route is registered as `GET` and answers the handshake.
+                websocket: self.ws_handlers.contains_key(&route.handler),
+            })
+            .collect();
+        aether_openapi::OpenApiSpec::from_routes(title, version, &routes)
+    }
+
     /// Register a static byte asset route directly (e.g. css, js, images, icons)
     pub fn static_asset(
         &mut self,

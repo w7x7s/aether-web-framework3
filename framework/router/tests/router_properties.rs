@@ -1,12 +1,13 @@
 //! Property tests for the segment trie router.
 //!
-//! They state the four matching guarantees the router is documented to give: a registered
-//! static route always answers for its own path, a route's declared `{names}` are the keys its
-//! captures come back under and in declaration order, a static sibling beats a parameter
-//! sibling regardless of registration order, and a method that is not served on an existing
-//! path answers 405 with the union of every method that path serves — while a path that was
-//! never registered answers 404. Each property names, in the track-102 register entry, the
-//! mutant it is known to kill.
+//! They state the five guarantees the router is documented to give: a registered static route
+//! always answers for its own path, a route's declared `{names}` are the keys its captures come
+//! back under and in declaration order, a static sibling beats a parameter sibling regardless of
+//! registration order, a method that is not served on an existing path answers 405 with the union
+//! of every method that path serves — while a path that was never registered answers 404, and
+//! `route_listing` reports every registration under its own names, sorted, and each name it
+//! reports is a name the matcher really extracts. Each property names, in the track-102 register
+//! entry, the mutant it is known to kill.
 
 use aether_http::Method;
 use aether_router::{MatchResult, RadixRouter};
@@ -232,6 +233,135 @@ proptest! {
         match router.find(Method::Get, &absent) {
             MatchResult::NotFound => {}
             other => prop_assert!(false, "{} must be 404: got {:?}", absent, other),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 5. `route_listing` returns every registration, under its own names, sorted, and each name it
+//    reports is the name the matcher extracts.
+// ---------------------------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        // Integration tests have no crate source directory for proptest to drop a
+        // `.proptest-regressions` file beside; a shrunk counterexample is already printed in
+        // the failure message, and a mutation run must not leave files in the tree.
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn the_route_listing_returns_every_registration_with_its_own_names(
+        bases in prop::collection::vec(token(), 1..=4),
+    ) {
+        let mut router = RadixRouter::new();
+        let mut expected: Vec<(Method, String)> = Vec::new();
+        // (method, concrete probe, capture key the listing declared, captured value)
+        let mut extractions: Vec<(Method, String, String, String)> = Vec::new();
+
+        for (index, base) in bases.iter().enumerate() {
+            // The index keeps generated bases from colliding on one path.
+            let base = format!("{base}{index}");
+            let param = format!("/{base}/{{p{index}}}");
+            let param_alias = format!("/{base}/{{q{index}}}");
+            let catch_all = format!("/{base}/*c{index}");
+            let catch_alias = format!("/{base}/*d{index}");
+
+            // Whichever route registers first owns the shared level's node name, so alternating
+            // the order makes an implementation that echoes node prefixes right for even indices
+            // and wrong for odd ones. Only reading each leaf's own declared names is always
+            // right — and the matcher must extract under those same names.
+            let (first, second) = if index % 2 == 0 {
+                ((&param, Method::Get), (&param_alias, Method::Post))
+            } else {
+                (
+                    (&param_alias, Method::Post),
+                    (&param, Method::Get),
+                )
+            };
+            let (first_catch, second_catch) = if index % 2 == 0 {
+                ((&catch_all, Method::Put), (&catch_alias, Method::Delete))
+            } else {
+                (
+                    (&catch_alias, Method::Delete),
+                    (&catch_all, Method::Put),
+                )
+            };
+            for (path, method) in [first, second, first_catch, second_catch] {
+                router.add_route(method, path, index as u32);
+            }
+
+            expected.extend([
+                (Method::Get, param.clone()),
+                (Method::Post, param_alias.clone()),
+                (Method::Put, catch_all.clone()),
+                (Method::Delete, catch_alias.clone()),
+            ]);
+            extractions.push((
+                Method::Get,
+                format!("/{base}/v{index}"),
+                format!("p{index}"),
+                format!("v{index}"),
+            ));
+            // Two segments past the base: only the catch-all can consume the remainder.
+            extractions.push((
+                Method::Put,
+                format!("/{base}/x{index}/y{index}"),
+                format!("c{index}"),
+                format!("x{index}/y{index}"),
+            ));
+        }
+
+        let listed: Vec<(Method, String)> = router
+            .route_listing()
+            .into_iter()
+            .map(|route| (route.method, route.path))
+            .collect();
+        prop_assert_eq!(listed.len(), expected.len(), "one entry per registration");
+
+        // Same set, whatever the order it is compared in.
+        let sort = |mut pairs: Vec<(Method, String)>| {
+            pairs.sort_by(|a, b| (&a.1, a.0.as_str()).cmp(&(&b.1, b.0.as_str())));
+            pairs
+        };
+        prop_assert_eq!(sort(listed.clone()), sort(expected));
+
+        // Sorted by (path, method) is part of the documented contract, not a test convenience.
+        for window in listed.windows(2) {
+            prop_assert!(
+                (window[0].1.as_str(), window[0].0.as_str())
+                    <= (window[1].1.as_str(), window[1].0.as_str()),
+                "the listing must come out sorted: {:?}",
+                listed
+            );
+        }
+
+        for (method, probe, key, value) in extractions {
+            match router.find(method, &probe) {
+                MatchResult::Found { params, .. } => {
+                    prop_assert_eq!(params.len(), 1, "{} must capture one value", probe);
+                    prop_assert_eq!(
+                        params[0].key,
+                        key.as_str(),
+                        "{}: the name the listing declared must be the capture key",
+                        probe
+                    );
+                    prop_assert_eq!(
+                        params[0].value,
+                        value.as_str(),
+                        "{}: wrong capture value",
+                        probe
+                    );
+                }
+                other => prop_assert!(
+                    false,
+                    "{} must match a listed {:?} route: got {:?}",
+                    probe,
+                    method,
+                    other
+                ),
+            }
         }
     }
 }

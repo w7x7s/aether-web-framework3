@@ -99,24 +99,26 @@ fn the_desync_audit_rejects_conflicting_framing_through_the_facade() {
 #[test]
 fn an_openapi_document_is_generated_through_the_facade() {
     use aether::openapi::{OpenApiSpec, Operation, PathItem, ResponseSpec};
+    use std::collections::BTreeMap;
 
     let mut spec = OpenApiSpec::new("Aether", "1.0.0");
-    let mut responses = std::collections::BTreeMap::new();
-    responses.insert(
-        "200".to_string(),
-        ResponseSpec {
-            description: "healthy".to_string(),
-        },
-    );
     spec.paths.insert(
         "/health".to_string(),
         PathItem {
-            get: Some(Operation {
-                summary: "Health check".to_string(),
-                operation_id: "health".to_string(),
-                responses,
-            }),
-            post: None,
+            methods: BTreeMap::from([(
+                "get".to_string(),
+                Operation {
+                    summary: "Health check".to_string(),
+                    operation_id: "health".to_string(),
+                    parameters: Vec::new(),
+                    responses: BTreeMap::from([(
+                        "200".to_string(),
+                        ResponseSpec {
+                            description: "healthy".to_string(),
+                        },
+                    )]),
+                },
+            )]),
         },
     );
 
@@ -124,4 +126,8 @@ fn an_openapi_document_is_generated_through_the_facade() {
     assert!(json.contains("\"openapi\": \"3.1.0\""), "{json}");
     assert!(json.contains("\"title\": \"Aether\""), "{json}");
     assert!(json.contains("\"operationId\": \"health\""), "{json}");
+    assert!(
+        json.contains("\"get\": {"),
+        "a path item is keyed by the verb, which is what a consumer reads: {json}"
+    );
 }

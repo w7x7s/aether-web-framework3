@@ -27,6 +27,15 @@ pub enum MatchResult<'a> {
     NotFound,
 }
 
+/// One registration as [`RadixRouter::route_listing`] reconstructed it: the method, the canonical
+/// path template it answers under, and the handler id `add_route` was handed for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredRoute {
+    pub method: Method,
+    pub path: String,
+    pub handler: HandlerId,
+}
+
 impl RadixRouter {
     pub fn new() -> Self {
         Self {
@@ -207,6 +216,106 @@ impl RadixRouter {
             }
         }
         walk(&self.root, &mut visit);
+    }
+
+    /// Every registration in the table, as the `(method, path)` pair it answers under plus the
+    /// handler behind it, sorted by path then method name.
+    ///
+    /// `for_each_route` reports a handler id and nothing else, which is enough to build an
+    /// `Allow` value but not enough to describe the API: a spec generator, a diagnostics route or
+    /// a startup log needs each route's *shape*, and the shape is what this walk reconstructs.
+    ///
+    /// It cannot simply echo the node prefixes. One level holds one `Param` and one `CatchAll`
+    /// child for every route that competes for it, and the child keeps the name of whichever
+    /// registration created it — so `/a/{x}/b` and `/a/{y}/c` share a node whose prefix names
+    /// only the first of them. The names a request actually gets are per method and stored on
+    /// the leaf (`RouteNode::param_names`), so the walk records the dynamic positions on the way
+    /// down and stamps each route's own names into them.
+    ///
+    /// The listing is the canonical form `find` matches against, not the source text it was
+    /// declared in: `/users`, `/users/` and `users` all list as `/users`, `""` and `/` list as
+    /// `/`, and a bare `*` catch-all lists under the default name the registration gave it
+    /// (`/x/*` → `/x/*wildcard`). A route that arrived through a mount lists with its prefix
+    /// attached, because the mount moved it into this table.
+    ///
+    /// The sort is part of the contract, not a courtesy: siblings are ordered by node kind, so an
+    /// unsorted walk would list `/b` before `/a` according to which was registered first. Sorting
+    /// by `(path, method)` makes the listing — and any document built on it — byte identical
+    /// across runs of the same table.
+    pub fn route_listing(&self) -> Vec<RegisteredRoute> {
+        /// Rebuild one route's path: the walk's current segments, with this route's declared
+        /// names stamped into the dynamic positions it passed through.
+        fn render(
+            segments: &[String],
+            dynamic: &[(usize, bool)],
+            names: Option<&[String]>,
+        ) -> String {
+            let mut rendered = segments.to_vec();
+            // `add_route` pushes exactly one name per dynamic level on the way to the leaf, so
+            // the two lengths agree and `names` is always `Some` here. If they ever disagree the
+            // level keeps the node's own name instead of panicking: this is a description of the
+            // table, and a wrong one must not take a server down.
+            if let Some(names) = names {
+                for ((index, catch_all), name) in dynamic.iter().zip(names) {
+                    rendered[*index] = if *catch_all {
+                        format!("*{name}")
+                    } else {
+                        format!("{{{name}}}")
+                    };
+                }
+            }
+            if rendered.is_empty() {
+                return "/".to_string();
+            }
+            let mut path =
+                String::with_capacity(rendered.iter().map(|segment| segment.len() + 1).sum());
+            for segment in rendered {
+                path.push('/');
+                path.push_str(&segment);
+            }
+            path
+        }
+
+        fn walk(
+            node: &RouteNode,
+            segments: &mut Vec<String>,
+            dynamic: &mut Vec<(usize, bool)>,
+            listed: &mut Vec<RegisteredRoute>,
+        ) {
+            for (method, handler) in &node.handlers {
+                listed.push(RegisteredRoute {
+                    method: *method,
+                    path: render(segments, dynamic, node.param_names_for(*method)),
+                    handler: *handler,
+                });
+            }
+            for child in &node.children {
+                let (segment, kind) = match &child.node_type {
+                    NodeType::Static => (child.prefix.clone(), None),
+                    NodeType::Param(name) => (format!("{{{name}}}"), Some(false)),
+                    NodeType::CatchAll(name) => (format!("*{name}"), Some(true)),
+                };
+                let position = segments.len();
+                segments.push(segment);
+                if let Some(catch_all) = kind {
+                    dynamic.push((position, catch_all));
+                }
+                walk(child, segments, dynamic, listed);
+                segments.pop();
+                if kind.is_some() {
+                    dynamic.pop();
+                }
+            }
+        }
+
+        let mut listed = Vec::new();
+        walk(&self.root, &mut Vec::new(), &mut Vec::new(), &mut listed);
+        listed.sort_by(|a, b| {
+            a.path
+                .cmp(&b.path)
+                .then_with(|| a.method.as_str().cmp(b.method.as_str()))
+        });
+        listed
     }
 
     /// Duplicate `method + path` registration is a programming error. Silently ignoring the
@@ -563,6 +672,121 @@ mod tests {
         let mut count = 0;
         empty.for_each_route(|_, _| count += 1);
         assert_eq!(count, 0);
+    }
+
+    /// The listing is the API's shape, so it has to survive the normalisation `add_route`
+    /// applies, name every capture the route declared, and carry the handler behind each pair.
+    #[test]
+    fn route_listing_rebuilds_each_declared_template() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/", 1);
+        router.add_route(Method::Post, "/users", 2);
+        router.add_route(Method::Get, "/users/{id}", 3);
+        router.add_route(Method::Post, "/users/{id}/posts/{post_id}", 4);
+        router.add_route(Method::Delete, "/files/{bucket}/*rest", 5);
+
+        let got: Vec<(Method, String, HandlerId)> = router
+            .route_listing()
+            .into_iter()
+            .map(|route| (route.method, route.path, route.handler))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Method::Get, "/".to_string(), 1),
+                (Method::Delete, "/files/{bucket}/*rest".to_string(), 5),
+                (Method::Post, "/users".to_string(), 2),
+                (Method::Get, "/users/{id}".to_string(), 3),
+                (Method::Post, "/users/{id}/posts/{post_id}".to_string(), 4),
+            ]
+        );
+        assert!(RadixRouter::new().route_listing().is_empty());
+    }
+
+    /// One `Param` level serves every route competing for it and keeps the name of whichever
+    /// registration created it; ditto for a `CatchAll`. A listing that echoed the node prefixes
+    /// would report `/a/{x}/c` and `/files/*first` for routes that declared `{y}` and `*second`.
+    #[test]
+    fn route_listing_stamps_shared_levels_with_each_routes_own_names() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/a/{x}/b", 1);
+        router.add_route(Method::Post, "/a/{y}/c", 2);
+        router.add_route(Method::Put, "/a/{z}", 3);
+        router.add_route(Method::Delete, "/files/*first", 4);
+        router.add_route(Method::Head, "/files/*second", 5);
+
+        let listed = router.route_listing();
+        let got: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|route| (route.method.as_str(), route.path.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("GET", "/a/{x}/b"),
+                ("POST", "/a/{y}/c"),
+                ("PUT", "/a/{z}"),
+                ("DELETE", "/files/*first"),
+                ("HEAD", "/files/*second"),
+            ]
+        );
+    }
+
+    /// The listing describes what `find` matches, so it is the canonical form of the declaration
+    /// rather than its source text — including the default name a bare `*` is registered with.
+    #[test]
+    fn route_listing_reports_the_canonical_form_of_each_declaration() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/users/", 1);
+        router.add_route(Method::Post, "health", 2);
+        router.add_route(Method::Put, "//deep//nested//", 3);
+        router.add_route(Method::Delete, "/x/*", 4);
+        router.add_route(Method::Patch, "", 5);
+
+        let listed = router.route_listing();
+        let paths: Vec<&str> = listed.iter().map(|route| route.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["/", "/deep/nested", "/health", "/users", "/x/*wildcard"]
+        );
+    }
+
+    /// The derived document is a build artifact that gets diffed, so the listing must not depend
+    /// on registration order — the order mounts and groups collect routes in is not fixed. It
+    /// must also agree with `for_each_route`, the other walk over the same tree.
+    #[test]
+    fn route_listing_is_independent_of_registration_order() {
+        const REGISTRATIONS: [(Method, &str, HandlerId); 5] = [
+            (Method::Get, "/users/{id}", 1),
+            (Method::Post, "/users", 2),
+            (Method::Delete, "/users/{user}/posts/{post}", 3),
+            (Method::Put, "/assets/*filepath", 4),
+            (Method::Get, "/x/{a}/y/{b}", 5),
+        ];
+
+        let build = |registrations: &[(Method, &str, HandlerId)]| {
+            let mut router = RadixRouter::new();
+            for (method, path, handler) in registrations {
+                router.add_route(*method, path, *handler);
+            }
+            router
+        };
+        let reversed: Vec<(Method, &str, HandlerId)> =
+            REGISTRATIONS.iter().rev().copied().collect();
+        let forward = build(&REGISTRATIONS);
+        let listed_forward = forward.route_listing();
+        let listed_reverse = build(&reversed).route_listing();
+        assert_eq!(listed_forward, listed_reverse);
+
+        let mut walked: Vec<(Method, HandlerId)> = Vec::new();
+        forward.for_each_route(|method, handler| walked.push((method, handler)));
+        walked.sort_by_key(|(_, handler)| *handler);
+        let mut from_listing: Vec<(Method, HandlerId)> = listed_forward
+            .iter()
+            .map(|route| (route.method, route.handler))
+            .collect();
+        from_listing.sort_by_key(|(_, handler)| *handler);
+        assert_eq!(from_listing, walked);
     }
 
     /// Regression: a catch-all must capture the *entire* remaining path.
