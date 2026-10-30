@@ -2459,6 +2459,53 @@ async fn h2c_answers_a_post_on_a_plaintext_socket_when_enabled() {
     server.stop().await;
 }
 
+/// A mounted sub-app is a registration-time chain, so the scope's state has to reach a handler on
+/// whichever frontend the request arrived over. HTTP/1.1 covers this in `nested_routers.rs`; this
+/// pins the second frontend, because the h2 path builds its context separately and a chain entry
+/// that only the HTTP/1 loop applied would leave cleartext HTTP/2 serving the app-wide value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mounted_router_answers_with_its_own_state_over_h2c() {
+    #[derive(Clone)]
+    struct Tenant(&'static str);
+
+    let mut api = Router::new();
+    api.manage(Tenant("sub"));
+    api.use_middleware(|req: RequestContext, next: Next| async move {
+        let mut res = next(req).await;
+        res.headers.push(("x-scope", "router".to_string()));
+        res
+    });
+    api.get_async("/whoami", |ctx: RequestContext| async move {
+        ctx.state::<Tenant>()
+            .map(|t| t.0.to_string())
+            .unwrap_or_else(|| "none".to_string())
+    });
+
+    let mut app = build_app(None);
+    app.manage(Tenant("app"));
+    app.get_async("/state", |ctx: RequestContext| async move {
+        ctx.state::<Tenant>()
+            .map(|t| t.0.to_string())
+            .unwrap_or_else(|| "none".to_string())
+    });
+    app.mount("/api", api);
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let mounted = client.request("GET", "/api/whoami", None, &[]).await;
+    assert_eq!((mounted.status, mounted.body.as_str()), (200, "sub"));
+    assert_eq!(mounted.header("x-scope"), Some("router"));
+
+    // The same connection asks for the app's own view of the same type: the mount shadowed it for
+    // its routes only.
+    let plain = client.request("GET", "/state", None, &[]).await;
+    assert_eq!((plain.status, plain.body.as_str()), (200, "app"));
+
+    client.close().await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h2c_multiplexes_without_stealing_the_port_from_http1() {
     let mut app = build_app(None);
