@@ -69,6 +69,7 @@ checked against the heading the row says sits there.
 | 102b | register heading | `## Track 102b`; roadmap §19 F-17 (row 102, closes the fuzz half and the row) |
 | 103 | register heading | `## Track 103`; roadmap §19 F-18 (row 103, closes the row) |
 | 104 | register heading | `## Track 104`; register B22 (closed) |
+| 105 | register heading | `## Track 105`; no register item and no roadmap F-item named this defect |
 
 ## Rule from 2026-10-27
 

@@ -5216,3 +5216,125 @@ findings; validate exit 1 with exactly the four pinned findings and nothing else
 (`3b3f5b0`) was also exported to `C:/tmp` and checked as a plain tree, where the readiness report's
 links resolve like any clone: cite 106 / 0, evidence 33 / 0, govtests 94 OK — the export failure
 that reproduced at the parent commit no longer does. Nothing pushed.
+
+## Track 105 — the request-target means what RFC 9112 §3.2 says it means (2026-10-30)
+
+**No register item and no roadmap F-number named this.** The gap was read out of the spec against
+the code: `framework/http/src/parser.rs` took `raw_uri`, split it at the first `?`, and handed
+everything before the `?` to the router as the path. Nothing in that chain asked which of the four
+request-target forms the client had sent, so every target was treated as origin-form. Each of the
+following was true of the tree this track started from, and each is now false:
+
+* `GET hello HTTP/1.1` matched the route `/hello`. Verified from the code, not from memory: both
+  `RadixRouter::add_route` (`framework/router/src/trie.rs:104-108`) and `find` (`:222-226`) drop
+  empty segments, so `hello` and `/hello` normalize to the same key. A target the client never
+  meant as a path became a routable one.
+* `GET ?x=1` matched `/`: the path was the empty string before the `?`, which the router reads as
+  the root leaf.
+* A `#` in the target became part of a segment. A fragment is never sent to a server, so a target
+  carrying one is malformed, not a path with a literal `#` in it.
+* An absolute-form target was neither honoured nor rejected: `GET http://host/p` became the path
+  `http://host/p`, and the authority the client named reached neither host validation, CORS, nor a
+  handler reading `Host`. RFC 9112 3.2.2 says "A server MUST accept the absolute-form in requests"
+  and, for an origin server, "the origin server MUST ignore the received Host header field (if
+  any) and instead use the host information of the request-target".
+* Two `Host` lines collapsed into one value before any check could see them, so the field the
+  client sent second and the first-field value the server decided on could name different hosts.
+  RFC 9112 3.2: "A server MUST respond with a 400 (Bad Request) status code to any HTTP/1.1
+  request message that lacks a Host header field and to any request message that contains more
+  than one Host header field line."
+* `OPTIONS *` - asterisk-form, the server-wide OPTIONS target (RFC 9112 3.2.4) - was routed as a
+  path named `*` and answered 404.
+* `CONNECT host:443` was answered 404 by the router, blaming the named host and port for a
+  capability this server does not have. RFC 9110 9.3.6 gives a server without tunnel support a 405
+  or a 501 for exactly this case.
+
+**Decisions, and the weaker option each refused.**
+
+* Absolute-form **replaces** the `Host` field rather than requiring the two to agree. Requiring
+  agreement is the weaker rule: it makes a proxy that forwards absolute-form unserveable, and
+  3.2.2 does not ask for a comparison, it asks the origin server to ignore the received field. The
+  replacement happens once, after the header loop, so host validation, CORS and a handler's own
+  read of `Host` all see one string.
+* The duplicate-`Host` refusal counts **field lines**, before that replacement, on **every** HTTP/1
+  version. Comparing values would let `Host: a` twice through, which is exactly the ambiguity the
+  rule removes; and counting had to precede the replacement, or the two fields would have merged
+  into one value before anyone could see there were two. HTTP/1.0 is included because the sentence
+  covers "any request message that contains more than one Host header field line", while the
+  missing-`Host` half of that same sentence is 1.1-only - and a missing `Host` stays a 400 even
+  when the target supplied an authority, because the replacement would otherwise be a way to skip
+  a check HTTP/1.1 requires.
+* `OPTIONS *` answers 204 with one server-wide `Allow`, computed at build time by a new
+  `RadixRouter::for_each_route` walk instead of per request: the answer cannot change while the
+  server runs, and unioning every route for each asterisk request is work the router already did
+  once. `HEAD` is listed only when a non-WebSocket `GET` route exists, because the serving core
+  answers HEAD from GET while a WebSocket route refuses every non-GET before the handler runs.
+* `CONNECT` is answered 501, not 405: 405 would say this target does not allow the method, and the
+  truth is that this server cannot do the method anywhere. It sits after the security chain, so
+  host validation, rate limiting and CSRF still answer first and an off-list `Host` keeps getting
+  its 400.
+* The h2 fold changed from "use `:authority` only when `Host` is absent" to "`:authority` replaces
+  `Host`". The old rule was written as parity with HTTP/1 and was its opposite: once an
+  absolute-form target's authority wins on HTTP/1, a client that sent both on h2 resolved a
+  different host for the same request. RFC 9113 8.3.1 offers reject-or-use-`:authority`;
+  replacing is what keeps one answer per protocol pair, and `insert` also collapses duplicate
+  `Host` lines so exactly one host survives.
+
+**Tests.** Fifteen added, fourteen net, because the h2 pair replaced the one test that pinned the
+old precedence: five `aether-http` parser unit tests, one `trie.rs` test that the walk visits every
+leaf once, two `aether/src/http2.rs` host-precedence tests, and seven raw-socket tests in the new
+`framework/tests/tests/http_conformance.rs` - absolute-form routing on the same path and query as
+origin-form, the authority replacing the field, host validation reading that authority, `OPTIONS *`
+answering for the whole server, out-of-form targets refused on the wire, `CONNECT` answered 501,
+and host policy outranking that 501.
+
+**Sensitivity, proved by injection, each restored byte-identically.** The two h2 assertions fail
+independently of each other: folding only when `host` is absent (the pre-track rule) fails
+`the_authority_beats_an_explicit_host` while `a_host_without_an_authority_stands` stays green, and
+replacing the single store without clearing the multi-value store fails only the second
+assertion of the first test. `framework/aether/src/http2.rs` was restored to
+`1f57cd0ae205dc3460afa62f5647e3df2ad00a88` before `cargo fmt` and to
+`e4fd851b171d4b575fdb478d5c1e199648d07ee7` after it. On the serve side, dropping
+`.or(connect_refusal)` made exactly `connect_authority_form_is_answered_not_implemented` fail with
+`left: 404, right: 501` (restore `17922968ded966363890ae0dd97c0b5608e503b9`, then `cargo fmt --all`
+reflowed the selection chain); moving that arm ahead of `rejection` made exactly
+`host_validation_outranks_the_connect_refusal` fail with `left: 501, right: 400` and nothing else,
+and `framework/aether/src/serve.rs` was restored to the hash that run began with,
+`1df8e0bd5ebefbbe7d06d64a6b9ed3daafd79d06`, with the target green again at 7 passed / 0 failed.
+
+**Citations, re-derived three times because the tree moved under them.** The `app.rs` insertion
+that computes the server-wide `Allow` shifted every coordinate below it: 27 `cite_check.py` pins
+and 39 document tokens. The `http2.rs` doc-comment then moved two pins (`:896` to `:901`, `:1014`
+to `:1019`) and three tokens. The `connect_refusal` block moved the last two spans
+(`framework/aether/src/serve.rs:935-940` to `:943-948`, `:868-875` to `:876-883`) plus the tokens
+in `docs/00_framework_specification_ar.md:209`, `docs/00_framework_specification_en.md:211` and
+`framework/docs/FEATURE_COMPLETENESS_MATRIX.md:552`. Each was re-derived by matching the span's own
+lines in the moved file, not by adding the shift, and the census never changed: **106 citations
+over 71 distinct spans in 16 live documents, 0 findings**, plus 49 citations in 8 dated snapshots -
+prose was extended where a new coordinate would have moved the census.
+
+**A line-ending defect this track created and fixed.** A patch script split
+`framework/docs/FEATURE_COMPLETENESS_MATRIX.md` on newline and rejoined it on CRLF without
+stripping the carriage return already on each line, which wrote `CR CR LF` on all 796 lines and
+made `git diff` report the entire file as rewritten when 19 lines had real content changes. Found
+by the diff's own line count, repaired by collapsing the doubled marker back to CRLF, and the file
+now diffs 19 added / 18 removed. Recorded because a whole-file diff is how a real change hides in
+this repository, and because it is the second time an in-session patch script was the culprit. The same session also truncated this register once while appending: an `open(path, wb).write(head + addition)` expression truncates the file the moment the handle opens, before the argument raises, and here the argument did raise. Nothing was lost because the file was restored from `HEAD` and verified prefix-identical to it before the append went in again - but the pattern is a standing hazard for every append in this repository, and the safe form is to build the full bytes first, then open.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+**750 passed / 0 failed / 1 ignored** across 64 `test result:` lines, split from those per-target
+lines as 416 unit over 21 targets + 319 integration over 27 targets + 15 doc over 16 doc runs;
+govtests 94 tests, OK; cite 106 citations / 71 spans / 16 live documents, 0 findings; evidence 33
+documents / 0 findings; validate exit 1 with exactly the four pinned findings (PROB-0007 and
+PROB-0017 recycled, REQ-0001 allocated three times, REQ-0001 open-vs-history) and nothing else.
+Nothing pushed.
+
+**What stayed unverified.** No HTTP/2 wire test sends a `Host` that disagrees with its
+`:authority` - the precedence is proved inside `header_maps`, the h2 translation function, so a
+regression in how the h2 serve loop calls it would not be caught here. `OPTIONS *` and
+absolute-form have no h2 coverage either; `*` is not a valid h2 `:path`, so that half is a stated
+non-applicability rather than a gap, but the server-wide `Allow` union is exercised over HTTP/1
+only. The fuzz figure the matrix carries (15 843 328 executions, 0 crashes) was measured before
+`classify_target` was in the parse path and has not been re-run over it. And the whole run remains
+Windows-only (task 5).
