@@ -60,7 +60,7 @@ pub use aether_websocket as websocket;
 pub use aether_websocket::{Message as WsMessage, WebSocket, WebSocketLimits, WsError};
 pub use app::{
     AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError, MiddlewareEntry,
-    Next, RequestContext, RouteGroup, WsHandlerFn,
+    Next, RequestContext, RouteGroup, Router, WsHandlerFn,
 };
 pub use auth::require_bearer;
 pub use config::AetherConfig;
@@ -78,7 +78,7 @@ pub use transport::Stream;
 pub mod prelude {
     pub use crate::app::{
         AetherApp, AetherServer, AppStateContainer, IntoResponse, IntoResponseError,
-        MiddlewareEntry, Next, RequestContext, RouteGroup, WsHandlerFn,
+        MiddlewareEntry, Next, RequestContext, RouteGroup, Router, WsHandlerFn,
     };
     pub use crate::auth::require_bearer;
     pub use crate::config::AetherConfig;

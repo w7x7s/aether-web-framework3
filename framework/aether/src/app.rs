@@ -290,6 +290,12 @@ impl AppStateContainer {
             .get(&TypeId::of::<T>())
             .and_then(|any| any.clone().downcast::<T>().ok())
     }
+
+    /// Does this container hold nothing? A group that registered no state costs its routes
+    /// nothing, which is what keeps a scoped registration equal to a plain one.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
 }
 
 /// Field lines received for one header name. Two are inline because a single line is the
@@ -417,6 +423,10 @@ pub struct RequestContext {
     /// The numeric half of the id above; see [`RequestParts::request_serial`].
     request_serial: u64,
     state: Arc<AppStateContainer>,
+    /// Values a [`RouteGroup`] or a mounted [`Router`] registered for this route, consulted
+    /// before [`Self::state`]. `None` for every route registered plain, which is what keeps a
+    /// scoped route from paying a lookup the app-wide container could not answer anyway.
+    scoped_state: Option<Arc<AppStateContainer>>,
     /// The TCP peer that opened the connection, kept private so adding it did not break
     /// construction: this struct already holds private fields, so no caller outside this
     /// module could build one with a literal in the first place.
@@ -445,6 +455,7 @@ impl RequestContext {
             request_id: parts.request_id,
             request_serial: parts.request_serial,
             state: Arc::clone(state),
+            scoped_state: None,
             peer_addr: parts.peer_addr,
             extensions: parts.extensions,
         }
@@ -770,8 +781,25 @@ impl RequestContext {
     }
 
     /// استرجاع مرجع الخدمة أو الحالة المشتركة المحقونة بنظام الـ DI عبر نوعها `T`.
+    ///
+    /// تُقرأ حاوية المجموعة أو الراوتر المُثبَّت على هذا المسار أولًا ثم حاوية التطبيق: القيمة
+    /// الأكثر تحديدًا تفوز، وأي نوع لم تسجّله المجموعة يظلّ ظاهرًا من حالة التطبيق المشتركة.
+    /// A route registered without a scope resolves exactly as it did before — one map lookup.
     pub fn state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        if let Some(scoped) = &self.scoped_state
+            && let Some(value) = scoped.get::<T>()
+        {
+            return Some(value);
+        }
         self.state.get::<T>()
+    }
+
+    /// Attach the state container a group or mounted router registered for this route.
+    ///
+    /// Only the scope's own chain entry calls this, and it calls it before that scope's
+    /// middleware run, so a guard registered on the group reads the same value as its handlers.
+    pub(crate) fn attach_scoped_state(&mut self, overlay: Arc<AppStateContainer>) {
+        self.scoped_state = Some(overlay);
     }
 
     /// الحصول على المعرّف الفريد لتتبع هذا الطلب (Request Trace ID).
@@ -817,6 +845,19 @@ where
     Arc::new(move |ctx, next| {
         let fut = middleware(ctx, next);
         Box::pin(async move { fut.await.into_response() })
+    })
+}
+
+/// The chain entry that hands a scope's state container to the request.
+///
+/// It is a middleware rather than a field the frontend fills in because the scope is known at
+/// *registration*, and the request is not: this way the per-request path stays exactly what it
+/// was — one `Option` that is `None` for every route without a scope — and the container reaches
+/// the scope's own middleware as well as its handler, since the entry sits in front of them.
+fn attach_state_entry(overlay: Arc<AppStateContainer>) -> MiddlewareEntry {
+    middleware_entry(move |mut ctx, next| {
+        ctx.attach_scoped_state(Arc::clone(&overlay));
+        async move { next(ctx).await }
     })
 }
 
@@ -1590,8 +1631,28 @@ impl AetherApp {
             app: self,
             prefix: prefix.to_string(),
             middleware: Vec::new(),
+            state: Arc::new(AppStateContainer::new()),
         };
         configure(&mut group);
+        self
+    }
+
+    /// Mount a [`Router`] — an independently built sub-application — at `prefix`.
+    ///
+    /// Its routes land under the prefix, its middleware runs after the app-wide stack, and its
+    /// managed values answer for its own routes before the container registered with
+    /// [`manage`](Self::manage). A router mounted at `""` or `"/"` is the whole application, which
+    /// is how a sub-app written in another crate is served on its own.
+    pub fn mount(&mut self, prefix: &str, router: Router) -> &mut Self {
+        let mut group = RouteGroup {
+            app: self,
+            prefix: prefix.to_string(),
+            middleware: Vec::new(),
+            state: Arc::new(AppStateContainer::new()),
+        };
+        for action in router.actions {
+            action(&mut group);
+        }
         self
     }
 
@@ -1676,6 +1737,18 @@ impl AetherApp {
         root_dir: impl Into<std::path::PathBuf>,
         options: StaticDirOptions,
     ) -> &mut Self {
+        self.static_dir_scoped(route_prefix, root_dir, options, &[])
+    }
+
+    /// `static_dir_with_options` with the chain a [`RouteGroup`] contributes, so a tree mounted
+    /// inside a group or a mounted [`Router`] is guarded and scoped like the routes beside it.
+    fn static_dir_scoped(
+        &mut self,
+        route_prefix: &str,
+        root_dir: impl Into<std::path::PathBuf>,
+        options: StaticDirOptions,
+        scoped: &[MiddlewareEntry],
+    ) -> &mut Self {
         let tree = Arc::new(StaticTree {
             root: Arc::new(root_dir.into()),
             prefix: Arc::from(route_prefix.trim_end_matches('/')),
@@ -1684,15 +1757,21 @@ impl AetherApp {
 
         let catch_all = Arc::clone(&tree);
         let route = format!("{}/*filepath", tree.prefix);
-        self.get_async(&route, move |req: RequestContext| {
-            let tree = Arc::clone(&catch_all);
-            async move {
-                let relative = req.param("filepath").unwrap_or("").to_string();
-                tree.answer(req, relative).await
-            }
-        });
+        self.route_async_scoped(
+            Method::Get,
+            &route,
+            move |req: RequestContext| {
+                let tree = Arc::clone(&catch_all);
+                async move {
+                    let relative = req.param("filepath").unwrap_or("").to_string();
+                    tree.answer(req, relative).await
+                }
+            },
+            scoped,
+            false,
+        );
 
-        if options.directory_listing {
+        if tree.options.directory_listing {
             // A catch-all needs at least one character after the prefix, so the root of the tree
             // is the one directory the route above can never reach — and the one a developer who
             // switched listings on is most likely to open. `find` trims trailing slashes, so this
@@ -1704,10 +1783,16 @@ impl AetherApp {
                 tree.prefix.to_string()
             };
             let at_root = Arc::clone(&tree);
-            self.get_async(&root_route, move |req: RequestContext| {
-                let tree = Arc::clone(&at_root);
-                async move { tree.answer(req, String::new()).await }
-            });
+            self.route_async_scoped(
+                Method::Get,
+                &root_route,
+                move |req: RequestContext| {
+                    let tree = Arc::clone(&at_root);
+                    async move { tree.answer(req, String::new()).await }
+                },
+                scoped,
+                false,
+            );
         }
         self
     }
@@ -2990,6 +3075,10 @@ pub struct RouteGroup<'a> {
     app: &'a mut AetherApp,
     prefix: String,
     middleware: Vec<MiddlewareEntry>,
+    /// The state this group registered, shared with the group it was created from until this
+    /// group's first [`manage`](Self::manage) copies it out. Routes registered here see these
+    /// values ahead of the app-wide container; see [`RequestContext::state`].
+    state: Arc<AppStateContainer>,
 }
 
 impl<'a> RouteGroup<'a> {
@@ -3007,14 +3096,86 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
+    /// Register a value in **this group's** state container, visible to the routes and the
+    /// middleware registered in this group after this call.
+    ///
+    /// A route registered here resolves [`State<T>`](crate::extract::State) and
+    /// [`RequestContext::state`] against this container first and the app-wide one after, so a
+    /// group can carry its own database handle, tenant, or configuration while every type it does
+    /// not mention keeps coming from `AetherApp::manage`. A nested group's value shadows the
+    /// group it was created from, and both shadow the app.
+    ///
+    /// Order is the contract, exactly as for [`use_middleware`](Self::use_middleware): a value
+    /// reaches the routes registered **after** this call. A route registered before it resolves
+    /// the app-wide container as it always did, so an app that manages a type and then opens a
+    /// group that manages the same type is not at risk of a half-applied overlay — the overlay
+    /// belongs to the routes under it.
+    pub fn manage<T: Send + Sync + 'static>(&mut self, state: T) -> &mut Self {
+        Arc::make_mut(&mut self.state).insert(state);
+        self
+    }
+
+    /// Open a group **inside** this one: `prefix` extends this group's, this group's middleware
+    /// and state carry in, and what this call registers carries only its own routes.
+    ///
+    /// A guard registered on the outer group runs before the inner one's, and an inner value
+    /// shadows an outer one of the same type while the outer's other types stay visible.
+    pub fn group<F>(&mut self, prefix: &str, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut RouteGroup<'_>),
+    {
+        let mut inner = RouteGroup {
+            app: &mut *self.app,
+            prefix: format!("{}{}", self.prefix, prefix),
+            middleware: self.middleware.clone(),
+            state: Arc::clone(&self.state),
+        };
+        configure(&mut inner);
+        self
+    }
+
+    /// Mount a [`Router`] inside this group: its routes are registered under `prefix`, its guards
+    /// run after this group's, and its managed values shadow this group's.
+    pub fn mount(&mut self, prefix: &str, router: Router) -> &mut Self {
+        let mut inner = RouteGroup {
+            app: &mut *self.app,
+            prefix: format!("{}{}", self.prefix, prefix),
+            middleware: self.middleware.clone(),
+            state: Arc::clone(&self.state),
+        };
+        for action in router.actions {
+            action(&mut inner);
+        }
+        self
+    }
+
+    /// The chain this group contributes to one registration: this group's state (when it has
+    /// any), then its middleware. App-wide middleware still runs before it, which is what makes
+    /// an app-level guard see the request the app defined and only the scoped layers see the
+    /// scoped values.
+    fn scope(&self) -> Vec<MiddlewareEntry> {
+        let overlay = if self.state.is_empty() {
+            None
+        } else {
+            Some(Arc::clone(&self.state))
+        };
+        let mut chain = Vec::with_capacity(self.middleware.len() + usize::from(overlay.is_some()));
+        if let Some(overlay) = overlay {
+            chain.push(attach_state_entry(overlay));
+        }
+        chain.extend(self.middleware.iter().map(Arc::clone));
+        chain
+    }
+
     pub fn get<F, R>(&mut self, path: &str, handler: F) -> &mut Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_sync_scoped(Method::Get, &full_path, handler, &self.middleware);
+            .route_sync_scoped(Method::Get, &full_path, handler, &scope);
         self
     }
 
@@ -3024,8 +3185,9 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(Method::Get, &full_path, handler, &self.middleware, false);
+            .route_async_scoped(Method::Get, &full_path, handler, &scope, false);
         self
     }
 
@@ -3035,8 +3197,9 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_sync_scoped(Method::Post, &full_path, handler, &self.middleware);
+            .route_sync_scoped(Method::Post, &full_path, handler, &scope);
         self
     }
 
@@ -3046,8 +3209,9 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(Method::Post, &full_path, handler, &self.middleware, false);
+            .route_async_scoped(Method::Post, &full_path, handler, &scope, false);
         self
     }
 
@@ -3057,8 +3221,9 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_sync_scoped(Method::Put, &full_path, handler, &self.middleware);
+            .route_sync_scoped(Method::Put, &full_path, handler, &scope);
         self
     }
 
@@ -3068,8 +3233,9 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(Method::Put, &full_path, handler, &self.middleware, false);
+            .route_async_scoped(Method::Put, &full_path, handler, &scope, false);
         self
     }
 
@@ -3079,8 +3245,9 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_sync_scoped(Method::Delete, &full_path, handler, &self.middleware);
+            .route_sync_scoped(Method::Delete, &full_path, handler, &scope);
         self
     }
 
@@ -3090,8 +3257,9 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(Method::Delete, &full_path, handler, &self.middleware, false);
+            .route_async_scoped(Method::Delete, &full_path, handler, &scope, false);
         self
     }
 
@@ -3101,8 +3269,9 @@ impl<'a> RouteGroup<'a> {
         R: IntoResponse + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_sync_scoped(Method::Patch, &full_path, handler, &self.middleware);
+            .route_sync_scoped(Method::Patch, &full_path, handler, &scope);
         self
     }
 
@@ -3112,8 +3281,51 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(Method::Patch, &full_path, handler, &self.middleware, false);
+            .route_async_scoped(Method::Patch, &full_path, handler, &scope, false);
+        self
+    }
+
+    /// Register a synchronous handler with an explicit method, under the group prefix and with
+    /// the group's middleware and state. See [`AetherApp::route_sync`].
+    pub fn route_sync<F, R>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
+        self.app
+            .route_sync_scoped(method, &full_path, handler, &scope);
+        self
+    }
+
+    /// Register an asynchronous handler with an explicit method, under the group prefix. See
+    /// [`AetherApp::route_async`].
+    pub fn route_async<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
+        self.app
+            .route_async_scoped(method, &full_path, handler, &scope, false);
+        self
+    }
+
+    /// Serve a directory tree under a path relative to the group prefix, with the group's
+    /// middleware and state in front of it. See [`AetherApp::static_dir`].
+    pub fn static_dir(
+        &mut self,
+        route_prefix: &str,
+        root_dir: impl Into<std::path::PathBuf>,
+    ) -> &mut Self {
+        let full_prefix = format!("{}{}", self.prefix, route_prefix);
+        let scope = self.scope();
+        self.app
+            .static_dir_scoped(&full_prefix, root_dir, StaticDirOptions::default(), &scope);
         self
     }
 
@@ -3125,8 +3337,9 @@ impl<'a> RouteGroup<'a> {
         Args: 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
+        let scope = self.scope();
         self.app
-            .route_async_scoped(method, &full_path, handler, &self.middleware, true);
+            .route_async_scoped(method, &full_path, handler, &scope, true);
         self
     }
 
@@ -3137,8 +3350,8 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app
-            .ws_scoped(&full_path, handler, &self.middleware, &[]);
+        let scope = self.scope();
+        self.app.ws_scoped(&full_path, handler, &scope, &[]);
         self
     }
 
@@ -3155,8 +3368,332 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let full_path = format!("{}{}", self.prefix, path);
-        self.app
-            .ws_scoped(&full_path, handler, &self.middleware, protocols);
+        let scope = self.scope();
+        self.app.ws_scoped(&full_path, handler, &scope, protocols);
+        self
+    }
+}
+
+/// One registration step a [`Router`] will perform when it is mounted.
+type MountAction = Box<dyn FnOnce(&mut RouteGroup<'_>) + Send>;
+
+/// A **sub-application**: routes, middleware and state collected independently of any server,
+/// then mounted at a prefix by [`AetherApp::mount`] or by another [`Router::mount`].
+///
+/// A `Router` is the unit of delivery for a feature: it holds everything an app holds per scope
+/// — a prefix-relative set of routes, its own guards, its own managed values — and knows nothing
+/// about the port, the TLS configuration or the limits it eventually runs under. Mounting replays
+/// its registrations into a [`RouteGroup`] scoped to the mount point, so a mounted sub-app behaves
+/// exactly like a group written inline at the same prefix.
+///
+/// ```rust
+/// # use aether::prelude::*;
+/// # struct Db(usize);
+/// # fn example(app: &mut AetherApp) {
+/// let mut api = Router::new();
+/// api.manage(Db(7));
+/// api.use_middleware(|ctx, next| async move { next(ctx).await });
+/// api.get_async("/health", |ctx: RequestContext| async move {
+///     format!("pool={}", ctx.state::<Db>().map(|d| d.0).unwrap_or(0))
+/// });
+/// app.mount("/api", api);
+/// # }
+/// ```
+///
+/// What a mount point contributes:
+///
+/// - **Paths.** A route registered at `/health` under a router mounted at `/api` is served at
+///   `/api/health`. The concatenation is the same rule [`AetherApp::group`] uses, so a prefix
+///   written with or without its trailing slash reaches the same route.
+/// - **Middleware.** The app-wide stack, then the enclosing group's, then this router's, then the
+///   handler — the order a group already produces, and a router mounted inside a group inherits
+///   that group's guards.
+/// - **State.** [`Router::manage`] values answer for this router's routes before the app-wide
+///   container, and an inner mount shadows an outer one of the same type. Types nobody in the
+///   chain registers keep resolving app-wide, so mounting never hides the app's own services.
+///
+/// Order inside a router is the same contract as inside a group: `manage` and `use_middleware`
+/// reach the registrations that follow them, not the ones already collected. Mounting consumes the
+/// router — `Router` is not `Clone` — so a feature that has to answer at two prefixes builds two
+/// routers, or nests one inside the other with [`Router::mount`].
+#[derive(Default)]
+pub struct Router {
+    actions: Vec<MountAction>,
+}
+
+impl Router {
+    /// An empty sub-application, ready to be filled and mounted.
+    pub fn new() -> Self {
+        Self {
+            actions: Vec::new(),
+        }
+    }
+
+    /// Run `action` against the mount scope when this router is mounted — the escape hatch for a
+    /// registration this type does not name. Everything here is one of these, so anything a
+    /// [`RouteGroup`] can do, a router can do.
+    pub fn add<F>(&mut self, action: F) -> &mut Self
+    where
+        F: FnOnce(&mut RouteGroup<'_>) + Send + 'static,
+    {
+        self.actions.push(Box::new(action));
+        self
+    }
+
+    /// State for every route this router contributes; see [`RouteGroup::manage`].
+    pub fn manage<T: Send + Sync + 'static>(&mut self, state: T) -> &mut Self {
+        self.actions.push(Box::new(move |group| {
+            group.manage(state);
+        }));
+        self
+    }
+
+    /// A guard around every route registered in this router after this call; see
+    /// [`RouteGroup::use_middleware`].
+    pub fn use_middleware<F, Fut, R>(&mut self, middleware: F) -> &mut Self
+    where
+        F: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse + Send + 'static,
+    {
+        self.actions.push(Box::new(move |group| {
+            group.use_middleware(middleware);
+        }));
+        self
+    }
+
+    /// Register a synchronous route under the mount point. See [`RouteGroup::get`].
+    pub fn get<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.get(&path, handler);
+        }));
+        self
+    }
+
+    /// Register an asynchronous route under the mount point. See [`RouteGroup::get_async`].
+    pub fn get_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.get_async(&path, handler);
+        }));
+        self
+    }
+
+    pub fn post<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.post(&path, handler);
+        }));
+        self
+    }
+
+    pub fn post_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.post_async(&path, handler);
+        }));
+        self
+    }
+
+    pub fn put<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.put(&path, handler);
+        }));
+        self
+    }
+
+    pub fn put_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.put_async(&path, handler);
+        }));
+        self
+    }
+
+    pub fn delete<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.delete(&path, handler);
+        }));
+        self
+    }
+
+    pub fn delete_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.delete_async(&path, handler);
+        }));
+        self
+    }
+
+    pub fn patch<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.patch(&path, handler);
+        }));
+        self
+    }
+
+    pub fn patch_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.patch_async(&path, handler);
+        }));
+        self
+    }
+
+    /// Register a route with an explicit method under the mount point. See
+    /// [`RouteGroup::route_sync`].
+    pub fn route_sync<F, R>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext) -> R + Send + Sync + 'static,
+        R: IntoResponse + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.route_sync(method, &path, handler);
+        }));
+        self
+    }
+
+    /// Register an asynchronous route with an explicit method. See [`RouteGroup::route_async`].
+    pub fn route_async<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.route_async(method, &path, handler);
+        }));
+        self
+    }
+
+    /// A route that reads its request body as it arrives. See [`RouteGroup::route_stream`] and
+    /// [`AetherApp::route_stream`] for what streaming costs and buys.
+    pub fn route_stream<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    where
+        F: Handler<Args>,
+        Args: 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.route_stream(method, &path, handler);
+        }));
+        self
+    }
+
+    /// A WebSocket endpoint under the mount point. See [`RouteGroup::ws`].
+    pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let path = path.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.ws(&path, handler);
+        }));
+        self
+    }
+
+    /// A WebSocket endpoint that negotiates a subprotocol. See [`RouteGroup::ws_subprotocols`].
+    pub fn ws_subprotocols<F, Fut>(
+        &mut self,
+        path: &str,
+        protocols: &[&str],
+        handler: F,
+    ) -> &mut Self
+    where
+        F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let path = path.to_string();
+        let protocols: Vec<String> = protocols.iter().map(|name| name.to_string()).collect();
+        self.actions.push(Box::new(move |group| {
+            let names: Vec<&str> = protocols.iter().map(String::as_str).collect();
+            group.ws_subprotocols(&path, &names, handler);
+        }));
+        self
+    }
+
+    /// Serve a directory tree under a path relative to the mount point. See
+    /// [`RouteGroup::static_dir`].
+    pub fn static_dir(
+        &mut self,
+        route_prefix: &str,
+        root_dir: impl Into<std::path::PathBuf> + Send + 'static,
+    ) -> &mut Self {
+        let route_prefix = route_prefix.to_string();
+        let root_dir = root_dir.into();
+        self.actions.push(Box::new(move |group| {
+            group.static_dir(&route_prefix, root_dir);
+        }));
+        self
+    }
+
+    /// A nested group inside this router, at a path relative to the mount point. See
+    /// [`RouteGroup::group`].
+    pub fn group<F>(&mut self, prefix: &str, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut RouteGroup<'_>) + Send + 'static,
+    {
+        let prefix = prefix.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.group(&prefix, configure);
+        }));
+        self
+    }
+
+    /// Mount another router inside this one, at a path relative to where this router is mounted.
+    /// Its routes, guards and state nest inside this router's, exactly as a group nests inside a
+    /// group. See [`RouteGroup::mount`].
+    pub fn mount(&mut self, prefix: &str, router: Router) -> &mut Self {
+        let prefix = prefix.to_string();
+        self.actions.push(Box::new(move |group| {
+            group.mount(&prefix, router);
+        }));
         self
     }
 }
@@ -4268,5 +4805,177 @@ mod tests {
         assert_eq!(write.capacity(), WRITE_BUF_INITIAL_CAPACITY);
         assert_eq!(write_buffer_charge(&write), 0);
         assert!(kept > 2 * WRITE_BUF_INITIAL_CAPACITY);
+    }
+
+    struct Shadowed(&'static str);
+    struct AppOnly(&'static str);
+    struct NeverRegistered;
+
+    fn bare_ctx(state: &Arc<AppStateContainer>) -> RequestContext {
+        RequestContext::from_parts(
+            RequestParts {
+                raw_uri: "/x".to_string(),
+                path: "/x".to_string(),
+                query_str: None,
+                method: Method::Get,
+                param_map: HashMap::new(),
+                headers: HashMap::new(),
+                header_multi: HashMap::new(),
+                body: Bytes::new(),
+                body_stream: None,
+                request_id: "t".to_string(),
+                request_serial: 1,
+                peer_addr: None,
+                extensions: crate::extensions::Extensions::new(),
+            },
+            state,
+        )
+    }
+
+    fn app_container() -> Arc<AppStateContainer> {
+        let mut container = AppStateContainer::new();
+        container.insert(Shadowed("app"));
+        container.insert(AppOnly("app"));
+        Arc::new(container)
+    }
+
+    /// The resolution rule of a scoped route: the scope's own value wins for the type it
+    /// registered, and every type it never mentions still comes from the app.
+    ///
+    /// Both halves are the contract. Answering the shadowed type from the app container would
+    /// make a mount a no-op; answering an unshadowed type from the overlay's absence would make
+    /// a mount hide the application's own services, which is the failure mode that turns a
+    /// sub-app into a wall instead of a feature.
+    #[test]
+    fn the_scoped_overlay_answers_its_own_type_and_the_app_answers_the_rest() {
+        let app = app_container();
+        let mut ctx = bare_ctx(&app);
+        assert_eq!(ctx.state::<Shadowed>().unwrap().0, "app");
+        assert_eq!(ctx.state::<AppOnly>().unwrap().0, "app");
+
+        let mut overlay = AppStateContainer::new();
+        overlay.insert(Shadowed("scoped"));
+        ctx.attach_scoped_state(Arc::new(overlay));
+
+        assert_eq!(ctx.state::<Shadowed>().unwrap().0, "scoped");
+        assert_eq!(
+            ctx.state::<AppOnly>().unwrap().0,
+            "app",
+            "a scope that never mentions a type must not hide the app's value for it"
+        );
+        assert!(ctx.state::<NeverRegistered>().is_none());
+    }
+
+    /// A group that registered neither state nor middleware contributes no chain entry, so its
+    /// routes are compiled to exactly the chain a plain registration gets. With state alone the
+    /// entry is the overlay and it sits **in front of** the group's own middleware, which is what
+    /// lets a guard read the same value as the handler it guards.
+    #[test]
+    fn a_scope_contributes_one_entry_for_state_and_none_for_nothing() {
+        let mut app = AetherApp::new();
+        app.group("/bare", |g| {
+            assert!(
+                g.scope().is_empty(),
+                "an empty group must not add a layer to its routes"
+            );
+        });
+        app.group("/state", |g| {
+            g.manage(Shadowed("scoped"));
+            assert_eq!(g.scope().len(), 1, "state alone costs one entry");
+        });
+        app.group("/both", |g| {
+            g.manage(Shadowed("scoped"));
+            g.use_middleware(|ctx, next| async move { next(ctx).await });
+            assert_eq!(g.scope().len(), 2, "state plus one guard is two entries");
+        });
+    }
+
+    /// The overlay entry runs before the scope's middleware, and the app-wide stack still runs
+    /// before the overlay. Reordering these two is invisible to any test that only reads state in
+    /// a handler, so the chain itself is driven here.
+    #[tokio::test]
+    async fn the_overlay_reaches_the_scope_middleware_and_not_the_app_stack() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let mut app = AetherApp::new();
+        app.manage(Shadowed("app"));
+        app.use_middleware({
+            let seen = Arc::clone(&seen);
+            move |ctx: RequestContext, next: Next| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock()
+                        .unwrap()
+                        .push(ctx.state::<Shadowed>().unwrap().0);
+                    next(ctx).await
+                }
+            }
+        });
+        let scoped_id = app.next_id;
+        app.group("/g", |g| {
+            g.manage(Shadowed("scoped"));
+            g.use_middleware({
+                let seen = Arc::clone(&seen);
+                move |ctx: RequestContext, next: Next| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(ctx.state::<Shadowed>().unwrap().0);
+                        next(ctx).await
+                    }
+                }
+            });
+            g.get_async("/x", {
+                let seen = Arc::clone(&seen);
+                move |ctx: RequestContext| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(ctx.state::<Shadowed>().unwrap().0);
+                        "ok"
+                    }
+                }
+            });
+        });
+
+        let chain = app.handlers.get(&scoped_id).expect("the scoped route");
+        chain(bare_ctx(&app_container())).await;
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec!["app", "scoped", "scoped"],
+            "the app stack must see the app's value, the scope's guard and handler the scope's"
+        );
+    }
+
+    /// A nested group shares its parent's container until it registers a value of its own, and
+    /// the first write copies out instead of editing the shared map. Mutating in place would
+    /// publish the inner value to every route of the outer group — a leak one level up that no
+    /// wire test of the inner route can see.
+    #[test]
+    fn a_child_group_copies_the_container_out_on_its_first_value() {
+        let mut app = AetherApp::new();
+        app.group("/outer", |outer| {
+            outer.manage(Shadowed("outer"));
+            let outer_state = Arc::as_ptr(&outer.state);
+            outer.group("/inner", |inner| {
+                assert_eq!(
+                    Arc::as_ptr(&inner.state),
+                    outer_state,
+                    "a child must share its parent's container, not clone it per level"
+                );
+                inner.manage(Shadowed("inner"));
+                assert_ne!(
+                    Arc::as_ptr(&inner.state),
+                    outer_state,
+                    "registering a value must not write through the shared handle"
+                );
+            });
+            assert_eq!(
+                outer.state.get::<Shadowed>().unwrap().0,
+                "outer",
+                "the inner value leaked into the outer group"
+            );
+        });
     }
 }
