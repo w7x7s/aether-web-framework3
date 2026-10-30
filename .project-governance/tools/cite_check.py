@@ -242,7 +242,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # and `checked_add` at 659-661 is what makes it cumulative. Keep the pair when editing.
     ("framework/http/src/parser.rs", 946, 946): r"^\s*> limits\.max_body_bytes$",
     # docs/07 - the h2 DATA bound that mirrors it.
-    ("framework/aether/src/http2.rs", 803, 803): r"buf\.len\(\) \+ chunk\.len\(\) > limits\.max_body_bytes",
+    ("framework/aether/src/http2.rs", 829, 829): r"buf\.len\(\) \+ chunk\.len\(\) > limits\.max_body_bytes",
     # docs/09 - the error-to-response contract, including the three deliberate omissions and the
     # diagnostics opt-in (`redacted_detail`) that closed PROB-0009's residual.
     ("framework/aether/src/app.rs", 123, 165): (r"pub trait IntoResponseError: Send \{", r"^\}$"),
@@ -306,8 +306,8 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
     ),
     # FEATURE_COMPLETENESS_MATRIX - the h2 response block charge, and the trickle floor's constant.
-    ("framework/aether/src/http2.rs", 1019, 1019): r"price_response_body\(out\.body, charge\.as_deref_mut\(\)\)",
-    ("framework/aether/src/http2.rs", 901, 901): r"const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;",
+    ("framework/aether/src/http2.rs", 1047, 1047): r"price_response_body\(out\.body, charge\.as_deref_mut\(\)\)",
+    ("framework/aether/src/http2.rs", 929, 929): r"const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;",
     # FULL_FRAMEWORK_DOCUMENTATION_AR - the 64-byte arena alignment it names.
     ("framework/core/src/arena.rs", 15, 15): r"const ARENA_ALIGN: usize = 64;",
     # GETTING_STARTED_AR - the literal log line it quotes.

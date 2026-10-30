@@ -231,6 +231,43 @@ impl H2Client {
         read_body(response).await
     }
 
+    /// Send a request whose URI is used exactly as written — no origin is prefixed — and leave the
+    /// stream half-open when `end_stream` is false.
+    ///
+    /// `h2` builds the pseudo-header block from this URI, so this is how the two target shapes
+    /// HTTP/2 spells differently from a URL reach the server: the bare `*` of a server-wide
+    /// OPTIONS (RFC 9113 §8.3.1) and a CONNECT, which carries an authority and no path at all
+    /// (§8.5). It also lets a test address one host on the stream while the TLS connection names
+    /// another, which is what separates `:authority` from the peer the socket was opened to.
+    async fn request_raw(
+        &mut self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        end_stream: bool,
+        within: Duration,
+    ) -> H2Response {
+        let mut builder = http::Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(()).expect("request");
+
+        let mut send = self.send.clone();
+        let (response_future, _send_stream) = send
+            .send_request(request, end_stream)
+            .expect("stream accepted");
+
+        // A refusal that never arrives is the defect, so the wait is bounded rather than
+        // unlimited: a frontend that holds the answer behind a deadline fails here instead of
+        // finishing green after thirty seconds.
+        let response = tokio::time::timeout(within, response_future)
+            .await
+            .expect("response head within the bound")
+            .expect("response head");
+        read_body(response).await
+    }
+
     /// Send a request and hand back a task that resolves with its response, so several streams
     /// can genuinely be in flight at once.
     fn begin(&mut self, method: &str, path: &str) -> tokio::task::JoinHandle<H2Response> {
@@ -465,6 +502,297 @@ async fn authority_satisfies_the_host_policy_a_host_header_would() {
         response.status, 200,
         ":authority must satisfy host validation, got {} {}",
         response.status, response.body
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// A route that reports the `Host` field its handler is handed. The precedence itself is decided
+/// one layer down, in `header_maps`; this is the value a request author and a security decision
+/// both end up reading, so it has to be measured on the response.
+fn host_report_app() -> AetherApp {
+    let mut app = build_app(None);
+    app.get_async("/host", |req: RequestContext| async move {
+        Response::text_dynamic(format!(
+            "single={}|multi={:?}",
+            req.header("host").unwrap_or("<none>"),
+            req.header_values("host"),
+        ))
+    });
+    app
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_authority_replaces_a_disagreeing_host_on_the_wire() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(host_report_app().tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // RFC 9113 §8.3.1: when `:authority` is present the recipient MUST NOT use `Host` to work out
+    // the target URI, and an intermediary that rebuilds one field from the other "replaces any
+    // existing Host field to avoid potential vulnerabilities in HTTP routing". One field must
+    // survive, and it must be the addressed one — a handler that sees the other name is routing
+    // virtual-host logic the frontend already decided against.
+    let disagreed = client
+        .request_raw(
+            "GET",
+            "https://aether-h2.test/host",
+            &[("host", "disagreeing.test")],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        (disagreed.status, disagreed.body.as_str()),
+        (200, r#"single=aether-h2.test|multi=["aether-h2.test"]"#),
+        "the authority must be the only host the handler sees, got {} {}",
+        disagreed.status,
+        disagreed.body
+    );
+
+    // Two `Host` lines are the same case with more noise: the fold collapses them with the
+    // replacement, it does not leave the duplicates behind for the multi store.
+    let duplicated = client
+        .request_raw(
+            "GET",
+            "https://aether-h2.test/host",
+            &[("host", "one.test"), ("host", "two.test")],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        (duplicated.status, duplicated.body.as_str()),
+        (200, r#"single=aether-h2.test|multi=["aether-h2.test"]"#),
+        "duplicate Host lines must not survive the authority, got {} {}",
+        duplicated.status,
+        duplicated.body
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn host_validation_reads_the_authority_and_not_the_field_it_replaces() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.enable_host_validation(["aether-h2.test"]);
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    // The TLS connection is named by SNI; the stream is addressed by `:authority`, which `h2`
+    // takes from the URI given to `request_raw`. Only the second request needs that gap: a field
+    // on the list must not launder a target that is not on it.
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let allowed = client
+        .request_raw(
+            "GET",
+            "https://aether-h2.test/fast",
+            &[("host", "evil.test")],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        allowed.status, 200,
+        "the allow-list must read the authority, not the replaced field, got {}",
+        allowed.status
+    );
+
+    let refused = client
+        .request_raw(
+            "GET",
+            "https://evil.test/fast",
+            &[("host", "aether-h2.test")],
+            true,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 400,
+        "an on-list Host must not launder an off-list authority, got {}",
+        refused.status
+    );
+    assert!(
+        !refused.body.contains("evil.test"),
+        "the refusal must not reflect the rejected authority: {:?}",
+        refused.body
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn options_asterisk_answers_for_the_whole_server_over_h2() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // RFC 9113 §8.3.1 does not drop the asterisk form: "A request in asterisk form (for OPTIONS)
+    // includes the value '*' for the :path pseudo-header field". So the server-wide answer the
+    // HTTP/1 side gives belongs here too, and `h2` hands it through as a path of exactly `*`.
+    let response = client
+        .request_raw("OPTIONS", "*", &[], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        response.status, 204,
+        "OPTIONS * must be answered for the server, got {} {}",
+        response.status, response.body
+    );
+    let allow = response
+        .header("allow")
+        .expect("a server-wide OPTIONS must advertise Allow")
+        .to_string();
+    for method in ["GET", "HEAD", "OPTIONS", "POST"] {
+        assert!(
+            allow.contains(method),
+            "{method} is routed on this server but is missing from {allow:?}"
+        );
+    }
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the request it answered"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_asterisk_on_a_method_that_is_not_options_is_answered_400_over_h2() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // The four request-targets are a closed, method-conditioned set (RFC 9112 §3.2, carried into
+    // HTTP/2 by §8.3.1), and the HTTP/1 parser refuses a `*` on any method but OPTIONS. This
+    // frontend has to refuse it the same way: `h2` sees a perfectly well-formed path string, so
+    // nothing below here knows the asterisk was never a path. Routing it instead answers 404,
+    // which tells the client that a resource named `*` was looked for and not found.
+    let refused = client
+        .request_raw("GET", "*", &[], true, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        refused.status, 400,
+        "a `*` target on GET is not a request-target this server routes, got {}",
+        refused.status
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the request it refused"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_path_that_is_not_origin_form_is_reset_and_the_connection_survives() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+
+    // Everything §8.3.1 forbids in `:path` — empty, absolute-form, or without the leading `/` —
+    // is malformed (§8.1.1), and §8.1.1's required handling is a stream error of type
+    // PROTOCOL_ERROR. These three streams are written raw because no client library will send
+    // them; what is being pinned is that the reset costs the stream and not the socket, which is
+    // the whole point of a multiplexed protocol.
+    let mut frames = Vec::new();
+    for (index, path) in ["", "http://other.test/fast", "fast"].iter().enumerate() {
+        let stream_id = 1 + 2 * index as u32;
+        frames.extend(h2_frame(
+            1,
+            0x05,
+            stream_id,
+            &h2_head(&[
+                (":method", "GET"),
+                (":scheme", "http"),
+                (":authority", "aether-h2c.test"),
+                (":path", path),
+            ]),
+        ));
+    }
+    // One ordinary stream behind them, on the same connection.
+    let survivor = 1 + 2 * 3;
+    frames.extend(h2_frame(
+        1,
+        0x05,
+        survivor,
+        &h2_head(&[
+            (":method", "GET"),
+            (":scheme", "http"),
+            (":authority", "aether-h2c.test"),
+            (":path", "/fast"),
+        ]),
+    ));
+
+    let mut tcp = handframed(server.addr, &frames).await;
+    let read = read_frames(&mut tcp).await;
+    let (_, reset) = tally(&read);
+    let mut codes: Vec<(u32, u32)> = reset
+        .into_iter()
+        .filter(|(id, _)| *id != survivor)
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        vec![(1, 1), (3, 1), (5, 1)],
+        "RFC 9113 §8.1.1: each malformed target must cost its stream a PROTOCOL_ERROR"
+    );
+
+    let answered: Vec<u32> = {
+        let mut ids: Vec<u32> = read
+            .iter()
+            .filter(|(kind, _, _)| *kind == 1)
+            .map(|(_, id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        answered,
+        vec![survivor],
+        "the well-formed stream behind them must still be answered on that connection"
+    );
+
+    drop(tcp);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connect_is_answered_from_the_head_without_a_body() {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // RFC 9113 §8.5: a CONNECT carries an authority and *omits* `:scheme` and `:path`, and ending
+    // the stream means a TCP FIN — which a client only sends once the tunnel exists. So this is
+    // the shape of a conformant CONNECT, and this server does not tunnel: the answer belongs to
+    // the head (RFC 9110 §9.3.6 gives 405 or 501, and 501 names the missing capability). Waiting
+    // for a body first would leave the refusal behind the receive deadline instead.
+    let refused = client
+        .request_raw(
+            "CONNECT",
+            "http://aether-h2c.test:8080",
+            &[],
+            false,
+            Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 501,
+        "a CONNECT this server cannot tunnel must be answered as a missing capability, got {}",
+        refused.status
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the CONNECT it declined"
     );
 
     client.close().await;

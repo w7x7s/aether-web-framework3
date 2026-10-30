@@ -294,6 +294,25 @@ async fn serve_request(
         return;
     };
 
+    // RFC 9113 §8.3.1 gives `:path` the origin form plus two named shapes: the asterisk, which is
+    // how a server-wide OPTIONS arrives over HTTP/2, and nothing at all for a CONNECT. A `*`
+    // carried by any other method is the same out-of-set request-target the HTTP/1 parser refuses
+    // with 400 (RFC 9112 §3.2.4), but it reaches here as a perfectly framed path string, so only
+    // this frontend can tell it apart. RFC 9113 §8.1.1 allows a malformed stream to be reset or
+    // answered first; answering is the honest branch, since the peer is waiting for a response and
+    // a reset code tells it nothing about why.
+    if parts.uri.path() == "*" && method != Method::Options {
+        send(
+            &mut response,
+            method,
+            AetherResponse::status(400, "Bad Request"),
+            limits.write_timeout,
+            None,
+        )
+        .await;
+        return;
+    }
+
     // The route decides how the body is read, and that decision is taken from the head alone: a
     // `route_stream` route is dispatched before its first DATA frame arrives, exactly as the
     // HTTP/1 loop dispatches it. Every other route keeps the buffered path below unchanged.
@@ -319,7 +338,13 @@ async fn serve_request(
         Charge::Held(c) => Some(c),
         _ => None,
     };
-    let body_bytes =
+    // A CONNECT is answered from the head here too. RFC 9113 §8.5 gives a DATA frame ending the
+    // stream the meaning of a TCP FIN, which a client only sends once the tunnel exists, so a
+    // conformant CONNECT client leaves the stream half-open — and this server has no tunnel to
+    // agree to. Reading a body first would hold the refusal behind the receive deadline.
+    let body_bytes = if method == Method::Connect {
+        Bytes::new()
+    } else {
         match read_body(&mut body, &limits, deadline, stream_charge.as_deref_mut()).await {
             Ok(bytes) => bytes,
             Err(refusal) => {
@@ -333,7 +358,8 @@ async fn serve_request(
                 .await;
                 return;
             }
-        };
+        }
+    };
 
     let Some((headers, header_multi)) = header_maps(&parts, &limits) else {
         // More field lines than `max_headers_count`. HTTP/1 answers this with 431, not 400.
@@ -833,13 +859,15 @@ async fn read_body_buffer(
 ///
 /// One job happens here that HTTP/1 does not need: HTTP/2 carries the target in the `:authority`
 /// pseudo-header, which `http` folds into the URI rather than the header map. A server that left
-/// `host` unset would fail its own `HostValidation` and hand every legitimate h2 client a 421 for
-/// a request that was perfectly formed.
+/// `host` unset would fail its own `HostValidation` and answer a request that was perfectly formed.
 ///
-/// A client that sends both a `:authority` and a `Host` is not rejected: RFC 9113 §8.3.1 lets the
-/// recipient either reject the request or use the `:authority`, and the HTTP/1 path makes the
-/// request-target's authority win (RFC 9112 §3.2.2), so replacing the field is what keeps the two
-/// protocols resolving one host for the same request.
+/// A client that sends both a `:authority` and a `Host` is not rejected either. RFC 9113 §8.3.1
+/// requires the recipient to reach the target through the `:authority` ("MUST NOT use the Host
+/// header field to determine the target URI if `:authority` is present") and only *SHOULD* treat a
+/// differing `Host` as malformed; replacing the field satisfies the MUST, matches what the HTTP/1
+/// path does with an absolute-form target (RFC 9112 §3.2.2), and stays usable behind a proxy,
+/// which the same section permits to "retain any Host header field" while rebuilding the
+/// authority. One request must not resolve two hosts depending on which protocol carried it.
 ///
 /// `None` means more field lines than `max_headers_count`.
 fn header_maps(

@@ -477,11 +477,11 @@ impl ServiceCore {
         })
         .or_else(|| csrf_refused.then(|| Response::status(403, "Forbidden")));
 
-        // 3b. Server-wide OPTIONS (RFC 9112 §3.2.4, RFC 9110 §9.3.7). `OPTIONS *` names no
-        // resource, so the router has nothing to match and the generic per-path responder below
-        // would answer 404. Its capabilities are the union of what any route dispatches to,
-        // computed when the server was built; it is the same 204 + `Allow` answer a routable
-        // path gets, widened from one path to the whole server.
+        // 3b. Server-wide OPTIONS (RFC 9112 §3.2.4, RFC 9110 §9.3.7 — and RFC 9113 §8.3.1 gives
+        // HTTP/2 the same target, as a `:path` of just `*`). It names no resource, so the router
+        // has nothing to match and the generic per-path responder below would answer 404. Its
+        // capabilities are the union of what any route dispatches to, computed when the server was
+        // built: the same 204 + `Allow` a routable path gets, widened to the whole server.
         let asterisk_options = match (method_enum, path_str.as_str()) {
             (Method::Options, "*") => {
                 let mut res = Response::status(204, "No Content");
@@ -491,10 +491,10 @@ impl ServiceCore {
             _ => None,
         };
 
-        // 3c. CONNECT. The parser accepts only an authority-form target for it (§3.2.3), and this
-        // framework implements no tunnel, so RFC 9110 §9.3.6 decides the answer: a server without
-        // tunnel support says 405 or 501, and 501 is the honest one — the router's 404 would blame
-        // the named host and port for a capability this server does not have.
+        // 3c. CONNECT. HTTP/1 accepts only an authority-form target for it (§3.2.3); HTTP/2 carries
+        // the same host:port in `:authority` and no `:path` (RFC 9113 §8.5). This framework has no
+        // tunnel, so RFC 9110 §9.3.6 decides: such a server says 405 or 501, and 501 is the honest
+        // one — a 404 would blame the named host and port for a capability this server lacks.
         let connect_refusal =
             (method_enum == Method::Connect).then(|| Response::status(501, "Not Implemented"));
 
