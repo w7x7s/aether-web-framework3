@@ -1,7 +1,7 @@
 # Aether Production-Readiness Report
 
 **Report date:** 2026-10-18
-**Last revised:** 2026-10-30 (track 104)
+**Last revised:** 2026-10-30 (track 105)
 **Workspace:** `aether-web-framework/framework`
 **Toolchain:** rustc 1.98.1 (48a229cea 2026-09-01), cargo 1.98.1, edition 2024
 
@@ -557,8 +557,17 @@ alongside the rewritten `shutdown_sends_a_going_away_close_frame_and_ends_the_se
 replaced `shutdown_aborts_a_live_websocket_session_without_a_close_frame` one for one; every other
 target held), doc **6** (held), 51 `test result:` lines, total **540 passed / 0 failed / 1
 ignored**. The count is reproducible by the same rule: 536 plus the four `#[tokio::test]`
-attributes this slice added net. This describes the tree in the repository now; the fourteenth
-superseded the thirteenth in the same way.
+attributes this slice added net. That reading described the track-86 tree; tracks 87–105 landed
+after it and the sixteenth reading below supersedes it.
+
+Re-measured a sixteenth time 2026-10-30, same method, on the tree that carries track 105's
+request-target conformance: unit **416**, integration **319** across 27 targets, doc **15** over
+16 doc runs, 64 `test result:` lines, total **750 passed / 0 failed / 1 ignored**. The unit total
+is larger than the fifteenth reading's 308 mainly because tracks 87–104 added in-crate tests
+(`aether-security` 42, `aether-middleware` 76), and track 105 added five `aether-http` parser
+tests, one `trie.rs` test and two `aether/src/http2.rs` tests for which host an HTTP/2 request
+resolves to, one of them replacing the test that pinned the opposite precedence; integration grew by the new `http_conformance` target (7) and the
+targets tracks 87–104 filled in. This describes the tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -587,7 +596,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:896`; PROB-0022, closed).
+`framework/aether/src/http2.rs:901`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -595,8 +604,9 @@ compression negotiation, and traversal probes.
 **Not verified:** memory-unsafety under the fuzz campaign — the runner proves no panic, not no undefined behavior, because no ASan/libFuzzer toolchain exists on this host — behavior behind
 a real TLS proxy, WebSocket compression (not implemented; subprotocol negotiation is no longer in
 this list — track 95 delivered it), and any HTTP/3 behavior
-(not implemented). HTTP/2 is **no longer** in this list — it has 37 wire tests on the current tree
-(recounted 2026-10-25 with `grep -c 'tokio::test' tests/tests/http2_e2e.rs`) and its own addendum
+(not implemented). HTTP/2 is **no longer** in this list — it has 49 tests in
+`tests/tests/http2_e2e.rs` on the current tree (the per-target `test result:` line,
+2026-10-30) and its own addendum
 (§11). The external clients those §11 rows were measured with are now checked in beside the server
 (`framework/tests/examples/node_h2_interop.cjs`, `h2_handframed_cap.py`), so the rows can be re-run
 from the repository; their last run was 2026-10-25, against the tree that carries §15's `101`

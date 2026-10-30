@@ -149,8 +149,10 @@ streams finish inside the same drain budget the listener gives a draining socket
 What is ours versus `h2`'s:
 
 - Ours: the translation. The pseudo-header view becomes the same `RequestParts` HTTP/1 produces
-  (`:authority` folded into `host`, lowercase dedup, the per-line head budget applied line by
-  line), so both frontends answer one request identically because they call one implementation.
+  (`:authority` folded into `host` — and replacing a `Host` the client sent, the way an
+  absolute-form target replaces it on HTTP/1 — lowercase dedup, the per-line head budget applied
+  line by line), so both frontends answer one request identically because they call one
+  implementation.
 - Ours: the money. Each accepted stream re-prices the connection registration with what it
   actually holds — `STREAM_BASE_MEMORY` plus body bytes as they arrive — the way the HTTP/1 loop
   re-prices its read buffer, and a stream the memory budget cannot cover is shed with 503 while

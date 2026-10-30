@@ -39,7 +39,7 @@ Aether executes requests along an explicit, non-blocking asynchronous pipeline d
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
-│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:435`): RFC 9112 validation & Smuggling defense
+│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:611`): RFC 9112 validation & Smuggling defense
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
@@ -72,7 +72,7 @@ TCP is a byte-stream protocol. A single HTTP request may arrive across multiple 
 
 ### The Aether Solution:
 - **Fast-Path (Stack-Read):** Reads into a local 8 KB stack buffer.
-- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2463` for the call, `app.rs:2869-2879` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
+- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2477` for the call, `app.rs:2883-2893` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
 - **Zero-Copy Slicing (`split_to`):** Once a request of length $N$ is consumed, `conn_buf.split_to(consumed)` advances the buffer in $O(1)$ time without memory reallocation, immediately evaluating any remaining pipelined bytes.
 
 ---
@@ -86,6 +86,7 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 2. **CL.TE / TE.CL Desync Prevention:** Combining `Transfer-Encoding` with `Content-Length` is strictly forbidden and rejected immediately.
 3. **Integer Overflow & Negative Range Protection:** All payload lengths are safely validated against `usize::MAX` and `ServerLimits::max_body_bytes`. That is the *decoded* bound; HTTP/1.1 refuses a request earlier against a *wire* budget of `max_header_bytes + max_body_bytes`, so a chunked body meets the socket bound before the parser meets the decoded one (`docs/07_limits_and_dos_mitigation.md` §4, pinned by a test).
 4. **Header Limits:** Header block size is capped by `max_header_bytes` (returns `431 Request Header Fields Too Large` on violation).
+5. **Request-Target Forms (RFC 9112 §3.2):** Only a target in one of the four defined forms is routed — `/path`, `http(s)://authority/path`, the `CONNECT` authority, and `*` for server-wide `OPTIONS`. Anything else is `400`, not a path: before this rule `GET hello` matched the route `/hello`. An absolute-form target supplies the `Host` (§3.2.2), replacing the received field so the host allow-list, CORS and handlers all read the same authority, while a missing `Host` on HTTP/1.1 stays a `400` and more than one `Host` field is a `400` on every version. A `CONNECT` that carries a well-formed authority is answered `501 Not Implemented`: this framework establishes no tunnel and RFC 9110 §9.3.6 offers `405` or `501` to a server without one, while a router `404` would blame the named host and port for a capability the server itself lacks. Security decisions still come first — a `Host` outside the allow-list is a `400` before that capability answer.
 
 ---
 
@@ -198,16 +199,16 @@ The variants are `HeaderTooLarge`, `BodyLimitExceeded`, `MalformedRequest`, `Rou
 `MethodNotAllowed`, `ValidationFailed(String)`, `DependencyCycleDetected(String)`, `Timeout`,
 `Io`, `Serialization(String)`, `Custom(String)` (`framework/core/src/error.rs:5-16`). There is no
 `PayloadTooLarge` variant. What the parse loop does with them is a three-arm match at
-`framework/aether/src/app.rs:2830-2834`:
+`framework/aether/src/app.rs:2844-2848`:
 
 - `AetherError::HeaderTooLarge` -> Returns `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> Returns `413 Content Too Large`.
 - any other parse error -> Returns `400 Bad Request`.
-- every one of the three is written with `Connection: close` (`app.rs:2835`), so the socket is not
+- every one of the three is written with `Connection: close` (`app.rs:2849`), so the socket is not
   reused after a framing error.
 - `AetherError::Timeout` is not answered by that match: a handler that overruns
   `request_timeout` gets `504 Gateway Timeout` plus `Connection: close` from the serve layer
-  (`framework/aether/src/serve.rs:910-915`), and its task is aborted.
+  (`framework/aether/src/serve.rs:943-948`), and its task is aborted.
 
 ---
 

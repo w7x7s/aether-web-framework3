@@ -6,6 +6,12 @@
 //! that a proxy forwarded to it. The frameworks this competes with leave it to the
 //! deployment layer; that is a choice, not a safe default.
 //!
+//! An absolute-form target never reaches this check as the `Host` field it arrived with: the
+//! HTTP/1 parser replaces that field with the target's authority (RFC 9112 §3.2.2), and the h2
+//! path folds `:authority` in the same way. So the value compared here is always the host the
+//! request actually names, whichever form it used, and the check below sees the same string a
+//! route or handler would.
+//!
 //! Matching rules, in this order:
 //!
 //! * The authority is lowercased and its port stripped, because `Host: Example.COM:8080`

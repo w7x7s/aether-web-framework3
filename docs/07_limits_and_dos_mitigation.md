@@ -28,7 +28,7 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2869-2879`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:2883-2893`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
 لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
 
@@ -52,8 +52,8 @@ match read_result {
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2892` ثم يُضمّ المخزون بعد
-خدمة الطلب عند `app.rs:2747-2751`.)
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:2906` ثم يُضمّ المخزون بعد
+خدمة الطلب عند `app.rs:2761-2765`.)
 إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
 انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
 
@@ -69,7 +69,7 @@ match read_result {
 
 ### 3. سقف الاتصالات المتزامنة (Connection Limiting via Semaphore):
 يتم تقييد حلقة الاستقبال `accept()` بـ `tokio::sync::Semaphore`. كما في
-`framework/aether/src/app.rs:2107-2114`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
+`framework/aether/src/app.rs:2121-2128`، الطلب على الـ permit داخل `select!` منافسٍ بإشارة
 الإيقاف، وفشل الـ acquire يُنهي حلقة القبول ولا يفشل الخدمة بـ `unwrap`:
 
 ```rust
@@ -90,12 +90,12 @@ let permit = tokio::select! {
 إذا تجاوزت الترويسات 8 KB، يتم الرد بـ `431 Request Header Fields Too Large`.  
 هناك حدّان مطبَّقان ولا يجوز قراءة أحدهما مكان الآخر:
 - **المفكوك (decoded):** المحلّل يفحص حجم الجسم بعد فك الترميز ضد `max_body_bytes` (2 MB
-  افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:262`) ولل chunked
-  التراكمي (`framework/http/src/parser.rs:753`، `:770`)، وللـ DATA على HTTP/2
+  افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:420`) ولل chunked
+  التراكمي (`framework/http/src/parser.rs:929`، `:946`)، وللـ DATA على HTTP/2
   (`framework/aether/src/http2.rs:803`).
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
-  (`framework/aether/src/app.rs:2892`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
+  (`framework/aether/src/app.rs:2906`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
   أن يكبر البافر أكثر. هذا هو الحدّ الذي يحمي الذاكرة، لأن البايتات على الأسلاك والإسخة المفكوكة
   كلاهما مقيم في الطلب حتى يكتمل.
 

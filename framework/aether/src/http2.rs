@@ -836,6 +836,11 @@ async fn read_body_buffer(
 /// `host` unset would fail its own `HostValidation` and hand every legitimate h2 client a 421 for
 /// a request that was perfectly formed.
 ///
+/// A client that sends both a `:authority` and a `Host` is not rejected: RFC 9113 §8.3.1 lets the
+/// recipient either reject the request or use the `:authority`, and the HTTP/1 path makes the
+/// request-target's authority win (RFC 9112 §3.2.2), so replacing the field is what keeps the two
+/// protocols resolving one host for the same request.
+///
 /// `None` means more field lines than `max_headers_count`.
 fn header_maps(
     parts: &http::request::Parts,
@@ -865,9 +870,9 @@ fn header_maps(
         }
     }
 
-    if !header_multi.contains_key("host")
-        && let Some(authority) = parts.uri.authority()
-    {
+    if let Some(authority) = parts.uri.authority().filter(|a| !a.as_str().is_empty()) {
+        // `insert` rather than "only when absent": the authority replaces whatever `Host` lines the
+        // client sent, including duplicates, so exactly one host survives and it is the routed one.
         let authority = authority.as_str().to_string();
         headers.insert("host".to_string(), authority.clone());
         let mut lines: HeaderLines = Default::default();
@@ -1355,6 +1360,15 @@ mod tests {
         builder.body(()).expect("request head").into_parts().0
     }
 
+    /// The server-wide `Allow` value for a core built from `router`, computed the same way
+    /// `app.rs` computes it: the union of every route's methods, with `HEAD` implied by a
+    /// plain `GET` route. No route in these tests is a WebSocket route.
+    fn allow_for(router: &RadixRouter) -> String {
+        let mut methods = 0u64;
+        router.for_each_route(|method, _| methods |= method.bitmask());
+        RadixRouter::allow_header_for_target(methods, true)
+    }
+
     /// Every repeated line is retained, and the single store keeps the first — the same rule the
     /// HTTP/1 parser applies, which is what stops a handler and a security decision from seeing
     /// different header sets depending on the protocol.
@@ -1416,18 +1430,48 @@ mod tests {
         );
     }
 
-    /// A client that sent both — which a conformant h2 client must not — gets the explicit field,
-    /// the same one the HTTP/1 path would have honoured.
+    /// A client that sent both — which RFC 9113 §8.3.1 says a conformant client must not — gets
+    /// the `:authority`, which is the host the HTTP/1 path resolves from an absolute-form target.
+    /// The `Host` lines, including a duplicate of them, collapse into that one value.
     #[test]
-    fn an_explicit_host_beats_the_authority() {
-        let (single, _) = header_maps(
-            &parts(&[("host", "explicit.test")], "https://aether-h2.test/p"),
+    fn the_authority_beats_an_explicit_host() {
+        let (single, multi) = header_maps(
+            &parts(
+                &[("host", "explicit.test"), ("host", "other.test")],
+                "https://aether-h2.test/p",
+            ),
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
+
+        assert_eq!(
+            single.get("host").map(String::as_str),
+            Some("aether-h2.test")
+        );
+        assert_eq!(
+            multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["aether-h2.test"],
+            "the Host lines the client sent must not survive alongside the routed authority"
+        );
+    }
+
+    /// With no `:authority` on the request there is no routed host to prefer, so the `Host` field
+    /// stands as sent.
+    #[test]
+    fn a_host_without_an_authority_stands() {
+        let (single, multi) = header_maps(
+            &parts(&[("host", "explicit.test")], "/relative-only"),
+            &ServerLimits::default(),
+        )
+        .expect("inside the line budget");
+
         assert_eq!(
             single.get("host").map(String::as_str),
             Some("explicit.test")
+        );
+        assert_eq!(
+            multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["explicit.test"]
         );
     }
 
@@ -1548,6 +1592,7 @@ mod tests {
                 })
             }),
         );
+        let server_allow = allow_for(&router);
         let core = Arc::new(ServiceCore {
             router,
             handlers,
@@ -1572,6 +1617,7 @@ mod tests {
             csrf: None,
             logger: Arc::new(LoggerMiddleware::default()),
             request_id: true,
+            server_allow,
             scheduling: None,
             websocket_limits: WebSocketLimits::default(),
         });
@@ -1753,6 +1799,7 @@ mod tests {
         handlers: HashMap<u32, AsyncHandlerFn>,
         write_timeout: Duration,
     ) -> Arc<ServiceCore> {
+        let server_allow = allow_for(&router);
         Arc::new(ServiceCore {
             router,
             handlers,
@@ -1777,6 +1824,7 @@ mod tests {
             csrf: None,
             logger: Arc::new(LoggerMiddleware::default()),
             request_id: true,
+            server_allow,
             scheduling: Some(Arc::clone(layer)),
             websocket_limits: WebSocketLimits::default(),
         })

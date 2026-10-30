@@ -160,6 +160,155 @@ fn header_slot_estimate(buf: &[u8], max_header_bytes: usize, ceiling: usize) -> 
     lines.min(ceiling).max(1)
 }
 
+/// The routing facts of one request-target.
+struct Target<'uri> {
+    /// What the router matches and what handlers see as the request path.
+    path: &'uri str,
+    query: Option<&'uri str>,
+    /// The authority of an absolute-form target. RFC 9112 §3.2.2 requires it to replace the
+    /// received `Host` field, so the caller does that once the header list is complete.
+    authority: Option<&'uri str>,
+}
+
+/// Classify a request-target into one of the four forms RFC 9112 §3.2 defines.
+///
+/// Anything outside those forms is refused rather than routed as if it were a path: before this
+/// ran, `GET hello HTTP/1.1` matched the route `/hello`, and a request-target the client never
+/// meant as an origin-form path became a routable one.
+fn classify_target<'uri>(raw_uri: &'uri str, method: Method) -> Result<Target<'uri>, AetherError> {
+    // §3.2: no whitespace is allowed in a request-target (httparse already splits the request
+    // line on it), and a `#` can only ever introduce a fragment, which is never sent to a
+    // server. A target that contains one is malformed, not a path with a literal `#`.
+    if raw_uri.contains('#') {
+        return Err(AetherError::MalformedRequest);
+    }
+
+    if method == Method::Connect {
+        // §3.2.3: authority-form is the only form a CONNECT request may use.
+        authority_form(raw_uri)?;
+        return Ok(Target {
+            path: raw_uri,
+            query: None,
+            authority: None,
+        });
+    }
+
+    if raw_uri == "*" {
+        // §3.2.4: the asterisk is only a server-wide OPTIONS target. It stays in `path` as the
+        // one value no origin-form path can take, so the serving core can recognise it.
+        return if method == Method::Options {
+            Ok(Target {
+                path: raw_uri,
+                query: None,
+                authority: None,
+            })
+        } else {
+            Err(AetherError::MalformedRequest)
+        };
+    }
+
+    if raw_uri.starts_with('/') {
+        // §3.2.1: the absolute path, with an optional query.
+        let (path, query) = split_target_query(raw_uri);
+        return Ok(Target {
+            path,
+            query,
+            authority: None,
+        });
+    }
+
+    if let Some((scheme, rest)) = raw_uri.split_once("://") {
+        // §3.2.2: a server MUST accept the absolute-form. This origin server represents http
+        // and https resources; routing any other scheme as a path would turn a hostile target
+        // into a route match.
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return Err(AetherError::MalformedRequest);
+        }
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        // An http(s) URI always has an authority, and it is `host [ ":" port ]`: userinfo has
+        // no meaning to an origin server (RFC 9110 §4.2.4 treats it as an error), and a value
+        // whose host and port cannot be told apart is exactly the ambiguity an allow-list
+        // cannot survive. Refuse rather than make a split up.
+        if !absolute_authority_is_well_formed(authority) {
+            return Err(AetherError::MalformedRequest);
+        }
+        let tail = &rest[end..];
+        let (path, query) = if tail.is_empty() || tail.starts_with('?') {
+            // An empty path is `/`, and a query with no path attaches to it.
+            ("/", tail.strip_prefix('?'))
+        } else {
+            split_target_query(tail)
+        };
+        return Ok(Target {
+            path,
+            query,
+            authority: Some(authority),
+        });
+    }
+
+    // A bare token, an empty path (`?query` with no `/`), or any other shape is not one of the
+    // four forms. §3.2 says to answer 400 rather than try to autocorrect it.
+    Err(AetherError::MalformedRequest)
+}
+
+/// `path?query` without allocating, leaving an empty query (`/users?`) as `Some("")`.
+fn split_target_query(target: &str) -> (&str, Option<&str>) {
+    match target.find('?') {
+        Some(idx) => (&target[..idx], Some(&target[idx + 1..])),
+        None => (target, None),
+    }
+}
+
+/// `uri-host ":" port`, the only target a CONNECT request may carry (RFC 9112 §3.2.3).
+fn authority_form(target: &str) -> Result<(), AetherError> {
+    if target.is_empty() || target.contains(['/', '?', '@']) {
+        return Err(AetherError::MalformedRequest);
+    }
+    // rsplit, not split: a bracketed IPv6 host is full of colons and the port is last.
+    let Some((host, port)) = target.rsplit_once(':') else {
+        return Err(AetherError::MalformedRequest);
+    };
+    if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AetherError::MalformedRequest);
+    }
+    Ok(())
+}
+
+/// `host [ ":" port ]`, with a bracketed IPv6 host, for an http(s) absolute-form target.
+///
+/// The host part is left otherwise unchecked: RFC 9112 does not require an origin server to
+/// validate the authority's DNS form, and the host allow-list - which does normalise it - only
+/// runs when an operator configured one. What is refused here is the shape that cannot be split
+/// unambiguously, because a mismatch between this server and an upstream proxy about which side
+/// of a stray `@` or colon is the host is a routing bypass in the making.
+fn absolute_authority_is_well_formed(authority: &str) -> bool {
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some(end) = rest.find(']') else {
+            return false;
+        };
+        let tail = &rest[end + 1..];
+        return match tail.strip_prefix(':') {
+            None => tail.is_empty(),
+            Some(port) => !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()),
+        };
+    }
+    if authority.matches(':').count() > 1 {
+        // An unbracketed IPv6 literal: valid as a URI host, but not as an authority this
+        // parser can split into host and port.
+        return false;
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => true,
+    }
+}
+
 /// One parse attempt, including every framing rule, against the supplied header slots.
 fn parse_head_into<'req>(
     slots: &mut [httparse::Header<'req>],
@@ -197,18 +346,18 @@ fn parse_head_into<'req>(
     let version = req.version.unwrap_or(1);
     let version_minor = request_line_version_minor(&buf[..header_len]);
 
+    // RFC 9112 §3.2 defines four request-target forms; only a target in one of them may be
+    // routed, and absolute-form has to replace the Host field it arrives with (below).
+    let target = classify_target(raw_uri, method)?;
     // فصل المسار عن معلمات الاستعلام بدون تخصيص: /users?page=1 -> path="/users", query="page=1"
-    let (path, query_str) = if let Some(idx) = raw_uri.find('?') {
-        (&raw_uri[..idx], Some(&raw_uri[idx + 1..]))
-    } else {
-        (raw_uri, None)
-    };
+    let (path, query_str) = (target.path, target.query);
 
     let mut headers = HeaderMap::new();
     let mut content_length: Option<usize> = None;
     let mut te_count: usize = 0;
     let mut te_chunked: usize = 0;
     let mut te_other = false;
+    let mut host_count: usize = 0;
 
     for h in req.headers.iter() {
         headers.push(HeaderView {
@@ -242,7 +391,16 @@ fn parse_head_into<'req>(
             } else {
                 te_other = true;
             }
+        } else if h.name.eq_ignore_ascii_case("host") {
+            host_count += 1;
         }
+    }
+
+    // RFC 9112 §3.2 makes more than one Host field a 400 for every request, not only for
+    // HTTP/1.1. This runs before the absolute-form replacement, which would otherwise collapse
+    // the duplicates `validate_head` looks for into the one value the target supplied.
+    if host_count > 1 {
+        return Err(AetherError::MalformedRequest);
     }
 
     // RFC 9112 بند 6.3: حظر الجمع بين Transfer-Encoding و Content-Length (منع ثغرات CL.TE و TE.CL)
@@ -262,6 +420,24 @@ fn parse_head_into<'req>(
         && cl > limits.max_body_bytes
     {
         return Err(AetherError::BodyLimitExceeded);
+    }
+
+    if let Some(authority) = target.authority {
+        // RFC 9112 §3.2.2: an origin server "MUST ignore the received Host header field (if
+        // any) and instead use the host information of the request-target". Replacing the
+        // field, rather than routing around it, is what makes every consumer below - the host
+        // allow-list, CORS, a handler reading `Host` - see the same authority.
+        //
+        // §3.2 still requires a Host field on every HTTP/1.1 request, so its absence is a 400
+        // even when the target carries the authority; the replacement would hide that.
+        if version == 1 && version_minor >= 1 && host_count == 0 {
+            return Err(AetherError::MalformedRequest);
+        }
+        headers.retain(|h| !h.name.eq_ignore_ascii_case("host"));
+        headers.push(HeaderView {
+            name: crate::header::standard_headers::HOST,
+            value: authority.as_bytes(),
+        });
     }
 
     Ok(Attempt::Head(Some((
@@ -1152,6 +1328,134 @@ mod tests {
             .unwrap();
         assert_eq!(req.path, "/users");
         assert_eq!(req.query_str, None);
+    }
+
+    fn host_values<'a>(req: &RequestView<'a>) -> Vec<&'a [u8]> {
+        req.headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("host"))
+            .map(|h| h.value)
+            .collect()
+    }
+
+    /// RFC 9112 §3.2.2: the absolute-form is accepted, its path and query are what routing
+    /// sees, and its authority replaces the Host field - including when the two disagree, which
+    /// is the case the host allow-list would otherwise decide on the wrong value.
+    #[test]
+    fn test_absolute_form_routes_on_its_own_path_and_replaces_host() {
+        let limits = ServerLimits::default();
+
+        let raw = b"GET http://example.com/a/b?x=1 HTTP/1.1\r\nHost: other.example\r\n\r\n";
+        let (req, _) = RequestView::parse(raw, &limits).unwrap().unwrap();
+        assert_eq!(req.raw_uri, "http://example.com/a/b?x=1");
+        assert_eq!(req.path, "/a/b");
+        assert_eq!(req.query_str, Some("x=1"));
+        assert_eq!(
+            host_values(&req),
+            vec![b"example.com".as_slice()],
+            "the target's authority is the only Host field"
+        );
+
+        // An uppercase scheme and a port are the same form; an absent path is `/`.
+        let raw = b"GET HTTPS://example.com:8443 HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let (req, _) = RequestView::parse(raw, &limits).unwrap().unwrap();
+        assert_eq!(req.path, "/");
+        assert_eq!(req.query_str, None);
+        assert_eq!(host_values(&req), vec![b"example.com:8443".as_slice()]);
+
+        // A query with no path still attaches to `/`.
+        let raw = b"GET http://example.com?x=2 HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let (req, _) = RequestView::parse(raw, &limits).unwrap().unwrap();
+        assert_eq!(req.path, "/");
+        assert_eq!(req.query_str, Some("x=2"));
+
+        // A bracketed IPv6 authority (with and without a port) is the same form.
+        let raw = b"GET http://[::1]:8080/a HTTP/1.1\r\nHost: [::1]\r\n\r\n";
+        let (req, _) = RequestView::parse(raw, &limits).unwrap().unwrap();
+        assert_eq!(req.path, "/a");
+        assert_eq!(host_values(&req), vec![b"[::1]:8080".as_slice()]);
+    }
+
+    /// §3.2: the four forms are exhaustive. A target outside them is a 400, not a path that
+    /// happens to match a route - `GET hello HTTP/1.1` used to route to `/hello`.
+    #[test]
+    fn test_targets_outside_the_four_forms_are_rejected() {
+        let limits = ServerLimits::default();
+        for raw in [
+            b"GET hello HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET ?x=1 HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET * HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET http:///x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET http://u@t/x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET http://t:abc/x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET http://[::1/x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET http://::1/x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET ftp://t/x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"GET /x#frag HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"CONNECT /x HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"CONNECT t HTTP/1.1\r\nHost: t\r\n\r\n".as_slice(),
+            b"OPTIONS t:443 HTTP/1.1\r\nHost: t:443\r\n\r\n".as_slice(),
+        ] {
+            assert!(
+                matches!(
+                    RequestView::parse(raw, &limits),
+                    Err(AetherError::MalformedRequest)
+                ),
+                "expected rejection for {:?}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    /// §3.2.4: the asterisk is a server-wide OPTIONS target and stays distinguishable from
+    /// every origin-form path; §3.2.3: a CONNECT authority-form is the only other target with
+    /// no `/`.
+    #[test]
+    fn test_asterisk_and_authority_forms_are_carried_through() {
+        let limits = ServerLimits::default();
+
+        let (req, _) = RequestView::parse(b"OPTIONS * HTTP/1.1\r\nHost: t\r\n\r\n", &limits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.path, "*");
+        assert_eq!(req.query_str, None);
+
+        let (req, _) =
+            RequestView::parse(b"CONNECT t:443 HTTP/1.1\r\nHost: t:443\r\n\r\n", &limits)
+                .unwrap()
+                .unwrap();
+        assert_eq!(req.method, Method::Connect);
+        assert_eq!(req.path, "t:443");
+        assert_eq!(req.query_str, None);
+    }
+
+    /// §3.2 requires a Host field on every HTTP/1.1 request, and the absolute-form replacement
+    /// must not hide its absence. HTTP/1.0 predates the rule, so it gets the authority as its
+    /// Host instead of a rejection.
+    #[test]
+    fn test_absolute_form_does_not_excuse_a_missing_host() {
+        let limits = ServerLimits::default();
+
+        assert!(matches!(
+            parse_request(b"GET http://example.com/x HTTP/1.1\r\n\r\n", &limits),
+            Err(AetherError::MalformedRequest)
+        ));
+
+        let (req, _, _) = parse_request(b"GET http://example.com/x HTTP/1.0\r\n\r\n", &limits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(host_values(&req), vec![b"example.com".as_slice()]);
+    }
+
+    /// §3.2 makes two Host fields a 400 for every request; the absolute-form replacement must
+    /// not be able to collapse them first.
+    #[test]
+    fn test_duplicate_host_is_refused_on_http10_too() {
+        let limits = ServerLimits::default();
+        assert!(matches!(
+            RequestView::parse(b"GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n", &limits),
+            Err(AetherError::MalformedRequest)
+        ));
     }
 
     /// Garbage on the wire must be rejected cleanly, never panic.

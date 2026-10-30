@@ -190,6 +190,25 @@ impl RadixRouter {
         }
     }
 
+    /// Visit every registered route with the handler it dispatches to.
+    ///
+    /// The server-wide `OPTIONS *` answer needs the set of methods that exist anywhere, and it
+    /// has to distinguish an HTTP `GET` route from a WebSocket upgrade (only the former answers
+    /// `HEAD`). Both are properties of the handler behind each leaf, so walking the tree once
+    /// when the server is built is cheaper and more truthful than recomputing a union per
+    /// request.
+    pub fn for_each_route(&self, mut visit: impl FnMut(Method, HandlerId)) {
+        fn walk(node: &RouteNode, visit: &mut impl FnMut(Method, HandlerId)) {
+            for (method, handler_id) in &node.handlers {
+                visit(*method, *handler_id);
+            }
+            for child in &node.children {
+                walk(child, visit);
+            }
+        }
+        walk(&self.root, &mut visit);
+    }
+
     /// Duplicate `method + path` registration is a programming error. Silently ignoring the
     /// second registration (the previous behaviour) hides the mistake until runtime, so fail
     /// loudly at startup the way Axum and Actix Web do.
@@ -511,6 +530,39 @@ mod tests {
 
     fn get<'a>(params: &PathParams<'a>, key: &str) -> Option<&'a str> {
         params.iter().find(|p| p.key == key).map(|p| p.value)
+    }
+
+    /// The server-wide `OPTIONS *` answer is built from this walk, so it has to see every
+    /// leaf — including ones behind params and a catch-all — exactly once.
+    #[test]
+    fn for_each_route_visits_every_leaf_once() {
+        let mut router = RadixRouter::new();
+        router.add_route(Method::Get, "/", 1);
+        router.add_route(Method::Post, "/users", 2);
+        router.add_route(Method::Delete, "/users/{id}", 3);
+        router.add_route(Method::Put, "/files/*rest", 4);
+        router.add_route(Method::Get, "/users/me", 5);
+
+        let mut seen = Vec::new();
+        router.for_each_route(|method, handler_id| seen.push((method, handler_id)));
+        seen.sort_by_key(|(method, handler_id)| (*handler_id, method.bit()));
+
+        assert_eq!(
+            seen,
+            vec![
+                (Method::Get, 1),
+                (Method::Post, 2),
+                (Method::Delete, 3),
+                (Method::Put, 4),
+                (Method::Get, 5),
+            ]
+        );
+
+        // An empty router has nothing to report, which leaves `OPTIONS *` answering `OPTIONS`.
+        let empty = RadixRouter::new();
+        let mut count = 0;
+        empty.for_each_route(|_, _| count += 1);
+        assert_eq!(count, 0);
     }
 
     /// Regression: a catch-all must capture the *entire* remaining path.

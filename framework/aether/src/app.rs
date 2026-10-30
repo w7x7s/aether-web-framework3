@@ -2050,6 +2050,19 @@ impl AetherServer {
         // to every connection that does not open with the preface, so this is only a yes/no on
         // what a `PRI * HTTP/2.0` greeting earns.
         let h2c = app.h2c;
+        // `OPTIONS *` asks about the server rather than a path, so its `Allow` value is the
+        // union of every route's methods. HEAD is listed only when a non-WebSocket GET route
+        // exists: the serving core answers HEAD from the GET handler, while a WebSocket route
+        // refuses every non-GET with 405 before the handler can run.
+        let mut server_methods = 0u64;
+        let mut head_served = false;
+        app.router.for_each_route(|method, handler_id| {
+            server_methods |= method.bitmask();
+            if method == Method::Get && !app.ws_handlers.contains_key(&handler_id) {
+                head_served = true;
+            }
+        });
+        let server_allow = RadixRouter::allow_header_for_target(server_methods, head_served);
         // The protocol-independent serving state. HTTP/1.1 and HTTP/2 both call
         // into this, so a request gets the same routing, guards and post-processing
         // whichever protocol carried it.
@@ -2071,6 +2084,7 @@ impl AetherServer {
             csrf: app.csrf.clone(),
             logger: Arc::clone(&logger),
             request_id: app.config.x_request_id,
+            server_allow,
             scheduling: app.scheduling.clone(),
             websocket_limits: ws_limits,
         });

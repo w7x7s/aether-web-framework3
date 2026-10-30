@@ -69,6 +69,10 @@ pub(crate) struct ServiceCore {
     /// Whether the response carries the framework's `X-Request-ID` (the config's
     /// `x_request_id`).
     pub request_id: bool,
+    /// The `Allow` value for `OPTIONS *`: the union of every registered route's methods, with
+    /// `HEAD` only when a non-WebSocket `GET` route serves it. Computed once when the server is
+    /// built, because the answer cannot change while it runs.
+    pub server_allow: String,
     pub scheduling: Option<Arc<crate::scheduling::SchedulingLayer>>,
     pub websocket_limits: WebSocketLimits,
 }
@@ -473,6 +477,27 @@ impl ServiceCore {
         })
         .or_else(|| csrf_refused.then(|| Response::status(403, "Forbidden")));
 
+        // 3b. Server-wide OPTIONS (RFC 9112 §3.2.4, RFC 9110 §9.3.7). `OPTIONS *` names no
+        // resource, so the router has nothing to match and the generic per-path responder below
+        // would answer 404. Its capabilities are the union of what any route dispatches to,
+        // computed when the server was built; it is the same 204 + `Allow` answer a routable
+        // path gets, widened from one path to the whole server.
+        let asterisk_options = match (method_enum, path_str.as_str()) {
+            (Method::Options, "*") => {
+                let mut res = Response::status(204, "No Content");
+                res.add_header("Allow", self.server_allow.clone());
+                Some(res)
+            }
+            _ => None,
+        };
+
+        // 3c. CONNECT. The parser accepts only an authority-form target for it (§3.2.3), and this
+        // framework implements no tunnel, so RFC 9110 §9.3.6 decides the answer: a server without
+        // tunnel support says 405 or 501, and 501 is the honest one — the router's 404 would blame
+        // the named host and port for a capability this server does not have.
+        let connect_refusal =
+            (method_enum == Method::Connect).then(|| Response::status(501, "Not Implemented"));
+
         // 4. CORS preflight. Only when the application has not registered its own OPTIONS
         // route for this path — the previous blanket 204 made user-registered OPTIONS
         // handlers unreachable.
@@ -481,7 +506,10 @@ impl ServiceCore {
         // 30-line block with its own comments, and re-indenting it to satisfy a style lint
         // would make the CORS preflight decision harder to read in review.
         #[expect(clippy::collapsible_if, reason = "nesting kept for a commented block")]
-        if method_enum == Method::Options && !matches!(match_result, MatchResult::Found { .. }) {
+        if method_enum == Method::Options
+            && path_str != "*"
+            && !matches!(match_result, MatchResult::Found { .. })
+        {
             if let Some(ref cors_mw) = self.cors {
                 let requested_method = header_first(header_multi, "access-control-request-method");
                 let requested_headers =
@@ -535,7 +563,12 @@ impl ServiceCore {
         };
 
         let is_preflight = preflight.is_some();
-        let mut response = if let Some(r) = rejection.or(preflight).or(options_fallback) {
+        let mut response = if let Some(r) = rejection
+            .or(asterisk_options)
+            .or(connect_refusal)
+            .or(preflight)
+            .or(options_fallback)
+        {
             r
         } else {
             match match_result {
