@@ -33,6 +33,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 # certificate minting); naming it directly makes CRL parsing a declared dependency, and `verify`
 # checks CRL signatures on `ring`, the backend every TLS decision in this crate already uses.
 x509-parser = { version = "0.18", features = ["verify"] }
+# OCSP CertId binds a response to its issuer by hashing the issuer's name and public key. RFC 6960
+# mandates SHA-1 there (newer responders use SHA-256), neither rustls nor x509-parser exposes a
+# digest, and inventing one is not an option — `ring` is already the crypto backend of every TLS
+# decision in this crate.
+ring = "0.17"
 # 0.4.20 is the floor, not a preference: it carries the RUSTSEC-2026-0258 fix (excessive small
 # DATA frames, patched in 0.4.16) *and* the shutdown race that a GOAWAY-on-drop server hits, plus
 # duplicate-content-length rejection. Re-implementing HPACK, flow control and the stream state
@@ -53,3 +58,6 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # rcgen states CRL issue times as `time::OffsetDateTime` values; the tests build those relative
 # to the clock so a freshness rule can be driven in both directions without committing fixtures.
 time = "0.3"
+# rcgen has no OCSP constructor, so the tests encode signed responses directly. yasna is the DER
+# writer rcgen itself uses (already in the lockfile); `time` lets it encode GeneralizedTime.
+yasna = { version = "0.6", features = ["time"] }
