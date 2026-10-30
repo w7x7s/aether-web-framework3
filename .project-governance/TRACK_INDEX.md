@@ -23,7 +23,9 @@ Pointer rule (track 95): a growing file is pointed at by quoting its heading, ne
 number. `test_track_index.py` reads this table against the three files and fails on a quoted
 heading that is absent or ambiguous, on an unindexed `## Track`, and on a line-number pointer.
 `WORKING_CONTEXT.md` is frozen, so its rows keep numeric ranges — and both ends of each range are
-checked against the heading the row says sits there.
+checked against the heading the row says sits there. The consequence, learned the hard way in
+track 107: an edit to `WORKING_CONTEXT.md` must not change its line count — one pointer sentence
+that wrapped from one line to two moved `## Active Track 10` off line 268 and failed `gates.sh`.
 
 | Tracks | Where | How to find it |
 |---|---|---|
@@ -46,7 +48,7 @@ checked against the heading the row says sits there.
 | 85 | register heading | `## Track 85`; roadmap §16 mirrors it |
 | 86 | register heading | `## Track 86`; roadmap §17 mirrors it |
 | 87 | register heading | `## Track 87`; roadmap §18 mirrors it |
-| plan 88–103 | roadmap heading | `## 19.` — the open-problem inventory; each row becomes a register heading when executed |
+| plan 88–107 | roadmap heading | `## 19.` — the open-problem inventory; each row becomes a register heading when executed |
 | 88 | register heading | `## Track 88`; roadmap §19 D-01…D-06, D-14…D-17 |
 | 89 | register heading | `## Track 89`; roadmap §19 D-07…D-10, D-18 |
 | 90 | register heading | `## Track 90`; roadmap §19 D-11 |
@@ -71,6 +73,7 @@ checked against the heading the row says sits there.
 | 104 | register heading | `## Track 104`; register B22 (closed) |
 | 105 | register heading | `## Track 105`; no register item and no roadmap F-item named this defect |
 | 106 | register heading | `## Track 106`; closes what `## Track 105` named unverified — the four request-target forms over HTTP/2, the `:authority`-over-`Host` fold on the wire — and re-runs the F-17 fuzz figure over `classify_target` |
+| 107 | register heading | `## Track 107`; roadmap §19 D-15's follow-through — closes the matrix *Nested routers / independent sub-apps* row |
 
 ## Rule from 2026-10-27
 

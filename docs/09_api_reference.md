@@ -267,6 +267,57 @@ app.group("/api/v1", |v1| {
 });
 ```
 
+### حالة المجموعة والموجّه القابل للتركيب (`RouteGroup::manage` و `Router`):
+الحالة يمكن أن تُسجَّل على مستوى المجموعة، فيجيب `ctx.state::<T>()` من حاوية المجموعة قبل حاوية
+التطبيق — لكن الإظلال **حسب النوع لا حسب الحاوية**: النوع الذي تسجّله المجموعة يجيب لمساراتها، وما
+لا تسجّله يستمر يُجاب من التطبيق، فلا تركيب إخفاء خدمات الخادم:
+
+```rust
+app.group("/admin", |admin| {
+    admin.manage(Realm("admin"));
+    admin.get("/who", |req: RequestContext| {
+        let realm = req.state::<Realm>().map(|r| r.0.clone()).unwrap_or_default();
+        format!("realm={realm}")
+    });
+});
+```
+
+أما `Router` فهو موجّه فرعي مستقل: وحدة تسليم لميزة واحدة، يُملأ دون أن يعرف المنفذ ولا إعدادات TLS
+ولا الحدود التي سيعمل تحتها، ثم يُركَّب عند بادئة بـ `app.mount` أو داخل مجموعة بـ `group.mount`.
+ويحمل كامل سطح `RouteGroup`: دوال التسجيل، `route_stream`، `ws` و`ws_subprotocols`، `static_dir`،
+و`group`/`mount` المتداخلة:
+
+```rust
+let mut api = Router::new();
+api.manage(Db(7));
+api.use_middleware(|ctx, next| async move { next(ctx).await });
+api.get_async("/health", |ctx: RequestContext| async move {
+    format!("pool={}", ctx.state::<Db>().map(|d| d.0).unwrap_or(0))
+});
+app.mount("/api", api);
+```
+
+قواعد التركيب:
+
+* **المسار:** مسارٌ مسجّل عند `/health` في موجّه مركّب عند `/api` يُخدَم عند `/api/health`؛ قاعدة
+  اللمّ هي نفسها المستخدمة في `app.group`، فالبادئة بشرطة مائلة أخيرة أو بدونها تصل إلى نفس المسار.
+* **الترتيب:** وسائط التطبيق ← حالة المجموعة ← وسائط المجموعة/الموجّه ← المعالج. موجّه مركّب داخل
+  مجموعة يرث حرّاس تلك المجموعة.
+* **الحالة:** حاوية المجموعة نسخةٌ-عند-الكتابة (`Arc::make_mut`)، فمجموعة فرعية ترث حاوية أبيها
+  وتنفصل عنها أول ما تسجّل قيمتها الخاصة، وتظل بقية الأنواع مشتركة.
+* **الترتيب داخل الموجّه** تعهدٌ كما داخل المجموعة: `manage` و`use_middleware` يصلان إلى التسجيلات
+  التي تأتي بعدهما فقط، لا إلى ما جُمع قبلهما.
+* **لا شيء على مسار غير مُوسَّع:** التنحية تنفّذ كمدخل وسائط واحد في رأس سلسلة المسار، فمسار سُجّل
+  خارج أي مجموعة لا يدفع شيئًا (`RequestContext::scoped_state` يبقى `None`)، وتبقى `serve.rs` كما هي
+  على الواجهات الثلاث: HTTP/1.1 وHTTP/2 والأجسام الدفّاقة وترقية WebSocket.
+* **التركيب يستهلك الموجّه:** `mount` يأخذ `Router` بالقيمة و`Router` لا ينفّذ `Clone`، فميزةٌ
+  يجب أن تجيب عند بادئتين تبني موجّهَين، أو تُعرِّف أحدَهما داخل الآخر بـ `Router::mount`.
+
+الأدلة: 14 اختبارًا على الأسلاك في `framework/tests/tests/nested_routers.rs`، وواحد فوق h2c في
+`framework/tests/tests/http2_e2e.rs`
+(`a_mounted_router_answers_with_its_own_state_over_h2c`)، وأربعة اختبارات وحدة في
+`framework/aether/src/app.rs`.
+
 ### خدمة الأصول الثابتة المدمجة (Embedded Static Assets):
 خدمة ملفات CSS, JS, الأيقونات المضمنة في الباينري بكفاءة قصوى:
 
@@ -420,7 +471,7 @@ app.get("/form", |ctx: RequestContext| {
 app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1067`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1108`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا

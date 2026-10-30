@@ -107,13 +107,13 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-30; unchanged by track 103, which moved no status — the *Secret management* row keeps `NOT_IMPLEMENTED` as a documented non-goal and only its evidence cell changed):
+Status counts (136 audited rows, recounted mechanically on 2026-10-30 by the command below; track 107 moved exactly one row — *Nested routers / independent sub-apps* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, and the *Secret management* row still keeps `NOT_IMPLEMENTED` as a documented non-goal, track 103 having changed only its evidence cell):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 120 |
+| VERIFIED_IMPLEMENTED | 121 |
 | PARTIALLY_IMPLEMENTED | 4 |
-| NOT_IMPLEMENTED | 10 |
+| NOT_IMPLEMENTED | 9 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -132,18 +132,21 @@ that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table be
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
 one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
 117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
-The 2026-10-30 recount reads 120 / 4 / 10 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
+The 2026-10-30 recount reads 121 / 4 / 9 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
 between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, track 102
-flipped *Property-based tests* to verified, and the
+flipped *Property-based tests* to verified, track 107 flipped *Nested routers / independent sub-apps*
+to verified, and the
 count includes the row that had lost its closing pipe (131 rows on 2026-10-20 after the TLS work;
 the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3,
 HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-and WebSocket compression (11
+and WebSocket compression (9
 `NOT_IMPLEMENTED` and 4 `PARTIALLY_IMPLEMENTED` rows on
-2026-10-30 — the 19/6 this paragraph carried was off by one in each column, the same drift the
-improvement register records, and response streaming plus static-file `sendfile` left the list in
+2026-10-30, re-read from the table above — this paragraph had carried 19/6, then 11/4, each one
+a stale copy of the count it sits beside, the same drift the improvement register records; nested
+routers and independent sub-apps left this list in track 107 when `Router`, `AetherApp::mount` and
+the copy-on-write scope container landed, and response streaming plus static-file `sendfile` left the list in
 track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed;
 request-body streaming left it in track 100b when the HTTP/2 frontend stopped collecting DATA
 before dispatch, so both frontends now hand the body to the handler as it arrives; directory
@@ -576,8 +579,20 @@ request-target conformance: unit **416** (unchanged — track 106 added no in-cr
 **756 passed / 0 failed / 1 ignored**. Integration moved only in `tests/http2_e2e.rs`, 49 → 55: the
 server-wide `OPTIONS *` answer re-checked over h2, a `*` on a method that is not `OPTIONS`, a `:path`
 outside the forms RFC 9113 §8.3.1 allows, a `CONNECT` answered from the head, and two wire tests that
-read the `Host` a handler and the host policy both see after the `:authority` fold. This describes the
-tree in the repository now.
+read the `Host` a handler and the host policy both see after the `:authority` fold. That reading
+described the track-106 tree; the eighteenth reading below supersedes it.
+
+Re-measured an eighteenth time 2026-10-30, same method, on the tree that carries track 107's
+group-scoped state and mountable sub-apps: unit **420**, integration **340** across 28 targets, doc
+**16** over 16 doc runs, 65 `test result:` lines, total **776 passed / 0 failed / 1 ignored**. The
+unit total grew 416 → 420 with the four `app.rs` tests of the scoped overlay (it answers its own
+type and the app answers the rest, one chain entry for a real scope and none for an empty one, the
+overlay's position in the chain, the copy-on-write container), which took the `aether` lib total
+92 → 96 and its `app.rs` line 17 → 21. Integration grew 325 → 340 as a new target, 14 wire tests in
+`tests/nested_routers.rs` over a real TCP listener, plus one cleartext-h2c mount test in
+`tests/http2_e2e.rs` (55 → 56); doc grew 15 → 16 with the `Router` doctest, so the `aether` crate's
+doc run is 13 where the two readings above imply 12 — the only doctest either reading added. This
+describes the tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS

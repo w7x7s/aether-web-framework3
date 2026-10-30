@@ -54,6 +54,11 @@ audit against Axum and Actix Web, including everything that is missing.
 - User-defined middleware: `app.use_middleware(...)` app-wide and
   `RouteGroup::use_middleware(...)` per group, composed around the handler with a `Next`
   continuation; middleware runs in registration order and may short-circuit.
+- Scoped state and mountable sub-apps: `RouteGroup::manage(...)` registers a value that answers
+  for that group's routes before the app-wide container, `Router` collects routes, guards and
+  state without knowing a prefix, and `app.mount("/api", router)` (or `group.mount`, or
+  `router.mount`) replays it under one. A scope shadows only the types it registers: everything
+  else keeps resolving app-wide.
 - An ergonomic `TestClient` for integration tests: starts the app on an ephemeral loopback
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
@@ -139,6 +144,46 @@ app.use_middleware(|req: RequestContext, next: Next| async move {
 
 Middleware applies to routes registered after the `use_middleware` call. Group-scoped
 middleware composes with the app-wide stack (app-wide runs first on the request path).
+
+## Scoped state and sub-applications
+
+`app.manage(value)` is process-wide. A group can register its own, and a route under that group
+resolves the group's value first and the app's after — for the types the group registered, and
+only those:
+
+```rust
+app.group("/tenant-a", |group| {
+    group.manage(Db::connect(DSN_A));       // this group's routes see this handle
+    group.get_async("/rows", |State(db): State<Db>| async move { db.count().await });
+});
+app.get_async("/global", |State(db): State<Db>| async move { db.count().await });
+```
+
+A `Router` is the same thing with no prefix attached: it collects routes, guards and state, and
+knows nothing about the port or the mount it will eventually be served from.
+
+```rust
+let mut api = Router::new();
+api.manage(Db::connect(DSN_A));
+api.use_middleware(require_tenant_header);
+api.get_async("/rows", |ctx: RequestContext| async move { /* .. */ });
+
+app.mount("/api", api);                     // /api/rows
+
+let mut v1 = Router::new();                 // a router mounted inside a group
+v1.get_async("/rows", |ctx: RequestContext| async move { /* .. */ });
+app.group("/tenants", |group| { group.mount("/v1", v1); });  // /tenants/v1/rows
+```
+
+A mount behaves exactly like the same registrations written inline at that prefix: the app-wide
+stack, then the enclosing group's, then the router's, then the handler; a `manage` reaches the
+registrations that follow it; and a route registered outside the mount keeps resolving the
+app-wide container. `State<T>` and `RequestContext::state::<T>()` both obey that order, over
+HTTP/1.1, HTTP/2 and a WebSocket upgrade.
+
+Mounting consumes the router: `mount` takes it by value and `Router` is not `Clone`, so a
+feature that has to answer at two prefixes builds two routers, or nests one inside the
+other with `Router::mount`.
 
 ## Request-scoped extensions
 
@@ -383,25 +428,33 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-30 on the track-103 tree) is **736 tests, 0 failures, 1 ignored** — 409 unit +
-312 integration + 15 doc tests over 63 `test result:` lines — with
-the integration half spread over 26 checked-in targets: 73 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 49 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
+The suite (re-measured 2026-10-30 on the track-107 tree) is **776 tests, 0 failures, 1 ignored** — 420 unit +
+340 integration + 16 doc tests over 65 `test result:` lines — with
+the integration half spread over 28 checked-in targets: 73 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 56 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
+mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
 installed `aether::set_error_reporter` under the response's own `X-Request-ID`), 2 credential-rendering
 tests in `security/tests/secret_rendering.rs` (the CSRF token's `Debug` is redacted and a refusal echoes
 no credential; `JwtValidator`, `BearerAuth` and `CsrfTokens` have no `Debug`, which three `compile_fail`
 doc tests enforce),
-19 extractor tests; 41 integration tests put at least one middleware in the chain (13 in
-`http_e2e.rs`, 13 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 8 in `extensions_e2e.rs` — counted as
-test functions whose app ends up with a middleware, whether the `use_middleware` call is written in
-the test or in that file's own `ext_app` / `marked_app` / `extractor_app` builder; earlier lines
+19 extractor tests; 50 integration tests put at least one middleware in the chain (15 in
+`http_e2e.rs`, 13 in `user_middleware.rs`, 8 in `http2_e2e.rs`, 8 in `extensions_e2e.rs`, 3 in
+`nested_routers.rs`, 3 in `bearer_auth.rs` — counted by a rule rather than by eye: a `#[test]` or
+`#[tokio::test]` function counts when its own body, or a same-file function it calls transitively,
+registers a chain through `use_middleware`, `route_sync_with`, `route_async_with` or `ws_with`, which
+is how a chain written in the test or in that file's own `ext_app` / `marked_app` / `extractor_app`
+builder both get counted; earlier lines
 here said "20 (8 + 12)", then "27", then 32 with 5 in `http2_e2e.rs`, then 34 with 7, none of which
 survived a re-run — re-run the count per file rather than re-copy it. This re-run moved
-`http2_e2e.rs`'s 7 to the same 7 by a checkable route: 3 WebSocket/`101` transport tests plus the 4
-extension tests, and it is *not* `a_peer_that_vanishes_mid_body_leaves_no_registration_behind`, whose
-app comes from `build_app(None)`, which installs no middleware); 57 tests for the protocol-independent
+`http2_e2e.rs`'s 7 to 8 by the same checkable route — the 3 WebSocket/`101` transport tests plus the 4
+extension tests, plus track 107's `a_mounted_router_answers_with_its_own_state_over_h2c`, which is the
+8th — and it is *not* `a_peer_that_vanishes_mid_body_leaves_no_registration_behind`, whose
+app comes from `build_app(None)`, which installs no middleware. The 13 this paragraph carried for
+`http_e2e.rs` is 15 under the rule: `per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route`
+and `a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover` register through `ws_with`
+rather than `use_middleware`, which is the call an eye-count looks for); 57 tests for the protocol-independent
 `aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 18 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
 Track 102 added the two property suites (`http/tests/parser_properties.rs` 4,
@@ -412,11 +465,15 @@ to fire by catching a deliberately injected chunk-boundary panic at execution 6 
 it over its own parser change: **16 089 088 executions in 120.006 s** (134 069/s), corpus 12 → 711,
 709 outcome buckets, 0 crashes.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
-track-72/73 recount, then 540 from the 2026-10-27 track-86 tree; the counts above are re-derived
+track-72/73 recount, then 540 from the 2026-10-27 track-86 tree, then the 736 / 63 / 26 reading of the
+track-103 tree — which three later tracks had already moved to 750, then 756, then 776 while this
+paragraph still said 736; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read
 per app on 2026-10-30: it moved with `user_middleware.rs` (8 → 13 when track 94 added the
 per-route cases, two of which install their chain through the per-route API rather than
-`use_middleware`), and `extensions_e2e.rs`'s eighth arrives through its `extractor_app` builder.
+`use_middleware`), and `extensions_e2e.rs`'s eighth arrives through its `extractor_app` builder. Track
+107 re-read the whole set through the rule above, which is what added `nested_routers.rs` (3) and
+`bearer_auth.rs` (3, each installing its layer through the per-route API) and moved `http_e2e.rs` to 15.
 
 ## Documentation
 

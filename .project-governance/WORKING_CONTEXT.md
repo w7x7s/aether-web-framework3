@@ -6,7 +6,7 @@ Execute REQ-0001: full Aether re-engineering mission (10 phases per vision doc a
 ## Active Track
 Adaptive Tree Scheduling phase (user-requested 2026-10-18). Delivered and verified
 (the per-target counts in the bullets below are that delivery's reading, not the current tree's — the
-current per-target table is `framework/docs/BASELINE_MEASUREMENTS.md`, re-measured 2026-10-26):
+current per-target table is `framework/docs/BASELINE_MEASUREMENTS.md` (2026-10-30, track-107 tree):
 - `aether-scheduler` crate: protocol-independent engine (admission, bounded queues,
   three-class tree, baseline from measurements excluding large jobs, quota slicing,
   starvation guard, adaptive per-kind capacity; FIFO/RR/Deficit/AdaptiveTree policies)

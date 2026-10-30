@@ -1837,7 +1837,7 @@ below may be described as an improvement.
 | E5 | `Arc<Mutex<…>>` scheduler admission (admit + pump) | Project memory says the HOLD cost is ~0.9 µs/req, half of it in admit+pump; sharding was previously *refuted* as a fix | do not re-propose sharding; any change needs a new measurement, same-session A/B, rotated order | refuted once — reopen only with evidence |
 | E6 | WS frame path: copy-free reassembly, bounded pooling/arena for message buffers | 16 MiB + 16 MiB re-pricing per session is a large nominal charge | live CPU/req on an echo workload; peak RSS with N sessions; bounded pool vs unbounded | no WS benchmark exists at all |
 | E7 | Sort/index by search key vs memory layout (AoS vs SoA) | Ordering data by the lookup key is not the same as ordering it in memory; relevant to the route table and header lines only if a profile shows cache misses | cache-level measurement this laptop cannot produce reliably | not actionable on this host |
-| E8 | Response-body streaming / `sendfile` | Listed as missing parity, not as an optimization | n/a — it is a feature gap, so parity-first says do it before tuning | parity gap, not perf work |
+| E8 | Response-body streaming — **closed**; `sendfile` — still open | This row said "listed as missing parity, not as an optimization". The parity half is delivered: `Response::stream` / `stream_with_length` on both frontends (track 99, 2026-10-29) and streamed request bodies (100, 100b, 2026-10-29/30). The `sendfile` half is not: a streamed file is a 64 KiB read-then-write loop (`STATIC_CHUNK`, `framework/aether/src/static_dir.rs:25`), so the bytes still cross into userspace and back | a same-session A/B of zero-copy vs the chunked loop on a large static file — CPU/req and allocations/req, owner-measured | was "parity gap, not perf work"; now perf work only, and no number exists for it |
 | E9 | Separate receive vs upload timeout; client-disconnect cancellation; typed error mapping | Named repeatedly as next parity candidates | error mapping is coherence-blocked in Rust; cancellation now has wire tests in all three protocols | all three delivered — typed error mapping on 2026-10-24 (D9, the local `IntoResponseError` trait), the receive deadline (track 84) and disconnect cancellation (track 85) on 2026-10-27. The "remains open" this row carried after D9 was stale; corrected 2026-10-27 (track 87) |
 
 Standing guardrails to respect when any E item is picked up: closed-loop p50 against concurrency is
@@ -5496,3 +5496,293 @@ dependencies' behaviour, not ours, and nothing here proves what `h2` does with t
 probe observed on one version (0.4.20). The hand-framed malformed-`:path` test depends on `h2`'s
 error codes staying `PROTOCOL_ERROR` for these three shapes. Nothing ran on Linux (task 5), and no
 performance number was measured by this track at all.
+
+
+## Track 107 — group-scoped state and a mountable sub-app (2026-10-30)
+
+**Defect.** The matrix's *Nested routers / independent sub-apps* row carried
+`NOT_IMPLEMENTED` and, since track 88 re-worded it (register line 3314, roadmap D-15 at
+`2026-10-26-remediation-roadmap.md:502`), named its own missing halves: "prefix grouping
+(`RouteGroup`) plus group-scoped middleware; no nested state and no mountable sub-app". Both halves
+were live gaps in the code, not wording:
+
+* `RouteGroup` held a prefix and a middleware list and nothing else, so every route in every group
+  read the one `AppStateContainer` that `AetherApp::manage` fills. A group could put a guard in
+  front of its routes but not a handle behind them: two tenants served by one process had to share
+  one value per type, and the workaround was to write the prefix into every path of the tenant's
+  routes and give up the grouping.
+* There was no *value* that collects routes. `AetherApp::group` takes a `FnOnce(&mut RouteGroup)`,
+  which is a closure, not something a feature crate can build, test on its own, and hand over; the
+  only alternative was a function taking `&mut AetherApp`, i.e. a feature that knows the port, the
+  TLS configuration and the limits of the server it happens to run in. Axum (`Router::nest`) and
+  Actix (`Scope`) both ship this shape, so the row was also the last structural API gap in the
+  routing layer.
+
+Measured before touching anything: `AetherApp::manage` wrote into `self.state` (one container),
+`RequestContext::state::<T>()` was one map lookup (`app.rs:773-775` at HEAD), `serve.rs` was 1068
+lines with 3 pinned spans, and no type in the workspace collected registrations for later replay.
+
+**Decisions, and the weaker option each refused.**
+
+* The scope travels as **one synthetic `MiddlewareEntry`** at the head of the scoped chain
+  (`attach_state_entry`, `framework/aether/src/app.rs:857`), not as a field the frontends fill in.
+  Refused: teaching `ServiceCore::serve` about scopes — that means threading a container through the
+  HTTP/1 loop, the h2 bridge and the WebSocket upgrade, three pinned spans in a file the last two
+  tracks deliberately froze at 1068 lines, and a per-request lookup for *every* route including the
+  ones with no scope. The chain already exists and already runs before the handler, so an entry is
+  both the whole mechanism and the reason an unscoped route still pays nothing
+  (`RequestContext::scoped_state` is `None`, `app.rs:429`) and a scoped middleware sees the value
+  the same way its handler does, because the entry sits in front of that scope's middleware.
+* `state::<T>()` consults the scope's container **first** and the app's after, **per type**
+  (`app.rs:788-795`). Refused: swapping the container when a scope exists, which would hide every
+  app service nobody in the scope mentioned (that variant is injection I3 below, killed by
+  `a_scope_that_does_not_register_a_type_keeps_the_app_value`); refused the reverse order (I2),
+  which is a shadow that never wins.
+* A group's container is `Arc<AppStateContainer>` with `Arc::make_mut` on write
+  (`RouteGroup::manage`, `app.rs:3113-3116`): a child starts sharing its parent's, copies it out on
+  its first own value, and its siblings never see the copy. Refused: a fresh container per child
+  (I5 — a nested group stops resolving its parent's types, so nesting becomes a wall instead of an
+  overlay) and refused a shared mutable container (two sibling groups would then register *through*
+  each other, and a `manage` in one would answer in the other).
+* `Router` is a `Vec<MountAction>` — `Box<dyn FnOnce(&mut RouteGroup) + Send>` (`app.rs:3378`) —
+  replayed into the mount scope by `AetherApp::mount` (`app.rs:1646`), `RouteGroup::mount`
+  (`app.rs:3139`) or `Router::mount` (`app.rs:3692`). Deferred replay is what lets a router hold no
+  `&mut AetherApp` at all and inherit whatever guards and state enclose it at mount time. Refused: a
+  `Router` that owns its own `AetherApp` and merges at mount — a merge must renumber handler ids and
+  copy the inner app's middleware onto each route, which loses "the app-wide stack runs first" and
+  duplicates what a group already gives; refused an eager `RouteGroup`-shaped builder, which cannot
+  be a `RouteGroup` because that type borrows the app it writes into.
+* `mount` takes the router **by value** and `Router` is not `Clone`. Refused: `Rc<dyn Fn(&mut
+  RouteGroup)>` actions so one router could mount twice — every use this track found needs one
+  mount, and mounting one router at two prefixes would also register its `use_middleware` twice per
+  route and make the chain order depend on the mount list. The constraint is stated in the rustdoc,
+  in `framework/README.md` and in `docs/09_api_reference.md` rather than papered over.
+* Empty and `/` prefixes use the same concatenation rule as `group`, so `app.mount("", router)`
+  serves the router's paths absolutely instead of needing a special case
+  (`an_empty_prefix_mount_serves_the_router_absolute`).
+
+**Residual, named not fixed.**
+
+* A scope's values enter `AppStateContainer`, which is what `RequestContext::state::<T>()` and the
+  `State<T>` extractor read (`framework/aether/src/extract.rs:522`). `aether_dependency`'s resolver
+  is not on the serve path and this track did not change that, so a scoped value is not a
+  dependency-injection node.
+* No performance number for the overlay exists: one `Option` field and one extra chain entry per
+  scoped route is a shape, not a measurement, and the owner measures.
+* Only cleartext h2c was tested with a mounted router (`a_mounted_router_answers_with_its_own_state_over_h2c`);
+  no TLS/ALPN mount test was added, because the overlay lives entirely in the shared chain and the
+  TLS arm would exercise the same code through a different socket.
+* Nesting is proved two levels deep at most: group → router on the wire
+  (`a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state`) and group → group in a
+  unit test (`a_child_group_copies_the_container_out_on_its_first_value`). A router inside a router
+  inside a group is reachable through `Router::mount` and compiles, but nothing here serves it.
+* Nothing ran on Linux (task 5).
+
+**Tests.** 20 added:
+
+* 4 unit in `framework/aether/src/app.rs`: `the_scoped_overlay_answers_its_own_type_and_the_app_answers_the_rest`
+  (`app.rs:4850`), `a_scope_contributes_one_entry_for_state_and_none_for_nothing` (`app.rs:4874`),
+  `the_overlay_reaches_the_scope_middleware_and_not_the_app_stack` (`app.rs:4897`),
+  `a_child_group_copies_the_container_out_on_its_first_value` (`app.rs:4956`) — the second is the
+  one that pins "an empty scope adds no entry", i.e. the no-cost claim, and the third pins the
+  position of the entry in the chain rather than its existence.
+* 14 wire in the new target `framework/tests/tests/nested_routers.rs` (614 lines):
+  `a_mounted_router_serves_under_its_prefix_and_not_without_it`,
+  `a_mounted_router_state_answers_before_the_app_state`,
+  `a_scope_that_does_not_register_a_type_keeps_the_app_value`,
+  `two_groups_can_register_the_same_type_and_answer_for_their_own_routes`,
+  `a_nested_group_shadows_its_parent_and_keeps_its_other_types`,
+  `a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state`,
+  `the_chain_order_is_app_then_group_then_router_then_handler`,
+  `a_router_value_reaches_only_the_routes_collected_after_it`,
+  `the_state_extractor_resolves_the_scoped_value`,
+  `a_group_without_state_resolves_the_app_container_unchanged`,
+  `an_empty_prefix_mount_serves_the_router_absolute`,
+  `a_router_static_dir_serves_files_under_the_mount_prefix`,
+  `a_route_stream_in_a_mounted_router_streams_and_sees_its_state`,
+  `a_router_websocket_route_upgrades_under_the_prefix_with_its_state`. The last three are the
+  registration kinds that do not go through the plain route path — a streamed head dispatch, a
+  `static_dir` resolver and a `101` upgrade — and each stores its chain somewhere else, so each is
+  where a dropped overlay entry would show up.
+* 1 in `framework/tests/tests/http2_e2e.rs` (+47 lines, target 55 → 56):
+  `a_mounted_router_answers_with_its_own_state_over_h2c`.
+* 1 live doctest: the `Router` example in its rustdoc runs, which is why `Doc-tests aether` is 12 → 13.
+
+**Sensitivity, proved by injection, each restored byte-identically.** The ladder mutated
+`framework/aether/src/app.rs` (anchor uniqueness asserted before each write, sha256 asserted after
+each restore) and re-ran `nested_routers`, `cargo test -p aether --lib -- app::tests` and the one
+h2c mount test. Mid-track pristine and restored hash: `56402b846f8a33ef50064254af5f37e71a4090b5212de3465c86f8c15e901c8a`.
+
+* I1 — `state::<T>()` ignores the overlay, so a mount becomes a no-op: 10 of the 14 wire tests
+  failed (`4 passed; 10 failed`), both chain/state unit tests failed, and the h2c test failed.
+* I2 — the app container is consulted first: `a_mounted_router_state_answers_before_the_app_state`,
+  `the_state_extractor_resolves_the_scoped_value`,
+  `two_groups_can_register_the_same_type_and_answer_for_their_own_routes` and the h2c test failed
+  (`11 passed; 3 failed`).
+* I3 — the overlay hides every type it did not register: `a_scope_that_does_not_register_a_type_keeps_the_app_value`
+  failed (`13 passed; 1 failed`). The h2c test stayed green, which is expected: it registers the
+  type it reads, so this mutation cannot reach it — recorded rather than counted as a kill.
+* I4 — the entry runs behind the scope's own middleware: `the_overlay_reaches_the_scope_middleware_and_not_the_app_stack`
+  failed (`20 passed; 1 failed`).
+* I5 — a child group starts a fresh container: `a_nested_group_shadows_its_parent_and_keeps_its_other_types`
+  and `a_child_group_copies_the_container_out_on_its_first_value` failed.
+* I6 — the scoped chain is placed before the app-wide stack: `the_chain_order_is_app_then_group_then_router_then_handler`
+  and `the_overlay_reaches_the_scope_middleware_and_not_the_app_stack` failed.
+* I7 — a router's registrations are replayed in reverse: `a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state`
+  and `the_chain_order_is_app_then_group_then_router_then_handler` failed (`12 passed; 2 failed`).
+* I8 — a group's `static_dir` registration drops the scope's chain: `a_router_static_dir_serves_files_under_the_mount_prefix`
+  failed.
+* I9 — a group's `ws` registration drops the scope's chain: `a_router_websocket_route_upgrades_under_the_prefix_with_its_state`
+  failed.
+* I10 — a group's `route_stream` registers the route as buffered (`… , true)` → `… , false)`):
+  **this one survived its first run** — `nested_routers` was `14 passed; 0 failed`, because
+  `a_route_stream_in_a_mounted_router_streams_and_sees_its_state` asserted only the status and the
+  tenant. The test was rewritten to print the shape it is supposed to pin
+  (`tenant=sub|lane=true|buffered=0|bytes=10`) and the same mutation re-run failed it with
+  `left: "tenant=sub|lane=false|buffered=10|bytes=10"`, `13 passed; 1 failed`. The claim in the
+  matrix cell is written after that re-run, not after the first one.
+
+`framework/aether/src/app.rs` was then restored and the tree was re-verified green; its hash at the
+end of the track (after the `Router` rustdoc sentence about consumption and the `cargo fmt` split of
+two test closures) is `fc84640294b5fb8b1e3902bc32bcccbbfe5cb1b0234abe0590f47647e92fbed0`.
+
+**Citations, re-derived because the tree moved.** `app.rs` grew 4272 → 4981 lines and the growth is
+not one offset: `+6` above `RequestContext`, `+11` above `AetherApp::manage`, `+41` above the accept
+loop, `+85` above the parse arms, `+535` above the response writers, so **each of the 33 `app.rs`
+PINS keys was re-matched against the code independently** (22 moved, 11 already held their pattern
+at their own coordinate). Two spans changed *length*, not just position, and their ends were read
+from the source rather than computed: `RequestContext`'s block went 387-427 → 393-437 because the
+new `scoped_state` field and its doc-comment live inside it, and `conn_buffer_charge` went
+3268-3270 → 3803-3805 → 3805-3807. The 30 doc citation tokens that name a moved app.rs span (26 with
+a file token in the backticks, 4 bare `:NNN` inherited from the file named earlier on the same line)
+were renumbered across `docs/00_ar`, `docs/00_en`, `docs/02`, `docs/05`, `docs/07` and `docs/09`;
+where a line names several coordinates the ordering came from the prose, not arithmetic — the error
+exit list at `docs/05…:136` is written in ascending source order (`2190`, `:2801`, `:2851`, `:3660`
+→ 2275, 2886, 2936, 4195), and `docs/00…:207`'s "every one of the three is written with
+`Connection: close`" names the three-arm match, so its `app.rs:2849` became 2934 and not the
+`2881` push in the neighbouring arm. The `Router` rustdoc sentence and the fmt split then added 6
+lines *below* three of those spans, moving `3803-3805` → `3805-3807`, `3939` → `3941` and `4195` →
+`4197` a second time; `serve.rs` is still exactly 1068 lines, which is what kept its 3 pinned spans
+out of this sweep entirely. The census after the sweep: **106 citations / 71 distinct spans /
+16 live documents / 0 findings**, plus 49 citations in 8 dated snapshots.
+
+**The line-ending rule held.** Six documents and `cite_check.py` were patched at byte level with a
+`CR == CRLF` assertion before the write and a `LF`/`CRLF` print after: `docs/00_ar` (283 LF),
+`docs/00_en` (277), `docs/02` (101), `docs/05` (141) stayed LF-only and `docs/07`, `docs/09`,
+`cite_check.py`, `framework/README.md` stayed pure CRLF — `docs/09` 483 → 534 CRLF, README 435 → 492.
+The recount pass that followed patched six more live documents under the same before/after assertion:
+`FEATURE_COMPLETENESS_MATRIX.md` 799 → 801, `PRODUCTION_READINESS_REPORT.md` 1 660 → 1 675,
+`BASELINE_MEASUREMENTS.md` 342 → 342, the roadmap 614 → 623, `TRACK_INDEX.md` 79 → 82,
+`WORKING_CONTEXT.md` 4 335 → 4 335 — each still CR == LF == CRLF, and `docs/07` is CRLF too (107
+lines, 5/5 in place), which the four LF-only `docs/00`/`02`/`05` files are not.
+Every changed line in the six citation documents is an in-place number swap: `git diff
+--numstat` reads 3/3, 3/3, 5/5, 6/6, 5/5 and 52/1, where `docs/09`'s single deletion is the citation
+line it replaced and its 52 insertions are the new subsection, and no file's CR count differs from
+its LF count after the write — which is the shape a line-ending corruption does not have.
+
+**Docs carried by this track.** `FEATURE_COMPLETENESS_MATRIX.md`: the *Nested routers / independent
+sub-apps* row flipped `NOT_IMPLEMENTED` → `VERIFIED_IMPLEMENTED` with an evidence cell naming both
+APIs, the per-type (not per-container) shadowing rule, the synthetic entry, the chain order, the
+copy-on-write container, the `None` for unscoped routes, the six test names that pin them, the
+counts (4 unit + 14 wire + 1 h2c + 1 doctest) and all ten injections including the honest note that
+the stream test had to be rewritten before it could kill I10. HEAD was recounted **first** (120 / 4 /
+10 / 0 / 0 / 0 / 2 = 136, no drift carried in), then the flip, then the same mechanical re-run:
+**121 / 4 / 9 / 0 / 0 / 0 / 2 = 136**, with the census narrative extended to say that tracks 104-106
+moved no status and this one moves exactly one row. `docs/09_api_reference.md` gained the Arabic
+subsection "حالة المجموعة والموجّه القابل للتركيب" (52 lines: the group-state example, the `Router`
+example mirroring the live doctest, five rules, the consume-on-mount constraint, the evidence line).
+`framework/README.md` gained "Scoped state and sub-applications" (45 lines) and the feature-list
+bullet. Its first draft of the example mounted one router twice, which does not compile — caught
+while writing this section, replaced with two routers, and the constraint is now stated in the prose.
+That paragraph was not the only thing the first draft left stale: three live documents still described
+earlier trees, and `framework/README.md` was the worst of them, carrying the track-103 reading (736 /
+63 lines / 26 targets) while the tree behind it had already gone through 750 and 756. The recount sweep
+touched six documents plus the README. `FEATURE_COMPLETENESS_MATRIX.md`: evidence header and Unit/Integration
+rows now read **776 / 0 / 1** over 65 `test result:` lines (420 unit over 21 targets, 340 integration
+over 28, 16 doc over 16 runs), its `http2_e2e` line 55 → 56 with the 30 TLS / 22 h2c / 4 hand-framed
+split, `aether` 92 → 96 with `app.rs` 17 → 21, and the chain sentence "Track 107 took it from 756 to
+776 … (4 + 15 + 1 = 20)". Its per-target inventory had been naming **23 of the 27** targets and 294 of
+the 325 integration tests; it now names all 28 and sums to exactly 340, because `nested_routers` 14 was
+added and so were the four targets it had silently omitted (`streaming` 11, `streaming_request` 8,
+`csrf` 9, `bearer_auth` 3 — 31 tests, which is the gap that closed 294 → 325). `PRODUCTION_READINESS_REPORT.md` gained an **eighteenth reading** and the seventeenth lost its "this
+describes the tree now" sentence to "superseded"; its §3 census table moved 120 / 4 / 10 → **121 / 4 /
+9**, re-derived by the awk command that section prints rather than by arithmetic, and the paragraph
+beside it — which had carried 11 / 4 not-fully-delivered rows while its own table said 10 / 4, a drift
+of exactly one row it had inherited from the pre-track-107 tree — now says 9 / 4 and says how it was
+read. `BASELINE_MEASUREMENTS.md` carries the same recount, and its table sums to 420 unit with `aether`
+at 96. The roadmap's §19.1 matrix reading, §19.7 order table (rows for 104–107) and §19.8's refusal
+bullet were re-derived against the 9-row `NOT_IMPLEMENTED` set: six of the nine are refusals or the
+owner-deferred compression item, and the three that are not — *Request arena*, *Thread-per-core
+runtime*, *Bounded response memory* — are F-19/F-20-shaped work blocked on a profile the owner
+measures, or a best-effort charge that deliberately never withholds an answer. `TRACK_INDEX.md` got row
+107, its `plan 88–103` range became `88–107`, and its pointer rule gained the line-count consequence this
+track learned from a failed gate. `WORKING_CONTEXT.md` stays frozen; only its one live pointer — "the
+current per-target table is `BASELINE_MEASUREMENTS.md`, re-measured …" — moved, and it moved into the
+single line it replaced, because that file's headings are pointed at by line number.
+`framework/README.md`'s suite paragraph was re-derived in the same pass (70 insertions against 13
+deletions, all of it in the count prose). Re-running its middleware-chain claim through a *written*
+rule — a `#[test]` or `#[tokio::test]` function counts when its own body, or a same-file function it
+calls transitively, registers a chain through `use_middleware`, `route_sync_with`, `route_async_with`
+or `ws_with` — turned 41 into **50**, and showed the count had never been the same measurement twice:
+the 13 it carried for `http_e2e.rs` is **15** under any rule that counts the per-route API, because
+`per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route` and
+`a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover` bind through `ws_with`, which is
+not the call the old eye-count looked for, and `bearer_auth.rs`'s three were not in the set at all.
+Track 107 itself contributes `nested_routers.rs` (3) and `http2_e2e.rs`'s 8th. The rule is written next
+to the number now, so the next re-run re-measures instead of re-copying.
+The register's **E8** row was corrected in the same pass: it still said "Response-body streaming /
+`sendfile` — listed as missing parity, not as an optimization", but tracks 99, 100 and 100b delivered
+the streaming half (and the matrix's streaming rows are `VERIFIED_IMPLEMENTED`), while the `sendfile`
+half is not implemented — `framework/aether/src/static_dir.rs:25` is a `STATIC_CHUNK` read-then-write
+loop, not a syscall. The gate column now reads "was 'parity gap, not perf work'; now perf work only,
+and no number exists for it", so nobody picks it up as a feature gap.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`). Three runs, and the first is recorded as a failure: it printed **6 PASS / 1 FAIL**,
+and the FAIL was `govtests` — 1 of its 94 tests, `test_track_index.py`'s index-vs-files test, with
+three findings that were one cause. This track's `WORKING_CONTEXT.md` pointer edit had wrapped one
+line into two, which moved `## Active Track 10` from line 268 to 269, `## Track 11` from 332 to 333
+and `## Active Track 15` from 553 to 554, and `TRACK_INDEX.md` points at that frozen file by two
+numeric ranges whose both ends the test checks. The fix is the net-zero one — the pointer now occupies
+the single line it replaced, so the log is back at 4 335 lines and both ranges are valid again —
+rather than shifting the index by one, because the index's own rule is that those numbers are quoted
+and not rewritten; the rule now states the consequence. Run two (the tree one pointer line away from
+run one) and run three (this tree, after the rule sentence and these corrections) each
+printed seven PASS lines: fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`;
+tests **776 passed / 0 failed / 1 ignored** across 65 `test result:` lines, split from those
+per-target lines as 420 unit over 21 targets + 340 integration over 28 targets + 16 doc over 16 doc
+runs, with `aether --lib` at 96, `nested_routers` at 14, `http2_e2e` at 56, `http_e2e` at 73,
+`http_conformance` at 7 and `Doc-tests aether` at 13; govtests 94 tests, OK; cite 106 citations /
+71 spans / 16 live documents, 0 findings, plus 49 citations in 8 dated snapshots; evidence 33
+documents / 0 findings; validate exit 1 with exactly the four pinned findings (PROB-0007 and
+PROB-0017 recycled, REQ-0001 allocated three times, REQ-0001 open-vs-history) and nothing else.
+Nothing between the three runs touched a `.rs` file, which is why the tests gate read the same 65
+result lines and the same totals all three times. Nothing pushed, no amend.
+
+**What stayed unverified.** No allocation or latency figure for the overlay — the chain entry is an
+`Arc` clone per scoped request and nothing here priced it. The h2 mount test is h2c only. The
+`ws`-through-a-mount test proves the chain survives the upgrade split but does not prove a scoped
+value reaches a *subprotocol* callback, and `static_dir` under a mount proves the prefix and the
+chain, not the scope's values inside the file server (it has none). Nothing ran on Linux (task 5),
+and the README/`docs/09` Rust blocks are illustrative: no gate compiles them, which is exactly why
+the double-mount example had to be found by reading it.
+
+**Commit split, and what each commit's tree was measured on.** Three commits, split by the real diff,
+no amend, nothing pushed. Commit 1 (`59cb153`) carries `app.rs` +736/−27 and `lib.rs` 2/2 — the
+mechanism with its 4 unit tests and its doctest. Its tree, exported with `git archive` plus exactly
+those two files to `C:/tmp/t107/c1`, measured fmt exit 0, clippy exit 0 and `cargo test --workspace`
+**761 passed / 0 failed / 1 ignored** over 64 `test result:` lines (420 unit over 21 targets, 325
+integration over 27, 16 doc over 16 runs) — HEAD's suite plus the 4 unit tests and the 1 doctest that
+ride in that commit. Commit 2 (`45ab60a`) carries the 15 wire tests: `nested_routers.rs` (614 lines,
+a new target) and `http2_e2e.rs` +47 with no deletions. Its exported tree at `C:/tmp/t107/c2` measured
+fmt exit 0, clippy exit 0 and **776 passed / 0 failed / 1 ignored** over 65 lines, `nested_routers` at
+14 and `http2_e2e` at 56. Commit 3 is this section, the recount sweep, the re-derived coordinates and
+the pins that moved with them.
+
+The two intermediate trees were deliberately not run through `cite` or `evidence`. `app.rs` grew
+4 272 → 4 981 lines and the growth is not one offset (see "Citations, re-derived because the tree
+moved" above), so every coordinate below an insertion is stale until the docs commit re-derives it —
+a gate that reads the docs cannot report honestly about a tree whose docs commit has not happened
+yet. The seven-gate ladder belongs to the final tree, and its three runs are recorded above; after
+this paragraph, `govtests`, `cite` and `evidence` were re-run because this document is one of the
+files they read.
