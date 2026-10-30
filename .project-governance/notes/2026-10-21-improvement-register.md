@@ -5338,3 +5338,161 @@ non-applicability rather than a gap, but the server-wide `Allow` union is exerci
 only. The fuzz figure the matrix carries (15 843 328 executions, 0 crashes) was measured before
 `classify_target` was in the parse path and has not been re-run over it. And the whole run remains
 Windows-only (task 5).
+
+
+## Track 106 — HTTP/2 reads the same request-target set (2026-10-30)
+
+**Defect.** Track 105 closed RFC 9112 §3.2 on the HTTP/1 request line and named what it left
+unverified: no h2 wire test disagreed with its `:authority`, and `OPTIONS *` had no h2 coverage.
+Measured on this tree before touching anything, three of those gaps were live defects:
+
+* `GET *` over h2 was routed as the path `*` and answered **404**. RFC 9113 §8.3.1 keeps
+  asterisk-form legal (`":path" … the asterisk form is allowed for the OPTIONS method`), so a `*`
+  carried by any other method is the same out-of-set request-target HTTP/1 refuses with 400
+  (§3.2.4) - but it arrives here as a perfectly framed path string, so only this frontend can tell
+  the two apart.
+* A `CONNECT` over h2 was answered **only after the body wait**. RFC 9113 §8.5 gives END_STREAM
+  the meaning of a TCP FIN, which a CONNECT client sends once the tunnel exists; a conformant
+  client therefore leaves the stream half-open, and `read_body` sat in front of the refusal,
+  holding it behind `receive_timeout`.
+* The `:authority`-over-`Host` replacement had no wire coverage at all: track 105's injection
+  proved it inside `header_maps`, which is the h2 translation function, so a regression in how the
+  h2 loop *calls* it would have gone unnoticed.
+
+One candidate turned out not to be a defect, and is recorded so the list is not padded: the
+server-wide `OPTIONS *` answer already worked over h2 - `204` with
+`allow: GET, HEAD, OPTIONS` - because both frontends share `ServiceCore::serve`, and track 105's
+asterisk arm is in that shared chain. Injection I4 below proves the test is sensitive to that arm
+rather than passing for some other reason.
+
+**Decisions, and the weaker option each refused.**
+
+* `*` on a non-`OPTIONS` method is answered `400` from this frontend, not reset. RFC 9113 §8.1.1
+  lets a server either answer a malformed stream first or reset it with `PROTOCOL_ERROR`, and the
+  two are not interchangeable here: a `*` target is the same *request* that HTTP/1 answers 400, so
+  answering keeps one verdict per request-shape, and a reset code tells the peer nothing about why.
+* A `:path` that is empty, absolute, or does not begin with `/` is left to `h2`. It refuses such a
+  stream itself (§8.1.1, malformed → stream error `PROTOCOL_ERROR`) before this crate sees it, so
+  the frontend has no branch to write; what is this server's job is that the *connection* keeps
+  serving afterwards, and that is pinned on the wire instead.
+* `CONNECT` is answered `501` from the head, and the head answer is placed where the HTTP/1 chain
+  places it - after the security decisions, so host validation, rate limiting and CSRF still answer
+  first. Reading a body first was not merely slow: it made the refusal unreachable for a client
+  that behaves correctly.
+* A `Host` that disagrees with `:authority` is still **replaced**, not rejected. §8.3.1 states the
+  MUST as "MUST NOT use the `Host` header field to determine the target URI if `:authority` is
+  present" and only *SHOULD*-malformed a differing field, and the same section permits an
+  intermediary to "retain any `Host` header field" while rebuilding the authority - rejecting would
+  break the proxied case the RFC explicitly allows, and replacing is what makes one request resolve
+  one host whichever protocol carried it.
+* The doc-comment that claimed a non-folded `:authority` would hand "every legitimate h2 client a
+  421" was falsified and removed: 421 is this server's answer to a host-policy mismatch, which the
+  missing fold turns into a *false* rejection of a valid request, not a 421. The rewrite states the
+  MUST/SHOULD split the code actually implements.
+
+**Residual, named not fixed.** A `#` in an h2 `:path` cannot be refused here. A temporary probe
+(deleted after the run, `C:/tmp/t106/probe_h2_shapes.rs` in its last revision) forwarded
+`/x#frag` and reached this frontend as `pq = Some("/x")`: `h2` removes the fragment before handing
+the request over, so the field HTTP/1's `classify_target` refuses with 400 never exists by the time
+this code could look at it. Both protocols still identify the same target resource, which is the
+property §3.2 is about; the asymmetry is in the answer to a malformed message, one layer up. The
+same is true of an absolute-form `:path`: `h2` refuses it before this crate sees it, so no h2 test
+can reach the branch that replaces `Host` from a target authority - that half of §3.2.2 stays
+HTTP/1-only by construction.
+
+**Tests.** Six added, all in `framework/tests/tests/http2_e2e.rs` (+328 lines, target now 55 -
+30 over TLS with ALPN `h2`, 21 over cleartext h2c, 4 hand-framing the socket):
+`an_asterisk_on_a_method_that_is_not_options_is_answered_400_over_h2`,
+`a_connect_is_answered_from_the_head_without_a_body`,
+`a_path_that_is_not_origin_form_is_reset_and_the_connection_survives`,
+`options_asterisk_answers_for_the_whole_server_over_h2`,
+`the_authority_replaces_a_disagreeing_host_on_the_wire`,
+`host_validation_reads_the_authority_and_not_the_field_it_replaces`. The last two read what a
+*handler* and the *host policy* each resolve `Host` to through a `host_report_app` that prints both
+stores, which is the coverage track 105 said was missing. A `request_raw` helper sends an arbitrary
+`:method`/`:path` with a chosen END_STREAM and a wall-clock bound, because the shape that matters
+here is a stream that stays half-open.
+
+**Sensitivity, proved by injection, each restored byte-identically.**
+
+* I1 - `if false` on the new `*` arm in `framework/aether/src/http2.rs`:
+  `an_asterisk_on_a_method_that_is_not_options_is_answered_400_over_h2` failed with
+  `left: 404, right: 400` and nothing else.
+* I2 - `if false` on the `Method::Connect` branch, so CONNECT reads a body again:
+  `a_connect_is_answered_from_the_head_without_a_body` failed with
+  `response head within the bound: Elapsed(())` after 5.03 s - the refusal really was behind the
+  body wait.
+* I3b - the fold reverted to `entry(...).or_insert(...)` in **both** stores (the pre-track-105
+  rule): `the_authority_replaces_a_disagreeing_host_on_the_wire` failed with
+  `single=disagreeing.test|multi=["disagreeing.test"]` and
+  `host_validation_reads_the_authority_and_not_the_field_it_replaces` failed with it, while the
+  third `authority`-named test stayed green.
+* I4 - track 105's server-wide arm in `serve.rs` matched against `"*off"` instead of `"*"`:
+  `options_asterisk_answers_for_the_whole_server_over_h2` failed with `left: 404, right: 204`
+  **and** `options_asterisk_answers_for_the_whole_server` failed the same way in
+  `http_conformance` - one shared arm, two frontends, both tests sensitive to it.
+
+`framework/aether/src/http2.rs` was restored to `00d3445657a4022fd02509e318901eb258902a04` and
+`framework/aether/src/serve.rs` to `8c790015cb87e8e0d092f4cc2ce9b1e76cb3a819`, each verified by
+`sha1sum` before the targets were re-run green: `http2_e2e` 55 passed / 0 failed,
+`http_conformance` 7 passed / 0 failed.
+
+**The one new test that injection cannot invert, stated as such.**
+`a_path_that_is_not_origin_form_is_reset_and_the_connection_survives` asserts
+`codes == vec![(1,1),(3,1),(5,1)]` (stream, `PROTOCOL_ERROR`) plus an answer on stream 7. The reset
+is `h2`'s own §8.1.1 validation, which happens before this crate is handed the stream, so no
+mutation of this repository can produce the 200/404 that would falsify the first half. What this
+server owns, and what a mutation *could* break, is the second half - the connection serving the
+well-formed stream behind them. It is kept as a contract pin on the dependency's behaviour plus a
+proved pin on this server's survival, not counted as a defect test.
+
+**Citations, re-derived again because the tree moved.** `cargo fmt` plus the doc-comment rewrite
+shifted three spans in `framework/aether/src/http2.rs` by +26/+28 lines: `:803` → `:829`
+(`07_limits_and_dos_mitigation.md:95`), `:901` → `:929` (matrix `:403`, PRR `:599`), `:1019` →
+`:1047` (matrix `:403`), and the three `cite_check.py` pins with them. `serve.rs` was deliberately
+edited comment-for-comment so it stayed at exactly **1068 lines**, which is what kept the two
+`serve.rs` pins (`:876-883`, `:943-948`) and every doc token naming them valid. The census is
+unchanged: **106 citations / 71 distinct spans / 16 live documents / 0 findings**, plus 49 citations
+in 8 dated snapshots.
+
+**The line-ending defect recurred, and was caught the same way.** A patch script read
+`FEATURE_COMPLETENESS_MATRIX.md` and `PRODUCTION_READINESS_REPORT.md` as text, split on `\n` and
+rejoined on `\r\n`, which wrote `CR CR LF` on all 796 and 1 648 lines of the two CRLF files. Caught
+by printing `CR` and `LF` counts after each write (`2 ×` the line count is the tell), restored from
+`HEAD`, and re-applied at byte level; the register's own append used a load/save pair that asserts
+`CR == CRLF` before touching a file. Track 105 recorded this exact failure mode once already; the
+rule now in practice is that every doc patch run ends by printing CR/LF counts for each file it
+touched, not by trusting the editor.
+
+**Fuzz, re-run over the changed parser.** Track 105 left this open ("measured before
+`classify_target` was in the parse path"). `cargo run --release` over the committed corpus, seed
+20261030, 120 s: **16 089 088 executions in 120.006 s** (134 069/s by the runner's own count),
+corpus 12 → 711 inputs, 709 outcome buckets, **0 crashes**, exit 0. `classify_target` runs inside
+the fuzzed path (`parse_request_head` / `parse_request` both call it), so the new target rules are
+now covered by the campaign that closed F-17.
+
+**Docs carried by this track.** `docs/04_security_and_rfc9112.md` gained the h2 half of §3.2 - all
+six test names, the `PROTOCOL_ERROR` boundary, the head-answered `CONNECT` and the `#` asymmetry -
+and its `:authority` sentence was corrected to quote the MUST and the SHOULD separately. Both
+specification files gained the same set as an append to their existing target item (EN item 5, AR
+item 4), so no coordinate below them moved. `FEATURE_COMPLETENESS_MATRIX.md`'s HTTP/2 row now names
+the four forms it enforces and its counts (49 → 55, 319 → 325 integration, 750 → 756 total) are
+re-read from the per-target `test result:` lines; `BASELINE_MEASUREMENTS.md` and the readiness
+report's seventeenth reading carry the same recount; `framework/README.md` carries the fuzz re-run.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+**756 passed / 0 failed / 1 ignored** across 64 `test result:` lines, split from those per-target
+lines as 416 unit over 21 targets + 325 integration over 27 targets + 15 doc over 16 doc runs, with
+`http2_e2e` at 55 and `http_conformance` at 7; govtests 94 tests, OK; cite 106 citations / 71 spans /
+16 live documents, 0 findings, plus 49 citations in 8 dated snapshots; evidence 33 documents / 0
+findings; validate exit 1 with exactly the four pinned findings (PROB-0007 and PROB-0017 recycled,
+REQ-0001 allocated three times, REQ-0001 open-vs-history) and nothing else. Nothing pushed.
+
+**What stayed unverified.** No h2 client here ever sends a `Host` with no `:authority` *and* a
+non-empty authority-less `:path`, so the interaction of the fold with `HostValidation`'s missing-host
+half is only covered by the unit pair. The `#` and absolute-form `:path` asymmetries above are
+dependencies' behaviour, not ours, and nothing here proves what `h2` does with them beyond what the
+probe observed on one version (0.4.20). The hand-framed malformed-`:path` test depends on `h2`'s
+error codes staying `PROTOCOL_ERROR` for these three shapes. Nothing ran on Linux (task 5), and no
+performance number was measured by this track at all.

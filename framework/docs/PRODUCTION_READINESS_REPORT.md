@@ -567,7 +567,17 @@ is larger than the fifteenth reading's 308 mainly because tracks 87–104 added 
 (`aether-security` 42, `aether-middleware` 76), and track 105 added five `aether-http` parser
 tests, one `trie.rs` test and two `aether/src/http2.rs` tests for which host an HTTP/2 request
 resolves to, one of them replacing the test that pinned the opposite precedence; integration grew by the new `http_conformance` target (7) and the
-targets tracks 87–104 filled in. This describes the tree in the repository now.
+targets tracks 87–104 filled in. That reading described the track-105 tree; the seventeenth reading
+below supersedes it.
+
+Re-measured a seventeenth time 2026-10-30, same method, on the tree that carries track 106's HTTP/2
+request-target conformance: unit **416** (unchanged — track 106 added no in-crate test), integration
+**325** across the same 27 targets, doc **15** over 16 doc runs, 64 `test result:` lines, total
+**756 passed / 0 failed / 1 ignored**. Integration moved only in `tests/http2_e2e.rs`, 49 → 55: the
+server-wide `OPTIONS *` answer re-checked over h2, a `*` on a method that is not `OPTIONS`, a `:path`
+outside the forms RFC 9113 §8.3.1 allows, a `CONNECT` answered from the head, and two wire tests that
+read the `Host` a handler and the host policy both see after the `:authority` fold. This describes the
+tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -893,7 +903,9 @@ lockfile. No dependency was removed.
 10. ~~Run the fuzz target for a sustained period.~~ **Closed 2026-10-30 (track 102b):** the
     in-repo runner (12 seeds, seeded mutation, outcome buckets, crash artifacts) completed
     15 843 328 executions in 120.011 s at seed 20261030 with 0 crashes, and caught a
-    deliberately injected chunk-boundary panic at execution 6 507 with an artifact.
+    deliberately injected chunk-boundary panic at execution 6 507 with an artifact. Re-run on
+    2026-10-30 over the track-106 parser: **16 089 088 executions in 120.006 s** (134 069/s),
+    corpus 12 → 711, 709 outcome buckets, 0 crashes.
 
 ---
 

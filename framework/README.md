@@ -408,7 +408,9 @@ Track 102 added the two property suites (`http/tests/parser_properties.rs` 4,
 `router/tests/router_properties.rs` 4) and four `aether-fuzz` unit tests, and ran the in-repo fuzz
 runner (deterministic mutation over the committed corpus, crash artifacts on disk) for
 **15 843 328 executions in 120.011 s** at seed 20261030 with 0 crashes — a runner that was proved
-to fire by catching a deliberately injected chunk-boundary panic at execution 6 507.
+to fire by catching a deliberately injected chunk-boundary panic at execution 6 507. Track 106 re-ran
+it over its own parser change: **16 089 088 executions in 120.006 s** (134 069/s), corpus 12 → 711,
+709 outcome buckets, 0 crashes.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
 track-72/73 recount, then 540 from the 2026-10-27 track-86 tree; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read

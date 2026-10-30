@@ -70,6 +70,7 @@ checked against the heading the row says sits there.
 | 103 | register heading | `## Track 103`; roadmap §19 F-18 (row 103, closes the row) |
 | 104 | register heading | `## Track 104`; register B22 (closed) |
 | 105 | register heading | `## Track 105`; no register item and no roadmap F-item named this defect |
+| 106 | register heading | `## Track 106`; closes what `## Track 105` named unverified — the four request-target forms over HTTP/2, the `:authority`-over-`Host` fold on the wire — and re-runs the F-17 fuzz figure over `classify_target` |
 
 ## Rule from 2026-10-27
 
