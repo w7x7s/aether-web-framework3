@@ -1068,7 +1068,7 @@ true of a named past tree and cannot be made true of this one ("on `e81efed` the
 | subprotocol negotiation / permessage-deflate not implemented | **HALF-CLOSED 2026-10-29 (track 95)** | negotiation delivered: `ws_subprotocols` on `AetherApp`/`RouteGroup`, `websocket/src/handshake.rs::select_subprotocol` (RFC 6455 §4.2.2, the route's declaration order is the preference), the echoed line written by the `101` in `aether/src/app.rs`, and `400` on an unmatched offer. Permessage-deflate stays open (owner-deferred), so `websocket/src/lib.rs` now says only that |
 | TLS: OCSP attach-only, no revocation enforced | VERIFIED then, **CLOSED 2026-10-30 (track 101)** | the module doc of `aether/src/tls.rs` described the limit, and `DEPLOYMENT.md` plus the matrix row stated it. Track 101a added `TlsCertSet::with_crl` (issuer-signed PEM/DER list, its own window, leaf serial) and track 101b made `with_ocsp` validate the staple (successful state, CertId serial and both issuer hashes, `good` status, `thisUpdate`/`nextUpdate` window, GeneralizedTime fields, issuer or authorised-responder signature); 15 revocation unit tests (six CRL, nine OCSP), 13 OCSP mutants and five CRL mutants. The remaining limit is the honest one: nothing fetches from a CA, so refresh is the operator reloading the set |
 | JWT not reachable from `aether` | VERIFIED | `aether/Cargo.toml` dependencies list has no `aether-security` |
-| fuzz target compiles, was never fuzzed | VERIFIED | `tests fuzz_targets\http_parse_fuzz.rs … 0 passed` in the test run; no `cargo-fuzz` corpus in the repo |
+| fuzz target compiles, was never fuzzed | **CLOSED 2026-10-30 (track 102b)** | was `tests fuzz_targets\http_parse_fuzz.rs … 0 passed` and no corpus anywhere; now 12 committed seeds under `framework/fuzz/corpus/http_parse/`, a seeded runner with outcome buckets and crash artifacts (`framework/fuzz/src/lib.rs`), 15 843 328 executions in 120.011 s at seed 20261030 with 0 crashes, and the oracle proved to fire by a deliberately injected chunk-boundary panic caught at execution 6 507 |
 | extension payloads are not priced by the scheduler memory budget (PROB-0016) | VERIFIED | `grep -rn "extension" scheduler/src/*.rs` → no matches |
 | the read buffer's reserved block, not its length, is the memory a large upload really holds (PROB-0008) | VERIFIED by falsification, 2026-10-23 | with the read site temporarily on `conn_buf.len() as u64`, `buffered_body_is_priced_by_the_block_the_allocator_handed_out` failed and its `--nocapture` poll trace held `registered_memory_bytes` at **1,474,617 B** for **1,441,792 B** uploaded; on the capacity charge the same test passes (`scheduling` target 15/15). The companion release policy is equally measured: replacing only its `if` condition with `if false` makes the pre-existing `idle_sockets_are_charged_what_they_hold_not_what_they_could_reach` fail at `registered_memory_bytes: 1073031`. Both temporary edits were reverted and the revert confirmed by `grep` before the gate run |
 | extensions slice test counts (8 unit / 6 wire / 3 over h2 / fresh-map non-alloc) | VERIFIED | `grep -c` on `aether/src/extensions.rs` → 8; `tests/tests/extensions_e2e.rs` → 6; `http2_e2e.rs:1399,1423,1460`; test at `extensions.rs:148` |
@@ -4879,6 +4879,163 @@ exist — they are added with these sections.
 **Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
 `target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
 718 passed / 0 failed / 1 ignored across 58 `test result:` lines; govtests 94 passed / 0 failed;
+cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
+citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
+exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001
+open under a past ID) and nothing else. Nothing pushed.
+
+## Track 102a — eight properties, and the eleven mutants that had to break them (2026-10-30)
+
+Row 102 opens here with F-16. Every parser and router test in the suite is an example: it names an
+input the author thought of and checks the answer. A property quantifies over inputs instead, and
+`proptest` shrinks a failing case to something small enough to keep in the test file. That makes the
+suite's own sensitivity a measurable thing rather than an impression: the properties were written,
+then the code was broken on purpose eleven times, and each break had to be named by a property.
+
+**Decisions.**
+
+- **New integration targets, not `#[cfg(test)]` modules.** `http/tests/parser_properties.rs` and
+  `router/tests/router_properties.rs` drive only the public surface (`RequestView::parse`,
+  `parse_request`, `parse_request_head`, `awaits_100_continue`, `ChunkedBodyDecoder`, `RadixRouter`),
+  so they pin the exported API as well as the behaviour. `proptest` 1.12 is a workspace dev-dependency;
+  no runtime crate depends on it.
+- **Both parser entry points on every property that can carry them.** `RequestView::parse` is the
+  Content-Length-only path embedded callers and the fuzz target use; `parse_request` is what the
+  runtime calls. The first mutation run is why: two mutants of the *buffered* path survived in the
+  first draft, because the round-trip and the prefix property only drove `parse_request`. The
+  properties now drive both, and the two mutants were re-run against the strengthened property.
+- **A zero-copy oracle, not only "no panic".** The arbitrary-bytes property asserts the consumed
+  length is inside the input, that `split_at` re-joins `path` and `query_str` into the request
+  target, and — when a body is present — that it is a borrow *inside the caller's buffer*. Without
+  that last assertion a parser that copied the body would pass a "did it parse" oracle unseen.
+- **The router property makes the shared parameter level hostile.** A radix level is shared by
+  siblings, so `/api/{zz<name>}…/tail` is registered *first*: the parameter nodes then carry the
+  sibling's names, and only `resolve_keys` restamping from the answering leaf can produce the
+  target route's names. The static-versus-parameter property registers the parameter route first
+  and disambiguates its generated token by appending `~`, so precedence cannot come from insertion
+  order or from an accident of the alphabet.
+- **`failure_persistence: None` in every `ProptestConfig`.** Proptest otherwise writes a
+  `.proptest-regressions` file beside the source (in an integration test it warns that it cannot
+  find `lib.rs`). A passing run should not leave untracked files in the tree, and the mutation
+  driver — which runs the test binaries between a patch and its revert — must not either.
+
+**Mutation matrix.** Eleven mutants, one rule each; every one was killed by a named property. The
+driver patches the source, runs the two test binaries with `--test-threads=1`, restores the file and
+verifies its hash (writes are retried: Windows can refuse a write while a test binary still holds
+the file).
+
+| mutant | killed by |
+| --- | --- |
+| P1 premature completion: clamp the required length to what arrived | `every_proper_prefix_of_a_request_is_incomplete` |
+| P1b same, in the incremental path | `every_proper_prefix_of_a_request_is_incomplete` |
+| P2 consumed length: report the head length instead of head+body | `a_valid_request_round_trips_through_the_parser` |
+| P2b same, in the incremental path | `a_valid_request_round_trips_through_the_parser` |
+| P3 query split: never split the request target at `?` | `a_valid_request_round_trips_through_the_parser` |
+| P4 header collection: drop the first field line | `a_chunked_body_decodes_the_same_however_its_wire_is_split`, `a_valid_request_round_trips_through_the_parser`, `every_proper_prefix_of_a_request_is_incomplete` |
+| P5 chunk payload: copy every buffered byte instead of the chunk remainder | `a_chunked_body_decodes_the_same_however_its_wire_is_split` |
+| R1 param names: never restamp captures with the matched route's names | `declared_param_names_extract_their_segments_in_order` |
+| R2 precedence: try single-segment parameters before static children | `a_static_segment_beats_a_parameter_segment` |
+| R3 405 bitmask: overwrite the allowed set instead of unioning branches | `an_unserved_method_on_an_existing_path_is_405_with_the_union` |
+| R4 404 vs 405: report `NotFound` for a path that exists under another method | `an_unserved_method_on_an_existing_path_is_405_with_the_union` |
+
+**What the first run taught.** Two mutants survived, and neither was a test that asserted the wrong
+thing — both were a property that never reached the code being broken. The fix was to strengthen
+the properties (drive both entry points) and to add the two incremental-path mutants (P1b, P2b), so
+the pair of paths is now covered on both sides. That is the rule this track leaves behind: a
+surviving mutant is evidence about the *tests* first, and only a reason to doubt the code second.
+
+**Tests.** Eight, all of them properties rather than examples:
+`an_arbitrary_byte_sequence_never_panics`, `a_valid_request_round_trips_through_the_parser`,
+`every_proper_prefix_of_a_request_is_incomplete`,
+`a_chunked_body_decodes_the_same_however_its_wire_is_split`,
+`a_registered_static_route_matches_its_own_path`,
+`declared_param_names_extract_their_segments_in_order`,
+`a_static_segment_beats_a_parameter_segment`,
+`an_unserved_method_on_an_existing_path_is_405_with_the_union`. The arbitrary-bytes property runs
+512 cases (each up to 4 KiB); the others use proptest's default 256 and generate from the same
+grammar the parser accepts, so a failure is a request, not noise.
+
+**Recount.** 718 → 726: eight integration tests in two new targets (25 checked-in targets now,
+`parser_properties.rs` 4 and `router_properties.rs` 4). The unit split is unchanged.
+
+**Documentation.** The matrix's *Property-based tests* row flips to `VERIFIED_IMPLEMENTED` with the
+eight properties named and the eleven mutants cited; both `README.md` files carry the eight
+properties in the suite sentence, and the matrix status section and PRR §3 move together.
+
+**Settling the tree.** No pinned span points into either new test file, so `cite` has nothing to
+re-pin; `govtests` needs the index row to name a heading that exists — this one and track 102b's are
+added with these sections.
+
+## Track 102b — a fuzz run whose oracle was proved to fire (2026-10-30)
+
+Row 102 closes here with F-17. The matrix had been honest that the fuzz target compiled and had never
+been run, and PRR §9 item 10 said the same. `cargo-fuzz` needs a nightly toolchain and libFuzzer's
+sanitizer runtime; this host is stable Windows MSVC, where neither exists. The choice was between a
+run that cannot happen here and one whose limits are written down.
+
+**Decisions.**
+
+- **An in-repo runner, with its limits in the module doc rather than implied.** `framework/fuzz`
+  gains a library (`src/lib.rs`) whose `exercise` calls every public parse entry point on a byte
+  string and asserts the parser's own framing invariants; the binary is a thin CLI around
+  `campaign`. The doc states both limits: there is no coverage instrumentation (a "bucket" is an
+  outcome hash, so this is outcome-guided, not coverage-guided), and a panic without memory
+  corruption is what this catches — unsafe code and allocator misuse still need ASan.
+- **Deterministic by seed.** SplitMix64 from one seed, no clock, no thread RNG: the same seed and
+  corpus replay the same sequence, and a saved artifact replays as an ordinary seed (copy it into
+  `fuzz/corpus/http_parse/`, which is exercised before any mutation).
+- **Outcome buckets on a logarithmic size scale.** The first 120 s run filled the 4 096-input corpus
+  cap in ten seconds because a linear length bucket made almost every mutated length its own
+  outcome. `scale(n)` buckets by the order of magnitude of the consumed length instead; the final
+  run's corpus growth decelerates instead of saturating.
+- **The committed corpus is part of the repository.** Twelve seeds under `fuzz/corpus/http_parse/`:
+  a plain GET, a query string, a Content-Length POST, a chunked POST with an extension and a
+  trailer, two pipelined requests, duplicate `Content-Length`, `Content-Length` plus
+  `Transfer-Encoding`, HTTP/1.0, `Expect: 100-continue`, a truncated head, a truncated chunked
+  body, and a 256-byte binary blob with NUL and 0xFF runs. The campaign exercises all of them before
+  it mutates anything, so a broken seed fails the run immediately.
+- **A crash is an artifact and a non-zero exit.** The input is written to `fuzz/artifacts/` and the
+  process exits 1, the way a sanitizer crash ends a libFuzzer run; usage errors exit 2. The
+  directory is created on demand and does not exist in a clean tree.
+
+**The oracle was proved to fire, not assumed to.** A one-line mutant dropped the `data.len() -
+self.pos < 2` length guard on the chunk-terminating CRLF. At seed 1 the campaign panicked at
+execution 6 507 with `range end index 6 out of range for slice of length 5`, wrote
+`fuzz/artifacts/crash-seed1-iter6507.bin` (8 192 bytes — the maximum input length) and exited 1.
+The source was restored and hash-verified, and the artifact deleted. Without this step "0 crashes"
+would only have meant "the oracle never spoke".
+
+**The run.** `cargo run -p aether-fuzz --release -- --seconds 120 --seed 20261030` on 2026-10-30:
+**15 843 328 executions in 120.011 s** (132 016/s by the runner's own count), corpus grown from 12
+to 719 inputs, 717 outcome buckets, **0 crashes**. The result is durable here and in the matrix row;
+the log lived in `C:/tmp` and is not cited, because scratch directories are deleted.
+
+**Limits, stated so the row is not overread.** No sanitizer and no edge coverage (see above);
+single-threaded, in-process, and therefore blind to races; the seeds are hand-written, so the
+campaign explores around the request grammar rather than proving the grammar complete; the corpus
+cap means a late run spends its time near the cap rather than in new territory. What the run does
+establish is that 15.8 million mutated requests crossed every public parse entry point without a
+panic, and that the harness reports one when it happens.
+
+**Tests.** Four unit tests in the crate: the generator is deterministic and bounded, every
+committed seed passes, the mutation cap is honoured, and a bounded 2 000-iteration campaign finishes
+without a crash (so the campaign loop itself is covered without a wall-clock dependency).
+
+**Recount.** 726 → 730: four `aether-fuzz` unit tests. 408 unit + 310 integration + 12 doc over 62
+`test result:` lines, 25 integration targets, 0 failed, 1 ignored.
+
+**Documentation.** The matrix's *Fuzz target* row replaces "compiled, not fuzzed" with the campaign
+result, the corpus, the injected-panic proof and the stated limits; PRR §9 item 10 and matrix
+recommendation 12 are closed; PRR's "not verified" list now names memory-unsafety only; the
+roadmap's F-17 row, row 102 and §19.1's matrix count move to 120 / 4 / 10; both `README.md` files
+carry the campaign sentence; the Arabic guides' stale `http2_e2e` counts were re-derived while the
+counts were being swept (37 → 43 → 49, with the per-track deltas named, and `http2.rs`'s 12 unit
+tests → 14). The fuzz crate's unused `aether-core` dependency was removed rather than documented as
+a wart.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+730 passed / 0 failed / 1 ignored across 62 `test result:` lines; govtests 94 passed / 0 failed;
 cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
 citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
 exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001

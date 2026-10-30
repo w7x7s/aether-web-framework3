@@ -383,9 +383,9 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-30 on the track-101 tree) is **718 tests, 0 failures, 1 ignored** — 404 unit +
-302 integration + 12 doc tests over 58 `test result:` lines — with
-the integration half spread over 23 checked-in targets: 73 raw-socket end-to-end tests in
+The suite (re-measured 2026-10-30 on the track-102 tree) is **730 tests, 0 failures, 1 ignored** — 408 unit +
+310 integration + 12 doc tests over 62 `test result:` lines — with
+the integration half spread over 25 checked-in targets: 73 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 49 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
@@ -401,6 +401,11 @@ extension tests, and it is *not* `a_peer_that_vanishes_mid_body_leaves_no_regist
 app comes from `build_app(None)`, which installs no middleware); 57 tests for the protocol-independent
 `aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 18 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
+Track 102 added the two property suites (`http/tests/parser_properties.rs` 4,
+`router/tests/router_properties.rs` 4) and four `aether-fuzz` unit tests, and ran the in-repo fuzz
+runner (deterministic mutation over the committed corpus, crash artifacts on disk) for
+**15 843 328 executions in 120.011 s** at seed 20261030 with 0 crashes — a runner that was proved
+to fire by catching a deliberately injected chunk-boundary panic at execution 6 507.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
 track-72/73 recount, then 540 from the 2026-10-27 track-86 tree; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read

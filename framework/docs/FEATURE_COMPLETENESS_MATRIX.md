@@ -114,9 +114,9 @@ row was exercised by tests or a live server check.
   and two doc tests took it to 631, and track 98c's twenty `csrf.rs` unit tests plus nine
   `csrf` wire tests plus one `enable_csrf` doc test took it to 661. Every
   number comes from the same per-target `test result:` recount, not from a doc; the chain above is
-  history). On the track-101 tree the split is
-  **404 unit tests** in the crates, **302 integration tests
-  across 23 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
+  history). On the track-102 tree the split is
+  **408 unit tests** in the crates (four of them the `aether-fuzz` campaign's own tests), **310 integration tests
+  across 25 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -136,8 +136,8 @@ row was exercised by tests or a live server check.
   `sim` 9, `user_middleware` 13, `pump_head_of_line` 8, `handler_exec_semantics` 9,
   **`response_exit` 5**, **`extensions_e2e` 8**, **`facade_wiring` 4**, `memory_reprice` 4,
   `stress` 2,
-  `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
-  and **12 doc tests** over 15 doc runs.
+  `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate, and the two property suites — `http/tests/parser_properties.rs` 4 and `router/tests/router_properties.rs` 4)
+  and **12 doc tests** over 16 doc runs. Track 102 took the total from 718 to 730: eight property tests in two new targets and four `aether-fuzz` unit tests.
   Inside the 90-test `aether` lib total, the per-file split recounted from the files (`cargo test -p
   aether --lib -- --list`) is `tls.rs` 25 TLS unit tests (15 of them revocation), `app.rs` 17,
   `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1 and
@@ -272,7 +272,7 @@ HTTP/1.1 loop. Server push is not implemented. Windows-only verification — see
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 88 crate tests; fuzz target |
+| HTTP/1.1 request parsing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `http/src/parser.rs`; 100 crate tests passing (1 ignored) plus 4 property tests in `http/tests/parser_properties.rs`; fuzz target |
 | Strict header/request-target validation | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `httparse` + hostile-input tests |
 | Content-Length framing | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Exact consumed-offset and partial-read tests |
 | Chunked request decoding | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | Single/multi chunk, extensions, trailers, pipelining tests; live upload |
@@ -424,12 +424,12 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Feature | Aether | Axum | Actix Web | Evidence |
 |---|---|---|---|---|
-| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 375 in-crate tests, re-measured 2026-10-29 on the track-98c tree (`cargo test --workspace`: 661 passed / 0 failed / 1 ignored, incl. 274 integration across 21 targets + 12 doc) |
-| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 274 tests across 21 checked-in targets (counted from the per-target `test result:` lines, 2026-10-29, track-98c tree), largest being `tests/http_e2e.rs` (73 raw-socket wire tests), `tests/http2_e2e.rs` (40), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19) |
+| Unit tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 408 in-crate tests, re-measured 2026-10-30 on the track-102 tree (`cargo test --workspace`: 730 passed / 0 failed / 1 ignored, incl. 310 integration across 25 targets + 12 doc over 16 doc runs) |
+| Integration tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | 310 tests across 25 checked-in targets (counted from the per-target `test result:` lines, 2026-10-30, track-102 tree), largest being `tests/http_e2e.rs` (73 raw-socket wire tests), `tests/http2_e2e.rs` (49), `scheduler/tests/engine.rs` (21), `tests/extractors.rs` (19), next the two property suites (`http/tests/parser_properties.rs` 4, `router/tests/router_properties.rs` 4) |
 | End-to-end wire tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `framework/tests/tests/http_e2e.rs`: routing, pipelining, chunked bodies (including one split across reads and one answered by `Expect: 100-continue`), duplicate headers, multipart, static ranges, the opt-in directory listing and pre-compressed static selection, CORS, limits, HTTP/1.0 close-by-default with the version echoed, Host allow-list refusing before routing, 429 + `Retry-After`, panic isolation, timeout, shutdown, WebSocket upgrade/echo/close, and fifteen tests that register a WebSocket route (by `app.ws` or a group `.ws`) *and* install middleware (recounted mechanically from the file: chain runs, refusal before `next` answers, refusal after `next` answers, a post-`next` stall times out at 504, panic maps to 500, a chain forked into `tokio::spawn` still gets the guard's own answer and no handover, an abandoned chain future never starts a session, editing the public header map neither grants nor revokes an upgrade, group middleware wraps a group WS route, middleware registered after the route does not wrap it, a non-`GET` refused before the chain (counter, not just `405`), a hand-built `101` refused with `500`, that refusal's scope, a per-route chain wrapping one WS route's upgrade request, and a per-route guard refusing one upgrade), plus shutdown sending a `1001` going-away close frame and the receive loop returning on it, plus a handler that never returns to `recv` still aborted at the shutdown grace |
-| Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs`; compiled, not fuzzed for a sustained run here |
+| Fuzz target | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `fuzz/fuzz_targets/http_parse_fuzz.rs` drives a deterministic mutation campaign over `RequestView::parse`, `parse_request_head`, `parse_request`, `awaits_100_continue` and the incremental chunked decoder, from 12 committed seeds under `fuzz/corpus/http_parse/`; a panic is saved under `fuzz/artifacts/` and exits non-zero. Run on 2026-10-30 (release, seed 20261030): **15 843 328 executions in 120.011 s**, corpus grown to 719 inputs, 717 outcome buckets, **0 crashes**. The oracle was proved to fire: a one-line chunk-boundary mutant (`data.len() - self.pos < 2` dropped) was caught at execution 6 507 with an 8 192-byte artifact. Stated limits: no `cargo-fuzz`, no sanitizer and no coverage instrumentation (buckets hash parse outcomes, not edges), so memory-unsafety still needs ASan on a Linux host |
 | Test client / request builder | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether::test_client::{TestClient, TestRequest, TestResponse}`: real HTTP/1.1 over loopback, request builder, JSON/form helpers, graceful shutdown; 12 wire tests in `tests/tests/test_client.rs` |
-| Property-based tests | NOT_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | No proptest integration |
+| Property-based tests | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `proptest` 1.12 as a dev-dependency of `aether-http` and `aether-router`. Four parser properties (`http/tests/parser_properties.rs`): arbitrary bytes never panic any entry point; a generated well-formed request round-trips method, target, query, headers, body and exact consumed length through both `RequestView::parse` and `parse_request`; every proper prefix is `Ok(None)` rather than prematurely complete; a chunked body decodes identically however its wire is split. Four router properties (`router/tests/router_properties.rs`): a registered static route matches itself; declared `{names}` are the capture keys in declaration order even when a sibling route registered those nodes first; a literal beats a parameter sibling; an unserved method on an existing path is 405 with the exact union of the path's methods, and an absent path is 404. Eleven targeted mutants — seven parser (premature completion, consumed length and query split, with the first two broken in each entry point) and four router (restamped names, precedence, the 405 union and 404 versus 405) — were each killed by a named property; see the register entry for track 102a |
 
 ## WebSocket
 
@@ -475,9 +475,9 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 119 |
+| VERIFIED_IMPLEMENTED | 120 |
 | PARTIALLY_IMPLEMENTED | 4 |
-| NOT_IMPLEMENTED | 11 |
+| NOT_IMPLEMENTED | 10 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
 | UNWIRED_IMPLEMENTATION | 0 |
@@ -527,8 +527,11 @@ the rows again: **118 / 5 / 11 / 0 / 0 / 0 / 2 = 136** on the track-100b tree. T
 appearance of the section-versus-table drift (tracks 96, 98b, and now 99–100), always the same
 way: a row is flipped in the table and this summary is not re-run. Track 101 moved *OCSP stapling /
 revocation* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` (the offline CRL and OCSP
-enforcement of 101a/101b), and this section was re-run with the flip in the same commit:
-**119 / 4 / 11 / 0 / 0 / 0 / 2 = 136** on the track-101 tree.
+enforcement of 101a/101b), and this section was re-run with the flip in the same commit.
+Track 102 did not move a status for *Fuzz target* (it was already verified) but replaced
+its "compiles" evidence with a sustained campaign, and flipped *Property-based tests*
+from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`; this section was re-run in the same
+commit: **120 / 4 / 10 / 0 / 0 / 0 / 2 = 136** on the track-102 tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The
@@ -606,8 +609,11 @@ mapping* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` without adding o
     them; re-measure before/after at several concurrency levels. Do not assume zero-copy wins
     end-to-end.
 11. Arena integration, *if* profiling shows allocator time in the request path.
-12. Run the fuzz target for a sustained period; it compiles and has unit-level hostile-input
-    coverage, but no long fuzzing campaign was run here.
+12. ~~Run the fuzz target for a sustained period.~~ **Closed 2026-10-30 (track 102b).**
+    The in-repo runner completed 15 843 328 executions in 120.011 s at seed 20261030
+    (12 seeds, corpus 719, 717 outcome buckets, 0 crashes) and caught a deliberately
+    injected chunk-boundary panic at execution 6 507. It is outcome-guided, not
+    coverage-guided, and it does not replace ASan on a host that has one.
 
 ### HTTP/2 follow-ups (found while verifying the protocol stage, 2026-10-21)
 13. ~~**Two enforced limits are not operator-configurable.**~~ **Closed 2026-10-22.**

@@ -100,13 +100,13 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-101 tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-102 tree):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 119 |
+| VERIFIED_IMPLEMENTED | 120 |
 | PARTIALLY_IMPLEMENTED | 4 |
-| NOT_IMPLEMENTED | 11 |
+| NOT_IMPLEMENTED | 10 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -125,8 +125,9 @@ that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table be
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
 one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
 117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
-The 2026-10-30 recount reads 119 / 4 / 11 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
-between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, and the
+The 2026-10-30 recount reads 120 / 4 / 10 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
+between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, track 102
+flipped *Property-based tests* to verified, and the
 count includes the row that had lost its closing pipe (131 rows on 2026-10-20 after the TLS work;
 the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
 
@@ -584,7 +585,7 @@ The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
 
-**Not verified:** sustained fuzzing (the fuzz target compiles but was not run), behavior behind
+**Not verified:** memory-unsafety under the fuzz campaign — the runner proves no panic, not no undefined behavior, because no ASan/libFuzzer toolchain exists on this host — behavior behind
 a real TLS proxy, WebSocket compression (not implemented; subprotocol negotiation is no longer in
 this list — track 95 delivered it), and any HTTP/3 behavior
 (not implemented). HTTP/2 is **no longer** in this list — it has 37 wire tests on the current tree
@@ -870,7 +871,10 @@ lockfile. No dependency was removed.
    validation and rate limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
-10. Run the fuzz target for a sustained period.
+10. ~~Run the fuzz target for a sustained period.~~ **Closed 2026-10-30 (track 102b):** the
+    in-repo runner (12 seeds, seeded mutation, outcome buckets, crash artifacts) completed
+    15 843 328 executions in 120.011 s at seed 20261030 with 0 crashes, and caught a
+    deliberately injected chunk-boundary panic at execution 6 507 with an artifact.
 
 ---
 
