@@ -21,8 +21,10 @@ coordinates replaced with the span their sentence describes (8 of the 14 documen
 Track 92 extended the sweep to the teaching set under `framework/docs/`: 27 citations over 24
 spans, 21 of them spans the root set never cited; 10 coordinates were corrected, and a
 comma-separated pair (`error.rs:33,37`) rewritten as two citations the parser can read. Track 98c
-taught the CSRF layer in `docs/04` and `docs/09` and pinned the five spans those sections name, so
-the census after all three sweeps is 101 citations over 71 distinct spans in 15 live documents.
+taught the CSRF layer in `docs/04` and `docs/09` and pinned the five spans those sections name.
+Track 104 made the production readiness report a live document — it had carried the snapshot marker
+while later tracks edited its maintained sections — so the census is 106 citations over 71 distinct
+spans in 16 live documents.
 
 A dated record is the one legitimate exception. It states the tree as it stood on its date, so its
 coordinates cannot be re-checked against today's source, and "fixing" them would falsify the
@@ -32,7 +34,7 @@ record. Such a document must be named in `SNAPSHOTS` *and* carry
 
 as its first line (after any BOM). Both halves are required so that exemption is a reviewed edit:
 a listed document without its marker fails, a marker whose date disagrees with the list fails, and
-a document that is not listed may not carry the marker at all. The nine current snapshots hold 61
+a document that is not listed may not carry the marker at all. The eight current snapshots hold 49
 further citations, reported separately and never validated.
 
 Two citation forms exist and both are read:
@@ -95,7 +97,6 @@ SNAPSHOTS: dict[str, str] = {
     "framework/docs/BENCHMARKS.md": "2026-10-18",
     "framework/docs/CONSOLIDATED_FINAL_REPORT.md": "2026-10-18",
     "framework/docs/FINAL_REPORT.md": "2026-10-18",
-    "framework/docs/PRODUCTION_READINESS_REPORT.md": "2026-10-18",
     "framework/docs/perf-baseline/BASELINE-2026-10-19.md": "2026-10-19",
     "framework/docs/perf-baseline/BASELINE-2026-10-20-SCHED-ROTATION.md": "2026-10-20",
     "framework/docs/perf-baseline/lock-split-2026-10-20/SUMMARY.md": "2026-10-20",

@@ -1,18 +1,24 @@
-<!-- cite-check: snapshot 2026-10-18 -->
 # Aether Production-Readiness Report
 
-**Date:** 2026-10-18
-**Workspace:** `aether-web-framework/framework` (no VCS metadata in this snapshot)
+**Report date:** 2026-10-18
+**Last revised:** 2026-10-30 (track 104)
+**Workspace:** `aether-web-framework/framework`
 **Toolchain:** rustc 1.98.1 (48a229cea 2026-09-01), cargo 1.98.1, edition 2024
 
-> **Protocol and crate-wiring status have moved since this date.** Everything below is the
-> 2026-10-18 record and is
-> left unedited. As of 2026-10-21 Aether also speaks HTTP/2 — over TLS when ALPN negotiates `h2`,
-> and over cleartext on a listener that opts into `AetherApp::enable_h2c` — and HTTP/3 remains
-> unimplemented. As of 2026-10-28 (track 91) `aether` depends on `aether-security` and
-> `aether-openapi` and re-exports them, so every sentence below that either crate is unreachable
-> from the facade describes the 2026-10-18 tree. The live statement is
-> [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
+> **This file holds a dated record and statements that are maintained, and it now says which is
+> which.** §1, §4, §6, §7 and §10 describe the 2026-10-18 tree; §2 is its 2026-10-18 summary
+> with the dated re-measurements appended to it; §3, §5, §8 and §9 are kept current; §11–§18
+> are dated addenda describing the tree of their own date. A coordinate inside a
+> dated section is written as "line N of <file>", optionally anchored to a commit, and is not
+> re-checked; a coordinate in §3/§5/§8/§9 names the code as it is now and is pinned in
+> `cite_check.py`, so moving that code fails the gate. The row-by-row authority for status remains
+> [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md), which is where track 103's
+> *Secret management* refusal is recorded.
+>
+> Until track 104 this file carried a `cite-check: snapshot` marker. The marker said the text was
+> the unedited 2026-10-18 record; twelve later commits had edited §3, §5, §8 and §9, so it exempted
+> live claims from the only check that would have caught a stale one — and all five live
+> coordinates it hid had drifted. The register's B22 keeps that finding.
 
 This report records what was actually changed, tested, and measured. Where a claim could not
 be verified in this environment it is marked as such.
@@ -92,7 +98,7 @@ comparable with published framework benchmarks.
   the HTTP/2 preface on a listener that called `AetherApp::enable_h2c`. This bullet said "HTTP/2 …
   not implemented" in the 2026-10-18 body; it was corrected on 2026-10-21 after the protocol stage
   landed — **§11 is the record of that stage**, and the matrix row at
-  `FEATURE_COMPLETENESS_MATRIX.md:134` is the current statement of what the server speaks.
+  the matrix's HTTP/2 row is the current statement of what the server speaks.
 
 ---
 
@@ -407,8 +413,8 @@ or it will report a falsely improved lint count. `cargo test --workspace` has no
 its tallies are printed by the test binaries, and the two runs above produced identical per-target
 numbers.
 
-The `--all-targets` failure this table used to record was `clippy::unused_io_amount` at
-[`framework/tests/tests/tls_e2e.rs:452`](../tests/tests/tls_e2e.rs): the single-byte TLS read loop
+The `--all-targets` failure this table used to record was `clippy::unused_io_amount` in the
+single-byte TLS read loop of [`framework/tests/tests/tls_e2e.rs`](../tests/tests/tls_e2e.rs), at its line 452:
 discarded the returned count, and that lint is **deny-by-default correctness**, so clippy reported
 an error rather than a warning. It was **pre-existing at the `HEAD` of 2026-10-21** — pinned as
 `git show 907dfcd^:framework/tests/tests/tls_e2e.rs`, whose line 452 is the `tls.read(&mut byte)`
@@ -461,8 +467,8 @@ consecutive run with identical per-target tallies: unit **271** (`aether` 33 →
 **474 passed / 0 failed / 1 ignored**. A fifth run the same day, after the pre-commit path
 verification had added its one invariant comment to `app.rs`, reproduced the identical per-target
 tallies — same 271 / 198 / 5, same 50 result lines, same total. A sixth, on the tree this slice
-ships — after the rationale comment that had sat above the `E4003` emission at `app.rs:100` was
-deleted, leaving that change a single line — reproduced them again, and the six new tests re-run one
+ships — after the rationale comment that had sat above the `E4003` emission at line 100 of
+`aether/src/app.rs` on that tree was deleted, leaving that change a single line — reproduced them again, and the six new tests re-run one
 at a time each report `1 passed`. The readings above are kept as dated history of the trees they
 measured; the sixth describes the tree in the repository.
 
@@ -580,7 +586,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:525`; PROB-0022, closed).
+`framework/aether/src/http2.rs:896`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -798,12 +804,14 @@ lockfile. No dependency was removed.
 
 1. ~~Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).~~
    **Delivered 2026-10-24 (D9), in the framework's own shape.** The bound is a local trait,
-   `E: IntoResponseError` (`aether/src/app.rs:121-159`), not `IntoResponse for AetherError`:
+   `E: IntoResponseError` (`framework/aether/src/app.rs:123-165`), not `IntoResponse for
+   AetherError`:
    re-bounding the blanket to `E: IntoResponse` was measured to answer an `Err` with **200**,
    because the same blanket serves `&'static str`, whose response is a successful plain-text one.
-   The error type declares its status — `&'static str`/`String` at `:161-179`, `AetherError` at
-   `:181-214` (`Io`/`DependencyCycleDetected` 500, `Timeout` 504) — the blanket impl at `:216-249`
-   builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
+   The error type declares its status — `&'static str`/`String` at
+   `framework/aether/src/app.rs:167-185`, `AetherError` at `framework/aether/src/app.rs:187-220`
+   (`Io`/`DependencyCycleDetected` 500, `Timeout` 504) — the blanket impl at
+   `framework/aether/src/app.rs:222-263` builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
    message while handing it to the reporter (PROB-0009). Pinned by
    `a_handler_error_answers_400_and_says_so_in_the_body` and
    `typed_handler_errors_answer_their_own_class`.
@@ -1316,8 +1324,8 @@ Two claims the falsification corrected, rather than confirmed:
    registered for `POST`, the guard answered `405` before the chain and removing it handed a `POST`
    a `101`.
 2. **The hand-built `101` is already body-less.** The HTTP layer refuses a body and a
-   `Content-Length` for any 1xx ([`framework/http/src/response.rs:292-294,302-304`](../http/src/response.rs)
-   — both gated by `status_forbids_body` at `:338` — unit-tested at `response.rs:730-748`),
+   `Content-Length` for any 1xx ([`framework/http/src/response.rs`](../http/src/response.rs), lines 292-304 on that
+   tree — both gated by `status_forbids_body` at its line 338 and unit-tested at lines 730-748),
    so what the client receives is `HTTP/1.1 101` with the ordinary post-pass headers (`Date`,
    `X-Request-ID`), no `Sec-WebSocket-Accept`, no body, and a connection that still serves HTTP/1.1 —
    the earlier draft's "post-pass included, body and all" was an assumption the wire did not support.
@@ -1325,7 +1333,7 @@ Two claims the falsification corrected, rather than confirmed:
 **Suite after this round.** `cargo test --workspace` → **458 passed / 0 failed / 1 ignored**
 (262 unit + 191 integration across 15 targets + 5 doc tests), `cargo check --workspace --all-targets`
 clean. The `cargo clippy --workspace --all-targets` gate is still red for the same pre-existing
-reason recorded in §5 (`clippy::unused_io_amount` at `tests/tests/tls_e2e.rs:452`), and the release
+reason recorded in §5 (`clippy::unused_io_amount` at line 452 of `tests/tests/tls_e2e.rs`), and the release
 build was not re-run for these three tests. Windows only: `PROB-0012` (Linux/macOS) stays open, and
 no performance claim is made — these tests add server-side assertions, not measured throughput.
 
@@ -1407,7 +1415,7 @@ contract test, one scope test added), `http2_e2e` 27 unchanged. `cargo check --w
 --all-targets` clean, `cargo build --workspace` finished clean. `cargo clippy --workspace` is still
 **39** diagnostics and still carries no correctness-class lint, so this change added none; `cargo
 clippy --workspace --all-targets` is still **red** for the same pre-existing reason recorded in §5
-(`clippy::unused_io_amount`, `tests/tests/tls_e2e.rs:452`), which this round did not touch — the
+(`clippy::unused_io_amount`, line 452 of `tests/tests/tls_e2e.rs`), which this round did not touch — the
 release build was not re-run.
 
 **Re-run after the last edit.** The final change to the code was comment-only: the short note above
@@ -1418,7 +1426,8 @@ ignored (262 + 192 + 5, `http_e2e` 45, `http2_e2e` 27), `cargo check --workspace
 `cargo build --workspace` clean,
 `cargo clippy --workspace` → 39 diagnostics and 0 errors (the per-crate `generated N warnings`
 summaries are 7, so 46 lines total), `cargo clippy --workspace --all-targets` → still exactly one
-error, the same pre-existing `tls_e2e.rs:452`. The `serve.rs` locations went from 442/458 to 445/461 —
+error, the same pre-existing line 452 of `tls_e2e.rs`. The `serve.rs` locations went from 442/458 to
+445/461 —
 the fourth shift §5's invariant note has recorded — and none of the four (`87`, `192`, `445`, `461`)
 falls inside the upgrade branch (239–346). That is the invariant form, and the coordinate is only its
 snapshot.
@@ -1532,12 +1541,12 @@ PROB-0028 read as: `max_body_bytes` is advertised as a 2 MiB body cap, while wha
 applies first is a budget over the **wire** bytes a connection has buffered. The measurement confirmed
 the mismatch and the reason for it, and located the two enforcements:
 
-- the parser bounds the **decoded** body — the declared `Content-Length` at
-  [framework/http/src/parser.rs:262](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/http/src/parser.rs#L262),
-  the cumulative chunked decode at `:647` and `:664`, and HTTP/2's DATA payloads at
-  [framework/aether/src/http2.rs:432](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/http2.rs#L432);
-- the connection bounds the **wire** at
-  [framework/aether/src/app.rs:2330](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/aether/src/app.rs#L2330):
+- the parser bounds the **decoded** body — the declared `Content-Length` at line 262 of
+  [framework/http/src/parser.rs](../http/src/parser.rs),
+  the cumulative chunked decode at its lines 647 and 664, and HTTP/2's DATA payloads at line 432 of
+  [framework/aether/src/http2.rs](../aether/src/http2.rs);
+- the connection bounds the **wire** at line 2330 of
+  [framework/aether/src/app.rs](../aether/src/app.rs):
   `conn_buf.len() + n > max_header_bytes + max_body_bytes`, which on the defaults is a
   2,105,344-byte budget, answered 413 with `Connection: close`.
 
@@ -1547,7 +1556,7 @@ byte (`1\r\nx\r\n`) plus a fixed 62-byte head, so the reachable payload ceiling 
 measured rather than derived: **350,879 payload bytes served with 2,105,341 on the wire, 350,880
 refused with 2,105,347** — 16.7 % of the 2 MiB the field is named after, and a fifth of what the
 parser would have accepted. `a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes`
-([framework/tests/tests/http_e2e.rs:1654](file:///c/Users/hamza/Desktop/nwfm/aether-web-framework/framework/tests/tests/http_e2e.rs#L1654))
+([framework/tests/tests/http_e2e.rs](../tests/tests/http_e2e.rs):1654)
 holds both halves on two live connections and asserts the served one reaches the handler whole. Three
 mutants were run against it, each with its red pre-declared: disabling the guard's wire comparison
 answers the refused request 200 — so the refusal is the guard's, not the parser's, which would have
@@ -1601,7 +1610,7 @@ Nothing in this section is a request-per-second or latency result.
 
 §17's green count came from the tree before its own commits. Re-running the same ladder on the
 committed tree returned `TEST=101`: `a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the_stream`
-failed at `framework/tests/tests/http2_e2e.rs:1487` on `e81efed` — the assertion sits at `:1502` after
+failed at line 1487 of `framework/tests/tests/http2_e2e.rs` on `e81efed` — the assertion sits at line 1502 after
 this section's own edits — with `a declared extension outlived its HTTP/2 stream` (`left: 32768,
 right: 0`) while passing 3/3 run alone: a load-only failure, and the report keeps it red rather than
 folding it into the 527.
@@ -1610,10 +1619,10 @@ The cause was the test, not the server. Both memory-release tests cited as evide
 the §16-era extension-pricing test and the older finished-stream test, in
 `framework/tests/tests/http2_e2e.rs` — took their baseline as `layer.resources().registered_memory_bytes`
 immediately after the client handshake. The connection's own charge — `CONN_BASE_MEMORY`, 32 KiB,
-`framework/aether/src/scheduling.rs:61` — is admitted by the server's accept task, not by the client's
+line 61 of `framework/aether/src/scheduling.rs` — is admitted by the server's accept task, not by the client's
 handshake, so under suite load the sample read 0 and the settle assertion then waited for a stream's
 charge to fall to a baseline that never included the connection. The third test of that shape in the
-same file (`:888`) already did it correctly: wait for `CONN_BASE_MEMORY`, then assert it.
+same file (line 888) already did it correctly: wait for `CONN_BASE_MEMORY`, then assert it.
 
 Both raced sites now wait and assert the same way. The assertions are shown to have teeth rather than
 assumed to: with the handler's admission guard deliberately leaked in `serve.rs`'s `dispatch`
@@ -1622,7 +1631,7 @@ so the baseline is exactly the connection's charge and a leaked stream registrat
 the fix, three consecutive `cargo test --workspace` runs each read **527 passed / 0 failed / 1
 ignored** over 50 `test result:` lines, and `cargo fmt --all -- --check` / `cargo clippy --workspace
 --all-targets -- -D warnings` remain clean (0 bytes / 0 warnings). One fixed-pause wait of the same
-class remains in that file — `:1531`, a `150 ms` sleep before the stream's charges are read — and is
+class remains in that file — line 1531, a `150 ms` sleep before the stream's charges are read — and is
 recorded as unverified rather than rewritten on suspicion; the file's other two `150 ms` occurrences
-are an elapsed-time assertion (`:1251`) and a sleep inside a bounded poll loop (`:841`). Nothing in
+are an elapsed-time assertion (line 1251) and a sleep inside a bounded poll loop (line 841). Nothing in
 this section is a rate or latency result.

@@ -303,7 +303,10 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("framework/docs/ERROR_HANDLING_GUIDE_AR.md", names)
 
     def test_every_listed_snapshot_is_present_and_marked(self):
-        self.assertGreaterEqual(len(cc.SNAPSHOTS), 9, "the snapshot list shrank")
+        # Eight is the baseline since track 104 moved PRODUCTION_READINESS_REPORT.md out of
+        # the dated set: it is a live document now, so it is checked rather than exempted.
+        # A further shrink still has to be a reviewed edit that lowers this number.
+        self.assertGreaterEqual(len(cc.SNAPSHOTS), 8, "the snapshot list shrank")
         for rel, date in cc.SNAPSHOTS.items():
             path = REPO / rel
             self.assertTrue(path.is_file(), rel)

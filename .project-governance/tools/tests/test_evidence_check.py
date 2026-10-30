@@ -192,15 +192,17 @@ class RepositoryTest(unittest.TestCase):
         self.assertGreaterEqual(scanned, 30, "the document glob found almost nothing")
         self.assertEqual(findings, [], "\n".join(f"{f.where}: {f.message}" for f in findings))
 
-    def test_the_corpus_still_exercises_the_pattern(self):
-        # A clean run is also what a pattern that matches nothing produces. The four
-        # `file:///c/Users/...` links in `PRODUCTION_READINESS_REPORT.md` are the tokens that keep
-        # this gate tested by its own corpus; if they go, relax this deliberately and say why.
+    def test_the_docs_carry_no_machine_absolute_path(self):
+        # Track 104 made this gate's corpus empty on purpose: the last four tokens were the
+        # `file:///c/Users/...` links in `PRODUCTION_READINESS_REPORT.md`, and an absolute path
+        # resolves on exactly one machine. The old test required at least one such token to keep
+        # the pattern exercised; the fixtures above now prove the detector, and this test asserts
+        # the stronger invariant -- no document names a path on the machine that wrote it. A token
+        # that happens to resolve inside the repository is still a defect here, which is why this
+        # checks the tokens rather than the resolver's findings.
         docs = sorted({p for pattern in ec.DOC_GLOBS for p in REPO.glob(pattern) if p.is_file()})
         tokens = [tok for doc in docs for _, tok in ec.citations_in(doc)]
-        self.assertGreaterEqual(
-            len(tokens), 1, "no machine-absolute path anywhere in the docs, so a broken pattern is invisible"
-        )
+        self.assertEqual(tokens, [], f"machine-absolute path in the docs: {tokens}")
 
 
 if __name__ == "__main__":
