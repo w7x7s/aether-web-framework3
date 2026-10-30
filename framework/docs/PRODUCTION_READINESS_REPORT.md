@@ -100,12 +100,12 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-100b tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-101 tree):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 118 |
-| PARTIALLY_IMPLEMENTED | 5 |
+| VERIFIED_IMPLEMENTED | 119 |
+| PARTIALLY_IMPLEMENTED | 4 |
 | NOT_IMPLEMENTED | 11 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
@@ -125,14 +125,15 @@ that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table be
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
 one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
 117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
-The 2026-10-30 recount reads 118 / 5 / 11 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
-between statuses and added the row that had lost its closing pipe (131 rows on 2026-10-20 after the
-TLS work; the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
+The 2026-10-30 recount reads 119 / 4 / 11 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
+between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, and the
+count includes the row that had lost its closing pipe (131 rows on 2026-10-20 after the TLS work;
+the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3,
 HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
 and WebSocket compression (11
-`NOT_IMPLEMENTED` and 5 `PARTIALLY_IMPLEMENTED` rows on
+`NOT_IMPLEMENTED` and 4 `PARTIALLY_IMPLEMENTED` rows on
 2026-10-30 — the 19/6 this paragraph carried was off by one in each column, the same drift the
 improvement register records, and response streaming plus static-file `sendfile` left the list in
 track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed;
@@ -704,10 +705,13 @@ build took 44.26 s.
 
 ### Remaining security gaps
 
-1. **TLS is in-process, but revocation is not.** `aether::tls` terminates TLS 1.3/1.2 with SNI and
-   live reload; it enforces no CRL/OCSP and validates nothing about the peer (server-side only, as
-   for every public web server). `TlsCertSet::with_ocsp` can attach a response an operator obtains
-   elsewhere. Self-signed/CA material is the operator's to supply, and `require_tls(true)` is
+1. **TLS is in-process; revocation is enforced only from operator-supplied material.** `aether::tls`
+   terminates TLS 1.3/1.2 with SNI and live reload, and since track 101 refuses revocation material
+   it cannot validate: `TlsCertSet::with_crl` checks the list's issuer signature and own window and
+   refuses a listed leaf serial, and `TlsCertSet::with_ocsp` accepts only a successful, current,
+   correctly signed response that names this leaf. Nothing fetches from a CA — refresh is the
+   operator's reload — and no peer certificate is validated (server-side only, as for every public
+   web server). Self-signed/CA material is the operator's to supply, and `require_tls(true)` is
    opt-in — a listener with a certificate still answers plaintext HTTP/1.1 on the same port unless
    asked not to.
 2. **`Host` allow-list is opt-in, not on by default** (`enable_host_validation`). A deployment
@@ -861,7 +865,9 @@ lockfile. No dependency was removed.
    live reload); bearer authentication and the forwarded-client identity (tracks 98b and 98a)
    made cookie-less APIs authenticable and rate limiting correct behind a proxy, and the
    cookie-authenticated form arrived on 2026-10-29 (track 98c, see item 3 above). OCSP/CRL
-   enforcement is still open. (Host validation and rate limiting landed on 2026-10-20 too.)
+   enforcement landed on 2026-10-30 (track 101: `with_crl`, and `with_ocsp` only after the response
+   proves it covers this chain, is current and is signed; both offline, refreshed by reload). (Host
+   validation and rate limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
    header map allocation, handler spawn/timeout structure, and wire-size reduction.
 10. Run the fuzz target for a sustained period.

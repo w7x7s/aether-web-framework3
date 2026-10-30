@@ -113,9 +113,10 @@ row was exercised by tests or a live server check.
   `aether-security/src/auth.rs` unit tests, one facade unit test, three `bearer_auth` wire tests
   and two doc tests took it to 631, and track 98c's twenty `csrf.rs` unit tests plus nine
   `csrf` wire tests plus one `enable_csrf` doc test took it to 661. Every
-  number comes from the same per-target `test result:` recount, not from a doc). Split as
-  **375 unit tests** in the crates, **274 integration tests
-  across 21 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
+  number comes from the same per-target `test result:` recount, not from a doc; the chain above is
+  history). On the track-101 tree the split is
+  **404 unit tests** in the crates, **302 integration tests
+  across 23 checked-in targets** (`http_e2e` 73 raw-socket wire tests — the
   WebSocket-middleware/upgrade-gate family, which now covers a non-`GET` refused before the chain, a
   hand-built `101` refused with `500`, that refusal's scope, an `HTTP/1.0` upgrade refused with `400`
   before any session starts, a per-route chain on a WS route, a per-route guard refusing the upgrade,
@@ -126,7 +127,8 @@ row was exercised by tests or a live server check.
   delivery tests, one where the client half-closes after uploading and one where it neither shuts
   down nor drops its write half, plus one that pins the wire boundary itself — the same 1-byte-chunk
   framing served at 350,879 payload bytes and refused with `413` at 350,880;
-  `http2_e2e` 40, whose connections are built three ways — 19 `H2Client::connect` over TLS with ALPN
+  `http2_e2e` 49 (40 when this breakdown was taken, plus three streaming tests in track 99 and six
+  streamed-request tests in track 100b), whose connections are built three ways — 19 `H2Client::connect` over TLS with ALPN
   `h2`, 18 `H2Client::connect_plain` over cleartext h2c (including the two disconnect-cancellation
   tests), and 3 that hand-frame the socket: the
   preface-only close and the two concurrency-cap tests that share one overflow helper —
@@ -135,16 +137,19 @@ row was exercised by tests or a live server check.
   **`response_exit` 5**, **`extensions_e2e` 8**, **`facade_wiring` 4**, `memory_reprice` 4,
   `stress` 2,
   `policy_extension` 2, `error_reporting` 1, `connection` 3 in the `aether-runtime` crate)
-  and **9 doc tests**.
-  Inside the 68-test `aether` lib total, the per-file split recounted from the files is `tls.rs` 10
-  TLS unit tests, `app.rs` 17, `extensions.rs` 17, `transport.rs` 3, `static_dir.rs` 7 and `http2.rs` 14 HTTP/2 unit tests (5 request-head
+  and **12 doc tests** over 15 doc runs.
+  Inside the 90-test `aether` lib total, the per-file split recounted from the files (`cargo test -p
+  aether --lib -- --list`) is `tls.rs` 25 TLS unit tests (15 of them revocation), `app.rs` 17,
+  `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1 and
+  `http2.rs` 14 HTTP/2 unit tests (5 request-head
   translation, 2 response-body pricing over a scheduled connection, 1 drain deadline, 4 added 2026-10-26
   that drive the pricing step and the refusal path directly (three body-shape cases for
   `price_response_body` and one `read_body` registration case), 1 more the same day —
   `every_body_this_framework_produces_is_a_block_the_budget_can_name`, which calls the producers instead
   of describing them, and 1 in track 89 naming the canonical `413` phrase a refusal carries) — earlier
   versions of this line said 9 TLS
-  unit tests, then 5 `http2.rs` tests, which were stale counts, not different definitions.
+  unit tests, then 5 `http2.rs` tests, then 10 TLS tests and a 68-test lib total at track 100b — each
+  stale when read, not a different definition.
 - An independent-client run, 2026-10-20: `cargo run -p aether-tests --example h2_interop_server`
   (certificate minted in memory, nothing written to disk) served to **Node.js 24.18's built-in
   `http2`** (nghttp2 stack, not rustls/h2). Observed: ALPN `h2`, GET/HEAD/POST with body+header+query
@@ -373,10 +378,10 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 | CSRF protection | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED (ecosystem) | Opt-in app-wide `AetherApp::enable_csrf(CsrfTokens::new(secret, CsrfConfig))`: signed double-submit. A safe response (GET/HEAD/OPTIONS/TRACE, RFC 9110 §9.2.1) that does not already carry a cookie this secret signed issues `aether_csrf=nonce.mac` — 16 random bytes, HMAC-SHA256 over their base64url text, `SameSite=Lax`, `Secure` by default, `Path=/`, no `Domain`, not `HttpOnly` — and puts the same string in the `CsrfToken` extension the handler renders. An unsafe method must echo it in exactly one `x-csrf-token` field; every missing, mismatched, unsigned, duplicated or doubled credential is one `403` with an empty body, refused before the handler runs and without issuing a token. A valid cookie is reused rather than rotated so an already-rendered form keeps working, a planted one is replaced by a freshly signed one, `exempt_prefixes` skips machine endpoints, and no token is issued on a preflight or on a response ≥ 400. 20 unit tests in `aether-security/src/csrf.rs` and 9 wire tests in `tests/tests/csrf.rs` |
 | CSP | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in `Content-Security-Policy` header applied by `SecurityHeadersMiddleware`, emitted byte for byte as configured and never duplicated over a handler's own header. A policy may name `{nonce}`: the serving core draws 16 random bytes per request (`aether_security::CspNonce`, base64url), substitutes the same token into the header and into the request extensions the handler reads, and refuses the request with `500` rather than serve a guessable nonce when the OS RNG fails; with no nonce available the source expression is removed rather than emitted empty. `csp_hash_sha256` renders a `'sha256-…'` source expression for markup that cannot carry an attribute. Verified by `a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it`, `a_policy_without_the_nonce_placeholder_draws_nothing` and the `csp.rs`/`security.rs` unit tests. Not implemented: `Content-Security-Policy-Report-Only` and `report-to`/`report-uri`, and there is no template engine to inject the nonce into markup automatically — the handler renders it |
 | HSTS | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED | Opt-in; default `max-age=31536000` |
-| TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 9 unit tests in `aether/src/tls.rs` + the 11 wire tests in `tests/tls_e2e.rs`, plus live runs against clients that are not rustls: Windows curl/Schannel (built **without** HTTP/2 — `--http2` is refused by that binary) negotiated ALPN `http/1.1` and received `HTTP/1.1 200 OK` through the TLS record on the same port an `h2` client was using, and Python/OpenSSL did the same. Node.js `http2` negotiated `h2` and completed the HTTP/2 exchange over **both TLS 1.3 (`TLS_AES_128_GCM_SHA256`) and TLS 1.2 (`ECDHE-ECDSA-AES128-GCM-SHA256`)** (`examples/h2_interop_server`). Untrusted CA ⇒ curl exit 60; a h2c preface ⇒ immediate EOF until `enable_h2c` opts that listener in |
+| TLS termination | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | `aether/src/tls.rs` on `rustls` + `tokio-rustls`, pinned to the **ring** provider (aws-lc-rs compiles C through cmake and would make Windows support depend on an external toolchain); TLS 1.3 + TLS 1.2, no client auth. `AetherApp::tls` / `tls_from_files` / `tls_from_pem`, optional `require_tls(true)` which closes a plaintext connection instead of answering it. PEM loading rejects an absent key, an encrypted key, and a key that does not match the chain (`CertifiedKey::from_der` SPKI comparison, so `KeyMismatch` is its own error, not a string match). 25 unit tests in `aether/src/tls.rs` (15 of them revocation: six CRL, nine OCSP) + the 11 wire tests in `tests/tls_e2e.rs`, plus live runs against clients that are not rustls: Windows curl/Schannel (built **without** HTTP/2 — `--http2` is refused by that binary) negotiated ALPN `http/1.1` and received `HTTP/1.1 200 OK` through the TLS record on the same port an `h2` client was using, and Python/OpenSSL did the same. Node.js `http2` negotiated `h2` and completed the HTTP/2 exchange over **both TLS 1.3 (`TLS_AES_128_GCM_SHA256`) and TLS 1.2 (`ECDHE-ECDSA-AES128-GCM-SHA256`)** (`examples/h2_interop_server`). Untrusted CA ⇒ curl exit 60; a h2c preface ⇒ immediate EOF until `enable_h2c` opts that listener in |
 | SNI / multiple certificates on one port | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | VERIFIED_IMPLEMENTED | A `ResolvesServerCert` picks the identity per handshake from a name table; names are normalised (lowercase, trailing root dot, length, IP literals refused) and a hello with an unknown or absent name gets the catch-all rather than a failed handshake. Exactly one catch-all is required at build time, so a table that cannot answer every client hello is refused with an error instead of silently aborting. webpki exposes no public SAN accessor, so names are operator-supplied, never parsed out of the DER (`sni_chooses_the_named_identity_and_unknown_names_use_the_default`) |
 | Live certificate reload (no restart) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE (ecosystem) | NOT_APPLICABLE (ecosystem) | `TlsAcceptor::replace_certificates` validates a complete new table first and then swaps one `Arc` under a lock: success is visible to the next handshake, failure leaves the currently-served chain byte-identical (asserted by `Arc::ptr_eq` before/after a rejected reload). A cert renewed by a cron job therefore needs no restart, and a bad reload cannot take TLS down. For Axum/Actix this is the TLS library's job, not a framework feature |
-| OCSP stapling / revocation | PARTIALLY_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | `TlsCertSet::with_ocsp` attaches a response to the served `CertifiedKey`, but this build neither fetches nor verifies one and enforces no CRL/OCSP — stated as a limit, not implied by the type existing |
+| OCSP stapling / revocation | VERIFIED_IMPLEMENTED | PARTIALLY_IMPLEMENTED (ecosystem) | PARTIALLY_IMPLEMENTED (ecosystem) | Offline by design and enforced at load time. `TlsCertSet::with_crl` accepts PEM or DER, verifies the signature with the chain's issuer (the second certificate, or the leaf when self-signed), refuses a stale or not-yet-valid list, and refuses the set when the leaf's serial is listed. `TlsCertSet::with_ocsp` staples a *basic* OCSP response only after proving: the envelope answered `successful`; one `SingleResponse` carries this leaf's serial and this issuer's name and key hashes (SHA-1 or SHA-256, recomputed with ring); that status is `good`; `thisUpdate` is not in the future and a present `nextUpdate` is still ahead; every time field is a GeneralizedTime, never read through asn1-rs' tag-blind accessors; and the signature verifies under the issuer's key or under an issuer-signed responder certificate carrying `id-kp-OCSPSigning`, named by `ResponderID` byKey or byName. Refused material is never stapled. 15 unit tests across both halves (`tls::`: six CRL, nine OCSP); 13 OCSP mutants and five CRL mutants, each rejected by a named test. Not implemented: fetching the response (the operator supplies it) and any refresh task beyond reloading the set |
 | `Host` header validation | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | Same feature as the middleware table row: opt-in `AetherApp::enable_host_validation`, applied after the head parses and before routing, static-file work or upgrade; 400 whose body never echoes the refused host. This row was stale (it still said "no host allow-list") while the feature and its wire test existed |
 | JWT validation (HS256) | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | Reachable from the facade as `aether::JwtValidator` and `aether::JwtValidationOptions` (the crate is also nameable as `aether::security` since track 91): alg pinning, exp/nbf/iat, iss/aud, canonical base64url, constant-time tag check. 7 unit tests in `aether-security` plus `a_jwt_verifies_through_the_facade`, which imports only `aether::`, verifies a precomputed HS256 token, and rejects the same claims under another key. The middleware that consumes it is the *Authentication middleware* row (track 98b) |
 | Constant-time comparison | VERIFIED_IMPLEMENTED | NOT_APPLICABLE | NOT_APPLICABLE | `aether::constant_time_eq` (and the module path `aether::security::constant_time_eq`) compares equal-length byte strings without early exit; the JWT path's tag check is `ring::hmac::verify`, also constant-time. Pinned by `constant_time_comparison_is_reachable_through_the_facade` |
@@ -470,8 +475,8 @@ release binary on 2026-10-25: reproducible evidence, though still not part of `c
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 118 |
-| PARTIALLY_IMPLEMENTED | 5 |
+| VERIFIED_IMPLEMENTED | 119 |
+| PARTIALLY_IMPLEMENTED | 4 |
 | NOT_IMPLEMENTED | 11 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -520,7 +525,10 @@ while this section still said 115 / 5 / 14), and *Streaming request bodies* left
 `VERIFIED_IMPLEMENTED` now that the HTTP/2 frontend streams too, and the section is recounted from
 the rows again: **118 / 5 / 11 / 0 / 0 / 0 / 2 = 136** on the track-100b tree. This is the third
 appearance of the section-versus-table drift (tracks 96, 98b, and now 99–100), always the same
-way: a row is flipped in the table and this summary is not re-run.
+way: a row is flipped in the table and this summary is not re-run. Track 101 moved *OCSP stapling /
+revocation* from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED` (the offline CRL and OCSP
+enforcement of 101a/101b), and this section was re-run with the flip in the same commit:
+**119 / 4 / 11 / 0 / 0 / 0 / 2 = 136** on the track-101 tree.
 
 The count is not a quality score: a `NOT_APPLICABLE` row (database pool, Redis) is not a
 deficiency, and several `NOT_IMPLEMENTED` rows are ecosystem features in Axum/Actix too. The

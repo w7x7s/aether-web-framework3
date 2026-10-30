@@ -122,8 +122,17 @@ Notes that matter in production:
 - **SNI:** `TlsAcceptorBuilder::insert(TlsIdentity::for_name("api.example.com", set)?)` for extra
   hostnames; exactly one catch-all identity is required, and a hello with an unknown name gets the
   catch-all rather than a failed handshake.
-- **Revocation is not enforced.** No CRL/OCSP source is wired; `TlsCertSet::with_ocsp` attaches a
-  response you obtained elsewhere, and nothing verifies it.
+- **Revocation is enforced from material you supply; nothing is fetched.** `TlsCertSet::with_crl`
+  parses a PEM/DER CRL, verifies the signature with the chain's issuer, and refuses a set whose
+  leaf serial it lists, a stale or not-yet-valid list, or a list signed outside the chain.
+  `TlsCertSet::with_ocsp` staples a *basic* OCSP response only after checking that it answered
+  `successful`, names this leaf (serial and both issuer hashes recomputed from the chain), reports
+  `good` with `thisUpdate` not in the future and `nextUpdate` still ahead, and is signed by the
+  chain's issuer or by an issuer-signed responder certificate carrying `id-kp-OCSPSigning`.
+  Invalid material is refused at load or reload time and never sent. Refresh remains yours: hand a
+  fresh list or staple to `replace_certificates`. A staple reaches a client only when that client
+  sent `status_request`, so this protects what the server agrees to serve rather than every
+  handshake.
 - **Timeouts:** the first byte is bounded by `read_timeout` (5 s default) and the handshake by
   `ServerLimits::tls_handshake_timeout` (10 s default) — a client that completes the TCP handshake
   and then stalls costs a task and a socket buffer for that long, no longer. The HTTP/2 handshake
@@ -137,7 +146,7 @@ Notes that matter in production:
   list is what makes them believable: without one every forwarded claim is ignored, and a chain
   that crosses a proxy you did not list is not transparent.
 
-Verified by 9 unit tests in `framework/aether/src/tls.rs` and 9 wire tests in
+Verified by 25 unit tests in `framework/aether/src/tls.rs` (15 of them revocation) and 11 wire tests in
 `framework/tests/tests/tls_e2e.rs`, which mint a throwaway CA and leaf per run with `rcgen`
 (no committed key material, no expiring fixtures) and drive real handshakes against a live
 `AetherServer`, including WSS, SNI selection by trust anchor, refused plaintext, and reload.

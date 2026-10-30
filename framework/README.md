@@ -75,7 +75,8 @@ rather than only by an external harness.
 
 HTTP/3, HTTP/2 server push, the `Upgrade: h2c` exchange (deprecated by RFC 9113 §3.1; cleartext
 HTTP/2 is served by prior knowledge through `enable_h2c` instead), literal
-`sendfile(2)`, and WebSocket permessage-deflate. Certificate revocation (OCSP/CRL) is not enforced.
+`sendfile(2)`, and WebSocket permessage-deflate. Fetching certificate revocation from a CA is not
+implemented — revocation is enforced offline from a CRL or OCSP response the operator supplies.
 This list is not exhaustive; the matrix is.
 
 ## Streaming request bodies
@@ -356,8 +357,10 @@ attribution in the earlier draft was wrong.
 - TLS is built in (`rustls`, pinned to the **ring** provider so Windows needs no external
   toolchain): `AetherApp::tls`, `tls_from_files`, `tls_from_pem`, optional `require_tls(true)`,
   SNI, and live certificate reload through `TlsAcceptor::replace_certificates`. Revocation is
-  **not** enforced — no OCSP verification and no CRL checking — so a revoked certificate keeps
-  being served until it is reloaded away.
+  enforced offline from material the operator supplies: `TlsCertSet::with_crl` refuses a leaf a
+  signed, current CRL lists, and `TlsCertSet::with_ocsp` staples only a successful, current,
+  correctly signed OCSP response that names this chain. Nothing fetches from a CA, so revoked
+  material is refused at load or reload time rather than discovered later.
 - The total receive deadline is its own setting (`AETHER_MAX_RECEIVE_TIME_SECS`), separate from the
   handler timeout (`AETHER_MAX_REQUEST_TIME_SECS`): a legitimately slow large upload no longer
   shares its budget with handler execution. Pinned in both directions by
@@ -380,7 +383,7 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-30 on the track-100b tree) is **703 tests, 0 failures, 1 ignored** — 389 unit +
+The suite (re-measured 2026-10-30 on the track-101 tree) is **718 tests, 0 failures, 1 ignored** — 404 unit +
 302 integration + 12 doc tests over 58 `test result:` lines — with
 the integration half spread over 23 checked-in targets: 73 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 49 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
