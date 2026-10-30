@@ -8,3 +8,6 @@ license.workspace = true
 aether-core = { path = "../core" }
 aether-http = { path = "../http" }
 smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

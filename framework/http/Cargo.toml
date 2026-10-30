@@ -10,3 +10,6 @@ bitflags.workspace = true
 smallvec.workspace = true
 bytes.workspace = true
 httparse.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

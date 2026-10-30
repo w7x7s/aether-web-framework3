@@ -43,6 +43,10 @@ ring = "0.17"
 flate2 = "1.0"
 brotli = "6.0"
 criterion = "0.5"
+# Property tests generate the inputs and shrink every failure to a minimal case, which is what
+# makes a parser/router invariant worth stating: the counterexample is small enough to keep in
+# the test file. Dev-only; no runtime code depends on it.
+proptest = "1.12"
 
 [profile.release]
 opt-level = 3
