@@ -1028,7 +1028,7 @@ proves the command ran, not that it reached the file under review.**
   any narrower command: if the output does not name the crate under review, the reading says nothing
   about it.
 
-### B22. A dated-record marker exempted a document that later tracks kept editing — OPEN (annotated, not resolved by track 98c)
+### B22. A dated-record marker exempted a document that later tracks kept editing — CLOSED 2026-10-30 (track 104)
 `framework/docs/PRODUCTION_READINESS_REPORT.md` was named in `SNAPSHOTS` and given
 `<!-- cite-check: snapshot 2026-10-18 -->` by track 92, as a dated record whose coordinates cannot be
 re-checked against a later tree. Four later tracks then edited the same file (tracks 94, 95, 97 and
@@ -1050,6 +1050,13 @@ true of a named past tree and cannot be made true of this one ("on `e81efed` the
   commit-anchored prose and pin the live ones. Until then the marker is a claim to distrust, and the
   file may not be edited silently again — an edit either carries a dated supersession note, as this
   track's did, or rewrites the whole document and the marker together.
+
+- **Closed 2026-10-30 (track 104), by the second of the two options.** The marker and the
+  `SNAPSHOTS` entry are gone; every historical coordinate became "line N of `<file>`" prose, anchored
+  to a commit where one names the tree; and the five live ones were re-derived and pinned —
+  `framework/aether/src/http2.rs:896` and the four `framework/aether/src/app.rs` spans. All five had
+  drifted while the marker exempted them. The split option was refused because two files carrying the
+  same live status is this repository's documented drift hazard. The change is recorded in Track 104.
 
 ---
 
@@ -5136,3 +5143,73 @@ in 15 live documents with 0 findings, plus 61 snapshot citations marked and not 
 33 documents / 0 findings; validate exit 1 with exactly the four pinned findings (PROB-0007 twice,
 PROB-0017 twice, REQ-0001 three times, REQ-0001 open under a past ID) and nothing else. Nothing
 pushed.
+
+## Track 104 — the readiness report becomes a checked live document (2026-10-30)
+
+Register **B22**. `framework/docs/PRODUCTION_READINESS_REPORT.md` carried `<!-- cite-check: snapshot
+2026-10-18 -->` and was named in `SNAPSHOTS`, so all 22 of its citations were exempt from
+`cite_check.py` — and four later tracks had nonetheless edited its maintained sections, so it was
+neither an honest record nor a checked live document. A hand re-derivation of the five citations
+that read as current found all five stale: the HTTP/2 tally named `http2.rs:525` where it now sits
+at `896`, and the four `app.rs` spans had each moved by two to fourteen lines. The marker was hiding
+exactly the drift it was supposed to prevent.
+
+**The decision: option B of B22, not the split.** B22 offered two resolutions. The split — a frozen
+2026-10-18 report plus a separate live readiness page — was refused: two files carrying the same
+live status is the documented drift hazard in this repository, and the matrix is already the
+row-by-row authority for status. So the report stays one file and now says which of its sections is
+which. §1, §4, §6, §7 and §10 describe the 2026-10-18 tree; §2 is its 2026-10-18 summary with the
+dated re-measurements appended; §3, §5, §8 and §9 are maintained and checked; §11–§18 are dated
+addenda describing the tree of their own date. The header gained `**Report date:** 2026-10-18` and
+`**Last revised:** 2026-10-30 (track 104)`, and the banner blockquote records the section inventory
+and why the marker had to go.
+
+**What changed in the text.** The 22 former citations split on inspection. The historical ones —
+statements about the tree of a named date — became "line N of `<file>`" prose, optionally anchored
+to a commit (`on e81efed, the assertion sits at line 1502`); that is honest about being a reading of
+that tree and cannot be mistaken for a current coordinate. The live ones were re-derived and pinned:
+five spans now sit in `cite_check.py`, `framework/aether/src/http2.rs:896` and
+`framework/aether/src/app.rs:123-165`, `:167-185`, `:187-220`, `:222-263`. `SNAPSHOTS` lost its
+readiness-report entry, the document lost its marker, and the dated set is now eight documents
+carrying 49 citations. The census moved from 101 citations over 71 spans in 15 live documents to
+**106 citations over 71 distinct spans in 16 live documents**, 0 findings. Two live claims about the
+census itself — the tool's own doc string and the matrix's *README / docs accuracy* row — were
+updated in the same change, including the row's "nine dated records", now eight.
+
+**The last machine-absolute paths.** §17's four Markdown links were spelled
+`file:///c/Users/hamza/...`, so they resolved on this machine and on no other — an export of the
+tree failed `test_every_absolute_path_in_the_docs_resolves_inside_the_repository` on exactly those
+four. They now name the repository-relative file, with their line numbers left in the prose, which
+is how a dated addendum should carry a coordinate. That emptied the evidence gate's corpus:
+`test_the_corpus_still_exercises_the_pattern` required at least one absolute token so that a pattern
+matching nothing could not pass silently, and its own comment asked that the removal be deliberate.
+It is replaced by `test_the_docs_carry_no_machine_absolute_path`, which asserts the stronger
+invariant — no document names a path on the machine that wrote it, whether or not that path resolves
+— while the fixture tests covering a dozen spellings keep the detector proved.
+
+**A test threshold that had to move with it.** `test_every_listed_snapshot_is_present_and_marked`
+refused a snapshot list shorter than nine, so that a removal would be a reviewed act rather than an
+accident. Track 104 is that reviewed act: the baseline is now eight, the comment beside it says why,
+and a further shrink must lower the number deliberately. The guard is kept, not removed.
+
+**Two checks of the new arrangement.** The report's own §5 tally was re-read against the file before
+it was pinned: `:896` is the `price_response_body` call in the HTTP/2 serve loop, and the pin names
+it, so an insertion above the span fails the gate. And the marker's absence is enforced from both
+sides — an unlisted document carrying the marker is a finding and a listed document without it is a
+finding — so the removal cannot be silently undone.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): the first run passed six gates and failed `govtests` on one assertion —
+`test_every_listed_snapshot_is_present_and_marked` refused the snapshot list for being shorter than
+nine. That is the guard doing its job, and the reviewed answer is to lower the baseline to eight and
+say why in the test, which is what this track did. Every later run passed all seven; the last one,
+taken after the governance notes and this §17 link fix, reported: fmt exit 0;
+clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests 736 passed / 0 failed / 1
+ignored across 63 `test result:` lines (the split is unchanged from track 103 — 409 unit over 21
+targets + 312 integration over 26 targets + 15 doc over 16 doc runs — because no Rust code changed);
+govtests 94 passed / 0 failed; cite 106 citations over 71 distinct spans in 16 live documents with 0
+findings, plus 49 citations in 8 dated snapshots marked and not validated; evidence 33 documents / 0
+findings; validate exit 1 with exactly the four pinned findings and nothing else. Commit A
+(`3b3f5b0`) was also exported to `C:/tmp` and checked as a plain tree, where the readiness report's
+links resolve like any clone: cite 106 / 0, evidence 33 / 0, govtests 94 OK — the export failure
+that reproduced at the parent commit no longer does. Nothing pushed.
