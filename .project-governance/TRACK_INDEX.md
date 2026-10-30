@@ -67,6 +67,7 @@ checked against the heading the row says sits there.
 | 101b | register heading | `## Track 101b`; roadmap §19 F-15 (row 101, closes the OCSP half and the F-15 row) |
 | 102a | register heading | `## Track 102a`; roadmap §19 F-16 (row 102, closes the property-test half) |
 | 102b | register heading | `## Track 102b`; roadmap §19 F-17 (row 102, closes the fuzz half and the row) |
+| 103 | register heading | `## Track 103`; roadmap §19 F-18 (row 103, closes the row) |
 
 ## Rule from 2026-10-27
 

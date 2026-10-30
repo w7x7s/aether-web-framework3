@@ -100,7 +100,7 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-30 on the track-102 tree):
+Status counts (136 audited rows, recounted mechanically on 2026-10-30; unchanged by track 103, which moved no status — the *Secret management* row keeps `NOT_IMPLEMENTED` as a documented non-goal and only its evidence cell changed):
 
 | Status | Rows |
 |---|---|

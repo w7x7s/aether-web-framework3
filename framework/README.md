@@ -383,13 +383,16 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-30 on the track-102 tree) is **730 tests, 0 failures, 1 ignored** — 408 unit +
-310 integration + 12 doc tests over 62 `test result:` lines — with
-the integration half spread over 25 checked-in targets: 73 raw-socket end-to-end tests in
+The suite (re-measured 2026-10-30 on the track-103 tree) is **736 tests, 0 failures, 1 ignored** — 409 unit +
+312 integration + 15 doc tests over 63 `test result:` lines — with
+the integration half spread over 26 checked-in targets: 73 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 49 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
-installed `aether::set_error_reporter` under the response's own `X-Request-ID`),
+installed `aether::set_error_reporter` under the response's own `X-Request-ID`), 2 credential-rendering
+tests in `security/tests/secret_rendering.rs` (the CSRF token's `Debug` is redacted and a refusal echoes
+no credential; `JwtValidator`, `BearerAuth` and `CsrfTokens` have no `Debug`, which three `compile_fail`
+doc tests enforce),
 19 extractor tests; 41 integration tests put at least one middleware in the chain (13 in
 `http_e2e.rs`, 13 in `user_middleware.rs`, 7 in `http2_e2e.rs`, 8 in `extensions_e2e.rs` — counted as
 test functions whose app ends up with a middleware, whether the `use_middleware` call is written in

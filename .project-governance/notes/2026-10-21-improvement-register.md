@@ -5040,3 +5040,99 @@ cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, 
 citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
 exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001
 open under a past ID) and nothing else. Nothing pushed.
+
+## Track 103 — secrets stay arguments, and no type renders one (2026-10-30)
+
+Row 103 closes here with F-18. The roadmap left the shape open — a redacting `Secret<T>` wrapper or a
+documented non-goal — so the track's first job was to enumerate what the framework holds and what it
+can print, because that inventory is what decides the question.
+
+**What holds a secret.** Secrets arrive as constructor arguments and are never fields of
+`AetherConfig`: the TLS material (`TlsCertSet`, `TlsIdentity`), the bearer validator (`JwtValidator`,
+`BearerAuth`), the CSRF key (`CsrfTokens`) — and the application's own values, which the framework
+never sees. The deployment docs' environment variables are the intended route. A configuration struct
+that carried them would put them in the one object the framework hands around, prints and clones.
+
+**The decision: a documented non-goal, not a wrapper.** A `Secret<T>` protects only the code that
+elects to use it. Nothing in the framework can require it, so it would be public API with no invariant
+behind it: an adopter who forgets the wrapper is exactly as exposed as before. What the framework can
+guarantee is the other half — **no framework type renders a secret**, whatever an application does with
+its own values. The matrix's *Secret management* row keeps `NOT_IMPLEMENTED` and takes that guarantee
+as its evidence cell; roadmap §19.6's non-goals table gains the row.
+
+**What the inventory found, and the one leak.**
+
+- **`CsrfToken` printed the live token.** It was `#[derive(Debug, Clone)]`, so any struct holding one
+  that derived `Debug` — a form context, an extracted handler argument, a test's assertion message —
+  carried the credential into a log. A form renders this token; a `{:?}` is not the place. `Debug` is
+  now manual and prints `CsrfToken(<redacted>)`, and `Clone` is unchanged, because the token is legitimately
+  copied into a markup layer. `as_str` stays the deliberate way to read it.
+- **The three key-holding types implement no `Debug` at all.** `JwtValidator`, `BearerAuth` and
+  `CsrfTokens` now each carry a `compile_fail,E0277` doc test that formats `{value:?}`; the snippet
+  compiles only if a `Debug` impl is added, which turns the doctest red ("Test compiled successfully,
+  but it's marked `compile_fail`"). This was verified by injecting `#[derive(Debug)]` on `CsrfTokens`
+  and watching exactly that message appear for `csrf::CsrfTokens (line 161)`, then restoring the file.
+  An autoref-specialization probe was the first attempt; on stable, method resolution stops at the
+  by-value candidate when its bound fails, and the probe dies with E0599 — the doctest is the
+  mechanism that works here.
+- **`BearerError` carries neither a reason nor the credential.** It is a unit struct, so a refusal
+  cannot echo the token that was refused. `CsrfError`'s rendering names the entropy source and nothing
+  about the key. `Extensions` prints its count and charged bytes, never a value; `LoggerMiddleware`
+  prints method, path and status.
+- **The TLS types' `Debug` was checked against the dependency source, not assumed.** `TlsCertSet` and
+  `TlsIdentity` derive `Debug` over `rustls::sign::CertifiedKey`, which derives it over
+  `cert: Vec<CertificateDer>`, `key: Arc<dyn SigningKey>` and `ocsp`. The public chain is *supposed* to
+  be printable; the question was the signing key. In `rustls` 0.23.46 the `ring` provider's
+  `RsaSigningKey`, `EcdsaSigningKey` and `Ed25519SigningKey` each print only their `algorithm`
+  (`src/crypto/ring/sign.rs:142,313,403`), and `ring`'s `hmac::Key` does the same. A new test in
+  `tls.rs` pins the rendering rather than the claim: it takes the private key's DER and PEM, keeps
+  12-byte windows that do not occur in the public chain (at least five must survive, or the scan is
+  declared vacuous), and searches `format!("{set:?}")` and `format!("{identity:?}")` for every window in
+  PEM text, lowercase hex (rustls's `Der` prints `0x` once for the whole payload, so the windows carry
+  no prefix) and `[a, b, …]`-delimited decimal form. A positive control asserts a mid-certificate
+  window *is* rendered, so the test cannot pass by searching an empty string.
+
+**The first oracle was insensitive, and that is this track's most useful finding.** The TLS test as
+first written passed against a mutant that leaked the key: it carried a `leaked_key_pem: Vec<u8>` field
+rendered through `Debug`, and the scan still reported clean. The decimal probe had built
+`format!("{:?}", window)` — brackets included — so it only matched a rendered slice that *began* at the
+window. Probing with the bracketed and comma-delimited forms a real `Vec<u8>` rendering emits made the
+same mutant fail at `aether\src	ls.rs:1173`, and the clean tree still pass. The lesson is the
+register's standing one about oracles: a test that passes is not evidence until a mutant it should kill
+has been killed by it.
+
+**Tests.** One unit test in `aether/src/tls.rs` (the rendering scan with its positive control), two
+integration tests in the new `aether-security` target `security/tests/secret_rendering.rs` — the CSRF
+token renders the placeholder and not the sentinel; a bearer refusal renders no credential in its
+`Display` or `Debug`, and the CSRF refusal names its entropy source — and three `compile_fail` doc
+tests, one per key-holding type.
+
+**Recount.** 730 → 736: one `tls.rs` unit test, two integration tests in a new target, three
+`compile_fail` doc tests. 409 unit + 312 integration over 26 targets + 15 doc over 16 doc runs, 63
+`test result:` lines, 0 failed, 1 ignored.
+
+**Documentation.** The matrix's *Secret management* row becomes the non-goal with its evidence; the
+matrix's unit/integration/doc counts, target list and per-file notes move to the track-103 tree; PRR §3
+records that the row's status is unchanged and only its evidence moved; both `README.md` files carry the
+guarantee and the new target; the Arabic guide gains a subsection stating where a secret is kept and
+that redacting an application's own value stays the application's job; roadmap §19.1's matrix count is
+re-stated as unchanged (no status moved, so 120 / 4 / 10 / 0 / 0 / 0 / 2 = 136 holds on this tree) and
+§19.6 lists the refused wrapper. The doc comments added to `jwt.rs` and `csrf.rs` moved every span below
+them: seven live citations in four documents failed with "the span's first line moved", and all seven
+were re-derived — `jwt.rs:84` → `:95`, `csrf.rs:242-247` → `262-267`, `292-300` → `312-320`, `310-324` →
+`330-344` — in the prose and in the pin table, which refuses a pin no citation uses. Re-running `cite`
+also exposed two stale `100 citations` claims (the tool's own doc string and the matrix's *README /
+docs accuracy* row) that had survived track 100's addition of the 101st; both now read 101. `govtests`
+needs the index row, added with this section.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): the first run failed two gates — `cite`, on the seven moved spans above, and
+`govtests` with it, because its repository-wide citation test runs the same check — and passed the
+other five. After the pins and the two stale counts were corrected, the second run: fmt exit 0;
+clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests 736 passed / 0 failed / 1
+ignored across 63 `test result:` lines (409 unit over 21 targets + 312 integration over 26 targets +
+15 doc over 16 doc runs); govtests 94 passed / 0 failed; cite 101 citations over 71 distinct spans
+in 15 live documents with 0 findings, plus 61 snapshot citations marked and not validated; evidence
+33 documents / 0 findings; validate exit 1 with exactly the four pinned findings (PROB-0007 twice,
+PROB-0017 twice, REQ-0001 three times, REQ-0001 open under a past ID) and nothing else. Nothing
+pushed.
