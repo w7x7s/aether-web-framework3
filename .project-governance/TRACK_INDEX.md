@@ -63,6 +63,8 @@ checked against the heading the row says sits there.
 | 99 | register heading | `## Track 99`; roadmap §19 F-09, F-10 (row 99, closes the row) |
 | 100 | register heading | `## Track 100 — a body`; roadmap §19 F-11 (row 100, closes the HTTP/1.1 half; the h2 half is 100b) |
 | 100b | register heading | `## Track 100b`; roadmap §19 F-11 (row 100b, closes the HTTP/2 half and the F-11 row) |
+| 101a | register heading | `## Track 101a`; roadmap §19 F-15 (row 101, closes the CRL half) |
+| 101b | register heading | `## Track 101b`; roadmap §19 F-15 (row 101, closes the OCSP half and the F-15 row) |
 
 ## Rule from 2026-10-27
 

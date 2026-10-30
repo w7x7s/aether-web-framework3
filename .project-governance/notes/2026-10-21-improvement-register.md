@@ -1066,7 +1066,7 @@ true of a named past tree and cannot be made true of this one ("on `e81efed` the
 | `max_concurrent_streams` (100) and `max_headers_count` (100) enforced but not operator-configurable | CLOSED 2026-10-22 | was `http/src/limits.rs:15,42` vs `app.rs:567-572` (only 5 fields mapped from `AetherConfig`); now both are `AetherConfig` fields + `AETHER_*` env vars, and `with_config`/`apply_config` share one `AetherApp::limits_for` derivation. `max_connections`, `read_timeout` and `tls_handshake_timeout` still have no public setter |
 | `WebSocketLimits` **is** operator-configurable | VERIFIED | `AetherApp::with_websocket_limits` — locate with `grep -n "fn with_websocket_limits" aether/src/app.rs` (this row cited `app.rs:1041` until 2026-10-23, when a hand check showed 1041 is an argument in the static-asset closure several functions earlier; the real signature is at `:1056`, doc comment from `:1053`. Per **B9** the row now carries a symbol anchor instead of a fresh coordinate) |
 | subprotocol negotiation / permessage-deflate not implemented | **HALF-CLOSED 2026-10-29 (track 95)** | negotiation delivered: `ws_subprotocols` on `AetherApp`/`RouteGroup`, `websocket/src/handshake.rs::select_subprotocol` (RFC 6455 §4.2.2, the route's declaration order is the preference), the echoed line written by the `101` in `aether/src/app.rs`, and `400` on an unmatched offer. Permessage-deflate stays open (owner-deferred), so `websocket/src/lib.rs` now says only that |
-| TLS: OCSP attach-only, no revocation enforced | VERIFIED | `aether/src/tls.rs:19-20, 156-159`; `DEPLOYMENT.md:115` and matrix `:256` state the limit |
+| TLS: OCSP attach-only, no revocation enforced | VERIFIED then, **CLOSED 2026-10-30 (track 101)** | the module doc of `aether/src/tls.rs` described the limit, and `DEPLOYMENT.md` plus the matrix row stated it. Track 101a added `TlsCertSet::with_crl` (issuer-signed PEM/DER list, its own window, leaf serial) and track 101b made `with_ocsp` validate the staple (successful state, CertId serial and both issuer hashes, `good` status, `thisUpdate`/`nextUpdate` window, GeneralizedTime fields, issuer or authorised-responder signature); 15 revocation unit tests (six CRL, nine OCSP), 13 OCSP mutants and five CRL mutants. The remaining limit is the honest one: nothing fetches from a CA, so refresh is the operator reloading the set |
 | JWT not reachable from `aether` | VERIFIED | `aether/Cargo.toml` dependencies list has no `aether-security` |
 | fuzz target compiles, was never fuzzed | VERIFIED | `tests fuzz_targets\http_parse_fuzz.rs … 0 passed` in the test run; no `cargo-fuzz` corpus in the repo |
 | extension payloads are not priced by the scheduler memory budget (PROB-0016) | VERIFIED | `grep -rn "extension" scheduler/src/*.rs` → no matches |
@@ -4709,3 +4709,177 @@ cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, 
 citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with exactly
 the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001 open
 under a past ID) and nothing else. Nothing pushed.
+
+## Track 101a — a revoked certificate is refused before it is served (2026-10-30)
+
+Roadmap §19 row 101 (F-15) opens with the offline half. TLS termination loaded whatever chain the
+operator supplied: `TlsCertSet::with_ocsp` attached a response nothing verified, no CRL path
+existed, and the module doc, `DEPLOYMENT.md` and the matrix row said so in the same words. A
+certificate the CA had revoked kept being served until someone noticed and removed it by hand.
+
+**Decisions.**
+
+- **Enforced at load and at reload, never per handshake.** `with_crl` runs once, at the point the
+  operator already chooses what is served, and a reload builds a new set through the same call
+  (`replace_certificates`), so a list cannot be installed once and then ignored by an acceptor that
+  never asks again. A per-handshake check would instead re-parse an ASN.1 list on the hot path or
+  cache one with no invalidation story.
+- **The issuer is the second certificate in the chain, or the leaf itself when the set is
+  self-signed.** Anything else is a guess about which key to trust; a chain that cannot name an
+  issuer fails the signature check rather than passing an unverified list.
+- **Signature, then window, then membership, in that order.** A tampered list must not be able to
+  revoke (or bless) a serial, so nothing is read out of it until its signature verifies against the
+  issuer's key.
+- **Its own window is required and checked both ways**: `thisUpdate` not in the future, and a
+  `nextUpdate` that exists and is still ahead. A list that never expires is a list nobody
+  refreshes — the same failure as no list at all arriving late.
+- **PEM or DER.** Every CA and every tool emits one or the other; `decode_pem_or_der` normalises
+  before parsing, and bytes that are neither are named (`RevocationUnusable("the CRL did not
+  parse")`) rather than skipped as if there were nothing to enforce.
+- **Nothing is fetched.** An offline build and an offline deployment behave identically; refresh
+  is the operator handing a fresh list to the same load or reload call. This is the dependency the
+  roadmap row named, and it is resolved by refusing to have it.
+
+**Dependencies.** `x509-parser` (with `verify`) was already in the build graph through `rcgen`;
+naming it makes CRL parsing a declared dependency rather than a transitive accident, and `time` is
+a dev-dependency so the tests build issue times relative to the clock instead of committing
+fixtures that expire.
+
+**Mutation check** (run on the completed tree, after 101b): five mutants, each disabling one rule,
+each killed by a named test — signature checked against the leaf instead of the issuer (four tests
+fail), future window ignored, stale window ignored, revoked serial ignored (two tests), and an
+issuer that is always the leaf (four tests). `restored: True`, `SURVIVORS/BROKEN: none`.
+
+**Tests.** `a_crl_that_lists_the_leaf_refuses_the_set`,
+`a_current_crl_that_lists_other_serials_leaves_the_set_servable`,
+`a_stale_or_not_yet_valid_crl_is_refused`,
+`a_crl_signed_outside_the_chain_or_tampered_with_is_unusable`,
+`the_crl_reads_as_pem_and_garbage_is_named`, `a_self_signed_set_is_checked_against_its_own_key`.
+The second and the sixth close the other direction: a current list about other serials does not
+block service, and a self-signed chain is checked against its own key instead of being refused for
+lacking a CA.
+
+**Scope.** Code and dependencies only. The documentation pass (module doc, `DEPLOYMENT.md`, the
+matrix row, PRR §3/§9/§10, `README.md`, both Arabic guides) is in 101b, so one set of sentences
+describes the final behaviour instead of being rewritten twice.
+
+**Commit.** `439f2c2` — `tls.rs` +297/−3, `Cargo.toml` +8, `Cargo.lock` +2.
+
+## Track 101b — a staple is checked before it can vouch for the chain (2026-10-30)
+
+Row 101 closes here. `with_ocsp` had taken bytes and stored them in `CertifiedKey.ocsp` for any
+client that sent `status_request`. RFC 6066 §8 lets such a client hard-fail on a stapled response
+it rejects, so the old behaviour could turn a server that meant to say nothing into one that says
+something false — and nothing in this build had ever read the bytes it attached.
+
+**Decisions.**
+
+- **A basic response that answered `successful`, or nothing.** The state is read first (ENUMERATED,
+  compared to 0), then the response type (`1.3.6.1.5.5.7.48.1.1`), then the OCTET STRING body.
+  `tryLater`, `internalError` and the rest are named from their RFC 6960 §2.3 values instead of
+  being reported as a parse failure.
+- **Coverage is recomputed, never compared to itself.** The `SingleResponse` must carry this
+  leaf's serial and both issuer hashes, hashed from this chain with the CertId's own declared
+  algorithm — SHA-1 and SHA-256 are the two this build computes, anything else is refused. A
+  response whose only entry is for another certificate is refused by the `covered` guard, not
+  accepted because *a* status was present.
+- **`good` only.** `revoked` is `CertificateRevoked` (the same variant the CRL path returns, so a
+  caller does not have to know which source refused it); `unknown` is `RevocationUnusable`,
+  because a responder that does not know is not evidence that the certificate is fine.
+- **A window in both directions, with `nextUpdate` required.** `thisUpdate` may not be in the
+  future, `nextUpdate` must exist and be ahead. An open-ended `SingleResponse` is refused for the
+  reason the CRL path refuses a list without an expiry: a staple nobody has to refresh is one
+  nobody notices going stale.
+- **The signer is whichever `ResponderID` names — and only then is its key used.** If the ID names
+  the issuer by key (SHA-1 of the SPKI, the algorithm RFC 6960 leaves unnamed and the field settled
+  on) or by name, the issuer's key verifies the signature. If it names anyone else, that
+  certificate must be included in the response, signed by this chain's issuer, and carry
+  `id-kp-OCSPSigning`; otherwise the response is refused rather than checked against the issuer's
+  key. Verifying the signature first and reading the identity afterwards would accept any
+  issuer-signed blob that *claims* to be a responder.
+- **The signature is verified over the exact bytes that were parsed.** `DerReader::element` returns
+  each element's own encoding alongside its content, so `tbsResponseData` is verified as received;
+  a re-encoding is a different value.
+- **Every field states its tag before its content is read**, and every time field must be a
+  GeneralizedTime — RFC 6960 §4.2.2.1's `YYYYMMDDHHMMSSZ`, not a UTCTime that happens to parse.
+- **Refused at load, never sent, and a bad reload leaves the live set serving.** The staple reaches
+  `CertifiedKey.ocsp` only after every check above passes. The track-86 rule for certificates
+  applies to their revocation material too: a failed reload must not half-apply.
+
+**Defects found while testing.**
+
+- **A fixture defect, repeated across the first OCSP tests:** they failed with "the OCSP producedAt
+  is not a time". `now()` kept nanoseconds, yasna wrote nine fractional digits, and asn1-rs
+  accepts at most four. RFC 6960 mandates `YYYYMMDDHHMMSSZ`, so the fixture now truncates to whole
+  seconds — the test data was wrong, not the rule.
+- **`asn1-rs`' `Any::as_oid()` does not check the tag — a real hole.** Reading the CertId's
+  `AlgorithmIdentifier` SEQUENCE (`06 05 2b 0e 03 02 1a 05 00`) through `as_oid()` returned OID
+  `0.6.5.43.14.3.2.26.5.0`, because the accessor reinterprets whatever bytes it is handed instead
+  of verifying the tag first. Every field read now goes through `check_tag`; a SEQUENCE sitting
+  where an INTEGER belongs would otherwise have been read as an integer.
+- **The CertId's hash algorithm is an `AlgorithmIdentifier`, not an `OID`.** The first fix decoded
+  the wrapper's first element, which is a SEQUENCE; the hash is `AlgorithmIdentifier::from_der(…)
+  .1.algorithm`, and that is what `ocsp_hash` matches on.
+- **A note for the next reader:** the `as_*` accessors return values borrowing `&self`, so they
+  cannot be returned alongside the input slice's lifetime. Three attempts at a generic `typed()`
+  helper failed to borrow-check; per-field `check_tag` followed by an inline `as_*` both compiles
+  and keeps each refusal's message specific.
+
+**Mutation matrix.** Thirteen mutants, each disabling one rule; every one was killed by a named
+test.
+
+| mutant | killed by |
+| --- | --- |
+| M1 signature not verified | `a_forged_or_tampered_signature_is_unusable` |
+| M2 leaf serial not matched | `a_staple_that_does_not_name_this_certificate_does_not_cover_it` |
+| M3 issuer hashes not matched | `a_staple_that_does_not_name_this_certificate_does_not_cover_it` |
+| M4 stale staple accepted | `a_stale_or_not_yet_valid_staple_is_refused` |
+| M5 future `thisUpdate` accepted | `a_stale_or_not_yet_valid_staple_is_refused` |
+| M6 revoked read as good | `a_staple_that_reports_revocation_or_unknown_refuses_the_set` |
+| M7 responder EKU not required | `a_delegated_responder_must_be_authorised_by_this_chain` |
+| M8 responder certificate signature not checked | `a_delegated_responder_must_be_authorised_by_this_chain` |
+| M9 non-successful response accepted | `a_non_successful_responder_answer_is_named` |
+| M10 responder identity ignored | `a_delegated_responder_must_be_authorised_by_this_chain` |
+| M11 open-ended staple accepted | `a_stale_or_not_yet_valid_staple_is_refused` |
+| M12 coverage guard removed | `a_staple_that_does_not_name_this_certificate_does_not_cover_it` |
+| M13 time type not enforced | `a_utc_time_where_a_generalized_time_belongs_is_refused` |
+
+**Tests.** Nine: `a_current_staple_that_clears_the_leaf_is_attached`,
+`a_staple_that_does_not_name_this_certificate_does_not_cover_it`,
+`a_staple_that_reports_revocation_or_unknown_refuses_the_set`,
+`a_stale_or_not_yet_valid_staple_is_refused`,
+`a_utc_time_where_a_generalized_time_belongs_is_refused`,
+`a_forged_or_tampered_signature_is_unusable`,
+`a_delegated_responder_must_be_authorised_by_this_chain`,
+`a_non_successful_responder_answer_is_named`,
+`garbage_is_named_as_unusable_revocation_material`. Each drives one rule and names the refusal it
+expects, so the assertion is on the error, not on "something failed".
+
+**Documentation.** The module doc now says what `with_ocsp` and `with_crl` enforce and that nothing
+is fetched; `DEPLOYMENT.md`'s revocation bullet is rewritten (signature/window/serial for a CRL,
+successful+coverage+window+signer for a staple, refusal at load, operator reload, and the fact that
+a client sees a staple only when it sent `status_request`); PRR §3's counts move to
+119 / 4 / 11 / 0 / 0 / 0 / 2, §9 item 8 is delivered and the Open list is 7/9/10, §10's history
+paragraph says which row moved, and security gap 1 is rewritten; the matrix's *OCSP stapling /
+revocation* row flips to `VERIFIED_IMPLEMENTED` with the mechanism, the 15 revocation tests and the
+non-goal (fetching) named, and the TLS row's test count becomes 25 (15 revocation); `README.md`'s
+*not implemented* list now names only fetching, and both Arabic guides carry the enforced-offline
+behaviour; the TLS evidence line in `FULL_FRAMEWORK_DOCUMENTATION_AR.md` is re-derived (25 unit
+tests, 15 of them revocation; 11 wire tests) and both `README.md` files move to 718 tests / 404 unit
+on the track-101 tree; register item C is closed with the residual limit.
+
+**Recount.** 718 tests / 0 failed / 1 ignored over 58 `test result:` lines — 703 from 100b, +6 in
+101a, +9 here. `tls.rs` holds 25 unit tests, 15 of them revocation (six CRL, nine OCSP).
+
+**Settling the tree.** `cite` reported 0 findings without a renumbering pass: no pinned span
+points into `tls.rs`, so 830 added lines moved nothing (101 citations over 71 spans in 15 live
+documents, plus 61 snapshot citations). `govtests` needed the two index rows to name headings that
+exist — they are added with these sections.
+
+**Gates on the final tree** (2026-10-30, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`): fmt exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests
+718 passed / 0 failed / 1 ignored across 58 `test result:` lines; govtests 94 passed / 0 failed;
+cite 101 citations over 71 distinct spans in 15 live documents with 0 findings, plus 61 snapshot
+citations marked and not validated; evidence 33 documents / 0 findings; validate exit 1 with
+exactly the four pinned findings (PROB-0007 twice, PROB-0017 twice, REQ-0001 three times, REQ-0001
+open under a past ID) and nothing else. Nothing pushed.
