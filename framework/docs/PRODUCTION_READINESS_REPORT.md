@@ -16,9 +16,10 @@
 > *Secret management* refusal is recorded.
 >
 > Until track 104 this file carried a `cite-check: snapshot` marker. The marker said the text was
-> the unedited 2026-10-18 record; twelve later commits had edited §3, §5, §8 and §9, so it exempted
-> live claims from the only check that would have caught a stale one — and all five live
-> coordinates it hid had drifted. The register's B22 keeps that finding.
+> the unedited 2026-10-18 record; twelve commits after it (tracks 94 through 103) had edited the
+> file, §3, §5, §8 and §9 among them, so it exempted live claims from the only check that
+> would have caught a stale one — and all five live coordinates it hid had drifted. The
+> register's B22 keeps that finding.
 
 This report records what was actually changed, tested, and measured. Where a claim could not
 be verified in this environment it is marked as such.

@@ -5175,6 +5175,9 @@ carrying 49 citations. The census moved from 101 citations over 71 spans in 15 l
 **106 citations over 71 distinct spans in 16 live documents**, 0 findings. Two live claims about the
 census itself — the tool's own doc string and the matrix's *README / docs accuracy* row — were
 updated in the same change, including the row's "nine dated records", now eight.
+The banner's count was re-checked against `git log`: exactly twelve commits touch the file between
+the marker's addition (track 92) and this track, and the sentence now says the twelve edited the
+file with §3, §5, §8 and §9 among their edits, rather than implying every one touched all four.
 
 **The last machine-absolute paths.** §17's four Markdown links were spelled
 `file:///c/Users/hamza/...`, so they resolved on this machine and on no other — an export of the
