@@ -102,7 +102,7 @@ not be the sentence that makes `error_id` exist.
 Exit status is 0 only when every live citation resolves in bounds, is pinned and matches its anchor,
 *and* every name the live documents assert is either carried by the tree or explained by a recorded
 reason. Measured on the tree this track was written against, over the 27 live documents above: 361
-qualified and 1252 bare names resolved, 34 mentions sheltered by 28 exceptions, 9 attributed to
+qualified and 1256 bare names resolved, 34 mentions sheltered by 28 exceptions, 9 attributed to
 another crate, 1 document exempted as a proposal, 0 findings - and one of those 27 documents, the
 error-handling guide, was wrong before the pass existed.
 """

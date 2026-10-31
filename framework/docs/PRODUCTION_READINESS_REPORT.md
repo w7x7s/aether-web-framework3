@@ -606,6 +606,15 @@ table, and each name it reports is the name `find` extracts — and a new target
 carries eight app-level tests over `AetherApp::openapi_spec`. Doc held at 16. This describes the tree in the
 repository now.
 
+Re-read 2026-10-31 for track 109, which moved no cargo count at all: it changed governance tools and
+documents only, so the nineteenth reading's total was re-measured on this tree rather than replaced
+— **795 passed / 0 failed / 1 ignored** — and the per-suite figures the root README prints were
+re-derived here too (73 `http_e2e`, 56 `http2_e2e`, 18 `scheduling`, 4 plus 5 property, 8
+`openapi_derivation`). What did move sits outside that count: the governance suite went 111 → 112,
+because `cite_check.py` gained a second pass that resolves every name the 27 live documents assert
+against the tree's own sources, and it reported one phantom API the pinned coordinates had kept
+green — see the improvement register's track-109 record.
+
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
 scoping, 413/431, panic isolation, the total receive deadline, graceful shutdown (including a
