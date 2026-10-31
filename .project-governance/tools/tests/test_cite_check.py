@@ -333,6 +333,15 @@ fn helper_fn() {}
         _, findings = self.audit("Call `Keeper::raise`.", {})
         self.assertIn("`Keeper::raise`, which this tree does not declare", self.messages(findings))
 
+    def test_renaming_the_declaration_makes_the_claim_a_phantom(self):
+        # The document does not move, only the source under it. A gate that read the document alone
+        # would stay green, so the same span is judged against both trees.
+        _, findings = self.audit("Call `Keeper::bump`.", {})
+        self.assertEqual(findings, [])
+        renamed = self.SOURCE.replace("pub fn bump", "pub fn lift")
+        _, findings = self.audit("Call `Keeper::bump`.", {}, source=renamed)
+        self.assertIn("`Keeper::bump`, which this tree does not declare", self.messages(findings))
+
     def test_a_member_attributed_to_another_crate_is_not_judged(self):
         # `spawn` exists nowhere in the fixture; the document says tokio owns it, and the gate has
         # no evidence about tokio. Reporting it would make the gate a list of other crates' APIs.
