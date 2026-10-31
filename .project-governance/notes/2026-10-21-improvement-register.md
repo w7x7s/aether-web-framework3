@@ -6073,3 +6073,133 @@ documents have not been written yet. What the two trees do prove is the split's 
 mechanism plus its unit tests compiles, lints and passes without the wire target, and the wire target
 is exactly what moves 787 to 795 and 65 result lines to 66. `__pycache__/` under
 `.project-governance/tools/` stayed untracked rather than being added by a sweep.
+
+## Track 109 — a green citation can still teach an API that does not exist (2026-10-31)
+
+**Defect.** `framework/docs/ERROR_HANDLING_GUIDE_AR.md` line 178 tells a reader that in `production`
+mode the framework hides internal paths, redacts passwords, API keys and tokens, and returns a safe
+JSON answer to the client that carries only `code` and `error_id`. The answer this tree builds, at
+`framework/aether/src/app.rs:254`, carries `error` and `code`. There is no `error_id` anywhere in the
+workspace: not a field, not a key, not a string literal. The page's own citation was green — the file
+resolved, the lines were in bounds, the pinned regex matched its span. That is the defect class: a
+coordinate states *where* to look and an anchor regex checks the *shape* of what is there, while the
+sentence around it makes a claim about a *symbol*, and nothing in the gate read the symbol. A reader
+following that guide writes a client that reads a field the server never sends.
+
+**Measured before anything was written.** The prototype ran the name rules over the 16 documents the
+citation pass already read and left 35 mentions the tree did not carry. Reading each one turned
+exactly one of them into a document that was wrong — the `error_id` sentence above — and the other 34
+into 28 per-document reasons, because they were one of four legitimate shapes: a name written in
+order to deny it (`with_json`, `add_dependency`, `with_limits`), an example value rather than an
+identifier (`req_000000000001`), a parameter in prose that spells a signature (`heap_bytes`,
+`status_code`), or another crate's API cited by name (`validate_outbound_headers`, `status_request`,
+`owned_is_unique`). Nine further mentions were attributed to an external crate inside their own span
+and never judged. On the final tree the census is 361 qualified and 1256 bare names resolved over the
+27 live documents, 34 mentions sheltered by 28 exceptions, 9 attributed, 1 document exempted as a
+proposal, 0 findings.
+
+**Decisions, and the weaker option each refused.**
+
+* **The names pass lives inside `cite_check.py` and inside the existing `cite` ladder step.**
+  Refused: an eighth gate with its own tool. Two tools would each need a corpus, a snapshot policy and
+  an exemption table, and the thing that must not diverge between them is the corpus. A test
+  (`test_both_document_gates_read_the_same_corpus`) now asserts `cite_check.DOC_GLOBS ==
+  evidence_check.DOC_GLOBS`, which is also what pulled both READMEs inside: the repository's first
+  page states its loudest claims and no gate had ever read it.
+* **`Head::leaf` is judged only when `Head` names something this tree declares.** Refused: judging
+  every `A::B` span, which would make the gate a catalogue of `std`, `tokio`, `h2` and `clippy` APIs
+  and get itself muted within a week. Refused: the weaker version — skip the leaf wherever it appears
+  once a span mentions an external head — because that is a laundering channel: a document could
+  exempt any invented name by writing `tokio::` beside it. So the leaf is recorded as attributed
+  *within that span only*, and a bare `snake_name` in the same span is still judged, which is exactly
+  why `type_complexity` costs an exception instead of a silent skip.
+* **A bare `snake_name` is judged in every other span.** This is the rule that catches an invented
+  API, because an invented method is also an invented name. It is deliberately the stricter of the
+  two rules and it is why the exception table is per-document: a reason that holds on one page says
+  nothing about another.
+* **Spans inside fenced blocks are skipped, and a span containing a slash is a path.** A fence is the
+  document's own example, not a claim about the tree; a path is already resolved by the citation pass
+  and refused outside the repository by `evidence_check.py`. Judging `fuzz_targets` as an identifier
+  would only repeat their verdict in the wrong vocabulary.
+* **Every unresolved name needs a recorded human reason, and no document can write its own.**
+  `NAME_EXCEPTIONS` is keyed (document, name) with the sentence it excuses, and an entry that shelters
+  no live mention is itself a finding — shelter cannot outlive the sentence it was written for. A
+  design document is exempted only by a `PROPOSALS` listing *and* a marker in the document, so the
+  exemption is a reviewed edit; an unlisted document carrying the marker is refused. The one
+  exemption in the tree is `ADAPTIVE_TREE_SCHEDULING_DESIGN.md`, which names the fields it proposes to
+  build.
+* **The qualified rule asks only what the index can answer reliably.** Members are collected by
+  brace-matching `impl`, `enum` and `struct` bodies without a parser, so the member set is not
+  provably complete (a `r#"..."#` sample body, a derived impl, a trait impl in another file). A gate
+  that invents findings is a gate that gets ignored, so `Head::leaf` asks whether the tree carries the
+  leaf at all, and the bare-name rule is what actually catches an invented API.
+
+**The gate had been sheltering itself through a channel nobody had looked at.** Its own docstring
+already said the index is built only from the product's sources, because the sentence that reports
+`error_id` as missing must not be the sentence that makes `error_id` exist. The implementation did not
+hold that line: it stripped only string literals before harvesting identifiers, and a comment is a
+prose channel too. Six genuine exception records — `with_json`, `base_dir`, `with_logger`,
+`req_000000000001` — were reported as stale, because the tool had written those names down in the
+reason column of its own table. The first repair (index nothing outside `framework/`) traded six false
+findings for true findings on names the repository really has, which documents may legitimately cite:
+`cite_check`, `evidence_check`, `test_recycling_ratchet`. The rule that closes both: a file outside
+the product contributes its stem and its `def`/`class` names and nothing else; only sources under
+`framework/` contribute declarations, identifiers and string-literal contents. That rule restored 0
+findings and reproduced the census above exactly, which is how it was shown to be the right bound
+rather than a quieter one.
+
+**Sensitivity: nine injections, each reverted byte for byte.** A gate is only as good as the mutants
+it rejects, so each of these was run against the live tree, its output matched against the expected
+finding, and the file restored with its sha256 re-asserted; after all nine the gate re-read exactly
+the baseline census.
+
+* a phantom qualified member added to the Arabic guide's prose — rejected: `AetherApp::openapi_spec_typo`
+  is not declared and no exception shelters it;
+* a phantom bare name added to the same page — rejected: no name in the tree is `recycles_the_names_pass`;
+* **the tree moved under an unchanged document**: `openapi_spec` renamed in both files that declare
+  and call it — rejected, which is the case a document-only gate cannot see;
+* a live document that added a proposal marker to exempt itself — rejected: only `PROPOSALS` may list
+  one;
+* a `NAME_EXCEPTIONS` entry that shelters nothing — rejected as a stale exception;
+* a listed proposal with its marker deleted — rejected, so the two halves of the exemption are both
+  load-bearing;
+* the `error_id` sentence put back while the tool's own comment also wrote the name down — still
+  rejected, which is the self-shelter rule proven rather than asserted;
+* two negative controls that stayed clean, so the rules do not overreach: a phantom inside a fenced
+  block, and a path span (`framework/fuzz/fuzz_targets`).
+
+The fourth and fifth of these are the ones that matter most: before them, both escape hatches were
+only described in comments.
+
+**What the READMEs said, and whether it held.** Bringing them into the corpus made their claims
+checkable, so they were checked rather than trusted: the root page's **795 passed / 0 failed / 1
+ignored** re-measured true on this tree, its **18 crates** is the workspace's own `members` list, and
+every per-suite figure it prints came out of the same run — 73 `http_e2e`, 56 `http2_e2e`, 18
+`scheduling`, 4 + 5 property, 8 `openapi_derivation`, 2 `secret_rendering`.
+
+**Gates.** `bash gates.sh` on the tree that carries both READMEs, the names pass, the guide's
+correction and this record: fmt, clippy, tests, govtests, cite, evidence and validate all as expected
+- `cargo test --workspace` **795 passed / 0 failed / 1 ignored** over 66 `test result:` lines,
+govtests **112 OK** (cite tests 42 → 43), cite **106 citations in 16 live documents, 71 distinct
+spans, 0 findings**, names census above, **49 citations in 8 dated snapshots** (marked, not
+validated), evidence **35 documents, 0 findings**, validate exit 1 with only the four pinned
+historical findings. The two intermediate commits moved no Rust code, so the cargo readings are the
+same reading for all of them; the documents that the doc gates read are final in the first of those
+commits, and the register — which no gate reads — is the only difference between them.
+
+**Commit split.** Five commits, split by the real diff, no amend, nothing pushed: `f16e9f7` brought
+both READMEs into both document globs and made the two corpora identical by test (4 files, 48
+insertions / 11 deletions, measured on its own tree at 106 / 71 / 16 / 0 and 33 → 35 documents,
+govtests 94 → 96); `94b9fba` is the names pass itself plus the guide's correction, the proposal
+marker and the ladder's wording (5 files, 584 / 14); `231b94a` adds the source-rename sensitivity
+test (+9); the fourth is this track's sweep of the two live documents it names (the matrix's *README /
+docs accuracy* row and the readiness report's reading note); this record is the fifth.
+
+**What this track does not claim.** The pass proves a live document does not *invent* an API — it does
+not prove the sentence around the name is true, and a claim about behaviour is only as good as the test
+that runs it. It reads backticked spans, so a name written in plain prose is not judged. It cannot say
+whether an external crate really has the member a document attributes to it; it only declines to
+judge, and the nine attributed mentions are counted so that a future reader can see the size of that
+blind spot. The eight dated snapshots stay unvalidated on purpose, and two of them stay wrong behind a
+superseded banner. No matrix row moved: *README / docs accuracy* remains
+`PARTIALLY_IMPLEMENTED`, for the two reasons the row now states.
