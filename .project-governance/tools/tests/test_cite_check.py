@@ -302,6 +302,14 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("docs/00_framework_specification_ar.md", names)
         self.assertIn("framework/docs/ERROR_HANDLING_GUIDE_AR.md", names)
 
+    def test_the_readmes_are_inside_the_checked_set(self):
+        # Track 109: both READMEs state the framework's loudest claims - suite totals, crate count,
+        # `AetherApp::enable_h2c` - and no gate read them. The matrix's `README / docs accuracy` row
+        # stayed partial for exactly this reason, so coverage is asserted here, not assumed.
+        names = {p.relative_to(REPO).as_posix() for p in cc.documents(REPO)}
+        self.assertIn("README.md", names)
+        self.assertIn("framework/README.md", names)
+
     def test_every_listed_snapshot_is_present_and_marked(self):
         # Eight is the baseline since track 104 moved PRODUCTION_READINESS_REPORT.md out of
         # the dated set: it is a live document now, so it is checked rather than exempted.

@@ -9,13 +9,13 @@ that is a different branch of the same loop, a `parser.rs:262` inside `parse_hea
 prose names `parse_request_incremental`. A reader with the file open cannot tell those from correct
 ones, and nothing in the gate ladder noticed.
 
-This file is the check that notices. It reads every citation in `docs/*.md` and
-`framework/docs/**/*.md`, resolves the file, requires the span to be inside the file, and then
-requires the span's first line - and, when the span is a range, its last line too - to match a
-regular expression pinned to that exact span, holding something the surrounding prose names. A
-citation that resolves to an unpinned span fails too, so a coordinate may not be edited in the docs
-without a human deciding what the span is supposed to contain - the pin table is the review record.
-After track 80's sweep of the root set: 66 citations over 45 spans, and 36 of the original
+This file is the check that notices. It reads every citation in `docs/**/*.md`,
+`framework/docs/**/*.md` and both READMEs, resolves the file, requires the span to be inside the
+file, and then requires the span's first line - and, when the span is a range, its last line too -
+to match a regular expression pinned to that exact span, holding something the surrounding prose
+names. A citation that resolves to an unpinned span fails too, so a coordinate may not be edited in
+the docs without a human deciding what the span is supposed to contain - the pin table is the review
+record. After track 80's sweep of the root set: 66 citations over 45 spans, and 36 of the original
 coordinates replaced with the span their sentence describes (8 of the 14 documents).
 
 Track 92 extended the sweep to the teaching set under `framework/docs/`: 27 citations over 24
@@ -25,6 +25,14 @@ taught the CSRF layer in `docs/04` and `docs/09` and pinned the five spans those
 Track 104 made the production readiness report a live document — it had carried the snapshot marker
 while later tracks edited its maintained sections — so the census is 106 citations over 71 distinct
 spans in 16 live documents.
+Track 109 brought both READMEs inside that set. They are the repository's first sentence and they
+state its loudest claims (the suite totals, the crate count, `AetherApp::enable_h2c`,
+`AetherApp::openapi_spec`) while sitting outside every gate, so the one page a reader is certain to
+open was the one page nothing checked. They carry no coordinate, which is why the citation census did
+not move; the corpus did - 27 live documents plus the 8 dated records below. `docs/*.md` became
+`docs/**/*.md` in the same pass so that a document added under a future `docs/` subdirectory cannot
+join one gate's set and stay invisible to the other's, and `evidence_check.py` reads the identical
+list (a test asserts the two constants agree).
 
 A dated record is the one legitimate exception. It states the tree as it stood on its date, so its
 coordinates cannot be re-checked against today's source, and "fixing" them would falsify the
@@ -73,7 +81,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOC_GLOBS = ("docs/*.md", "framework/docs/**/*.md")
+# Track 109: `docs/**/*.md` so a future subdirectory cannot join one gate's corpus and not the
+# other's, and both READMEs, which state the framework's loudest numbers while no gate read them.
+# `evidence_check.DOC_GLOBS` must stay identical - a test asserts it.
+DOC_GLOBS = ("docs/**/*.md", "framework/docs/**/*.md", "README.md", "framework/README.md")
 
 # `target/` and `.git/` make a basename index slow and can hold generated duplicates of a source
 # file, which would turn every short citation into an ambiguity.

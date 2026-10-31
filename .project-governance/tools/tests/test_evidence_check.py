@@ -204,6 +204,19 @@ class RepositoryTest(unittest.TestCase):
         tokens = [tok for doc in docs for _, tok in ec.citations_in(doc)]
         self.assertEqual(tokens, [], f"machine-absolute path in the docs: {tokens}")
 
+    def test_both_document_gates_read_the_same_corpus(self):
+        # Track 109: a document that joins one gate's set and not the other's gets half a review, and
+        # the green line a reader sees comes from the gate that never opened it. Both READMEs joined
+        # both sets; this is what keeps the two lists from drifting apart again.
+        spec_cc = importlib.util.spec_from_file_location(
+            "cite_check_for_corpus", Path(__file__).resolve().parents[1] / "cite_check.py"
+        )
+        cc = importlib.util.module_from_spec(spec_cc)
+        spec_cc.loader.exec_module(cc)
+        self.assertEqual(ec.DOC_GLOBS, cc.DOC_GLOBS, "the two doc gates read different corpora")
+        for readme in ("README.md", "framework/README.md"):
+            self.assertIn(readme, ec.DOC_GLOBS, f"{readme} is outside the checked set")
+
 
 if __name__ == "__main__":
     unittest.main()

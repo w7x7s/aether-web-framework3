@@ -5,8 +5,9 @@
 Track 79 measured the committed documents against the directories this project actually keeps
 evidence in. The governance notes cite scratch paths freely - 71 distinct paths, 120 mentions - but
 each of those lines states the reading it was taken from, which is what makes the note survive the
-directory. The user-facing set (`docs/` and `framework/docs/`) is different: a path there reads as
-"this is where the evidence is", and every one of them pointed at a directory the owner deletes.
+directory. The user-facing set is different - `docs/`, `framework/docs/`, and since track 109 both
+READMEs: a path there reads as "this is where the evidence is", and every one of them pointed at a
+directory the owner deletes.
 
 The rule this file enforces:
 
@@ -36,7 +37,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOC_GLOBS = ("docs/**/*.md", "framework/docs/**/*.md")
+# Track 109 added both READMEs. The root one is the repository's first sentence and states the
+# suite totals and the crate count, so it holds exactly the kind of claim this gate exists to keep
+# checkable; keeping the corpus identical to `cite_check.DOC_GLOBS` is what stops a document joining
+# one gate and quietly never reaching the other (a test asserts the two lists match).
+DOC_GLOBS = ("docs/**/*.md", "framework/docs/**/*.md", "README.md", "framework/README.md")
 
 # `C:/x`, `C:\x`, `file:///c/x`, and `\\server\share`. A following character must be a separator so
 # `C:` in prose ("status C:") does not match, and the letter must not itself follow a word or be
