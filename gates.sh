@@ -8,7 +8,8 @@
 #   clippy    cargo clippy --workspace --all-targets -- -D warnings
 #   tests     cargo test --workspace
 #   govtests  the governance tool's own unit tests
-#   cite      every docs/ path:line checked against the code it names
+#   cite      every docs/ path:line checked against the code it names, and every API name those
+#             documents assert checked against the names the tree actually declares
 #   evidence  every docs/ number checked against a source a reader can open
 #   validate  the ledger validator
 #

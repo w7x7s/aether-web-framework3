@@ -57,12 +57,16 @@ SHIFTED = "fn first() {}\n\n\nfn second() {\n    let charge = 1;\n}\n\nfn third(
 class Tree:
     """A temporary root with a source file, a second file of the same name elsewhere, and a doc."""
 
-    def __init__(self, doc: str, source: str = SOURCE, duplicate: bool = False):
+    def __init__(self, doc: str, source: str = SOURCE, duplicate: bool = False,
+                 product: bool = False):
+        # `product` places the source where the names pass looks for the framework's own API. A file
+        # outside it is a governance tool's or the site's, and contributes only its stem.
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        (self.root / "src" / "deep").mkdir(parents=True)
+        self.src_dir = "framework/src/deep" if product else "src/deep"
+        (self.root / self.src_dir).mkdir(parents=True)
         (self.root / "docs").mkdir()
-        (self.root / "src" / "deep" / "app.rs").write_text(source, encoding="utf-8")
+        (self.root / self.src_dir / "app.rs").write_text(source, encoding="utf-8")
         if duplicate:
             (self.root / "src" / "other").mkdir()
             (self.root / "src" / "other" / "app.rs").write_text(source, encoding="utf-8")
@@ -74,10 +78,16 @@ class Tree:
 
 class CiteCheckTest(unittest.TestCase):
     def audit(self, doc, pins, **kwargs):
+        exceptions = kwargs.pop("exceptions", None)
         tree = Tree(doc, **kwargs)
         self.addCleanup(tree.close)
         docs = [tree.root / "docs" / "note.md"]
-        return cc.check(tree.root, docs=docs, pins=pins)
+        return cc.check(
+            tree.root,
+            docs=docs,
+            pins=pins,
+            exceptions={} if exceptions is None else exceptions,
+        )
 
     def messages(self, findings):
         return "\n".join(f"{f.where}: {f.message} :: {f.detail}" for f in findings)
@@ -216,8 +226,11 @@ class CiteCheckTest(unittest.TestCase):
         tree = Tree("See `app.rs:8`.", duplicate=True)
         self.addCleanup(tree.close)
         out = io.StringIO()
-        with mock.patch.object(cc, "PINS", {}), contextlib.redirect_stdout(out):
-            status = cc.main(["--root", str(tree.root)])
+        # PINS and NAME_EXCEPTIONS are this repository's tables, keyed by repository-relative
+        # paths; a --root fixture has to set both aside or it reports its own absence.
+        with mock.patch.object(cc, "PINS", {}), mock.patch.object(cc, "NAME_EXCEPTIONS", {}):
+            with contextlib.redirect_stdout(out):
+                status = cc.main(["--root", str(tree.root)])
         self.assertEqual(status, 1)
         self.assertIn("ambiguous", out.getvalue())
 
@@ -226,8 +239,9 @@ class CiteCheckTest(unittest.TestCase):
         self.addCleanup(tree.close)
         pins = {("src/deep/app.rs", 7, 7): r"fn third"}
         out = io.StringIO()
-        with mock.patch.object(cc, "PINS", pins), contextlib.redirect_stdout(out):
-            status = cc.main(["--root", str(tree.root)])
+        with mock.patch.object(cc, "PINS", pins), mock.patch.object(cc, "NAME_EXCEPTIONS", {}):
+            with contextlib.redirect_stdout(out):
+                status = cc.main(["--root", str(tree.root)])
         self.assertEqual(status, 0, out.getvalue())
         self.assertIn("0 finding(s)", out.getvalue())
 
@@ -243,7 +257,7 @@ class SnapshotTest(unittest.TestCase):
         self.addCleanup(tree.close)
         docs = [tree.root / "docs" / "note.md"]
         with mock.patch.object(cc, "SNAPSHOTS", snapshots):
-            return cc.check(tree.root, docs=docs, pins=pins or {})
+            return cc.check(tree.root, docs=docs, pins=pins or {}, exceptions={})
 
     def messages(self, findings):
         return "\n".join(f"{f.where}: {f.message} :: {f.detail}" for f in findings)
@@ -275,6 +289,143 @@ class SnapshotTest(unittest.TestCase):
         citations, findings = self.audit("\ufeff" + self.MARKER + "See `src/deep/app.rs:99`.\n", self.LISTED)
         self.assertEqual(findings, [])
         self.assertEqual(citations, [])
+
+
+class NamesPassTest(unittest.TestCase):
+    """Track 109: a document may cite a real line and still name an API that does not exist."""
+
+    SOURCE = """\
+pub struct Keeper {
+    pub count: u64,
+}
+
+impl Keeper {
+    pub fn bump(&mut self) {
+        self.count += 1;
+    }
+}
+
+fn helper_fn() {}
+"""
+
+    def audit(self, doc, pins, **kwargs):
+        exceptions = kwargs.pop("exceptions", {})
+        tree = Tree(doc, source=kwargs.pop("source", self.SOURCE), product=True, **kwargs)
+        self.addCleanup(tree.close)
+        docs = [tree.root / "docs" / "note.md"]
+        return cc.check(tree.root, docs=docs, pins=pins, exceptions=exceptions)
+
+    def messages(self, findings):
+        return "\n".join(f"{f.where}: {f.message} :: {f.detail}" for f in findings)
+
+    def test_a_name_the_tree_does_not_carry_is_reported(self):
+        _, findings = self.audit("The loop calls `helper_fnx` each pass.", {})
+        self.assertIn("no name in this tree is `helper_fnx`", self.messages(findings))
+
+    def test_the_same_name_declared_in_the_tree_is_not_reported(self):
+        # The pair of the test above: without this, the first test passes for the wrong reason.
+        _, findings = self.audit("The loop calls `helper_fn` each pass.", {})
+        self.assertEqual(findings, [])
+
+    def test_a_member_of_a_workspace_type_is_checked_by_name(self):
+        _, findings = self.audit("Call `Keeper::bump`.", {})
+        self.assertEqual(findings, [])
+        _, findings = self.audit("Call `Keeper::raise`.", {})
+        self.assertIn("`Keeper::raise`, which this tree does not declare", self.messages(findings))
+
+    def test_a_member_attributed_to_another_crate_is_not_judged(self):
+        # `spawn` exists nowhere in the fixture; the document says tokio owns it, and the gate has
+        # no evidence about tokio. Reporting it would make the gate a list of other crates' APIs.
+        _, findings = self.audit("`tokio::spawn` starts the task.", {})
+        self.assertEqual(findings, [])
+        # ...but only inside the span that names the crate. A bare name is still this document's
+        # claim about this tree, so a lint belongs in NAME_EXCEPTIONS with its reason, not in a
+        # silent skip - which is exactly what `clippy::type_complexity` costs in the live set.
+        _, findings = self.audit("`tokio::spawn` and its `unused_local_variable` friend.", {})
+        self.assertIn("no name in this tree is `unused_local_variable`", self.messages(findings))
+
+    def test_a_span_with_a_slash_is_a_path_not_a_name(self):
+        # Paths are the citation pass's and evidence_check's subject; `fuzz_targets` is a directory.
+        _, findings = self.audit("See `fuzz/fuzz_targets/http_parse_fuzz.rs`.", {})
+        self.assertEqual(findings, [])
+
+    def test_a_name_inside_a_fenced_block_is_the_documents_own_example(self):
+        doc = "Example:\n\n```rust\nlet x = not_a_real_thing();\n```\n"
+        _, findings = self.audit(doc, {})
+        self.assertEqual(findings, [])
+
+    def test_an_exception_shelters_its_document_only(self):
+        exceptions = {("docs/note.md", "helper_fnx"): "reviewed"}
+        _, findings = self.audit("Calls `helper_fnx`.", {}, exceptions=exceptions)
+        self.assertEqual(findings, [])
+        _, findings = self.audit("Calls `helper_fnx`.", {}, exceptions={("other.md", "helper_fnx"): "x"})
+        self.assertIn("no name in this tree is `helper_fnx`", self.messages(findings))
+
+    def test_an_exception_no_longer_cited_is_reported_as_stale(self):
+        _, findings = self.audit(
+            "Nothing here.", {}, exceptions={("docs/note.md", "gone_name"): "reviewed"}
+        )
+        self.assertIn("stale name exception", self.messages(findings))
+
+    def test_the_gates_own_prose_is_not_evidence_of_an_api(self):
+        # A tool that reads its own writing as a source would shelter any name it mentions. Both
+        # prose channels are pinned: the docstring, and the comment - which is how this gate first
+        # sheltered `with_json`, by listing it in a comment above its own exception table. The
+        # tool's declarations still count, because a document may name `cite_check` legitimately.
+        tree = Tree("The response carries `error_idx` and `error_cmt`.", source=self.SOURCE,
+                    product=True)
+        self.addCleanup(tree.close)
+        (tree.root / ".project-governance" / "tools").mkdir(parents=True)
+        (tree.root / ".project-governance" / "tools" / "note.py").write_text(
+            '"""The response carries `error_idx`, which does not exist."""\n'
+            "# `error_cmt` is the same shape, written as a comment.\n"
+            "def error_declared() {}\n",
+            encoding="utf-8",
+        )
+        _, findings = cc.check(
+            tree.root, docs=[tree.root / "docs" / "note.md"], pins={}, exceptions={}
+        )
+        text = self.messages(findings)
+        self.assertIn("no name in this tree is `error_idx`", text)
+        self.assertIn("no name in this tree is `error_cmt`", text)
+        self.assertNotIn("error_declared", text)
+
+
+class ProposalTest(unittest.TestCase):
+    """Track 109: a design document names what it proposes; the exemption is a reviewed pair."""
+
+    MARKER = "<!-- cite-check: proposal 2026-10-18 -->\n"
+    LISTED = {"docs/note.md": "2026-10-18"}
+
+    def audit(self, doc, proposals, pins=None):
+        tree = Tree(doc, source=NamesPassTest.SOURCE)
+        self.addCleanup(tree.close)
+        docs = [tree.root / "docs" / "note.md"]
+        with mock.patch.object(cc, "PROPOSALS", proposals):
+            return cc.check(tree.root, docs=docs, pins=pins or {}, exceptions={})
+
+    def messages(self, findings):
+        return "\n".join(f.message for f in findings)
+
+    def test_a_listed_proposal_is_exempt_from_names_but_not_from_citations(self):
+        doc = self.MARKER + "It will keep `arrival_seq`.\nSee `src/deep/app.rs:99`.\n"
+        _, findings = self.audit(doc, self.LISTED)
+        self.assertNotIn("arrival_seq", self.messages(findings))
+        self.assertIn("is outside the file", self.messages(findings))
+
+    def test_a_listed_proposal_without_its_marker_is_reported(self):
+        _, findings = self.audit("It will keep `arrival_seq`.\n", self.LISTED)
+        self.assertIn("carries no cite-check marker", self.messages(findings))
+
+    def test_a_document_cannot_exempt_itself(self):
+        _, findings = self.audit(
+            self.MARKER + "It will keep `arrival_seq`.\n", {}
+        )
+        self.assertIn("may not declare itself a proposal", self.messages(findings))
+
+    def test_a_marker_that_disagrees_with_the_list_is_reported(self):
+        _, findings = self.audit(self.MARKER, {"docs/note.md": "2026-09-01"})
+        self.assertIn("disagrees with PROPOSALS", self.messages(findings))
 
 
 class RepositoryTest(unittest.TestCase):
@@ -320,6 +471,28 @@ class RepositoryTest(unittest.TestCase):
             self.assertTrue(path.is_file(), rel)
             first = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()[0]
             self.assertEqual(first, f"<!-- cite-check: snapshot {date} -->", rel)
+
+    def test_the_names_pass_resolves_the_whole_live_set(self):
+        # The floor is the guard against a rule that stops firing: a broken regex or an index that
+        # reads nothing still reports zero findings, so the count is what proves it looked.
+        stats: dict[str, int] = {}
+        _, findings = cc.check(REPO, stats=stats)
+        self.assertEqual(findings, [], "\n".join(f"{f.where}: {f.message}" for f in findings))
+        self.assertGreaterEqual(stats["qualified"], 300, f"qualified names dropped: {stats}")
+        self.assertGreaterEqual(stats["snake"], 1200, f"bare names dropped: {stats}")
+        self.assertGreaterEqual(
+            stats["excepted"],
+            len(cc.NAME_EXCEPTIONS),
+            "an exception shelters nothing: every key must be mentioned by a live document",
+        )
+
+    def test_the_listed_proposal_is_present_and_marked(self):
+        self.assertGreaterEqual(len(cc.PROPOSALS), 1, "the proposal list shrank to nothing")
+        for rel, date in cc.PROPOSALS.items():
+            path = REPO / rel
+            self.assertTrue(path.is_file(), rel)
+            first = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()[0]
+            self.assertEqual(first, f"<!-- cite-check: proposal {date} -->", rel)
 
 
 if __name__ == "__main__":

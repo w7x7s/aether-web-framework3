@@ -1,3 +1,5 @@
+<!-- cite-check: proposal 2026-10-18 -->
+
 # Adaptive Tree Scheduling — Executive Design
 
 Status: DESIGN + IMPLEMENTATION (REQ-0001, scheduling track). 2026-10-18.

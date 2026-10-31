@@ -67,8 +67,44 @@ Run it from anywhere:
     python -B .project-governance/tools/cite_check.py
     python -B .project-governance/tools/cite_check.py --list      # print the whole census
 
-Exit status is 0 only when every live citation resolves in bounds, is pinned, and matches its
-anchor.
+Track 109 added a second pass to the same gate: a citation can point at a real file and a real
+line and still teach an API that does not exist, because the span's *prose* names a symbol while
+the *anchor regex* only checks the line's shape. `framework/docs/ERROR_HANDLING_GUIDE_AR.md:178`
+promises the client a redacted JSON body carrying `code` and `error_id`; the response built at
+`framework/aether/src/app.rs:254` has `error` and `code` and no `error_id`, and the sentence's own
+citation anchor stayed green. So the gate now builds an index from the tree's own sources (Rust
+declarations plus their impl methods, enum variants and struct fields; Python definitions; every
+string literal; every Cargo target name with hyphens mapped to underscores; every test/bench/example
+file stem; the Node interop scripts) and reads every code span in the live documents against it.
+Two rules, each deliberately narrow so that it only claims what it can see:
+
+    `Head::leaf`    checked when `Head` names something this tree declares - a type, a crate, a
+                    module. Then `leaf` must be a name the tree carries. A head the index cannot
+                    see - `tokio`, `h2`, `std`, `bytes` - is not this repository's API and is not
+                    judged, and neither is that same leaf when it appears alone in the *same* span
+                    (`clippy::unused_io_amount`), because the span already said which crate owns it.
+    `snake_name`    checked in every other span: the document asserts a name, and the tree must
+                    carry it. A bare name is this repository's claim even beside an external call,
+                    which is why a lint named alone (`type_complexity` in the readiness report's
+                    clippy row) sits in `NAME_EXCEPTIONS` with its reason.
+
+A span inside a fenced code block is the document's own example, not a claim about the tree, so
+fences are skipped. A span with a slash is a path - the citation pass and `evidence_check.py` already
+resolve files, and judging `fuzz_targets` as a name would only repeat their verdict in the wrong
+vocabulary. A name the index cannot resolve needs a human decision: either the document is
+wrong (fix it) or the mention is legitimate - a negation, a name the tree carried at a past commit,
+an external crate's API, a design proposal - and goes into `NAME_EXCEPTIONS` with its reason, which
+is the review record, exactly like `PINS`. An exception no longer cited is a finding, so the table
+cannot accumulate shelter. Nor can a document shelter itself: the index is built only from the
+product's sources under `framework/`, because the sentence that reports `error_id` as missing must
+not be the sentence that makes `error_id` exist.
+
+Exit status is 0 only when every live citation resolves in bounds, is pinned and matches its anchor,
+*and* every name the live documents assert is either carried by the tree or explained by a recorded
+reason. Measured on the tree this track was written against, over the 27 live documents above: 361
+qualified and 1252 bare names resolved, 34 mentions sheltered by 28 exceptions, 9 attributed to
+another crate, 1 document exempted as a proposal, 0 findings - and one of those 27 documents, the
+error-handling guide, was wrong before the pass existed.
 """
 from __future__ import annotations
 
@@ -111,6 +147,108 @@ SNAPSHOTS: dict[str, str] = {
     "framework/docs/perf-baseline/BASELINE-2026-10-19.md": "2026-10-19",
     "framework/docs/perf-baseline/BASELINE-2026-10-20-SCHED-ROTATION.md": "2026-10-20",
     "framework/docs/perf-baseline/lock-split-2026-10-20/SUMMARY.md": "2026-10-20",
+}
+
+# --- the names pass (track 109) ---------------------------------------------------------------
+
+# The sources whose identifiers a document may legitimately name. `.cjs`/`.js` are in because
+# `framework/tests/examples/node_h2_interop.cjs` is evidence the documents cite, and prose about it
+# names Node's own modules.
+NAME_SOURCE_EXTS = {".rs", ".py", ".cjs", ".js", ".mjs", ".toml"}
+
+CODE_SPAN = re.compile(r"`([^`\n]+)`")
+PATH_PAIR = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)")
+SNAKE_NAME = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
+FENCE = re.compile(r"^\s*(?:```|~~~)")
+
+# Heads the index cannot see because they are not this repository's API: standard-library and
+# dependency crates, plus the primitive and prelude names that appear on the left of `::`. A
+# document that attributes a member to one of these is not claiming the workspace declares it.
+EXTERNAL_HEADS = frozenset({
+    "std", "core", "alloc", "self", "super", "crate", "test", "proc_macro", "tokio", "bytes",
+    "h2", "ring", "clippy", "rustfmt", "serde", "serde_json", "thiserror", "criterion", "rand",
+    "libc", "windows", "futures", "hyper", "http", "httparse", "rustls", "rcgen", "num_cpus",
+    "actix_web", "axum", "tiny_http", "crossbeam", "parking_lot", "log", "env_logger", "anyhow",
+    "String", "Vec", "Box", "Arc", "Rc", "Option", "Some", "None", "Ok", "Err", "Result", "bool",
+    "char", "str", "usize", "u8", "u16", "u32", "u64", "u128", "isize", "i8", "i16", "i32", "i64",
+    "i128", "f32", "f64", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "Duration", "Instant",
+    "Send", "Sync", "Debug", "Clone", "Copy", "Default", "PartialEq", "Eq", "Ord", "PartialOrd",
+})
+
+# A design document names the fields and bounds it proposes, not the ones the tree carries; holding
+# it to the current index would demand that a plan describe only what already exists. Like a
+# snapshot, the exemption needs a listing *and* a marker in the document, so that exempting a live
+# document stays a reviewed edit rather than a document declaring itself exempt.
+PROPOSAL_MARKER = re.compile(
+    r"^<!--\s*cite-check:\s*proposal\s+(\d{4}-\d{2}-\d{2})\s*-->\s*$", re.M
+)
+
+PROPOSALS: dict[str, str] = {
+    "framework/docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md": "2026-10-18",
+}
+
+# (document, name) -> why the tree does not have to carry it. This table is the review record for
+# every mention the index cannot resolve, and it is per-document on purpose: a reason that holds in
+# one document says nothing about another. An entry whose name no longer appears is a finding, so a
+# shelter cannot outlive the sentence it was written for.
+NAME_EXCEPTIONS: dict[tuple[str, str], str] = {
+    # A sentence that names a function to say it does not exist is the most useful kind of correct
+    # documentation, and the names pass cannot tell it from a claim without reading the sentence.
+    # Each of these was read, and the reason quotes the sentence's refusal.
+    ("docs/00_framework_specification_ar.md", "state_container"):
+        "line 164 names it to deny it: لا وجود لحقل عام باسم `app.state_container`",
+    ("docs/00_framework_specification_ar.md", "with_state"):
+        "the same sentence; `manage` is the real surface and the line says so",
+    ("docs/00_framework_specification_ar.md", "with_json"):
+        "line 280: `Response::status(..).with_json(..)` do not exist; `json` takes Bytes",
+    ("docs/00_framework_specification_en.md", "state_container"):
+        "line 164: \"There is no public `app.state_container` field and no `AetherApp::with_state`\"",
+    ("docs/00_framework_specification_en.md", "with_state"): "the same sentence, same denial",
+    ("docs/00_framework_specification_en.md", "with_json"):
+        "line 274: the builders are `json` and `json_status`, and the line says `with_json` is absent",
+    ("docs/03_routing_and_radix_trie.md", "allowed_methods_mask"):
+        "line 72 names the real field and rejects this one: the node's field is `allowed_methods`",
+    ("docs/06_middleware_and_performance.md", "with_logger"):
+        "line 17: there is no `with_logger` function and `LoggerMiddleware` is not passed in by hand",
+    ("docs/06_middleware_and_performance.md", "base_dir"):
+        "the argument of the prose `starts_with(base_dir)` containment check, not a declared name",
+    ("docs/08_getting_started_and_examples.md", "with_json"):
+        "line 67: `Response::json` takes `Bytes` and there is no `.with_json(..)`",
+    ("docs/09_api_reference.md", "req_000000000001"):
+        "an example value of `ctx.request_id`, introduced by \"مثل\" (\"for example\")",
+    ("docs/09_api_reference.md", "heap_bytes"):
+        "the parameter in the document's own signature prose `insert_extension_sized(value, heap_bytes)`",
+    ("docs/09_api_reference.md", "status_code"):
+        "the parameter in `Response::redirect(location, status_code)`; the status codes follow in line",
+    ("framework/docs/DEPLOYMENT.md", "status_request"):
+        "the RFC 6066 `status_request` TLS certificate-status extension the stapling answer uses",
+    ("framework/docs/FEATURE_COMPLETENESS_MATRIX.md", "with_limits"):
+        "line 633 says `AetherApp::with_limits` was NOT added; the bounds arrive through AetherConfig",
+    ("framework/docs/FEATURE_COMPLETENESS_MATRIX.md", "validate_outbound_headers"):
+        "python-hyper's h2 `H2Config(validate_outbound_headers=...)`, the interop client's own option",
+    ("framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md", "max_headers"):
+        "lines 120 and 123 quote the superseded text: the field is `max_headers_count`, not this",
+    ("framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md", "add_dependency"):
+        "line 576: \"neither `DependencyContainer` nor these functions exist in the crate\"",
+    ("framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md", "resolve_build_order"):
+        "same quoted block; line 577 names what the crate really does",
+    ("framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md", "get_users"):
+        "a handler name inside the block line 792 quotes as no longer translating",
+    ("framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md", "include_bytes"):
+        "`std`'s `include_bytes!` macro; the sentence explains there is no such file to embed here",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "a_hand_built_101_from_a_middleware_is_not_an_upgrade"):
+        "line 1359 reports its rename to `..._is_refused_with_500`; the tree carried this name at a7be6cb",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "shutdown_aborts_a_live_websocket_session_without_a_close_frame"):
+        "lines 559 and 1360 report the test track 86 replaced one for one; present at 4146197",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "a_websocket_route_reached_over_h2"):
+        "line 1430 abbreviates `a_websocket_route_reached_over_h2_answers_400` with an ellipsis",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "answers_400"): "the other half of that ellipsis",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "owned_is_unique"):
+        "the `bytes` 1.12.1 internal the sentence cites; present in that crate's own test names",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "aether_e2e_probe"):
+        "the scratch probe the 2026-10-18 row ran; the paragraph under the table dates it as an earlier round",
+    ("framework/docs/PRODUCTION_READINESS_REPORT.md", "type_complexity"):
+        "the `clippy::type_complexity` lint name, which no workspace source declares",
 }
 
 # (resolved path, first line, last line) -> what those two lines must still say.
@@ -521,19 +659,244 @@ def snapshot_findings(doc: Path, root: Path, text: str) -> tuple[bool, list[Find
     return True, []
 
 
+DECL_RE = re.compile(
+    r"\b(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+|static\s+|extern\s+\w+\s+)*"
+    r"(?:async\s+)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+IMPL_RE = re.compile(
+    r"\bimpl(?:\s*<[^{};]*>)?\s+(?:[\w:]+\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^{};]*>)?\s*\{"
+)
+ENUM_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*\{")
+STRUCT_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)[^{;]*\{")
+ANY_IDENT = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+STRING_LIT = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
+CARGO_NAME = re.compile(r'^name\s*=\s*"([^"]+)"', re.M)
+
+
+def _block_body(text: str, start: int) -> str:
+    """The `{ ... }` that begins just before `start`, balanced by hand (no parser here)."""
+    depth, i = 1, start
+    while i < len(text) and depth:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    return text[start:i]
+
+
+def source_index(root: Path) -> tuple[set[str], set[str], dict[str, set[str]]]:
+    """(every name the tree carries, every type it declares, type -> its members).
+
+    A document names things in three ways - a member of a type it owns, a name inside a crate it
+    owns, or a bare identifier - so the index answers all three. String literals count as carried
+    names, because a wire header, a route path or a JSON key is a name the code really uses even
+    though no declaration spells it. Crate names are read with hyphens mapped to underscores, which
+    is how `aether-dependency` becomes `use aether_dependency::` in prose and in code alike.
+    """
+    idents: set[str] = set()
+    types: set[str] = set()
+    members: dict[str, set[str]] = defaultdict(set)
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix not in NAME_SOURCE_EXTS:
+            continue
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        rel_parts = path.relative_to(root).parts
+        # A test/bench/example file's stem is a target name the documents cite (`http_e2e.rs`).
+        idents.add(path.stem.replace("-", "_"))
+        if path.name == "Cargo.toml":
+            idents.update(n.replace("-", "_") for n in CARGO_NAME.findall(
+                path.read_text(encoding="utf-8", errors="replace")))
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if rel_parts[0] != "framework":
+            # Only the product's sources are evidence that a name exists. A governance tool's prose
+            # is documentation of the same class as `docs/`: indexing its comments or its reason
+            # strings would let the gate shelter a phantom by writing about it, and the exception
+            # table is the worst case because it spells out every name the gate refused. The tool's
+            # own files and definitions stay in the index, because a document may legitimately name
+            # `cite_check.py` or `test_recycling_ratchet` as a thing this repository has.
+            idents.update(re.findall(
+                r"^\s*(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)", text, re.M))
+            continue
+        if path.suffix != ".rs":
+            code = STRING_LIT.sub(" ", text)
+            idents.update(ANY_IDENT.findall(code))
+            idents.update(x for s in STRING_LIT.findall(text) for x in ANY_IDENT.findall(s))
+            idents.update(re.findall(
+                r"^\s*(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)", text, re.M))
+            continue
+        code = STRING_LIT.sub(" ", text)
+        idents.update(ANY_IDENT.findall(code))
+        idents.update(x for s in STRING_LIT.findall(text) for x in ANY_IDENT.findall(s))
+        types.update(DECL_RE.findall(code))
+        for m in IMPL_RE.finditer(code):
+            ty, body = m.group(1), _block_body(code, m.end())
+            fns = set(re.findall(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)", body))
+            members[ty].update(fns)
+            members[ty].update(re.findall(
+                r"^\s{4,}(?:pub(?:\([^)]*\))?\s+)?(?:const|type|static)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                body, re.M))
+        for m in ENUM_RE.finditer(code):
+            members[m.group(1)].update(re.findall(
+                r"^\s{4}([A-Z][A-Za-z0-9_]*)", _block_body(code, m.end()), re.M))
+        for m in STRUCT_RE.finditer(code):
+            members[m.group(1)].update(re.findall(
+                r"^\s{4}(?:pub(?:\([^)]*\))?\s+)?([a-z_][A-Za-z0-9_]*)\s*:",
+                _block_body(code, m.end()), re.M))
+    idents.update(types)
+    return idents, types, members
+
+
+def proposal_findings(doc: Path, root: Path, text: str) -> tuple[bool, list[Finding]]:
+    """Whether this document is an allow-listed proposal, plus any marker disagreement."""
+    rel = doc.relative_to(root).as_posix()
+    markers = PROPOSAL_MARKER.findall(text.removeprefix("\ufeff"))
+    listed = PROPOSALS.get(rel)
+    if listed is None:
+        if markers:
+            return False, [Finding(
+                rel,
+                "this document may not declare itself a proposal",
+                "the marker exempts a document from the names pass; only the design documents in "
+                "PROPOSALS may carry it, and a document cannot exempt itself",
+            )]
+        return False, []
+    if not markers:
+        return True, [Finding(
+            rel,
+            "a listed proposal carries no cite-check marker",
+            f"add '<!-- cite-check: proposal {listed} -->' as the document's first line, or remove "
+            "the document from PROPOSALS",
+        )]
+    if len(markers) > 1 or markers[0] != listed:
+        return True, [Finding(
+            rel,
+            "the proposal marker disagrees with PROPOSALS",
+            f"the document says {', '.join(markers)}; the list says {listed}",
+        )]
+    return True, []
+
+
+def prose_lines(doc: Path) -> list[tuple[int, str]]:
+    """The document's lines that state claims, with fenced code blocks left out.
+
+    A fenced block is an example the document is writing, not a name the tree is obliged to carry,
+    so the whole block is dropped rather than judged. The fence toggles on any ``` or ~~~ line,
+    which is how the documents already delimit them.
+    """
+    out: list[tuple[int, str]] = []
+    in_fence = False
+    for lineno, line in enumerate(
+        doc.read_text(encoding="utf-8", errors="replace").split("\n"), 1
+    ):
+        if FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append((lineno, line))
+    return out
+
+
+def name_findings(
+    doc: Path,
+    root: Path,
+    index: tuple[set[str], set[str], dict[str, set[str]]],
+    exceptions: dict[tuple[str, str], str],
+    used: set[tuple[str, str]],
+    stats: dict[str, int],
+) -> list[Finding]:
+    """Every name this document asserts that the tree does not carry and no reason shelters."""
+    idents, types, members = index
+    rel = doc.relative_to(root).as_posix()
+    findings: list[Finding] = []
+    for lineno, line in prose_lines(doc):
+        for span in CODE_SPAN.findall(line):
+            attributed: set[str] = set()
+            if "/" in span:
+                # A span with a slash is a path, not an identifier. Paths belong to the citation
+                # pass (which resolves the file and holds its span) and to `evidence_check.py`
+                # (which refuses an artifact outside the repository); judging `fuzz_targets` as a
+                # name would only duplicate their verdict in the wrong vocabulary.
+                continue
+            for head, leaf in PATH_PAIR.findall(span):
+                if head in EXTERNAL_HEADS and head not in types:
+                    # The document says which crate the member belongs to, so it is not claiming
+                    # the workspace declares it. Remember the leaf so the bare rule below does not
+                    # report the same external API twice.
+                    attributed.add(leaf)
+                    continue
+                if head not in types and head not in idents:
+                    # The document attributes the member to something this tree does not declare;
+                    # the gate has no evidence about it either way and says nothing.
+                    continue
+                # A member index built by brace-matching `impl` blocks cannot be trusted to be
+                # complete (a `r#"..."#` sample body, a `#[derive(Default)]`, a trait impl in
+                # another file), and a gate that invents findings is a gate that gets ignored. So
+                # the qualified rule asks the question the member index answers reliably - is this
+                # leaf a name the tree carries at all - and the bare-name rule below is what
+                # catches a document inventing an API, which is always also a name it invents.
+                carried = leaf in idents
+                if carried:
+                    stats["qualified"] += 1
+                    continue
+                key = (rel, leaf)
+                if key in exceptions:
+                    used.add(key)
+                    stats["excepted"] += 1
+                    continue
+                findings.append(Finding(
+                    f"{rel}:{lineno}",
+                    f"this document names `{head}::{leaf}`, which this tree does not declare",
+                    f"the span reads `{span.strip()[:90]}` and no name in the sources is `{leaf}`; "
+                    "fix it, or add (document, leaf) to NAME_EXCEPTIONS with the reason it is "
+                    "legitimate",
+                ))
+            for token in SNAKE_NAME.findall(span):
+                if token in attributed:
+                    stats["attributed"] += 1
+                    continue
+                if token in idents:
+                    stats["snake"] += 1
+                    continue
+                key = (rel, token)
+                if key in exceptions:
+                    used.add(key)
+                    stats["excepted"] += 1
+                    continue
+                findings.append(Finding(
+                    f"{rel}:{lineno}",
+                    f"no name in this tree is `{token}`",
+                    f"the span reads `{span.strip()[:90]}`; fix the name, or add "
+                    "(`{doc}`, `{token}`) to NAME_EXCEPTIONS with its reason".replace(
+                        "{doc}", rel).replace("{token}", token),
+                ))
+    return findings
+
+
 def check(
     root: Path = REPO_ROOT,
     docs: list[Path] | None = None,
     pins: dict[tuple[str, int, int], str | tuple[str, str]] | None = None,
+    stats: dict[str, int] | None = None,
+    exceptions: dict[tuple[str, str], str] | None = None,
 ) -> tuple[list[Citation], list[Finding]]:
     """Audit the live documents against the tree; returns their citations and every finding."""
     pins = PINS if pins is None else pins
+    exceptions = NAME_EXCEPTIONS if exceptions is None else exceptions
     if docs is None:
         docs = documents(root)
     index = basename_index(root)
+    names = source_index(root)
     all_citations: list[Citation] = []
     findings: list[Finding] = []
     used_pins: set[tuple[str, int, int]] = set()
+    used_exceptions: set[tuple[str, str]] = set()
+    checked = {
+        "qualified": 0, "snake": 0, "excepted": 0, "attributed": 0,
+        "live_docs": 0, "proposal_docs": 0,
+    }
 
     for doc in docs:
         text = doc.read_text(encoding="utf-8", errors="replace")
@@ -543,8 +906,18 @@ def check(
             # Its coordinates describe the tree at its date. Checking them against today's source
             # would demand that history be rewritten; fixing them would falsify the record.
             continue
+        checked["live_docs"] += 1
         citations, broken = citations_in(doc)
         findings.extend(broken)
+        is_proposal, p_findings = proposal_findings(doc, root, text)
+        findings.extend(p_findings)
+        if is_proposal:
+            checked["proposal_docs"] += 1
+        else:
+            # A proposal names what it intends to build; every other live document names what is.
+            findings.extend(
+                name_findings(doc, root, names, exceptions, used_exceptions, checked)
+            )
         for c in citations:
             all_citations.append(c)
             where = f"{doc.name}:{c.line} -> {c.file_token}:{c.start}" + (
@@ -605,6 +978,18 @@ def check(
                     "remove it, or point a document at it",
                 )
             )
+    for key in sorted(exceptions):
+        if key not in used_exceptions:
+            findings.append(
+                Finding(
+                    f"{key[0]}: {key[1]}",
+                    "stale name exception: no unresolved mention of it is left",
+                    "remove it, or the document gained a name the table no longer explains",
+                )
+            )
+    if stats is not None:
+        stats.update(checked)
+        stats["exceptions"] = len(exceptions)
     return all_citations, findings
 
 
@@ -625,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
 
-    citations, findings = check(root)
+    stats: dict[str, int] = {}
+    citations, findings = check(root, stats=stats)
     index = basename_index(root)
     snapshot_docs = [d for d in documents(root) if d.relative_to(root).as_posix() in SNAPSHOTS]
     if args.list:
@@ -657,6 +1043,14 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{len(citations)} citations in {docs} live documents, {len(spans)} distinct spans, "
         f"{len(findings)} finding(s)"
+    )
+    print(
+        f"names pass over {stats.get('live_docs', 0)} live documents: "
+        f"{stats.get('qualified', 0)} qualified names and {stats.get('snake', 0)} bare names "
+        f"resolved against the tree's own sources, {stats.get('excepted', 0)} sheltered by "
+        f"NAME_EXCEPTIONS ({stats.get('exceptions', 0)} in the table), "
+        f"{stats.get('attributed', 0)} attributed to another crate, "
+        f"{stats.get('proposal_docs', 0)} exempted as a proposal"
     )
     if snapshot_docs:
         historical = sum(len(citations_in(d)[0]) for d in snapshot_docs)
