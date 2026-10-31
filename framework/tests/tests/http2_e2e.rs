@@ -3437,3 +3437,278 @@ async fn a_head_over_h2_never_polls_the_stream() {
     client.close().await;
     server.stop().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The declared length of a *request* body over HTTP/2 (RFC 9113 §8.1.1 and §8.1.2.6).
+//
+// Every shape below was measured on the wire before it was written, hand-framed so that no client
+// library could be credited for the answer: `content-length` 3 with 10 bytes of DATA, `10` with 7
+// split across two frames, `abc`, ` 5 `, the pair `5` and `7`, twenty-three digits, a head that
+// promises 5 and ends where it is, and `content-length` beside `transfer-encoding`. All eight ended
+// the same way: that stream reset with `PROTOCOL_ERROR`, no response head on it, no GOAWAY, and the
+// next stream served on the same connection. `content-length` 5 twice with 5 bytes of DATA was
+// served, because two equal values are one value.
+//
+// The enforcement sits in `h2`'s receive path (`proto/streams/recv.rs`: the value must be digits
+// with no padding, repeats must agree, every DATA frame decrements the promise and END_STREAM must
+// find it at zero). What this frontend owns is the ceiling answer that goes out *before* dispatch
+// and the body it hands the handler. These tests pin both halves together, so a dependency that
+// stops enforcing the first half fails here instead of quietly becoming this server's behaviour —
+// the same reason the inbound connection-specific fields are pinned from bytes rather than trusted.
+// ---------------------------------------------------------------------------------------------
+
+/// Hand-frame one POST `/echo` stream: `fields` as its head, then one DATA frame per entry of
+/// `data`, the last ending the stream. With no `data` at all the head itself ends the stream, which
+/// is how a request promises bytes and never gets a chance to send them.
+///
+/// Then assert the only answer RFC 9113 §8.1.1 allows for a malformed request: a stream error of
+/// type PROTOCOL_ERROR, nothing answered, no GOAWAY, and a connection that still serves.
+async fn lying_length_is_reset(fields: &[(&str, &str)], data: &[&[u8]]) {
+    let server = TestServer::start(build_app(None).enable_h2c()).await;
+
+    let mut head = vec![
+        (":method", "POST"),
+        (":scheme", "http"),
+        (":authority", "aether-h2c.test"),
+        (":path", "/echo"),
+    ];
+    head.extend_from_slice(fields);
+    let head_flags = if data.is_empty() { 0x04 | 0x01 } else { 0x04 };
+    let mut frames = h2_frame(1, head_flags, 1, &h2_head(&head));
+    for (index, chunk) in data.iter().enumerate() {
+        let last = index + 1 == data.len();
+        frames.extend(h2_frame(0, if last { 0x01 } else { 0 }, 1, chunk));
+    }
+
+    let mut tcp = handframed(server.addr, &frames).await;
+    let got = read_frames(&mut tcp).await;
+    let (answered, reset) = tally(&got);
+    assert_eq!(
+        answered, 0,
+        "a request whose declared length does not describe its DATA must not be answered"
+    );
+    assert_eq!(
+        reset,
+        vec![(1, 1)],
+        "RFC 9113 §8.1.1 makes a malformed request a stream error of PROTOCOL_ERROR (1) on that stream"
+    );
+    assert!(
+        !got.iter().any(|(kind, _, _)| *kind == 7),
+        "the lie is one stream's; a GOAWAY would end the connection over it"
+    );
+
+    // The refusal costs the stream that produced it and nothing else.
+    let follow_up = h2_frame(
+        1,
+        0x04 | 0x01,
+        3,
+        &h2_head(&[
+            (":method", "GET"),
+            (":scheme", "http"),
+            (":authority", "aether-h2c.test"),
+            (":path", "/fast"),
+        ]),
+    );
+    tcp.write_all(&follow_up).await.expect("follow-up stream");
+    let after = read_frames(&mut tcp).await;
+    assert!(
+        after.iter().any(|(kind, id, _)| *kind == 1 && *id == 3),
+        "the connection stopped serving after refusing the lie"
+    );
+
+    tcp.write_all(&h2_frame(7, 0, 0, &0u32.to_be_bytes()))
+        .await
+        .expect("GOAWAY");
+    drop(tcp);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_longer_than_its_declared_length_is_reset_over_h2() {
+    // The shape HTTP/1 cannot even express as a desync, because there the declared length wins and
+    // the surplus becomes the next message. On HTTP/2 the DATA *is* the framing, so a promise that
+    // the frames overgrow is not a boundary dispute to resolve — it is a malformed request.
+    lying_length_is_reset(&[("content-length", "3")], &[b"0123456789"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_shorter_than_its_declared_length_is_reset_over_h2() {
+    // Split across two DATA frames on purpose: the promise is held against the *sum*, so a body
+    // that arrives in pieces is not one frame's business.
+    lying_length_is_reset(&[("content-length", "10")], &[b"abcdef", b"abc"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_non_numeric_content_length_is_reset_over_h2() {
+    // `declared_length` in the frontend would read this as "no ceiling to check" and hand the head
+    // on. The rule is stricter than that helper, and it is enforced before dispatch.
+    lying_length_is_reset(&[("content-length", "abc")], &[b"abcde"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_padded_content_length_is_reset_over_h2() {
+    // HTTP/1 trims optional whitespace around this value and accepts the same request; here the
+    // field value is the digits and nothing else. The divergence is pinned from both ends, which is
+    // what makes it a rule rather than an accident of two parsers.
+    lying_length_is_reset(&[("content-length", " 5 ")], &[b"abcde"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conflicting_repeated_content_lengths_are_reset_over_h2() {
+    // The pair the frontend's first-value read would silently pick a side of: 5 and 7 do not agree,
+    // so there is no body length to enforce the ceiling against and no request to dispatch.
+    lying_length_is_reset(
+        &[("content-length", "5"), ("content-length", "7")],
+        &[b"abcde"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unparseably_large_content_length_is_reset_over_h2() {
+    // Twenty-three digits: past `u64`, so a parse that wrapped would name a small body. HTTP/1 has
+    // its own test for this (`test_content_length_overflow_is_rejected_not_wrapped`).
+    lying_length_is_reset(
+        &[("content-length", "99999999999999999999999")],
+        &[b"abcde"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_head_that_promises_bytes_and_ends_where_it_is_reset_over_h2() {
+    // END_STREAM on the HEADERS frame says "no DATA will follow" while the head says "five bytes
+    // will follow". One of the two has to be wrong, and the request is the thing being refused.
+    lying_length_is_reset(&[("content-length", "5")], &[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_content_length_beside_transfer_encoding_is_reset_over_h2() {
+    // HTTP/1 refuses the same pair as a smuggling risk (CL.TE). HTTP/2 has no transfer coding at
+    // all, so the field is not an alternative framing to reconcile — it is prohibited on the stream.
+    lying_length_is_reset(
+        &[("content-length", "5"), ("transfer-encoding", "chunked")],
+        &[b"abcde"],
+    )
+    .await;
+}
+
+/// A route that reports exactly what the frontend handed a handler: every `content-length` line,
+/// in the order they arrived, and the body it was given.
+fn length_report_app() -> AetherApp {
+    let mut app = AetherApp::new();
+    app.post("/cl", |req: RequestContext| {
+        Response::text_dynamic(format!(
+            "values={:?} received={} body=[{}]",
+            req.header_values("content-length"),
+            req.body.len(),
+            String::from_utf8_lossy(&req.body),
+        ))
+    });
+    app
+}
+
+/// The one repeated form that is not a conflict: two lines that agree are one value, so the
+/// request is well-formed and the handler keeps both lines the peer sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn matching_repeated_content_lengths_are_served_over_h2() {
+    let server = TestServer::start(length_report_app().enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let response = client
+        .request(
+            "POST",
+            "/cl",
+            Some(b"abcde".to_vec()),
+            &[("content-length", "5"), ("content-length", "5")],
+        )
+        .await;
+
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        response.body, "values=[\"5\", \"5\"] received=5 body=[abcde]",
+        "agreeing lines are one length, and the handler must still see the lines it was sent"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// HTTP/2 frames its messages with DATA, not with a length field, so a request is complete without
+/// `content-length`. Pinned because a future "require the field" change would look reasonable to a
+/// reader of the HTTP/1 rules and would break every conformant HTTP/2 client that omits it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_h2_request_needs_no_declared_length_to_be_served() {
+    let server = TestServer::start(length_report_app().enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let response = client
+        .request("POST", "/cl", Some(b"0123456789".to_vec()), &[])
+        .await;
+
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        response.body, "values=[] received=10 body=[0123456789]",
+        "the DATA frames are the body; nothing may be dropped for want of a declared length"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// The ceiling answer this frontend owns, seen with more than one `content-length` line on the
+/// head. The h2 client's own path is not enough to prove this: the frontend's ceiling read takes
+/// the *first* line, which is a safe promise only because a peer that sends two disagreeing ones
+/// never gets this far (`conflicting_repeated_content_lengths_are_reset_over_h2` pins that). A
+/// ceiling check that read no line at all would dispatch this handler and pay for a body its route
+/// had already refused, so the handler's counter is the assertion here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dispatch() {
+    let dispatched = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&dispatched);
+    let mut app = AetherApp::with_config(AetherConfig {
+        max_stream_body_bytes: 4,
+        ..AetherConfig::default()
+    });
+    app.route_stream(Method::Post, "/up", move |req: RequestContext| {
+        let counter = Arc::clone(&counter);
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            format!("{}", req.body.len())
+        }
+    });
+    app.get("/fast", |_| Response::text("fast"));
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let response = client
+        .request(
+            "POST",
+            "/up",
+            Some(b"abcde".to_vec()),
+            &[("content-length", "5"), ("content-length", "5")],
+        )
+        .await;
+
+    assert_eq!(
+        response.status, 413,
+        "a declared length the streaming ceiling forbids is refused before dispatch: {}",
+        response.body
+    );
+    assert_eq!(
+        dispatched.load(Ordering::SeqCst),
+        0,
+        "the handler ran for a body its route had already refused by length"
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the refusal belongs to the stream, not to the connection"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
