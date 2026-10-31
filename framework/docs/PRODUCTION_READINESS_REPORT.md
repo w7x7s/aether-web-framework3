@@ -107,12 +107,12 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-30 by the command below; track 107 moved exactly one row — *Nested routers / independent sub-apps* — from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, and the *Secret management* row still keeps `NOT_IMPLEMENTED` as a documented non-goal, track 103 having changed only its evidence cell):
+Status counts (136 audited rows, recounted mechanically on 2026-10-31 by the command below; track 108 moved exactly one row — *OpenAPI generation* — from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, the document being derived from the registered routes now rather than built by hand; track 107 moved *Nested routers / independent sub-apps* out of `NOT_IMPLEMENTED`; and the *Secret management* row still keeps `NOT_IMPLEMENTED` as a documented non-goal, track 103 having changed only its evidence cell):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 121 |
-| PARTIALLY_IMPLEMENTED | 4 |
+| VERIFIED_IMPLEMENTED | 122 |
+| PARTIALLY_IMPLEMENTED | 3 |
 | NOT_IMPLEMENTED | 9 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
@@ -132,18 +132,17 @@ that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table be
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
 one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
 117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
-The 2026-10-30 recount reads 121 / 4 / 9 / 0 / 0 / 0 / 2 over 136 rows: tracks 88–100b moved rows
+The 2026-10-31 recount reads 122 / 3 / 9 / 0 / 0 / 0 / 2 over 136 rows (the 2026-10-30 run read 121 / 4 / 9): tracks 88–100b moved rows
 between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, track 102
-flipped *Property-based tests* to verified, track 107 flipped *Nested routers / independent sub-apps*
-to verified, and the
+flipped *Property-based tests* to verified, track 107 flipped *Nested routers / independent sub-apps* to verified, track 108 flipped *OpenAPI generation* from partial to verified, and the
 count includes the row that had lost its closing pipe (131 rows on 2026-10-20 after the TLS work;
 the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS stage).
 
 The rows not fully delivered include HTTP/3,
 HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
 and WebSocket compression (9
-`NOT_IMPLEMENTED` and 4 `PARTIALLY_IMPLEMENTED` rows on
-2026-10-30, re-read from the table above — this paragraph had carried 19/6, then 11/4, each one
+`NOT_IMPLEMENTED` and 3 `PARTIALLY_IMPLEMENTED` rows on
+2026-10-31, re-read from the table above — this paragraph had carried 19/6, then 11/4, then 9/4, each one
 a stale copy of the count it sits beside, the same drift the improvement register records; nested
 routers and independent sub-apps left this list in track 107 when `Router`, `AetherApp::mount` and
 the copy-on-write scope container landed, and response streaming plus static-file `sendfile` left the list in
@@ -158,7 +157,7 @@ left it in track 95 when `ws_subprotocols` and the echoed `Sec-WebSocket-Protoco
 and graceful-close-on-shutdown left it on 2026-10-27 with the session's `1001` frame;
 authentication middleware left it in track 98b when `require_bearer` and the verified `Principal`
 landed, and CSRF left it in track 98c when `AetherApp::enable_csrf` and the signed
-double-submit landed).
+double-submit landed), and *OpenAPI generation* left the partial list on 2026-10-31 when `RadixRouter::route_listing` made the registered table enumerable and `AetherApp::openapi_spec` derived the document from it; the three that remain are *README / docs accuracy*, *Zero-copy head parsing* and *SIMD-style validation*.
 Rate limiting, Host validation and TLS termination left this list on 2026-10-20: the first two are
 opt-in `AetherApp` methods with unit and wire tests, TLS is `aether::tls` (rustls, SNI, live
 reload) with 9 unit and 9 wire handshake tests. "Typed extractors" was stale in the previous
@@ -591,8 +590,21 @@ overlay's position in the chain, the copy-on-write container), which took the `a
 92 → 96 and its `app.rs` line 17 → 21. Integration grew 325 → 340 as a new target, 14 wire tests in
 `tests/nested_routers.rs` over a real TCP listener, plus one cleartext-h2c mount test in
 `tests/http2_e2e.rs` (55 → 56); doc grew 15 → 16 with the `Router` doctest, so the `aether` crate's
-doc run is 13 where the two readings above imply 12 — the only doctest either reading added. This
-describes the tree in the repository now.
+doc run is 13 where the two readings above imply 12 — the only doctest either reading added. That reading described the track-107 tree; the nineteenth reading below supersedes it.
+
+Re-measured a nineteenth time 2026-10-31, same method, on the tree that carries track 108's derived OpenAPI
+document: unit **430**, integration **349** across 29 targets, doc **16** over 16 doc runs, 66 `test result:`
+lines, total **795 passed / 0 failed / 1 ignored**. The unit total grew 420 → 430 with four `trie.rs` tests for
+the route listing (each registration comes back with its own declared template, a dynamic level shared by two
+routes carries each route's own capture name, a sloppy declaration reports its canonical form, and the listing
+does not depend on registration order) and six `aether-openapi` tests for the derived document (a catch-all
+becomes a path parameter, the document is independent of input order, colliding `operationId`s stay unique, a
+WebSocket registration carries `101`/`400`/`426`, nothing in the document claims a body schema, and a
+malformed slot declares no parameter); the `aether-router` lib line moved 26 → 30 and `aether-openapi` 1 → 7.
+Integration grew 340 → 349: `router/tests/router_properties.rs` gained its fifth property — the listing is the
+table, and each name it reports is the name `find` extracts — and a new target, `tests/openapi_derivation.rs`,
+carries eight app-level tests over `AetherApp::openapi_spec`. Doc held at 16. This describes the tree in the
+repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS

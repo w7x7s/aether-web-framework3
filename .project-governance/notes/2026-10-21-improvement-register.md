@@ -5786,3 +5786,290 @@ a gate that reads the docs cannot report honestly about a tree whose docs commit
 yet. The seven-gate ladder belongs to the final tree, and its three runs are recorded above; after
 this paragraph, `govtests`, `cite` and `evidence` were re-run because this document is one of the
 files they read.
+
+## Track 108 — the document is derived from the table that answers (2026-10-31)
+
+**Defect.** The matrix's *OpenAPI generation* row had been `PARTIALLY_IMPLEMENTED` since track 91,
+and the roadmap wrote the reason itself: "OpenAPI is reachable, still a manual builder" (§19.3's
+track-91 note, and the F-02 row at §19.4 says only *reachable*). Reachable and derivable are
+different claims. Measured before touching anything: `aether-openapi` was one `pub struct` pile with
+**1 unit test** (`the_document_uses_the_specs_field_names`, which pins track 91's D-19 rename), no
+function anywhere in the workspace that produced a document from a server, and a crate header that
+promised "Generates full OpenAPI JSON Schemas at build time or startup" — nothing generated one, so
+that sentence was a claim about a file nobody had run.
+
+Two shapes in the type made derivation impossible rather than merely unwritten:
+
+* `PathItem` was `{ get: Option<Operation>, post: Option<Operation> }` — **two fields**. The router's
+  method vocabulary is nine named variants plus `Custom(u8)` (`framework/http/src/method.rs:10-21`),
+  so a `PUT`, `DELETE` or `PATCH` registration had nowhere to be written, and a generator iterating a
+  route table would silently omit every verb the struct did not name. The old
+  `an_openapi_document_is_generated_through_the_facade` had to write `post: None` beside the route it
+  was describing, which is the same kind of assertion that can only ever go green.
+* Nothing could say where a path's parameters came from. `RadixRouter::for_each_route` reports a
+  `HandlerId` and a bitmask — enough for the `Allow` value track 96 built, not enough to name a
+  capture — and no operation carried `parameters`, and the only response set any caller could reach
+  was a hand-written `200`. A derived `200` on a `ws` route documents an answer the server never
+  sends.
+
+Also measured: `framework/openapi/Cargo.toml` declared `aether-core = { path = "../core" }` and the
+crate's 98 lines named `aether_core` **zero** times, so describing an API pulled the arena, the CCB
+and the diagnostics engine into the build.
+
+**Decisions, and the weaker option each refused.**
+
+* **The router enumerates its own table.** `RadixRouter::route_listing() -> Vec<RegisteredRoute>`
+  (`framework/router/src/trie.rs:245`, `RegisteredRoute` at `trie.rs:33`) reconstructs each
+  registration's `(method, canonical path template, handler id)` by a DFS that records the dynamic
+  levels on the way down. Refused: walking `AetherApp`'s own maps — `handlers`/`ws_handlers` are
+  `HashMap<u32, …>` keyed by handler id, so the app holds *ids*, and the path, the verb set and the
+  capture names exist only in the trie; a second table in the app is a second source of truth that
+  can disagree with the one answering requests. Refused: widening `for_each_route`, whose callback
+  cannot name a route's parameters and whose consumer is the `Allow` builder.
+* **Each route is listed under its own names**, stamped per method from the leaf
+  (`RouteNode::param_names_for(method)`), because one level holds one `Param` child for every route
+  competing for it and that child keeps whichever registration created it — track 71's finding
+  (PROB-0031) is exactly the hazard that makes node prefixes untrustworthy here. Refused: echoing
+  the node prefix, which yields a document whose parameter name no request can fill (M1, M3).
+* **The listing is the canonical form `find` matches**, not the source text: `/users`, `/users/` and
+  `users` all list as `/users`, `""` and `/` list as `/`, and a bare `*` lists under the default name
+  its registration gave it (`/x/*` → `/x/*wildcard`). Refused: carrying the declaration string, which
+  would describe a path the matcher does not use.
+* **The `(path, method)` sort is in the contract, not a courtesy.** Siblings are ordered by node kind,
+  so an unsorted walk lists `/b` before `/a` according to which was registered first — and the
+  `operationId` collision suffixes would then depend on that order too. A build artifact that gets
+  diffed in review cannot move because a `use` statement moved.
+* **`RouteDeclaration { method, path, websocket }` is the boundary**, three `&str` and a bool, so
+  `from_routes` needs nothing from the runtime; the `aether-core` line left `Cargo.toml` in the same
+  edit and the crate now depends on serde and serde_json alone. Refused: `from_routes(&RadixRouter)`,
+  which puts a router implementation inside a documentation crate and makes every consumer of the
+  document pay for the trie.
+* **`PathItem` became `#[serde(flatten)] methods: BTreeMap<String, Operation>`** keyed by the
+  lowercase verb OpenAPI spells. Refused: adding fields until the struct covers nine verbs, which is
+  the same defect one `Option<Operation>` at a time; refused a `HashMap`, for the reason the `paths`
+  map already gives in its own comment.
+* **A catch-all is emitted as `{name}`**, because OpenAPI has no wildcard path form and a document
+  saying `/assets/*filepath` names a template a client cannot fill in (M4).
+* **`operationId` collisions get `_2`, `_3` from the sorted order** rather than being dropped or
+  emitted twice — `/a/b` and `/a_b` both sanitise to `get_a_b`, and a duplicate key is an invalid
+  document while a dropped route is a false one.
+* **The `ws` half is decided by the handler, not the method**: `self.ws_handlers.contains_key(&route.handler)`
+  (`framework/aether/src/app.rs:1674`), since a WebSocket route is registered as `GET` and answers the
+  handshake. Refused: trusting `Method::Get`, which would promise `200` on an upgrade (M6, M7).
+* **No handler is consulted, and the document says so.** The `200` description states the route table
+  records no schema, media type or body. Refused: emitting `application/json` with an empty object
+  schema for every route — that is a claim about code the generator never read.
+
+**Tests.** 19 added, and the suite moved **776 → 795** (430 unit over 21 targets + 349 integration
+over 29 + 16 doc over 16 runs, 66 `test result:` lines):
+
+* 4 unit in `framework/router/src/trie.rs`: `route_listing_rebuilds_each_declared_template`,
+  `route_listing_stamps_shared_levels_with_each_routes_own_names`,
+  `route_listing_reports_the_canonical_form_of_each_declaration`,
+  `route_listing_is_independent_of_registration_order` (`aether-router` lib 26 → 30).
+* 6 unit in `framework/openapi/src/lib.rs`: `a_catch_all_is_derived_as_a_path_parameter`,
+  `the_derived_document_does_not_depend_on_input_order`,
+  `operation_ids_are_unique_when_two_paths_sanitise_alike`,
+  `a_websocket_registration_answers_the_upgrade_and_its_refusals`,
+  `nothing_in_a_derived_document_claims_a_body_schema`, `a_malformed_slot_declares_no_parameter`
+  (`aether-openapi` lib 1 → 7, the crate's first real coverage).
+* 1 proptest property in the new fifth property of
+  `framework/router/tests/router_properties.rs`:
+  `the_route_listing_returns_every_registration_with_its_own_names` — for generated trees it asserts
+  the listing returns every registration, each under names the *matcher* really extracts, in sorted
+  order (target 4 → 5).
+* 8 wire in the new target `framework/tests/tests/openapi_derivation.rs` (262 lines):
+  `the_document_covers_every_route_the_app_registered`,
+  `a_shared_dynamic_level_is_named_per_route`,
+  `a_group_and_a_mount_contribute_their_prefixed_routes`,
+  `a_static_dir_is_listed_as_the_catch_all_it_registers`,
+  `a_websocket_route_carries_the_upgrade_instead_of_a_twenty`,
+  `the_document_omits_the_answers_that_have_no_registration`,
+  `the_document_is_the_same_whatever_order_the_routes_were_registered_in`,
+  `the_derived_json_carries_the_specs_keys`. Three of the eight go through the registration kinds
+  that do not come out of the plain route path — a `group` prefix, a `Router` mount (track 107) and a
+  `static_dir` catch-all — which is where a listing that reads the app instead of the trie would show
+  up.
+* `framework/tests/tests/facade_wiring.rs`'s `an_openapi_document_is_generated_through_the_facade`
+  was rewritten for the verb-keyed item and gained an assertion on the emitted key
+  (`"get": {`), because the old one could not fail for a document that lost a `PUT`.
+
+**Sensitivity, proved by injection, each restored byte-identically.** The ladder
+(`C:/tmp/t108/inject.py`, evidence `C:/tmp/t108/inject.json`) rewrote one line of
+`framework/router/src/trie.rs`, `framework/openapi/src/lib.rs` or `framework/aether/src/app.rs` at a
+time, ran `cargo test -p aether-router`, `-p aether-openapi` and
+`--test openapi_derivation`, then restored the file and re-asserted its sha256 against the baseline
+captured before the first mutant. **Eight mutants, eight kills, no forced restore, every hash
+identical after every mutant.** No kill was a compile error (`could not compile` classified
+separately), so every one is a test that ran and refused.
+
+* M1 — the listing reads no per-route names: `route_listing_is_independent_of_registration_order`,
+  `route_listing_stamps_shared_levels_with_each_routes_own_names` (`aether-router` 28 passed / 2
+  failed) plus `a_shared_dynamic_level_is_named_per_route` and
+  `the_document_is_the_same_whatever_order_the_routes_were_registered_in` (derivation 6 / 2).
+* M2 — the listing is not sorted: all four `route_listing_*` tests (26 / 4). **The derivation target
+  stayed 8 / 0** — see the honest half below.
+* M3 — a catch-all is rendered as a parameter: three `route_listing_*` tests (27 / 3), and again
+  **8 / 0 in the derivation target**.
+* M4 — the generator leaves a catch-all unrewritten: `a_catch_all_is_derived_as_a_path_parameter`,
+  `a_malformed_slot_declares_no_parameter`, `the_derived_document_does_not_depend_on_input_order`
+  (openapi 4 / 3) and `a_static_dir_is_listed_as_the_catch_all_it_registers` (derivation 7 / 1).
+* M5 — no parameters are derived: `a_catch_all_is_derived_as_a_path_parameter` and
+  `nothing_in_a_derived_document_claims_a_body_schema` (openapi 5 / 2) plus five of the eight wire
+  tests (derivation 3 / 5).
+* M6 — every operation gets the HTTP status set: `a_websocket_registration_answers_the_upgrade_and_its_refusals`
+  (openapi 6 / 1) and `a_websocket_route_carries_the_upgrade_instead_of_a_twenty` (derivation 7 / 1).
+* M7 — the app classifies upgrades from `handlers` instead of `ws_handlers`:
+  `a_websocket_route_carries_the_upgrade_instead_of_a_twenty` (derivation 7 / 1).
+* M8 — the generator trusts the caller's order (`let sorted = routes.to_vec();`):
+  `the_derived_document_does_not_depend_on_input_order` (openapi 6 / 1).
+
+**The honest half, recorded not smoothed.** M2 and M3 — the two defects injected into the *router's*
+listing — are killed only by `aether-router`'s own tests; the app-level derivation target reports
+8 / 0 under both, because `from_routes` re-sorts the slice and re-templates each path itself, so the
+document cannot see a listing that arrived unsorted or with a `*name` in it. That is a real property
+of this design (the generator defends its own output shape) and it means a router regression of
+those two kinds is caught one layer below the consumer, not at it. The reverse direction has no such
+gap: M1 is caught in both layers, and every generator-side mutant (M4-M8) reaches the wire target.
+
+**Citations, re-derived because the tree moved.** `app.rs` grew by exactly 30 lines (the
+`openapi_spec` method and its rustdoc, inserted above `static_asset`), and `RegisteredRoute` adds 9
+lines at the top of `trie.rs` — which is the only growth above any cited span there, since
+`route_listing` and its four tests sit below both `trie.rs` pins. **20 PINS keys moved in
+`cite_check.py`** and each was re-matched against the code at its new coordinate rather than offset by
+arithmetic; 29 citation tokens in six live documents
+(`docs/00_ar`, `docs/00_en`, `docs/02`, `docs/03`, `docs/05`, `docs/07`) were renumbered with them —
+`app.rs:2275` → `:2305`, `2361-2567` → `2391-2597`, `:2886` → `:2916`, `:2936` → `:2966`,
+`:4197` → `:4227`, `trie.rs:55` → `:64` and the rest by the same re-match. The census after the
+sweep, from the gate itself: **106 citations / 71 distinct spans / 16 live documents / 0 findings**,
+plus 49 citations in 8 dated snapshots; `evidence_check` reads 33 documents, 0 findings.
+
+**Line endings: the rule, the break, the repair.** Eighteen documents plus `cite_check.py` carry
+this track's edits and every one was written at byte level. The rule (`CR == LF` asserted before
+the write and printed after) held for the rewrite-and-recount pass: `cite_check.py` 660/660
+unchanged, `framework/README.md` 492 → 496, `FULL_FRAMEWORK_DOCUMENTATION_AR.md` 1 093 → 1 147,
+`AETHER_CORE_CAPABILITIES.md` 90 → 94, `docs/09_api_reference.md` 534 → 557, and
+`BASELINE_MEASUREMENTS.md`, `FEATURE_COMPLETENESS_MATRIX.md` and `PRODUCTION_READINESS_REPORT.md`
+(1 675 → 1 687) each still CR == LF == CRLF.
+
+It did not hold for the renumber pass, and the census over `git diff --name-only` — not each
+script's own print — is what showed it: five of the six documents whose citation tokens moved
+landed as pure LF. `docs/00_framework_specification_ar.md` CR 0 / LF 283,
+`docs/00_framework_specification_en.md` CR 0 / LF 277, `docs/02_tcp_framing_and_buffering.md`
+CR 0 / LF 101, `docs/03_routing_and_radix_trie.md` CR 0 / LF 88,
+`docs/05_request_context_and_memory.md` CR 0 / LF 141, while `docs/07_limits_and_dos_mitigation.md`
+(107/107), the sixth of that pass, kept its endings; the untouched siblings in the same directory
+(`docs/01`, `docs/04`, `docs/06`, `docs/08`) were CRLF, so the drift was visible rather than
+arguable. Repaired before the commit by `b"\n"` → `b"\r\n"` with `assert cr == 0` first and
+`CR == LF` plus `out.replace(b"\r\n", b"\n") == raw` after: 283/283, 277/277, 101/101, 88/88,
+141/141; byte counts 21 762 → 22 045, 17 500 → 17 777, 5 160 → 5 261, 3 885 → 3 973,
+8 398 → 8 539; and `git diff --numstat` unchanged at 3/3, 4/4, 5/5, 2/2, 3/3 for those five
+files, which is the proof that no content moved. What the drift could not do is corrupt the
+committed tree: `git ls-files --eol` reports `i/lf` for every document under `docs/`
+(`core.autocrlf=true` keeps the index LF), so the defect was a worktree-shape divergence and a
+false claim in this paragraph's own earlier wording — not a wrong byte in the repository. The
+three document gates were re-run after the repair and printed what they printed before it:
+govtests Ran 94 tests OK, cite 106 citations / 71 spans / 16 live documents / 0 findings plus 49
+citations in 8 dated snapshots, evidence 33 documents / 0 findings.
+
+**Docs carried by this track.** `FEATURE_COMPLETENESS_MATRIX.md`: *OpenAPI generation* flipped
+`PARTIALLY_IMPLEMENTED` → `VERIFIED_IMPLEMENTED` with an evidence cell naming both APIs, what the
+document derives, the **Stated limits** (no schema because no handler is read; `HEAD` and the generic
+`OPTIONS` absent because they have no registration; two `Method::Custom` routes on one path collapse
+because the verb map keys by method name) and all fifteen pinning test names, and the census was
+re-run through the PRR §3 command rather than added to: **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136**, the
+three remaining partials being *README / docs accuracy*, *Zero-copy head parsing* and *SIMD-style
+validation*. `PRODUCTION_READINESS_REPORT.md` gained a **nineteenth reading** and the eighteenth lost
+its "describes the tree now" sentence to "superseded"; its §3 table and the paragraph beside it now
+come from one run of the same command (121 / 4 → 122 / 3). `BASELINE_MEASUREMENTS.md` carries the
+795 recount, `aether-router` 26 → 30, `aether-openapi` 1 → 7, `router_properties` 4 → 5, the new
+`openapi_derivation` target, and its analysis bullet no longer lists `aether-openapi` among the
+zero-test crates. `framework/README.md`'s suite paragraph was re-derived (795 / 430 / 349 / 66 lines /
+29 targets, the new target named, `router_properties` 4 → 5, and the stale "736 while the tree said
+750/756/776" chain extended to 795). `FULL_FRAMEWORK_DOCUMENTATION_AR.md` §13 taught a removed API —
+`item.get = Some(get_users)` does not compile on this tree — and now teaches the derived document
+first with its limits, keeping the hand-built path as (ب) rewritten for the verb-keyed item; the crate
+table row (line 57) lost its "المخطط لا يُولَّد من المسارات تلقائياً" claim.
+`AETHER_CORE_CAPABILITIES.md` gained a protection row for the derivation, including the router-only
+half of the mutation result, and its wiring note now says `aether::openapi` is more than a data model.
+`docs/09_api_reference.md` gained the `app.openapi_spec` entry (534 to 557 lines) under the
+`AetherApp` methods: the derivation, the four things a route table cannot say (no body or response
+schema because no handler is read, `HEAD` and the generic `OPTIONS` absent because they have no
+registration, a `ws` route answering `101`/`400`/`426`, and no `GET /openapi.json` served because
+publishing an internal API shape is the user's decision), the sorted-`(path, method)` promise, and
+the evidence line naming the 8 wire tests, the 6 openapi unit tests, the 4 `route_listing` tests and
+the router property.
+
+**Compile-verified, because no gate does it.** Neither `cargo test` nor `cite_check` compiles a
+document's rust blocks, so both §13 blocks were checked in a scratch crate under `C:/tmp` with a path
+dependency on `framework/aether`: `cargo check` exit 0, no warnings, 2026-10-31. The same check
+is what rejected the block's old line `item.get = Some(get_users)`, and the rejection was worth
+reading carefully: that assignment *did* build on the tree the paragraph was written on, whose
+`PathItem` really had `get` and `post` fields, so it was track 108's verb-keyed map that turned
+it into a phantom API — which is why (ب) was rewritten in this same pass rather than left
+teaching an example that no longer builds.
+
+**Residual, named not fixed.**
+
+* The document has no `servers`, `tags`, `security` or `components` — `OpenApiSpec` carries
+  `openapi`, `info` and `paths` and nothing else. A user who wants them builds them onto the derived
+  value; the derivation covers the part a hand-written document gets wrong.
+* Nothing serves the document. There is no `GET /openapi.json` on the app, deliberately: what a route
+  returns is a policy question (an internal API's shape is not something to publish by default), and
+  `openapi_spec()` hands back the value so the choice stays the user's.
+* No validator was run: the workspace has no OpenAPI schema validator, so the keys are pinned by name
+  (`the_derived_json_carries_the_specs_keys`, `the_document_uses_the_specs_field_names`,
+  `facade_wiring`) rather than proved against the 3.1 meta-schema.
+* `HEAD` is not in the document even though the server answers it for every `GET`, and the generic
+  `OPTIONS` is not either — both are frontend answers with no registration to list. `the_document_omits_the_answers_that_have_no_registration`
+  pins that as the behaviour, not as an oversight.
+* Two `Method::Custom` registrations with the same method name on one path collapse into one
+  operation, because the verb map is keyed by name. Nothing in the router lets those two coexist
+  usefully, but the document does not say so either.
+* No performance number was measured by this track at all, and nothing ran on Linux (task 5). The
+  listing is a `Vec` built on demand — an allocation shape, not a measurement.
+
+**Gates on the final tree** (2026-10-31, Windows 10.0.26200 x64 MSVC, `bash gates.sh`, logs in
+`target/gates/`). Run one printed seven PASS lines and no failure, so none is recorded as one: fmt
+exit 0; clippy exit 0 over `--workspace --all-targets -- -D warnings`; tests **795 passed / 0 failed /
+1 ignored** across 66 `test result:` lines, split from those per-target lines as 430 unit over 21
+targets + 349 integration over 29 targets + 16 doc over 16 doc runs, with `aether-router --lib` at 30,
+`aether-openapi --lib` at 7, `router_properties` at 5, the new `openapi_derivation` at 8,
+`facade_wiring` at 4, `http_e2e` at 73, `http2_e2e` at 56, `nested_routers` at 14 and `scheduling` at
+18; govtests 94 tests, OK; cite 106 citations / 71 spans / 16 live documents, 0 findings, plus 49
+citations in 8 dated snapshots; evidence 33 documents / 0 findings; validate exit 1 with exactly the
+four pinned findings (PROB-0007 and PROB-0017 recycled, REQ-0001 allocated three times, REQ-0001
+open-vs-history) and nothing else. Five ladder runs sit behind this paragraph and every one printed
+the same seven PASS lines with the same totals: run one on the tree one append away from this
+section's two closing paragraphs, run two after them, run three after the
+`docs/09_api_reference.md` entry the same recount produced, run four after the correction to the
+compile-check sentence above, run five after the line-ending repair described there. `govtests`
+(Ran 94 tests, OK), `cite` (106 citations / 71 spans / 16 live documents / 0 findings, plus 49
+citations in 8 dated snapshots) and `evidence` (33 documents / 0 findings) were also run standalone
+between and after those, because this document is one of the files they read. **Run six is the tree
+this commit is made on:** the whole ladder, after the last change to these words. If any number in
+it had moved, this section would have been rewritten and the ladder run again rather than the
+difference committed.
+
+**Commit split, and what each commit's tree was measured on.** Three commits, split by the real diff,
+no amend, nothing pushed. Commit 1 (`c40ae9f`) carries the mechanism and the tests that can run
+without a server: `app.rs` +30/-0, `trie.rs` +224/-0, `router/src/lib.rs` 2/2, `openapi/src/lib.rs`
++479/-18, `openapi/Cargo.toml` -1 (the unused `aether-core`), `Cargo.lock` -1, `router_properties.rs`
++137/-7 and `facade_wiring.rs` 19/13 — 8 files, 891 insertions / 42 deletions. Its tree, exported with
+`git archive` of HEAD plus exactly those eight files to `C:/tmp/t108/c1`, measured fmt exit 0, clippy
+exit 0 and `cargo test --workspace` **787 passed / 0 failed / 1 ignored** over 65 `test result:` lines
+(430 unit over 21 targets, 341 integration over 28, 16 doc over 16 runs): HEAD's 776 plus the 11
+tests that ride here — 4 `route_listing_*` unit, 6 `aether-openapi` unit, 1 router property — and the
+unit column already carries the final tree's 430 because every generator-side test is a unit test.
+Commit 2 (`93458ca`) is the 262-line wire target alone (262/-0), and its exported tree at
+`C:/tmp/t108/c2` measured fmt exit 0, clippy exit 0 and **795 / 0 / 1** over 66 lines with
+`openapi_derivation` at 8. Commit 3 is this section, the recount sweep, the re-derived coordinates and
+the 20 pins that moved with them.
+
+The two intermediate trees were deliberately not run through `cite` or `evidence`. `trie.rs` grew 1 095
+to 1 319 lines and `app.rs` 4 981 to 5 011, so every coordinate below an insertion is stale until the
+docs commit re-derives it — a gate that reads the documents cannot report honestly about a tree whose
+documents have not been written yet. What the two trees do prove is the split's own claim: the
+mechanism plus its unit tests compiles, lints and passes without the wire target, and the wire target
+is exactly what moves 787 to 795 and 65 result lines to 66. `__pycache__/` under
+`.project-governance/tools/` stayed untracked rather than being added by a sweep.

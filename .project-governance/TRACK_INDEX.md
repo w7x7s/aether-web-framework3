@@ -48,7 +48,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 85 | register heading | `## Track 85`; roadmap §16 mirrors it |
 | 86 | register heading | `## Track 86`; roadmap §17 mirrors it |
 | 87 | register heading | `## Track 87`; roadmap §18 mirrors it |
-| plan 88–107 | roadmap heading | `## 19.` — the open-problem inventory; each row becomes a register heading when executed |
+| plan 88–108 | roadmap heading | `## 19.` — the open-problem inventory; each row becomes a register heading when executed |
 | 88 | register heading | `## Track 88`; roadmap §19 D-01…D-06, D-14…D-17 |
 | 89 | register heading | `## Track 89`; roadmap §19 D-07…D-10, D-18 |
 | 90 | register heading | `## Track 90`; roadmap §19 D-11 |
@@ -74,6 +74,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 105 | register heading | `## Track 105`; no register item and no roadmap F-item named this defect |
 | 106 | register heading | `## Track 106`; closes what `## Track 105` named unverified — the four request-target forms over HTTP/2, the `:authority`-over-`Host` fold on the wire — and re-runs the F-17 fuzz figure over `classify_target` |
 | 107 | register heading | `## Track 107`; roadmap §19 D-15's follow-through — closes the matrix *Nested routers / independent sub-apps* row |
+| 108 | register heading | `## Track 108`; roadmap §19 — closes the *OpenAPI generation* row track 91 left partial (derive the document from `RadixRouter::route_listing`) |
 
 ## Rule from 2026-10-27
 

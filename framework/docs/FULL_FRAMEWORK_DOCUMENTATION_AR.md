@@ -54,7 +54,7 @@
 | `aether-serialization`| تسلسل وإلغاء تسلسل JSON الفائق عبر `serde`. **حزمة قائمة بذاتها: لا تعتمد عليها `aether`. لا يوجد أي استخدام لـ `sonic-rs`** — يظهر فقط في `framework/Cargo.toml` ضمن `[workspace.dependencies]` ولم يشر إليه أي عضو في الـ workspace |
 | `aether-dependency` | حاوية حقن التبعيات بحل شجرة الرسم البياني `Topological DAG Sort` |
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
-| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON يدوياً — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)؛ المخطط لا يُولَّد من المسارات تلقائياً** |
+| `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، ويُولَّد المخطط من جدول المسارات منذ المسار 108 (2026-10-31) عبر `AetherApp::openapi_spec`** |
 | `aether-observability`| مؤقتات الأداء الميكروية `RequestTimer` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
 
 > **حالة التوصيل (تحقّق 2026-10-20، صُحّحت 2026-10-28).** `aether` تعتمد الآن على عشر حزم:
@@ -715,10 +715,58 @@ if let Ok(Some((frame, consumed))) = parse_frame(&raw_ws_frame) {
 
 ## 13. المولد التلقائي لمواصفات OpenAPI v3.1
 
-> صارت `aether_openapi` موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، لكن المخطط
-> يُبنى يدوياً ولا يُولَّد من المسارات تلقائياً.
+> منذ المسار 108 (2026-10-31) لم يعد المخطط يدوياً بالضرورة: `AetherApp::openapi_spec(title,
+> version)` تسأل الراوتر عن تسجيلاته (`RadixRouter::route_listing`) وتمرّرها إلى
+> `aether::openapi::OpenApiSpec::from_routes`، فتنطبق الوثيقة على ما يجيبه الخادم فعلاً لا على ما
+> يدّعيه ملف وصف. البناء اليدوي (`OpenApiSpec::new` مع `PathItem`/`Operation`) ما زال متاحاً وهو (ب).
 
-إنشاء مخطط توثيق Swagger / OpenAPI 3.1 بدون التأثير على مسار معالجة الطلبات:
+### أ) الاشتقاق من تطبيق مسجَّل المسارات:
+
+```rust
+use aether::prelude::*;
+
+let mut app = AetherApp::new();
+app.get("/api/v1/users", |_req| "[]");
+app.get(
+    "/api/v1/users/{id}",
+    |req| format!("user {}", req.param("id").unwrap_or("0")),
+);
+app.post("/api/v1/users", |_req| "created");
+app.ws("/api/v1/live", |_req, _socket| async move {});
+
+let spec = app.openapi_spec("Aether High-Performance REST API", "1.0.0");
+let openapi_json = spec.to_json().unwrap();
+```
+
+ادعُ `openapi_spec` بعد تسجيل المسارات: ناتجها دالة في جدول المسارات وحده لا في ترتيب التسجيل،
+فيُكتب في ملف داخل خطوة بناء ويُقاطع (diff) في المراجعة.
+
+ما تضعه الوثيقة المشتقّة لكل تسجيل:
+
+- مساره بقالب الراوتر نفسه، والقائمة مرتَّبة حسب `(المسار، الطريقة)`؛ `/assets/*filepath` يظهر
+  بصيغة `{filepath}` لأن لا نموذج wildcard في OpenAPI.
+- الطريقة بحرف صغير مفتاحاً داخل `PathItem`: خريطة `methods` لا حقلاً لكل فعل، حتى لا تُسقط
+  الوثيقة تسجيلاً بطريقة لم يفكّر فيها من كتب الهيكل.
+- `operationId` من الطريقة وكلمات القالب، مع `_2` ثم `_3` عند التصادم (`/a/b` و`/a_b` كلاهما
+  `get_a_b`)؛ الرقم من الترتيب المرتَّب، فهو قابل لإعادة الإنتاج.
+- كل `{slot}` في القالب يصبح معاملاً `in: path` مطلوباً من نوع `string`؛ و`{}` أو `{` بلا إغلاق
+  لا يعلن شيئاً.
+- مجموعة الحالات: `200` لمسار HTTP، و`101`/`400`/`426` لمسار `ws` المصنَّف بمعرّف المعالج لا
+  بالطريقة.
+
+ما لا تعرفه الوثيقة — لأن لا معالج يُقرأ، وجدول المسارات هو المصدر كله:
+
+- لا مخطط لطلب ولا لاستجابة، ولا نوع محتوى، ولا الحالات التي يضيفها حارس أو `middleware` أو
+  المعالج نفسه.
+- `HEAD` و`OPTIONS` العام غائبتان: الخادم يجيبهما بلا تسجيل في الجدول.
+- تسجيلان بطريقة `Method::Custom` بنفس اسم الطريقة على مسار واحد يندمجان في عملية واحدة، لأن
+  خريطة الأفعال مفتاحها اسم الطريقة.
+
+> الكتلتان فُحصتا بـ `cargo check` بتاريخ 2026-10-31 في حزمة مؤقتة تعتمد `aether` بمسار محلي
+> (exit 0 بلا تحذيرات). السلوك نفسه مثبَّت بـ 8 اختبارات في
+> `tests/tests/openapi_derivation.rs`، و7 اختبارات وحدة في `aether-openapi`، و4 في `aether-router`.
+
+### ب) البناء اليدوي لوثيقة لا يولّدها الخادم:
 
 ```rust
 use aether::openapi::{OpenApiSpec, PathItem, Operation, ResponseSpec};
@@ -727,16 +775,22 @@ let mut spec = OpenApiSpec::new("Aether High-Performance REST API", "1.0.0");
 
 let mut get_users = Operation::default();
 get_users.summary = "Retrieve all registered users".to_string();
-get_users.responses.insert("200".to_string(), ResponseSpec {
-    description: "Successful response returning array of users".to_string(),
-});
+get_users.responses.insert(
+    "200".to_string(),
+    ResponseSpec {
+        description: "Successful response returning array of users".to_string(),
+    },
+);
 
 let mut item = PathItem::default();
-item.get = Some(get_users);
+item.methods.insert("get".to_string(), get_users);
 spec.paths.insert("/api/v1/users".to_string(), item);
 
 let openapi_json = spec.to_json().unwrap();
 ```
+
+> نصّ هذا المثال قبل المسار 108 كان `item.get = Some(get_users);` ولا يُترجم اليوم: `PathItem` لم
+> يعد يحمل حقلاً لكل فعل بل `methods: BTreeMap<String, Operation>` خلف `#[serde(flatten)]`.
 
 ---
 

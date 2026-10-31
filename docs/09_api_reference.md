@@ -121,6 +121,29 @@
 #### `app.patch(path, handler)` و `app.patch_async(path, handler)`
 * **الوصف:** تسجيل مسارات لطلبات `PATCH` (تحديث جزئي للمورد).
 
+#### `app.openapi_spec(title: &str, version: &str) -> OpenApiSpec`
+* **الوصف:** يولّد مخطّط OpenAPI 3.1 من جدول المسارات الذي يجيب الطلبات فعلاً، لا من نسخة يدوية
+  تُكتب بجانبه فتتفارقان. كل تسجيل يُدرَج بمساره المُعرَّب (`/assets/{filepath}` بدل
+  `/assets/*filepath`)، باسم فعلته صغيرًا (`get` و`post` و`put` و`delete` و`patch` والفعل المسجَّل
+  به فعليًا عدا ذلك)، بمعرف عملية ثابت، وببارامتر `in: path` مطلوب لكل `{slot}` في مساره.
+* **ما لا يعرفه الجدول:** لا مخطّط لجسم الطلب ولا لنوع الاستجابة — المعالج لم يُقرأ؛ و`HEAD`
+  والإجابة العامة لـ `OPTIONS` غائبتان لأنهما جوابان بلا تسجيل؛ ومسار `ws` يجيب بـ `101` و`400`
+  و`426` لا بـ `200` الذي تجيبه بقية المسارات.
+* **الترتيب تعهّد:** المستند مبنيّ من قائمة مرتَّبة بـ (المسار، الفعل)، فجمع نفس المسارات بترتيب
+  تسجيل مختلف يعطي نفس المستند، ولا يعتمد معرّف عملية على تجزئة.
+* **لا يُخدَم تلقائيًا:** لا يوجد `GET /openapi.json` في الإطار؛ الدالة تُعيد القيمة وقرار نشر شكل
+  API داخلي يبقى للمستخدم.
+* **مثال:**
+  ```rust
+  let spec = app.openapi_spec("Aether High-Performance REST API", "1.0.0");
+  let openapi_json = spec.to_json().unwrap();
+  ```
+
+الأدلة: 8 اختبارات على الأسلاك في `framework/tests/tests/openapi_derivation.rs`، و6 اختبارات وحدة
+في `framework/openapi/src/lib.rs`، و4 اختبارات `route_listing` داخل `framework/router/src/trie.rs`،
+وخصيصة `the_route_listing_returns_every_registration_with_its_own_names` في
+`framework/router/tests/router_properties.rs`.
+
 ---
 
 ## 2. واجهة تحويل الاستجابات الموحدة (`IntoResponse`)
