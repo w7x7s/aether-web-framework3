@@ -5,8 +5,9 @@
 //! chunks it did not have to buffer first, that a `Content-Length` body and a chunked one reach
 //! the handler as the same bytes, that a declared length over the streaming ceiling is refused
 //! before dispatch, that a failed body closes the connection instead of leaving its tail to be
-//! read as the next request, and that an early answer either settles the body (small, already
-//! buffered) or closes (large, still on the wire).
+//! read as the next request, that an early answer either settles the body (small, already
+//! buffered) or closes (large, still on the wire), and that a body which overgrows the length its
+//! head promised ends the lane at that promise so the surplus is framed as the next request.
 //!
 //! What is *not* measured here: resident memory. The one-slot lane and the per-chunk registration
 //! are pinned by unit tests on the lane and the pump; no test in this file samples RSS.
@@ -537,6 +538,96 @@ async fn a_streaming_route_answers_100_continue_before_the_body() {
         (response.status, response.body.as_slice()),
         (200, b"5".as_slice())
     );
+
+    server.stop().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The declared length on a *streamed* route (track 110). The lane is the one place the framing
+// rule could plausibly bend: the handler is already running while the body arrives, and the whole
+// surplus may already be sitting in the same socket read. Both shapes below were measured on the
+// wire first, and both come out the same way they do on the buffered path — the lane ends at the
+// promised byte and everything after it belongs to the next message.
+//
+// The syntax rules are deliberately not repeated here. `Content-Length` parsing, the OWS trim and
+// the one-line-only rule all sit in the shared head parser, ahead of any lane, so the buffered
+// tests in `http_e2e.rs` (`an_ows_padded_content_length_is_served_on_http_1`,
+// `a_repeated_content_length_is_refused_on_http_1_even_when_it_agrees`) already price the only
+// decision this frontend makes before the body path splits. What splits is what happens to the
+// bytes after the promise, and that is what these two measure.
+// ---------------------------------------------------------------------------------------------
+
+/// The route both tests below share: it reads its lane to the end and reports the bytes it was
+/// given, so a lane that ran past the declared length would show in the body, not hide.
+fn lane_echo_app() -> AetherApp {
+    let mut app = AetherApp::new();
+    app.route_stream(
+        Method::Post,
+        "/echo",
+        |mut req: RequestContext| async move {
+            match req.read_body(1024).await {
+                Ok(body) => Response::text_dynamic(format!(
+                    "{}|{}",
+                    body.len(),
+                    String::from_utf8_lossy(&body)
+                )),
+                Err(error) => refuse(400, "Bad Request", error),
+            }
+        },
+    );
+    app.get("/ping", |_| "pong");
+    app
+}
+
+#[tokio::test]
+async fn a_streamed_lane_stops_at_its_declared_length_and_the_surplus_is_the_next_request() {
+    let server = TestServer::start(lane_echo_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\n\r\n\
+              abcdefGET /ping HTTP/1.1\r\nHost: test\r\n\r\n",
+        )
+        .await;
+
+    let first = client.response().await;
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"6|abcdef".as_slice()),
+        "the lane must close at the promised byte even though the surplus arrived in the same read"
+    );
+    let second = client.response().await;
+    assert_eq!(
+        (second.status, second.body.as_slice()),
+        (200, b"pong".as_slice()),
+        "a streamed route that stops where it was told leaves the connection framed for what follows"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_streamed_lane_whose_surplus_is_not_a_request_is_400_and_close() {
+    let server = TestServer::start(lane_echo_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\n\r\nabcdefGARBAGE\r\n\r\n",
+        )
+        .await;
+
+    let first = client.response().await;
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"6|abcdef".as_slice()),
+        "the promised body is answered before anything is said about the surplus"
+    );
+    assert_eq!(
+        client.response().await.status,
+        400,
+        "the surplus is the next message and a streamed route reframes it no more than a buffered one"
+    );
+    client.expect_closed().await;
 
     server.stop().await;
 }
