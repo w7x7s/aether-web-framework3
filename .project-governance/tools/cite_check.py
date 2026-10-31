@@ -339,8 +339,9 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"let mut headers = HeaderMap::new\(\);",
         r"^ {4}\}$",
     ),
-    # docs/04 - the limits a unit test of that parser builds; pinned line carries the meaning.
-    ("framework/http/src/parser.rs", 971, 971): r"^\s*let limits = ServerLimits::default\(\);$",
+    # docs/04 - the CL.TE unit test whose line the page cites; pinned on the `fn` line because a
+    # `let limits = ServerLimits::default();` body line is not unique in this file.
+    ("framework/http/src/parser.rs", 994, 994): r"fn test_smuggling_cl_te_conflict_rejected\(\) \{",
     # docs/04, docs/10 - HMAC verification, constant time by construction of `ring`.
     ("framework/security/src/jwt.rs", 95, 95): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
     # docs/04, docs/10 - the project's own constant-time comparison helper.

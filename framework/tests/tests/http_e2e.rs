@@ -4283,3 +4283,171 @@ async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
     assert_eq!(resp.body.len(), 8_000);
     server.stop().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The declared length of a *request* body on HTTP/1 (RFC 9112 §6.3) — the other half of the
+// division track 110 measured. Every shape below was run on the wire before it was written down.
+//
+// On HTTP/1 the length field is itself the framing, so the body reader stops at the number and a
+// peer that sends more bytes than it promised has not produced one malformed request, it has
+// produced two messages. `Content-Length: 6` followed by `abcdef` plus a whole second request is
+// answered twice on one connection; the same promise followed by bytes that are not a request is
+// answered `400` and the connection closes, because a server that reframes what it cannot parse is
+// the desync this whole family of rules exists to prevent.
+//
+// Two divergences from HTTP/2 are pinned from both ends on purpose — a rule only one frontend
+// states is an accident waiting for whichever reader notices it and "fixes" the other side:
+// optional whitespace around the digits is accepted here (RFC 9110 §5.5 allows OWS on any field
+// value) and refused over h2 by `a_padded_content_length_is_reset_over_h2`; a second
+// `content-length` line is refused here even when it agrees with the first, while agreeing repeats
+// are served over h2 by `matching_repeated_content_lengths_are_served_over_h2`. HTTP/2 has no
+// length-framed body for a repeat to disagree with; HTTP/1 does, and that is where smuggling lives.
+//
+// The acceptance has its own edge, and it is not leniency: RFC 9110 §5.5 defines OWS as SP and
+// HTAB and nothing else, so a pad of any other character is not padding but part of the value —
+// and `a_non_ascii_padded_content_length_is_refused_on_http_1` pins that this frontend reads a
+// U+00A0 before the digits as no length at all, not as the number the pad hides. That is the seam
+// the parser's ASCII-only trim exists to close, and the injection that proves it: replacing it with
+// a Unicode trim turns that refusal and the parser's own unit test red, while leaving the accepted
+// SP-padded shape green.
+// ---------------------------------------------------------------------------------------------
+
+/// A route that reports how many bytes it was given and which ones, so the framing decision is
+/// visible in the answer rather than inferred from a status code.
+fn declared_length_app() -> AetherApp {
+    let mut app = AetherApp::new();
+    app.post("/echo", |req| {
+        format!("{}|{}", req.body.len(), String::from_utf8_lossy(&req.body))
+    });
+    app.get("/ping", |_| "pong");
+    app
+}
+
+#[tokio::test]
+async fn a_body_longer_than_its_declared_length_leaves_the_surplus_for_the_next_request() {
+    let server = TestServer::start(declared_length_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    // One write, one head promising six bytes, eleven bytes of tail: six of body and a complete
+    // `GET /ping`. The declared length wins, and what is left over is the next message.
+    client
+        .send(
+            b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\n\r\n\
+                abcdefGET /ping HTTP/1.1\r\nHost: test\r\n\r\n",
+        )
+        .await
+        .unwrap();
+
+    let first = client.response(true).await;
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"6|abcdef".as_slice()),
+        "the handler must receive exactly the bytes the head promised, not the surplus"
+    );
+    let second = client.response(true).await;
+    assert_eq!(
+        (second.status, second.body.as_slice()),
+        (200, b"pong".as_slice()),
+        "bytes past the declared length are the next request, so they must still be served"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn bytes_past_the_declared_length_that_are_not_a_request_are_400_and_close() {
+    let server = TestServer::start(declared_length_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    // The same surplus, this time not parseable as a request line. Refusing it as the *second*
+    // message is what keeps the first answer honest: a server that swallowed it, or reframed it,
+    // would be the request-smuggling proxy these rules are written against.
+    client
+        .send(
+            b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\n\r\nabcdefGARBAGE\r\n\r\n",
+        )
+        .await
+        .unwrap();
+
+    let first = client.response(true).await;
+    assert_eq!(
+        (first.status, first.body.as_slice()),
+        (200, b"6|abcdef".as_slice()),
+        "the promised body is served before anything is said about the surplus"
+    );
+    assert_eq!(
+        client.response(true).await.status,
+        400,
+        "the surplus is a second message and is answered as one"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_ows_padded_content_length_is_served_on_http_1() {
+    let server = TestServer::start(declared_length_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    // Space on both sides of the digits. HTTP/2 resets this request
+    // (`a_padded_content_length_is_reset_over_h2`); here the field value is OWS around the value
+    // like any other field, and the digits inside it are what the framing reads.
+    client
+        .send(b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length:   6  \r\n\r\nabcdef")
+        .await
+        .unwrap();
+
+    let response = client.response(true).await;
+    assert_eq!(
+        (response.status, response.body.as_slice()),
+        (200, b"6|abcdef".as_slice()),
+        "the padding must not shift the body boundary the handler receives"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_non_ascii_padded_content_length_is_refused_on_http_1() {
+    let server = TestServer::start(declared_length_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    // U+00A0 before the digits. HTTP field syntax allows OWS, which RFC 9110 §5.5 defines as SP
+    // and HTAB *only*, so this value is not a length at all and the request is refused. A trim that
+    // took any Unicode whitespace would read it as `6`, frame a six-byte body from it, and hand the
+    // two pad bytes to the next message — the seam `ows_trim` exists to close, and the reason this
+    // is measured on a socket as well as in the parser's own unit test.
+    client
+        .send(b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: \xc2\xa06\r\n\r\nabcdef")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        client.response(true).await.status,
+        400,
+        "a non-ASCII pad around the digits must not be read as a length"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_repeated_content_length_is_refused_on_http_1_even_when_it_agrees() {
+    let server = TestServer::start(declared_length_app()).await;
+    let mut client = Client::connect(server.addr).await;
+    // Two identical promises. HTTP/2 serves this request
+    // (`matching_repeated_content_lengths_are_served_over_h2`) because DATA frames do the framing
+    // and the field is a redundant statement about them; here the field *is* the framing, so two
+    // lines are two candidates for a boundary and the request is refused outright.
+    client
+        .send(b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 6\r\nContent-Length: 6\r\n\r\nabcdef")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        client.response(true).await.status,
+        400,
+        "an agreeing pair is still a second content-length on the length-framed frontend"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}

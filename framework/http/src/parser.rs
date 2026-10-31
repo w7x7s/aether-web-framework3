@@ -966,6 +966,30 @@ mod tests {
         assert!(matches!(result, Err(AetherError::MalformedRequest)));
     }
 
+    /// The other half of the same promise: this entry point frames the body from the declared
+    /// length, not from whatever the buffer happens to hold, and reports only that much consumed
+    /// so the surplus stays the next message. The serve path reads through
+    /// `parse_request_incremental` (whose wire tests are in `tests/tests/http_e2e.rs`), so without
+    /// this the rule here would be pinned by nothing — and this is public API.
+    #[test]
+    fn test_content_length_surplus_is_left_for_the_next_request() {
+        let limits = ServerLimits::default();
+        let raw = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\nhello\
+                    GET / HTTP/1.1\r\nHost: t\r\n\r\n";
+        let (view, consumed) = RequestView::parse(raw, &limits)
+            .expect("parses")
+            .expect("the promised body is present");
+        assert_eq!(
+            view.body, b"hello",
+            "the body is the promise, not the buffer"
+        );
+        assert!(
+            raw[consumed..].starts_with(b"GET / HTTP/1.1"),
+            "the surplus must still be on the wire as the next request, got {:?}",
+            std::str::from_utf8(&raw[consumed..]).unwrap_or("<non-utf8>")
+        );
+    }
+
     #[test]
     fn test_smuggling_cl_te_conflict_rejected() {
         let limits = ServerLimits::default();

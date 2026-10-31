@@ -109,7 +109,7 @@ origin-form التي تبدأ بـ `/`، وabsolute-form `http(s)://host/path`،
 يُخبر عميلٌ بطرقٍ لا يملكها خادمٌ أو تُحسب لكل طلب. ويبقى `CONNECT` سؤالاً عن نفقٍ لا عن مسار: هدفُه سلطةٌ وحدها (بند 3.2.3) وهذه الطبقة لا تقيم نفقاً، فيُجاب `501 Not Implemented` — RFC 9110 بند 9.3.6 يخيّر خادمَ الأنفاق غيرَ الداعم بين `405` و`501`، و`501` هنا هو الصدق، لأن `404` الموجِّه كان يلوم المضيف والمنفذ على قدرةٍ ينقص الخادمَ نفسه. وقراراتُ الأمان تسبق جوابَ القدرة: `Host` خارج قائمة السماح وحصةٌ متجاوزة تُجابان قبله.
 
 موثوقية هذه المسارات ليست ادّعاءً في نصّ: `test_smuggling_cl_te_conflict_rejected`
-(`framework/http/src/parser.rs:971`) تؤكّد رفض CL.TE على البايتات الخام. و
+(`framework/http/src/parser.rs:994`) تؤكّد رفض CL.TE على البايتات الخام. و
 `test_duplicate_host_is_refused_on_http10_too` تؤكّد رفض تكرار `Host` حتى على إصدار لا يفرض
 وجودها أصلاً، و`test_absolute_form_does_not_excuse_a_missing_host` تؤكّد أن الهدف المطلق لا يعفي
 الطلب من `Host`، و`test_absolute_form_routes_on_its_own_path_and_replaces_host` تثبّت أن المسار
