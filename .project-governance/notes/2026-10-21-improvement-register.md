@@ -6818,3 +6818,152 @@ tests actually are, and the third's is a document's own notice failing to cover 
 No file appears in two of them. Two files stayed out of every commit and were not discarded:
 `.project-governance/tools/evidence_check.py` and its test, which show only line-ending normalisation and
 no content diff.
+
+## Track 114 - a cookie the client wrote is not a cookie this server issued (2026-11-02)
+
+**What opened it, and how it was chosen.** The owner's standing instruction is to take the next
+unblocked work and decide the engineering details without asking («كمل», and «اتخذ قرار» to open this
+track). Unblocked means: no owner measurement in front of it, no Linux host, no scope decision. That
+leaves the parity rows in roadmap §19.4 that still say "not done", and the one this track took is the
+shape a reader of the live documents cannot avoid: `RequestContext::cookie` returns the client's text
+verbatim, while every session-flavoured example in the Arabic and English reference reads a cookie as
+if the server had chosen its value. `aether-security` already signs and verifies twice over (`jwt`,
+`csrf`) and had no way to sign a cookie. The gap was not on any list, so it is recorded as a new row,
+**F-21**, in roadmap §19.4 and in §19.7's order.
+
+**The design decisions, each with the alternative it refuses.**
+
+- **Integrity, not confidentiality.** The value is `base64url(payload).base64url(HMAC-SHA256)` over
+  `ring::hmac`, verified with `hmac::verify`, so the constant-time comparison is the verifier's own
+  and there is no `constant_time_eq` call site a later edit can forget. The alternative - an AEAD -
+  needs a rotation and algorithm story this crate has not designed, and it would let a document claim
+  the client cannot read the value. That claim would be false here, so the matrix row, the PRR entry
+  and the Arabic reference each say the payload is base64url and keep confidentiality on the
+  remaining-work list instead.
+- **The cookie name sits inside the MAC.** `mac_input` is name, one NUL, then the encoded payload
+  (`framework/security/src/cookie.rs:183-189`). The separator is not decoration: base64url's alphabet
+  lives inside the token alphabet a cookie name is written in, so a bare concatenation splits more
+  than one way and one cookie's valid value becomes another's. Without the name, a value issued for
+  `theme` presents itself as `role=admin`; mutant M1 below is that weaker design, and the suite
+  rejects it.
+- **Four outcomes, not two.** `Present` / `Absent` / `Invalid` / `Ambiguous`. Nothing sent is a
+  login redirect, something-unverified is a forged-or-stale decision that should clear the cookie,
+  and something-sent-twice is an attack that must not be resolved by taking the first or the last -
+  the same rule `CsrfTokens::cookie_value` already applies for the same sibling-domain tossing
+  reason, and the reason the facade accessor walks every repeated `Cookie` line instead of the first.
+  Every verification failure answers the same way on purpose: a truncated value, a padded tag, a
+  standard-alphabet tag, a wrong-length tag, a non-UTF-8 payload and a valid signature over another
+  name all produce `Invalid`, because telling them apart tells the sender which half he got right.
+- **No `Debug` on the value types.** Track 103's rule for key-holding types, extended: `CookieSigner`
+  implements none (a `compile_fail,E0277` doc test at `framework/security/src/cookie.rs:27` refuses a
+  future derive), and `SignedCookie`'s own `Debug` prints `Present(<redacted>)`, because a signed
+  payload commonly holds the session or user id that logs collect.
+- **No default secret.** The secret is a constructor argument and an empty one panics
+  (`an_empty_secret_panics`), for the same reason `CsrfTokens` takes its key as an argument: a signer
+  built from `""`, or from an unset environment variable, would verify its own output and look exactly
+  like a working session layer.
+- **`CookieNameError` refuses a name outside the token grammar.** `csrf.rs` already implemented
+  `is_token` (RFC 9110 §5.6.2, the grammar RFC 6265 §4.1.1 wants for a cookie name); it became
+  `pub(crate)` rather than being copied. The reason is a wire mismatch, not tidiness:
+  `Response::set_cookie` percent-encodes the name it writes while a request lookup compares names
+  literally, so a name outside the grammar sets a cookie this server can never read back. Refusing it
+  moves that failure to the call site.
+- **The facade accessor lives in a new file.** `framework/aether/src/cookie.rs` is an inherent
+  `impl RequestContext` in its own module (`:31-91`), not lines added to `app.rs`, because inserting
+  into `app.rs` shifts every live `app.rs:NN-MM` citation the gate pins - the coordinate-stability rule
+  track 42 learned by re-deriving that whole set.
+
+**What was added, and what the suite now measures.** `framework/security/src/cookie.rs` (401 lines),
+`framework/aether/src/cookie.rs` (91), the new integration target
+`framework/tests/tests/signed_cookies.rs` (322), the two `lib.rs` re-exports plus the prelude, and
+`is_token`'s visibility change. Twenty-nine tests: **15 unit + 11 wire + 2 doctests + 1
+`compile_fail`**, and the workspace total moves **814 → 843** - 446 unit, 378 integration across 30
+targets, 19 doc over 14 doc runs, 0 failed, 1 ignored, 63 `test result:` lines. All eleven wire tests
+run through `TestClient`, which the module header itself describes as "HTTP/1.1 over TCP", so they
+exercise the real parser, the real header storage and the real response writer rather than a mocked
+request.
+
+**Sensitivity by injection: six killed, two survived, and the survivors are the informative half.**
+Eight mutants over the two new source files, each restored by sha256 check afterwards
+(`C:/tmp/t114/mutate2.py`, re-run on this tree after `cargo fmt`; the harness prints at most five of an
+injection's failing names, so the record names which tests answer rather than how many): the name
+dropped from the MAC input (the round-trip cases and every cross-name case fail,
+`a_value_issued_for_one_name_is_refused_under_another` among them), the duplicate-name guard deleted
+(`one_name_carried_twice_is_ambiguous` fails), `hmac::verify` computed but
+its result discarded (five fail, every forged-tag case among them), a case-insensitive name match and
+a prefix name match (both fail `a_name_that_is_a_prefix_or_a_case_variant_does_not_match`), and the NUL
+separator removed (fails `the_mac_input_separates_name_from_payload`). **Two survived**: deleting
+`mac.contains('=')` and deleting the post-decode `mac.len() != MAC_BYTES` check both leave the suite
+green. Neither is a missing test - 43 base64url characters always decode to exactly 32 bytes, and a
+padded tag is never 43 characters - so each guard is implied by the length rule that *is* tested. They
+stay, because they document the wire shape a reader would otherwise re-derive, and the code now says
+that at `:163-169`. The claim in this record is 6 of 8; there is no "all mutants killed" claim here.
+
+**The documents, because a feature the docs do not carry is a feature nobody uses.** The corrected
+claim propagates by grep, not by memory: every live sentence that pointed a reader at `cookie()` as a
+session source was found by searching for the claim. `docs/09_api_reference.md` now says the raw value
+is "as the client wrote it … so it is not evidence that anything is valid", gains a
+`ctx.signed_cookie` section, gains §7 item 6 on `CookieSigner`, and its `.set_cookie` bullet stops
+implying the attributes are a security property (they belong to the browser; the header signs
+nothing). Both specification tables (`docs/00_framework_specification_ar.md`, `..._en.md`) gained a
+`signed_cookie` row with the exact signature, and the Arabic teaching document's extractor sample
+gained two comment lines pointing at it. The readiness report's remaining-work item 7 is now "the
+signed half closed", with the encryption half left open in its own words.
+
+**Two refusals by the gates, one self-inflicted number, and a stale claim found on the way.** The
+citation pass rejected the four new `docs/09` spans as unpinned, so `cite_check.py` carries five new
+`PINS` entries - each added only after reading the boundary line's exact text, since a pin is the
+mechanised form of "re-derive both ends". The pin-injection harness then reported "2/5 SURVIVED" on a
+gate that had in fact rejected all five: the strings I expected were `first line no longer holds` and
+`last line no longer holds`, while the checker prints `the span's first line moved` and
+`the span's last line moved`. With the expectations fixed the same run reports 5/5 rejected, baseline
+exit 0, every restore hash verified. That is the harness's own zero being measured, the second time
+this track family has caught it. Third, the recount patch wrote the matrix's bare-name figure as 1324
+in the same run that added three more resolvable names to the corpus; the final gate reading is **376
+qualified / 1327 bare**, corrected before this commit. Fourth: sweeping the claim rather than the file
+list surfaced two live statements in `framework/docs/BASELINE_MEASUREMENTS.md` that predate this track
+and were simply wrong - a "now reports 295 in-crate unit tests" reading from 2026-10-18 and a table
+still listing the two crates track 111 deleted as zero-test targets. Both now carry the 2026-11-02
+re-measurement. The dated readings elsewhere stay frozen: `PRODUCTION_READINESS_REPORT.md` §5 gains a
+twenty-first reading and demotes the twentieth to "described the track-110 tree".
+
+**What is not claimed.** No HTTP/2 wire test covers the accessor: it reads decoded headers, so h2
+reaches the same code, but that is an argument from reading the shared serving core, not a test - and
+`signed_cookies.rs` is HTTP/1 only by the sentence above. No replay defence, no expiry and no rotation
+live inside the value: there is no timestamp and no key id, so an old-but-valid cookie stays valid
+until the handler's own `Max-Age` (a browser-side instruction) or a secret change ends it. Nothing
+about this track's cost is measured - no throughput, latency or CPU-per-request number appears in it,
+and no benchmark was run. Confidentiality is explicitly not delivered. The remaining-work side is
+otherwise untouched: `PROB-0004` stays paused by the owner, `PROB-0005`/`PROB-0011` are public-API
+decisions, `PROB-0012` needs a Linux host, `F-19`/`F-20` wait on his numbers.
+
+**Gates.** `bash gates.sh` exits 0 over the tree carrying all of the above, and every number below is
+transcribed from that run: fmt PASS; clippy `--workspace --all-targets -- -D warnings` PASS; tests
+**843 passed / 0 failed / 1 ignored over 63 `test result:` lines**; govtests **Ran 112 tests, OK**;
+cite **111 citations in 16 live documents, 76 distinct spans, 0 findings**, names pass over 27 live
+documents resolving **376 qualified and 1327 bare names** (34 sheltered by `NAME_EXCEPTIONS`, 28 in
+the table, 9 attributed to another crate, 1 exempted as a proposal), 49 citations in 8 dated snapshots
+marked and not validated; evidence **35 documents scanned, 0 findings**; validate exit 1 on the four
+pinned historical findings (PROB-0007 x2, PROB-0017 x2, REQ-0001 x3, REQ-0001 open-under-reused-ID) and
+nothing else. The ladder was then run a second time, because two Arabic sentences in `docs/09` were
+re-worded after the first green run (a bullet that said the signer's absent `Debug` covered every
+value type, when it covers the key holder and `SignedCookie` redacts instead, and a phrase that named
+"the matrix" where it means the *Cookies* row). No count moved between the two runs: 111 citations in
+16 live documents over 76 spans, and 376 qualified / 1327 bare names both times. `cargo fmt --all -- --check` was clean only after the formatter reflowed two spots in the
+new wire-test file (import order, one collapsed builder chain); both are whitespace and both lanes were
+re-run afterwards: 15 unit and 11 wire pass again.
+
+**Commit split.** Four commits by kind of evidence, no amend, nothing pushed: `6dd7877` carries the security crate and
+its tests (proof: the 15 unit tests plus the 6-of-8 mutation result), `3162900` the facade accessor and
+the wire target (proof: 11 loopback exchanges and 2 doctests), `d5c278d` the documents and the citation
+pins (proof: the re-measured census and each pin refusing its own injection), and this record's commit
+carries roadmap §19.4's F-21, §19.7's row 114, the `TRACK_INDEX.md` pointer and the regenerated map.
+
+The first commit's own tree was measured, not assumed: the two commit-2 files were moved aside and
+`framework/aether/src/lib.rs` rewritten from its HEAD blob, which is the tree with the security crate
+alone - fmt PASS, clippy `--workspace --all-targets` PASS, **830 passed / 0 failed / 1 ignored over 62
+`test result:` lines** (446 unit, 367 integration, 17 doc). So the +15 unit and the +1 `compile_fail`
+belong to commit 1 and the 11 wire tests plus 2 doctests to commit 2, and 814 + 16 + 13 = 843 closes
+the arithmetic without a re-count later. The three files were then restored from the copies and each
+sha256 re-checked before staging. Two files stayed out of every commit and were not discarded: the
+evidence gate's own script and its test, which show only line-ending normalisation and no content diff.

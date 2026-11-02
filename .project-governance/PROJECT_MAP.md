@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-11-02T18:13:51Z by 4.1-clean-en_
+_Generated: 2026-11-02T19:33:14Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 _Regenerate with: `python -B .project-governance/tools/project_governance_bootstrap.py map`_
 
@@ -8,7 +8,7 @@ _Regenerate with: `python -B .project-governance/tools/project_governance_bootst
 - Python
 
 ## ⚡ Source & Config Files
-Total Files Scanned: 135 executable/config files (markdown, data files, files over 800 KB and `.project-governance/` excluded)
+Total Files Scanned: 138 executable/config files (markdown, data files, files over 800 KB and `.project-governance/` excluded)
 
 | Path | Summary | Description |
 |---|---|---|
@@ -37,6 +37,7 @@ Total Files Scanned: 135 executable/config files (markdown, data files, files ov
 | `framework/aether/src/auth.rs` | Rust Code | framework/aether/src | Key functions: require_bearer |
 | `framework/aether/src/body_pump.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/config.rs` | Rust Code | framework/aether/src | Source executable |
+| `framework/aether/src/cookie.rs` | Rust Code | framework/aether/src | Key functions: issued |
 | `framework/aether/src/diagnostics.rs` | Rust Code | framework/aether/src | Key functions: fmt, set_error_reporter |
 | `framework/aether/src/extensions.rs` | Rust Code | framework/aether/src | Source executable |
 | `framework/aether/src/extract.rs` | Rust Code | framework/aether/src | Key functions: example, from_parts, from_request |
@@ -111,6 +112,7 @@ Total Files Scanned: 135 executable/config files (markdown, data files, files ov
 | `framework/scheduler/tests/stress.rs` | Rust Code | framework/scheduler/tests | Key functions: next, below, engine, stress_mixed_kinds_5000_jobs_no_leaks |
 | `framework/security/src/auth.rs` | Rust Code | framework/security/src | Key functions: owned_heap, value_heap |
 | `framework/security/src/constant_time.rs` | Rust Code | framework/security/src | Key functions: constant_time_eq, test_constant_time |
+| `framework/security/src/cookie.rs` | Rust Code | framework/security/src | Key functions: fmt |
 | `framework/security/src/csp.rs` | Rust Code | framework/security/src | Key functions: fmt |
 | `framework/security/src/csrf.rs` | Rust Code | framework/security/src | Key functions: as_str |
 | `framework/security/src/jwt.rs` | Rust Code | framework/security/src | Key functions: default, new, verify_signature |
@@ -136,6 +138,7 @@ Total Files Scanned: 135 executable/config files (markdown, data files, files ov
 | `framework/tests/tests/openapi_derivation.rs` | Rust Code | framework/tests/tests | Key functions: operations, parameter_names, status_codes, the_document_covers_every_route_the_app_registered |
 | `framework/tests/tests/response_exit.rs` | Rust Code | framework/tests/tests | Key functions: error_status, error_detail, read_head, an_error_status_outside_the_error_range_answers_500 |
 | `framework/tests/tests/scheduling.rs` | Rust Code | framework/tests/tests | Key functions: start, stop |
+| `framework/tests/tests/signed_cookies.rs` | Rust Code | framework/tests/tests | Key functions: signer, classify, app, issued |
 | `framework/tests/tests/streaming.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, header |
 | `framework/tests/tests/streaming_request.rs` | Rust Code | framework/tests/tests | Key functions: start, stop, header, json |
 | `framework/tests/tests/test_client.rs` | Rust Code | framework/tests/tests | Key functions: echo_app, get_text_roundtrip, url_points_at_bound_port, path_params_and_decoded_query |
