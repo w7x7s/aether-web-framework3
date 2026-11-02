@@ -60,6 +60,13 @@
 .PARAMETER Reps
     Repeats per arm. One rep is an anecdote; the spread across reps is the error bar.
 
+.NOTES
+    A script file needs an execution policy that permits it. On a host where all five policy scopes
+    are Undefined the effective policy for a file is Restricted, and PowerShell refuses to load this
+    script before it reads a single argument (measured 2026-11-02). Run it as:
+      powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Self -Rate 5000 -Duration 10 -Connections 64 -Reps 3
+    That scopes the exception to one process; changing the machine policy is a different decision.
+
 .EXAMPLE
     .\framework\tools\pgo_ab.ps1 -Rate 5000 -Duration 10 -Connections 64 -Workers 1 -Affinity 1 -Reps 3
 
@@ -94,6 +101,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# The arm-identity rules live in one file, shared with workers_sweep.ps1: a guard that exists only
+# in a copy is a guard that gets dropped when the next harness is written.
+. (Join-Path $PSScriptRoot 'load_arm.ps1')
+
 $FrameworkDir = Split-Path -Parent $PSScriptRoot
 if (-not $Base) { $Base = Join-Path $FrameworkDir 'target\pgo-base\release\basic_api.exe' }
 if (-not $Pgo) { $Pgo = Join-Path $FrameworkDir 'target\pgo-use\release\basic_api.exe' }
@@ -123,13 +134,7 @@ if (-not $Self -and (Get-Item $Base).LastWriteTime -ne (Get-Item $Pgo).LastWrite
     Write-Host ('note: the two binaries have different build times ({0} vs {1}); confirm they are from the same source' -f
         (Get-Item $Base).LastWriteTime, (Get-Item $Pgo).LastWriteTime) -ForegroundColor Yellow
 }
-$perConnection = $Rate / $Connections
-if ($perConnection -gt 500) {
-    Write-Host ("{0}/s over {1} connections is {2}/s per connection, above the generator's 500/s floor" -f
-        $Rate, $Connections, [math]::Round($perConnection, 1)) -ForegroundColor Red
-    Write-Host 'Raise -Connections, or lower -Rate.'
-    exit 2
-}
+if (-not (Test-LoadShape -Rate $Rate -Connections $Connections)) { exit 2 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $ExpectFile = Join-Path $OutDir 'expect_body.txt'
@@ -137,126 +142,6 @@ $ExpectFile = Join-Path $OutDir 'expect_body.txt'
 # travels as a file rather than as argv: PowerShell 5.1 strips the quotes out of a JSON argument on
 # its way to a native exe, which made every rep of the first A/B report a body mismatch.
 [IO.File]::WriteAllText($ExpectFile, $Expect)
-
-function Test-PortFree {
-    param([int]$Port)
-    try {
-        $client = New-Object System.Net.Sockets.TcpClient
-        $client.Connect('127.0.0.1', $Port)
-        $client.Close()
-        return $false
-    }
-    catch { return $true }
-}
-
-function Wait-Port {
-    param([int]$Port, [int]$TimeoutSec)
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $client = New-Object System.Net.Sockets.TcpClient
-            $client.Connect('127.0.0.1', $Port)
-            $client.Close()
-            return $true
-        }
-        catch { Start-Sleep -Milliseconds 100 }
-    }
-    return $false
-}
-
-function Stop-Server {
-    param($Server, [string]$Label)
-    Stop-Process -Id $Server.Id -Force -ErrorAction SilentlyContinue
-    try { $Server.WaitForExit(5000) | Out-Null } catch { }
-    $Server.Refresh()
-    # A survivor here is not a leak to ignore: the next arm would find the port already answering
-    # and measure the wrong binary while reporting a clean comparison.
-    if (-not $Server.HasExited) {
-        throw "$Label server (pid $($Server.Id)) survived Stop-Process; refusing to continue"
-    }
-}
-
-function Invoke-Arm {
-    param([string]$Name, [string]$Exe, [int]$Rep, [int]$ArmWorkers, [int]$ArmAffinity)
-
-    if ($ArmWorkers -gt 0) { $env:AETHER_WORKERS = "$ArmWorkers" } else { Remove-Item Env:AETHER_WORKERS -ErrorAction SilentlyContinue }
-    $env:AETHER_PORT = "$Port"
-    $env:AETHER_KEEP_ALIVE_TIMEOUT_SECS = '30'
-
-    # Arm identity is the first thing to prove. The first A/B run here measured a leftover server
-    # from an earlier run for all six arms, because the port was already answering when the next one
-    # started: every row looked plausible and none of them described the binary named in it.
-    if (-not (Test-PortFree -Port $Port)) {
-        throw "port $Port is already answering before the $Name arm started - stop whatever holds it"
-    }
-    $bannerFile = Join-Path $OutDir "$Name`_$Rep`_banner.txt"
-    $errFile = Join-Path $OutDir "$Name`_$Rep`_stderr.txt"
-    $server = Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput $bannerFile -RedirectStandardError $errFile
-    if (-not (Wait-Port -Port $Port -TimeoutSec 20)) {
-        Stop-Server -Server $server -Label $Name
-        Write-Host ("  server banner was: {0}" -f (Get-Content $bannerFile -Raw -ErrorAction SilentlyContinue))
-        Write-Host ("  server stderr was: {0}" -f (Get-Content $errFile -Raw -ErrorAction SilentlyContinue))
-        throw "$Name server (pid $($server.Id)) never listened on $Port"
-    }
-    if ($server.HasExited) {
-        throw "our $Name server (pid $($server.Id)) is gone but $Port answers - something else holds the port"
-    }
-    # The banner is the arm's own statement of what it became: the port it bound and the worker
-    # count the runtime actually has. Checked rather than assumed, because the whole comparison is
-    # void if an arm is not the shape it is labelled with.
-    $banner = Get-Content $bannerFile -Raw -ErrorAction SilentlyContinue
-    if ($banner -notmatch "http://0\.0\.0\.0:$Port") {
-        throw "$Name banner does not mention port ${Port}:`n$banner"
-    }
-    if ($ArmWorkers -gt 0 -and $banner -notmatch "Workers     : $ArmWorkers \(") {
-        throw "$Name banner does not report $ArmWorkers active workers:`n$banner"
-    }
-    if ($ArmAffinity -gt 0) {
-        $server.ProcessorAffinity = [IntPtr]$ArmAffinity
-        $server.Refresh()
-    }
-    $cpuBefore = $server.CPU
-    $loadFile = Join-Path $OutDir "$Name`_$Rep`_load.txt"
-    Write-Host ("  {0} rep {1} [workers {2}, affinity {3}]: {4}/s x {5}s x {6} conns ..." -f
-        $Name, $Rep, $(if ($ArmWorkers -gt 0) { $ArmWorkers } else { 'inherit' }),
-        $(if ($ArmAffinity -gt 0) { $ArmAffinity } else { 'none' }), $Rate, $Duration, $Connections) -NoNewline
-    $genArgs = @('--url', ("http://127.0.0.1:{0}{1}" -f $Port, $Path), '--rate', "$Rate",
-        '--duration', "$Duration", '--connections', "$Connections", '--expect-file', $ExpectFile)
-    # Captured and written explicitly: `$out = & exe | Out-String` is the redirect here, because a
-    # '>' inside the argument list would just be another argv item the generator then rejects.
-    $gen = & $Loadgen @genArgs 2>&1 | Out-String
-    $exit = $LASTEXITCODE
-    Set-Content -Path $loadFile -Value $gen -Encoding UTF8
-
-    $server.Refresh()
-    $cpuAfter = $server.CPU
-    $peakRss = $server.PeakWorkingSet64
-    Stop-Server -Server $server -Label $Name
-
-    $text = Get-Content $loadFile -Raw -ErrorAction SilentlyContinue
-    $row = [pscustomobject]@{
-        Arm = $Name; Rep = $Rep; Exit = $exit
-        Shape = ("w{0}/a{1}" -f $(if ($ArmWorkers -gt 0) { $ArmWorkers } else { 'inherit' }),
-                                  $(if ($ArmAffinity -gt 0) { $ArmAffinity } else { 'none' }))
-        Rps = 0.0; P50 = 0; P99 = 0; Completed = 0
-        UsCpu = 0.0; PeakRssMb = 0.0; Result = 'unreadable'
-    }
-    if ($text) {
-        if ($text -match 'wall_s=[0-9.]+ achieved_rps=([0-9.]+)') { $row.Rps = [double]$Matches[1] }
-        if ($text -match 'completed=(\d+)') { $row.Completed = [int]$Matches[1] }
-        if ($text -match 'latency_us: p50=(\d+) p95=\d+ p99=(\d+)') {
-            $row.P50 = [int]$Matches[1]; $row.P99 = [int]$Matches[2]
-        }
-        if ($text -match 'result: (\w[\w-]*)') { $row.Result = $Matches[1] }
-        $cpuSeconds = [double]$cpuAfter - [double]$cpuBefore
-        if ($row.Completed -gt 0) { $row.UsCpu = [math]::Round($cpuSeconds * 1e6 / $row.Completed, 1) }
-        $row.PeakRssMb = [math]::Round($peakRss / 1MB, 1)
-    }
-    Write-Host (" rps={0} p50={1}us p99={2}us cpu={3}us/req rss={4}MB exit={5} {6}" -f
-        $row.Rps, $row.P50, $row.P99, $row.UsCpu, $row.PeakRssMb, $row.Exit, $row.Result)
-    return $row
-}
 
 Write-Host ("pgo-ab: base={0}" -f $Base)
 Write-Host ("        pgo ={0}" -f $Pgo)
@@ -276,7 +161,9 @@ for ($rep = 1; $rep -le $Reps; $rep++) {
     foreach ($arm in $order) {
         $isBase = $arm -eq 'base'
         $exe = if ($isBase) { $Base } else { $Pgo }
-        $rows += Invoke-Arm -Name $arm -Exe $exe -Rep $Rep `
+        $rows += Invoke-LoadArm -Name $arm -Exe $exe -Loadgen $Loadgen -Port $Port -Path $Path `
+            -ExpectFile $ExpectFile -OutDir $OutDir -Rate $Rate -Duration $Duration `
+            -Connections $Connections -Rep $Rep `
             -ArmWorkers $(if ($isBase) { $Workers } else { $WorkersB }) `
             -ArmAffinity $(if ($isBase) { $Affinity } else { $AffinityB })
         Start-Sleep -Milliseconds 500
@@ -293,14 +180,10 @@ foreach ($arm in @('base', 'pgo')) {
         Write-Host ("  {0}: no usable rep ({1} rejected)" -f $arm, $bad.Count) -ForegroundColor Red
         continue
     }
-    $med = {
-        param($prop)
-        $vals = @($good | ForEach-Object { $_.$prop } | Sort-Object)
-        [math]::Round($vals[[int][math]::Floor(($vals.Count - 1) / 2)], 1)
-    }
     Write-Host ("  {0,-5}: reps={1} [{2}] rps={3} p50={4}us p99={5}us cpu={6}us/req peak_rss={7}MB{8}" -f
-        $arm, $good.Count, $good[0].Shape, (& $med 'Rps'), (& $med 'P50'), (& $med 'P99'), (& $med 'UsCpu'),
-        (& $med 'PeakRssMb'), $(if ($bad.Count) { "  (rejected $($bad.Count))" } else { '' }))
+        $arm, $good.Count, $good[0].Shape, (Get-ArmMedian $good 'Rps'), (Get-ArmMedian $good 'P50'),
+        (Get-ArmMedian $good 'P99'), (Get-ArmMedian $good 'UsCpu'),
+        (Get-ArmMedian $good 'PeakRssMb'), $(if ($bad.Count) { "  (rejected $($bad.Count))" } else { '' }))
 }
 $baseGood = @($rows | Where-Object { $_.Arm -eq 'base' -and $_.Exit -eq 0 })
 $pgoGood = @($rows | Where-Object { $_.Arm -eq 'pgo' -and $_.Exit -eq 0 })
