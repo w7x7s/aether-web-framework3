@@ -1121,10 +1121,13 @@ python framework/tests/examples/h2_handframed_cap.py  framework/target/release/e
 Both exit non-zero on a failed assertion (the Node client exits 2 on a runner error). The Node side
 needs nothing but Node's builtins — 24.18.0 was the runtime for every run in this table; the Python
 side needs `hyperframe` 5.2 and `hpack` 3.0. The
-extension is `.cjs`, not `.js`, on purpose: the repository root's `package.json` declares
-`"type": "module"`, so a `.js` file inside this tree is parsed as ESM and its `require` is undefined
-— which is how the first attempt to run the committed copy failed. Recording the commands would not
-have caught that; it is the argument for committing the files.
+extension is `.cjs`, not `.js`, because the repository root's `package.json` then declared
+`"type": "module"`, so a `.js` file inside this tree was parsed as ESM and its `require` was
+undefined — which is how the first attempt to run the committed copy failed. That manifest is gone:
+track 111 deleted it with the AI-Studio site on 2026-11-02, and the file keeps the extension it was
+run with (re-measured here: Node v24.18.0 parses a `.js` file in this tree as CommonJS now, and
+`node --check` exits 0 on this one). Recording the commands would not have caught the original
+failure; it is the argument for committing the files.
 
 `node_h2_interop.cjs` (282 lines, Node builtins only — `http2`, `tls`, `net`, `child_process`) spawns
 the three listeners itself on ports 18943/18944/18945 and asserts: ALPN `h2`; `SETTINGS` **read off

@@ -65,7 +65,6 @@ security notes.
 | `framework/` | Cargo workspace: 18 crates (`aether`, `aether-http`, `aether-router`, `aether-scheduler`, …) |
 | `framework/docs/` | Architecture, API, deployment, audit, and benchmark documents |
 | `docs/` | Specification and design documents (Arabic and English) |
-| `src/`, `index.html`, `package.json` | A separate Vite/React site that presents the framework. It is **not** part of the Rust build and requires Node.js (`npm install`, `npm run dev`). |
 
 ## License
 

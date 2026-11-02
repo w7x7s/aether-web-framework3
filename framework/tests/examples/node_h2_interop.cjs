@@ -1,9 +1,10 @@
 // Independent HTTP/2 client probe for `h2_interop_server.rs` in this directory.
 // Uses only Node's built-in http2/tls/net/child_process modules - it shares no code with Aether,
 // which is the point: RFC 9113 behaviour is judged by an implementation that is not ours.
-// Not part of the cargo build (cargo reads only *.rs here). The extension is `.cjs` on purpose:
-// the repository root has a package.json with "type": "module", so a `.js` file here is parsed as
-// ESM and `require` is undefined. Run it by hand:
+// Not part of the cargo build (cargo reads only *.rs here). The extension is `.cjs` because the
+// repository root used to carry a package.json declaring "type": "module", which made a `.js` file
+// here parse as ESM with `require` undefined; track 111 removed that manifest (2026-11-02) and the
+// explicit extension stays so the answer does not depend on a root manifest. Run it by hand:
 //   cargo build --release -p aether-tests --example h2_interop_server
 //   node framework/tests/examples/node_h2_interop.cjs <path-to>/h2_interop_server.exe
 // It spawns the three listeners itself (TLS 18943, cleartext h2c 18944, strict 18945), owns their

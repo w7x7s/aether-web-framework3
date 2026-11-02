@@ -201,8 +201,12 @@ row was exercised by tests or a live server check.
   `framework/tests/examples/h2_handframed_cap.py`, and every row of §11's table was re-run from those
   paths against a fresh release build, twice each — Node **24/24 both times** (exit 0) and the
   hand-framed cap **100 × `200` / 10 × `RST_STREAM(7)` / 0 GOAWAY / 200 `pong` after** both times.
-  The `.cjs` extension is load-bearing: the root `package.json` declares `"type": "module"`, so a
-  `.js` file in this tree is parsed as ESM and its `require` is undefined.
+  The `.cjs` extension was load-bearing then: the root `package.json` declared `"type": "module"`,
+  so a `.js` file in this tree parsed as ESM and its `require` was undefined. Track 111 deleted that
+  manifest with the AI-Studio site it belonged to (2026-11-02) and the file keeps its name - it is
+  what every run above executed, and an explicit extension does not depend on a root manifest that
+  may or may not be there. Re-measured on the deletion: Node v24.18.0 parses a `.js` file in this
+  tree as CommonJS now (`require: function`) and `node --check` exits 0 on the `.cjs` itself.
 - **The defect those last two checks found and closed (2026-10-21).** `h2` credits the peer for
   received bytes only when the application calls `RecvStream::flow_control().release_capacity(n)`;
   `RecvStream::drop` clears the buffer and does *not* credit. The HTTP/2 frontend consumed the body
