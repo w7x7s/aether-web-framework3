@@ -6570,3 +6570,141 @@ a cleanup of *artifacts*, not of every document written by a model: the eight da
 their wrong numbers behind their markers on purpose, because rewriting a historical report turns it
 into a different report — and this track's own register section will be read the same way by whoever
 comes after it.
+
+## Track 112 — the measurement path the owner was supposed to walk by hand (2026-11-02)
+
+**What blocked the one open engineering line.** `PRODUCTION_READINESS_REPORT.md` §9 leaves item 9 —
+"performance work driven by isolated before/after measurements" — and it is the only §9 line that is
+neither struck, delivered, nor owner-deferred. It has stayed open for a reason that is not a missing
+hypothesis: the measurements it asks for are ones only the owner may record, and the path to them was
+walked by hand. The worker-count question is the clearest case. `AETHER_WORKERS` defaults to
+`num_cpus::get().max(1)`, track 65 refused to change that default on unpinned evidence, and the one
+harness that could pin it (`framework/tools/pgo_ab.ps1`) compares exactly two arms, of which one is
+usually a build. So this track delivers no throughput number — it delivers the tool that makes the
+owner's number cheap to take, and it fixes the two documented commands that would have failed on him
+before he started.
+
+**112a — the arm rules moved out of the copy, not into a second copy.** The four rules that make an
+arm's row worth reading were lifted from `framework/tools/pgo_ab.ps1` into
+`framework/tools/load_arm.ps1`: `Test-PortFree` (refuse to start on a port that already answers),
+`Wait-Port` (a banner is not proof of readiness), `Stop-Server` (a survivor is a refusal, not a leak),
+and `Invoke-LoadArm` — the whole start / prove-identity / offer-load / read-that-process'-CPU
+sequence, now with every value it used to borrow from its parent script's scope passed as a
+parameter. `Test-LoadShape` carries the generator's 500/s-per-connection floor and `Get-ArmMedian`
+the exit-0-only median rule, so the two harnesses cannot drift apart in how they reject a shape they
+cannot offer or how they summarise a rep that lied. `pgo_ab.ps1` dot-sources the file and its
+`Invoke-Arm` is gone; the medians block calls `Get-ArmMedian`. The behaviour-preserving evidence is
+the re-run, not the reading: `pgo_ab.ps1 -Self -Workers 1` at a 2 s / 500/s / 8-connection smoke shape
+ran both arms, exited 0, printed the noise-floor line and wrote `ab.csv`. One column is added to that
+CSV — `BannerWorkers`, the worker count the arm's own banner reported — because the sweep needs the
+number the A/B tool had already read and thrown away.
+
+**112b — `framework/tools/workers_sweep.ps1`.** One binary, N `AETHER_WORKERS` shapes, one session.
+`-Shapes 1,2,4,8,0` by default, where `0` means *inherit*: the runtime's own default becomes an arm
+that is measured instead of a number a reader guesses from a core count, and `banner_workers` in every
+row is the proof of what it resolved to on that box. The rules it inherits are 112a's. The rules it
+adds: the rep order rotates by a cyclic offset so an ordering effect cannot land on the same shape
+every rep; each shape prints its own per-rep spread next to its median, because a median is one rep;
+deltas are taken against the first shape with the CPU ratio beside the percentage (the sign convention
+that made a regression read as a win is the one nobody memorised); and `-NullArm` adds one arm
+identical to the first shape, whose printed delta is what this harness calls zero. Rows go to
+`framework/target/workers-sweep/sweep.csv` and both tools close with the sentence that says whose
+numbers these are.
+
+**Two defects the smoke test caught, and neither was visible in the code.**
+
+- `-Shapes` was declared `[int[]]`. Under `powershell -File`, the argv token `1,0` arrives as one
+  string and the binder reads it through the locale's *group separator*: a probe printed
+  `count=1 element '10'` where the same command under `-Command` printed two elements. The sweep ran
+  one shape with ten workers, the server's banner agreed it had ten, and the table would have been
+  labelled as a two-arm ladder. The parameter is now a `[string]` that this script splits on commas
+  and spaces *before* any numeric conversion, refuses a token that is not a non-negative integer, and
+  refuses a repeated shape. Both the rule and the measurement are in the parameter help, because the
+  obvious next version of this file will be tempted back to a typed array.
+- `$nullArm = @($usable | Where-Object { $_.Null })` — PowerShell variable names are case-insensitive,
+  so that line assigned to the `[switch] $NullArm` **parameter** variable, and an array into a typed
+  parameter throws `Cannot convert value "System.Object[]" to type "SwitchParameter"`. The throw
+  fired in the last block of the script: the whole table printed, the disclaimer printed, and the exit
+  code was 1. Renamed to `$nullArms`. A harness that prints a complete, plausible report and then
+  fails is exactly the shape of defect the arm-identity guards exist for, and it survived a
+  read-through.
+
+**The `.ps1` files could not be run as documented, measured before fixing.** Every execution-policy
+scope on this host is `Undefined`, which leaves the effective policy for a script file `Restricted`.
+`powershell -NoProfile -File framework\tools\pgo_ab.ps1 -Self ...` exits 1 with "cannot be loaded
+because running scripts is disabled on this system" — before any argument is parsed, so every
+documented `framework\tools\pgo.ps1 -Action …` line in §5 was equally unrestappable as written. The
+docs now carry the `-ExecutionPolicy Bypass -File` form. Re-measured on the final tree: the bare
+`-File` form exits 1 with that sentence and the same line with `-ExecutionPolicy Bypass` exits 0.
+The comment help inside the three scripts showed only the bare invocation, so their `.EXAMPLE` lines
+carry the form that runs too — a reader who opens `pgo.ps1` instead of `BENCHMARKS.md` gets a
+command that works. No machine or user policy was changed here; that is the owner's call and this
+record does not recommend it.
+
+**Two documented commands that were false.** `BENCHMARKS.md` §4 told the reader to run
+`openloop_loadgen --url …` after `cargo build --example`, but `--example` writes an artifact and
+installs nothing: the binary is `framework/target/release/examples/openloop_loadgen.exe`, under
+`examples\` and not on `PATH`. §4 now gives the path form *and* the
+`cargo run --release -p aether-tests --example openloop_loadgen -- …` form, verified by cargo's own
+`Running target\release\examples\openloop_loadgen.exe` line followed by the generator's usage text.
+The other path lives in the dated track-62 entry of `WORKING_CONTEXT.md`, which recipes
+`framework\target\release\openloop_loadgen.exe` — no `examples\` segment. It was left as written: a
+dated record corrected in place stops being evidence of what was believed then. The true path is in
+the live document, which is where a reader goes to run something.
+
+**What was measured in this track, and what is not claimed.** Mechanics, at shapes too small to mean
+anything: the two harnesses exit 0 end to end, and five refusal paths were run rather than read — a
+non-integer shape, a repeated shape, a rate above the per-connection floor, a missing binary, and a
+port already held by a listener the script did not start (the guard fired from the shared file, at
+`load_arm.ps1:103`, before any arm was measured). The sweep adds a sixth identity rule of its own — a
+row whose banner reported no worker count is a refusal, not a blank cell, because `banner_workers` is
+the only evidence that the inherit arm ran the shape its row claims — and its matcher was exercised on
+both banner shapes: `Workers     : 8 (tokio work-stealing)` yields 8, a banner without the line yields
+empty and throws. The throw line itself was read, not fired: no binary in this tree prints a banner
+missing that line, so nothing here proves the `throw` executes, only that its condition becomes true.
+A rep that exits 0 whose generator output does not parse is now excluded by a `Usable` flag the row
+carries, because its rps would be the number 0 and a mean of zero turns every delta printed from it
+into `Infinity`.
+
+Then the reason the tool exists at all: across four smoke runs at one 2-second duration and one
+shape, the null arm — identical to its baseline by construction — printed **+0.0%, +20.0%,
++44.4% and +20.0% µs CPU/request**. Those figures describe this harness at an unusable duration, not Aether. They are
+recorded because they are the evidence that the tool's own warning ("a real effect has to be larger
+than this") is not decoration, and it is why the sweep prints per-rep spread next to each median and
+why the owner is handed a duration he chooses, not one this track picked. No worker-count ladder was
+run. No throughput, latency or CPU figure from this track is a project result, and the default
+`num_cpus::get().max(1)` is unchanged — track 65's refusal stands until the owner takes the numbers
+himself.
+
+**The documented line, re-run after the fixes.** `-Shapes 1,0 -NullArm -Affinity 1` was launched
+through `-File`, which is the form that used to break, and printed `arms=w1, default, null_w1` with
+the `default` row's `banner_workers` reading 8 — the inherit arm measured, not guessed. Both
+fixed defects are therefore re-tested on the line the docs publish, not only on the code that
+implements them.
+
+**Gates.** `bash gates.sh` on the tree that carries the three commits above plus the governance
+rows: fmt and clippy clean, tests **814 / 0 / 1** over 62 `test result:` lines, govtests **112 OK**,
+cite **107 citations over 72 distinct spans in 16 live documents, 0 findings** with the names pass
+at 364 qualified and 1302 bare over 27 live documents (34 sheltered, 9 attributed to another crate,
+1 exempted proposal), evidence **35 documents / 0 findings**, validate exit 1 on the four pinned
+historical findings, ladder exit 0. No `.rs` file changed in this track, so the 814 is unchanged by
+construction and the ladder ran to prove that rather than to discover it; the two rungs this track
+can move are cite and evidence, and both read 0 findings over the document it rewrote. Nothing was
+smoothed: validate's exit 1 is the standing state the ladder already carried, not a finding of this
+track. This paragraph was written after that run, and the four rungs that could read it (govtests,
+cite, evidence, validate) were re-run over the tree carrying it and read the same — which is
+also what the globs say: `.project-governance/notes/**` is not in either document gate's checked
+set, so a register section cannot move a rung and this claim is a check, not a favour.
+
+**Commit split.** Four commits, split by the real diff, no amend, nothing pushed: `919ad07` moved
+the arm rules into `load_arm.ps1` and rewired `pgo_ab.ps1` onto them (2 files, 219 / 135);
+`6cabcf7` added `framework/tools/workers_sweep.ps1` (1 file, 265 lines); `b0c9cdd` fixed every
+published benchmark command (4 files, 107 / 18) — `BENCHMARKS.md` plus the `.EXAMPLE` lines
+in the three scripts; and this record's commit carries the register section, roadmap §19's row
+112, the `TRACK_INDEX.md` pointer and the map regenerated over the tree. The rules and the sweep are
+two commits because the sweep is only readable once the rules are shared: one commit would show a
+new harness without showing that the old one now answers to the same guards. The command fixes are a
+third commit because their evidence is different in kind — it was produced by running lines
+out of a document, not by running a script. Two files stayed out of every commit and were not
+discarded: `.project-governance/tools/evidence_check.py` and its test show only line-ending
+normalisation in `git status` and no content diff, which is the state this repository keeps them in.

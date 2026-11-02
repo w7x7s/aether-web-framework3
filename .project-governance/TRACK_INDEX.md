@@ -78,6 +78,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 109 | register heading | `## Track 109`; roadmap §19 row 109 (no F-item and no register B-item named this defect - the defect was that nothing could name it) |
 | 110 | register heading | `## Track 110`; roadmap §19 row 110 — the request `content-length` promise over both frontends, the body rule that tracks 105 and 106 left unexamined |
 | 111 | register heading | `## Track 111`; roadmap §19 row 111 — the AI-generated site, the two zero-dependent crates and the twelve unused dependency declarations removed from the tree |
+| 112 | register heading | `## Track 112`; roadmap §19 row 112 — the measurement path the owner had to walk by hand: the shared arm-identity rules, the worker-count sweep, and the two documented commands that could not run as written |
 
 ## Rule from 2026-10-27
 
