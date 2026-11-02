@@ -345,7 +345,7 @@ impl CsrfTokens {
 }
 
 /// RFC 9110 §5.6.2 `token`: the character set of a cookie name and of a field name.
-fn is_token(text: &str) -> bool {
+pub(crate) fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text.bytes().all(|b| {
             b.is_ascii_alphanumeric()
