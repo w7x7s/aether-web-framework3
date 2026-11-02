@@ -603,8 +603,8 @@ WebSocket registration carries `101`/`400`/`426`, nothing in the document claims
 malformed slot declares no parameter); the `aether-router` lib line moved 26 → 30 and `aether-openapi` 1 → 7.
 Integration grew 340 → 349: `router/tests/router_properties.rs` gained its fifth property — the listing is the
 table, and each name it reports is the name `find` extracts — and a new target, `tests/openapi_derivation.rs`,
-carries eight app-level tests over `AetherApp::openapi_spec`. Doc held at 16. This describes the tree in the
-repository now.
+carries eight app-level tests over `AetherApp::openapi_spec`. Doc held at 16. That reading described the
+track-108 tree; the twentieth reading below supersedes it.
 
 Re-read 2026-10-31 for track 109, which moved no cargo count at all: it changed governance tools and
 documents only, so the nineteenth reading's total was re-measured on this tree rather than replaced
@@ -614,6 +614,24 @@ re-derived here too (73 `http_e2e`, 56 `http2_e2e`, 18 `scheduling`, 4 plus 5 pr
 because `cite_check.py` gained a second pass that resolves every name the 27 live documents assert
 against the tree's own sources, and it reported one phantom API the pinned coordinates had kept
 green — see the improvement register's track-109 record.
+
+Re-measured a twentieth time 2026-10-31, same method, on the tree that carries track 110's request
+declared-length pins: unit **431**, integration **367** across 29 targets, doc **16** over 16 doc runs,
+66 `test result:` lines, total **814 passed / 0 failed / 1 ignored**. The unit total grew 430 → 431 with
+one `http/src/parser.rs` test (`test_content_length_surplus_is_left_for_the_next_request`), which exists
+because an injected mutation proved the buffered reader's surplus rule was not pinned in its
+body-carrying shape. Integration grew 349 → 367 and no new target was needed: `tests/http_e2e.rs`
+73 → 78 (the HTTP/1 half of the same rule — the surplus served as the next request, the surplus that
+is not a request refused `400` then closed, ASCII OWS padding served, a non-ASCII padding refused, a
+repeated length refused even when it agrees), `tests/http2_e2e.rs` 56 → 67 (eight hand-framed
+`RST_STREAM(PROTOCOL_ERROR)` observations for a body that does not match its promise, plus the two
+served shapes — agreeing repeats, which come back to the handler as `values=["5", "5"]` — and the
+streaming-ceiling `413` answered before dispatch), and `tests/streaming_request.rs` 8 → 10 (the same
+two HTTP/1 halves over the streamed lane). Doc held at 16. Track 110 found **no defect**: every shape
+RFC 9113 §8.1.1 lists is either enforced by this framework's own code, where the wire test proves it
+rejects the mutant, or enforced by the `h2` crate's receive path before the head reaches this
+framework, which is what the division-of-responsibility note in `framework/aether/src/http2.rs` now
+names. This describes the tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -895,8 +913,9 @@ lockfile. No dependency was removed.
    its held bytes are charged to the connection's memory registration chunk by chunk, and
    `Expect: 100-continue` is answered before the body. An answer that leaves the body unfinished
    closes the connection after the response, so the tail cannot be read as a next request; a body
-   that finished its framing keeps it alive. Eight socket tests in
-   `framework/tests/tests/streaming_request.rs`. On HTTP/2 the same route set branches in
+   that finished its framing keeps it alive. Ten socket tests in
+   `framework/tests/tests/streaming_request.rs` (eight when this section was written, plus track 110's
+   pair that pins where a streamed lane stops relative to its declared length). On HTTP/2 the same route set branches in
    `serve_request` to `serve_streamed` + `Http2Body`: DATA is pulled into the same lane as it
    arrives, capacity is returned per frame so a body larger than the 65,535-byte window completes,
    the same ceiling and deadline apply, and an unread body is abandoned by dropping the
@@ -950,25 +969,34 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 53 raw-socket HTTP/1.1 end-to-end tests (recounted
-  2026-10-27 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
+- `framework/tests/tests/http_e2e.rs` — 78 raw-socket HTTP/1.1 end-to-end tests (recounted
+  2026-10-31 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
   test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880, then 53
-  after track 84's receive-budget test that trickles a body past the handler timeout);
-  13 of them register a
-  WebSocket route *and* install middleware (recounted from the file: the §13
-  upgrade-inside-the-chain cases plus the behaviour tests this audit opened in §14 and the two the
-  `101` fix produced in §15 — a non-`GET` refused before the chain, a hand-built `101` refused with
-  `500`, and that refusal's scope).
+  after track 84's receive-budget test that trickles a body past the handler timeout, then 73 across
+  tracks 86–108, and 78 after track 110's five declared-length tests);
+  15 of them register a
+  WebSocket route *and* install middleware (re-counted mechanically from the file on 2026-10-31 by the
+  rule the root README states — a test counts when its own body, or a same-file builder it calls,
+  registers a chain through `use_middleware`, `route_sync_with`, `route_async_with` or `ws_with`
+  *and* a WebSocket route: the §13 upgrade-inside-the-chain cases, the behaviour tests this audit
+  opened in §14, the two the `101` fix produced in §15, and the two per-route cases track 94 added,
+  which reach the route through `ws_with` rather than `use_middleware`. The 13 this bullet carried
+  pre-dated those two).
 - `framework/tests/tests/tls_e2e.rs` — 11 TLS handshake/wire tests (recounted 2026-10-27 after
   track 85's abrupt-departure and `close_notify`-half-close pair).
-- `framework/tests/tests/http2_e2e.rs` — 49 HTTP/2 wire tests (recounted from the test attributes on
-  2026-10-30: 40 on 2026-10-27, three added by tracks 86–99, and track 100b's six request-streaming
-  tests), over TLS with ALPN `h2`, over
+- `framework/tests/tests/http2_e2e.rs` — 67 HTTP/2 wire tests (recounted 2026-10-31 from the test
+  attributes: 40 on 2026-10-27, three added by tracks 86–99, track 100b's six request-streaming
+  tests, six request-target tests in track 106, one mounted-sub-app test in track 107 and eleven
+  declared-length tests in track 110), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
-  client cannot produce the input the server must survive. Several hand-frame HEADERS/DATA/SETTINGS at
+  client cannot produce the input the server must survive. The three shapes count out at 30
+  `H2Client::connect` over TLS, 25 `H2Client::connect_plain` over cleartext and 12 that frame the
+  socket themselves — 9 through the `handframed` helper (track 106's malformed-`:path` reset plus
+  track 110's eight shared `lying_length_is_reset` cases) and 3 that write raw bytes or share the
+  concurrency-cap helper. Several hand-frame HEADERS/DATA/SETTINGS at
   the byte level, several also send a plaintext HTTP/1.1 request to show the same port is still
   served, and one holds four streams on one connection with three inside the middleware's hold at
-  once. Earlier versions of this bullet said 27 and then 29 with a per-transport split; the split was
+  once. Earlier versions of this bullet said 27, then 29, then 49 with a per-transport split; the split was
   not re-derived as the file grew, so this bullet states the count and what it was counted from.
 - `framework/tests/tests/extensions_e2e.rs` — 8 wire tests for request-scoped extensions over
   HTTP/1.1, including the keep-alive case where a second request on one connection must not see the

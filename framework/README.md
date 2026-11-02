@@ -428,10 +428,10 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-31 on the track-108 tree) is **795 tests, 0 failures, 1 ignored** — 430 unit +
-349 integration + 16 doc tests over 66 `test result:` lines — with
-the integration half spread over 29 checked-in targets: 73 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 56 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
+The suite (re-measured 2026-10-31 on the track-110 tree) is **814 tests, 0 failures, 1 ignored** — 431 unit +
+367 integration + 16 doc tests over 66 `test result:` lines — with
+the integration half spread over 29 checked-in targets: 78 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 67 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
 mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, 8 wire
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
@@ -469,9 +469,11 @@ it over its own parser change: **16 089 088 executions in 120.006 s** (134 069/s
 709 outcome buckets, 0 crashes.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
 track-72/73 recount, then 540 from the 2026-10-27 track-86 tree, then the 736 / 63 / 26 reading of the
-track-103 tree — which four later tracks had already moved to 750, then 756, then 776, then 795
-(track 108's 19 = 4 `route_listing` unit + 6 `aether-openapi` unit + 1 router property + 8 derivation
-wire tests) while this paragraph still said 736; the counts above are re-derived
+track-103 tree — which six later tracks had already moved to 750, then 756, then 776, then 795, then
+814 (track 108's 19 = 4 `route_listing` unit + 6 `aether-openapi` unit + 1 router property + 8 derivation
+wire tests; track 109 moved none, its work being a documentation gate; track 110's 19 = 11 `http2_e2e`
++ 5 `http_e2e` + 2 `streaming_request` wire tests + 1 `parser.rs` unit test, all of them pinning the
+request declared-length contract) while this paragraph still said 736; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read
 per app on 2026-10-30: it moved with `user_middleware.rs` (8 → 13 when track 94 added the
 per-route cases, two of which install their chain through the per-route API rather than

@@ -424,9 +424,11 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # ERROR_HANDLING_GUIDE_AR - the two 5xx codes in the enum's table.
     ("framework/core/src/error.rs", 33, 33): r"AetherError::Timeout => ErrorCode::E5002InternalServerError,",
     ("framework/core/src/error.rs", 37, 37): r"AetherError::Io\(_\) => ErrorCode::E5002InternalServerError,",
-    # AETHER_CORE_CAPABILITIES - the two parser entry points and the only call to the non-incremental
-    # one; the bitmask line the O(1) method test compiles to.
+    # AETHER_CORE_CAPABILITIES - the two parser entry points and the two callers outside
+    # `aether-http`'s own tests: the runtime crate's exported worker loop and the fuzz oracle.
+    # The bitmask line the O(1) method test compiles to.
     ("framework/runtime/src/worker.rs", 32, 32): r"RequestView::parse\(&conn_buf, &limits\)",
+    ("framework/fuzz/src/lib.rs", 87, 87): r"match RequestView::parse\(data, &limits\) \{",
     ("framework/router/src/node.rs", 43, 43): r"allowed_methods & method\.bitmask\(\)",
     # FEATURE_COMPLETENESS_MATRIX - the four shapes of the typed-error mapping, and the 5xx
     # `error_detail` the reporter path depends on.

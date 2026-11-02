@@ -87,11 +87,11 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-10-31 on the track-108 tree by parsing the `test result:`
-lines of `cargo test --workspace` — 66 result lines, 795 passed / 0 failed / 1 ignored; the chain
+Current, per test target (re-measured 2026-10-31 on the track-110 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 66 result lines, 814 passed / 0 failed / 1 ignored; the chain
 below runs from track 60's 488 to track 86's 540 and is kept as the record of those tracks, not as
-the current total. Tracks 87–108 are recounted in the register and
-`.project-governance/WORKING_CONTEXT.md`; track 108 is the reading this table carries). Track 60's
+the current total. Tracks 87–110 are recounted in the register and
+`.project-governance/WORKING_CONTEXT.md`; track 110 is the reading this table carries). Track 60's
 read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
@@ -127,7 +127,7 @@ current):
 
 | Crate / target | Tests |
 |---|---|
-| `aether-http` (lib) | 105 (+1 ignored) — track 105's five request-target tests |
+| `aether-http` (lib) | 106 (+1 ignored) — track 105's five request-target tests and track 110's `test_content_length_surplus_is_left_for_the_next_request` |
 | `aether-middleware` (lib) | 76 |
 | `aether` (lib) | 96 — recounted from the files: `tls.rs` 26, `app.rs` 21, `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1, `http2.rs` 15 (6 of them the request-head translation, two added by track 105 for which host an h2 request resolves to) |
 | `aether-websocket` (lib) | 35 |
@@ -140,9 +140,9 @@ current):
 | `aether-openapi` (lib) | 7 — `the_document_uses_the_specs_field_names` plus track 108's six derivation tests |
 | `aether-fuzz` (lib) | 4 |
 | doc tests | 16 over 16 doc runs (`aether` 13, `aether-security` 3) |
-| integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 73, `http2_e2e` 56, `nested_routers` 14, `engine` 21, `extractors` 19, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 11, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 9, `streaming_request` 8, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 5, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 3, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1 | 349 across 29 targets |
+| integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 78, `http2_e2e` 67, `nested_routers` 14, `engine` 21, `extractors` 19, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 11, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 9, `streaming_request` 10, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 5, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 3, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1 | 367 across 29 targets |
 | `aether-serialization`, `aether-observability`, `aether-runtime`, `aether-validation` | 0 |
-| **total** | **795 passed / 0 failed / 1 ignored** (430 unit + 349 integration + 16 doc) |
+| **total** | **814 passed / 0 failed / 1 ignored** (431 unit + 367 integration + 16 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

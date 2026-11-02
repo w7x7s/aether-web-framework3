@@ -18,9 +18,13 @@ behavior against Axum and Actix Web and lists every missing feature; do not rely
 reports that predate the current audit.
 
 Verified in the current tree (2026-10-31, `cargo test --workspace`):
-**795 workspace tests pass, 0 fail, 1 ignored**, including
-73 checked-in raw-socket end-to-end tests, 56 HTTP/2 wire tests, 18 scheduling wire tests, nine
-property tests (parser and router invariants, each shown to fail on a deliberate mutant), eight
+**814 workspace tests pass, 0 fail, 1 ignored**, including
+78 checked-in raw-socket end-to-end tests, 67 HTTP/2 wire tests, 18 scheduling wire tests, nine
+property tests (parser and router invariants, each shown to fail on a deliberate mutant), eighteen
+wire tests and one parser unit test pinning the request declared-length contract on both frontends
+(over HTTP/2 a body that does not match its `content-length` is reset with `RST_STREAM`
+`PROTOCOL_ERROR` before it reaches a handler; over HTTP/1 the body stops at the declared length and
+the surplus is framed as the next message), eight
 wire tests for the OpenAPI document `AetherApp::openapi_spec` derives from the app's own route
 table, and a
 secret-rendering guarantee — the key-holding types cannot be printed at all, the CSRF token's `Debug`
