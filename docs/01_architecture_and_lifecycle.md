@@ -47,8 +47,10 @@
 
 ## 2. الصناديق البرمجية الأساسية (Crates Hierarchy)
 
-- **`aether`**: المحرك الأساسي والخادم الذي يدمج جميع المكونات ويشغل الـ Event Loop مع Tokio.
-- **`http`**: تراكيب البيانات ونماذج HTTP (الترويسات، الـ Parser، حدود الأمان `ServerLimits`، والـ Responses).
-- **`router`**: محرك التوجيه الراديكسي (Radix Trie) مع دعم المعلمات الديناميكية و الـ Bitmask للـ Methods.
-- **`middleware`**: معالجات الأمان، CORS، وتسجيل السجلات الموجه للأداء الفائق.
-- **`observability`**: أدوات قياس الأداء وتتبع الطلبات (Metrics & Tracing).
+- **`aether`**: الواجهة الموحدة والخادم الذي يدمج جميع المكونات ويشغل الـ Event Loop مع Tokio.
+- **`aether-core`**: محرك الذاكرة `RequestArena` ومحرك التشخيص `Diagnostic` وأنواع `AetherError`.
+- **`aether-http`**: تراكيب البيانات ونماذج HTTP (الترويسات، محلل HTTP/1.1، حدود الأمان `ServerLimits`، والردود) — لا يحتوي على أي كود HTTP/2، فالترميز يتولاه `h2` والجسر في `aether/src/http2.rs`.
+- **`aether-router`**: محرك التوجيه الراديكسي (Radix Trie) مع دعم المعلمات الديناميكية وفحص الأفعال بـ Bitmask.
+- **`aether-runtime`**: حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP.
+- **`aether-middleware`**: معالجات الأمان وCORS وتسجيل الطلبات الموجه للأداء الفائق.
+- **`aether-security`، `aether-websocket`، `aether-openapi`، `aether-scheduler`**: التشفير والتحقق من JWT، محلل إطارات WebSocket (RFC 6455)، مولد OpenAPI v3.1 المشتق من جدول المسارات، والجدولة التكيفية — أربعتها موصولة بواجهة `aether`.

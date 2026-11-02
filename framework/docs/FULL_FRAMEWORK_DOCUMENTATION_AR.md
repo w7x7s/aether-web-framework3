@@ -26,11 +26,11 @@
 7. [إدارة الحالة المشتركة للتطبيق (Global Application State)](#7-إدارة-الحالة-المشتركة-للتطبيق)
 8. [البرمجيات الوسيطة والأمان (Middleware & Web Security)](#8-البرمجيات-الوسيطة-والأمان)
 9. [محرك الذاكرة فائق السرعة (RequestArena & Zero-Copy Engine)](#9-محرك-الذاكرة-فائق-السرعة)
-10. [التحقق السريع بـ SIMD والتسلسل (Validation & Fast JSON Serialization)](#10-التحقق-السريع-بـ-simd-والتسلسل)
+10. [التحقق السريع بـ SIMD (SIMD Validation)](#10-التحقق-السريع-بـ-simd)
 11. [حاوية حقن التبعيات والرسم البياني (Dependency Injection & DAG)](#11-حاوية-حقن-التبعيات-والرسم-البياني)
 12. [بروتوكول WebSocket فائق السرعة (RFC 6455 Frame Parser)](#12-بروتوكول-websocket-فائق-السرعة)
 13. [المولد التلقائي لمواصفات OpenAPI v3.1](#13-المولد-التلقائي-لمواصفات-openapi-v31)
-14. [محرك المراقبة والتشخيص الذكي (Observability & Terminal Diagnostics)](#14-محرك-المراقبة-والتشخيص-الذكي)
+14. [محرك التشخيص الذكي (Terminal Diagnostics)](#14-محرك-التشخيص-الذكي)
 15. [خدمة الملفات الثابتة و ETag (Static Files & Asset Serving)](#15-خدمة-الملفات-الثابتة-و-etag)
 16. [مشروع إنتاجي متكامل شامل لجميع العناصر (Full Production Blueprint)](#16-مشروع-إنتاجي-متكامل-شامل-لجميع-العناصر)
 17. [إنهاء TLS على نفس المنفذ (aether::tls, SNI, live reload)](#18-إنهاء-tls-على-نفس-المنفذ-aethertls-)
@@ -51,20 +51,20 @@
 | `aether-middleware` | الترويسات الأمنية، CORS، ومسجل الطلبات الدقيق بالميكروثانية |
 | `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **موصولة بالواجهة الموحدة منذ المسار 91 (2026-10-28): `aether::{JwtValidator, JwtValidationOptions, VerifiedJwt, constant_time_eq, audit_request_desync}`** |
 | `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بسرعة تعليمات SIMD — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |
-| `aether-serialization`| تسلسل وإلغاء تسلسل JSON الفائق عبر `serde`. **حزمة قائمة بذاتها: لا تعتمد عليها `aether`. لا يوجد أي استخدام لـ `sonic-rs`** — يظهر فقط في `framework/Cargo.toml` ضمن `[workspace.dependencies]` ولم يشر إليه أي عضو في الـ workspace |
 | `aether-dependency` | حاوية حقن التبعيات بحل شجرة الرسم البياني `Topological DAG Sort` |
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
 | `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، ويُولَّد المخطط من جدول المسارات منذ المسار 108 (2026-10-31) عبر `AetherApp::openapi_spec`** |
-| `aether-observability`| مؤقتات الأداء الميكروية `RequestTimer` — **حزمة قائمة بذاتها: لا تعتمد عليها `aether`** |
 
 > **حالة التوصيل (تحقّق 2026-10-20، صُحّحت 2026-10-28).** `aether` تعتمد الآن على عشر حزم:
 > `aether-core`، `aether-http`، `aether-router`، `aether-runtime`، `aether-middleware`،
 > `aether-dependency`، `aether-scheduler`، `aether-security`، `aether-websocket`، `aether-openapi`.
 > وُصلت `aether-security` و`aether-openapi` في المسار 91 وتُعاد تصديرهما عبر `aether::{security,
 > openapi}` وأسمائهما في جذر الواجهة، مع اختبارات `facade_wiring` التي تستورد من `aether::` فقط.
-> الحزمتان `aether-observability` و`aether-serialization` ما زالتا تُبنى وتُختبر داخل الـ workspace
-> دون أن يعتمد عليها أي عضو (`cargo tree -i` يعطي صفر اعتماديات)، وأمثلتهما أدناه تستخدم استيراداً
-> مباشراً لاسم الحزمة وليس عبر `aether`.
+> حذف المسار 111 حزمتي observability وserialization من الـ workspace: لا حزمة كانت
+> تعتمد عليهما — إعادة grep على كل Cargo.toml قبل الحذف لا تجد إلا سطر اسم كل
+> واحدة في حزمتها — ولا اختبار في أيٍّ منهما (لا `#[test]`، لا مجلد tests، لا
+> مثال موثّق في مصادرهما الثلاثة)، وهذا ما يفسّر بقاء مجموع الـ workspace
+> بعد الحذف 814 ناجحًا و0 فاشلًا و1 متجاهلًا كما هو قبله.
 
 ---
 
@@ -499,9 +499,10 @@ arena.reset();
 
 ---
 
-## 10. التحقق السريع بـ SIMD والتسلسل
+## 10. التحقق السريع بـ SIMD
 
-> `aether_validation` و`aether_serialization` ليستا جزءاً من حزمة `aether` (انظر «حالة التوصيل» في §1).
+> `aether_validation` لا تزال خارج حزمة `aether` (انظر «حالة التوصيل» في §1). قسم التسلسل
+> الذي كان هنا حُذف مع حزمة serialization في المسار 111 (2026-11-02).
 
 ### أ) التحقق فائق السرعة عبر تعليمات المعالج (SIMD):
 ```rust
@@ -509,27 +510,6 @@ use aether_validation::{validate_email_format, validate_ascii_fast};
 
 let is_email = validate_email_format("user@aether-framework.io"); // true
 let is_ascii = validate_ascii_fast(b"High Performance Rust");     // true
-```
-
-### ب) التسلسل وإلغاء التسلسل الفائق لـ JSON:
-```rust
-use aether_serialization::json::{to_bytes, from_slice};
-use serde::{Serialize, Deserialize};
-
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-struct Product {
-    id: u64,
-    title: String,
-    price: f64,
-}
-
-let item = Product { id: 1, title: "Aether Cloud Node".into(), price: 49.99 };
-
-// تحويل إلى بايتات بسرعة قصوى
-let json_bytes = to_bytes(&item).unwrap();
-
-// استرجاع الكائن من البايتات
-let parsed: Product = from_slice(&json_bytes).unwrap();
 ```
 
 ---
@@ -794,21 +774,13 @@ let openapi_json = spec.to_json().unwrap();
 
 ---
 
-## 14. محرك المراقبة والتشخيص الذكي (Observability & Diagnostics)
+## 14. محرك التشخيص الذكي (Terminal Diagnostics)
 
-> `aether_observability` ليست جزءاً من حزمة `aether` (انظر «حالة التوصيل» في §1). مؤقّت `RequestTimer`
-> يعمل داخل تلك الحزمة وحدها؛ التشخيص الموصول بالإطار هو `Diagnostic Engine` في `aether-core`.
+> حزمة observability ومؤقّت RequestTimer الذي كان مثالها وحده حُذفا في المسار 111
+> (2026-11-02): صفر اعتماديات وصفر اختبارات. التشخيص الموصول بالإطار هو
+> `Diagnostic Engine` في `aether-core`، وهو ما يبقى في هذا القسم بعدها.
 
-### أ) حساب أزمنة الطلبات بالميكروثانية:
-```rust
-use aether_observability::RequestTimer;
-
-let timer = RequestTimer::start();
-// معالجة الطلب...
-let elapsed_micros = timer.elapsed_micros();
-```
-
-### ب) محرك التشخيص الملون للطرفية (Rich Terminal Diagnostics):
+### محرك التشخيص الملون للطرفية (Rich Terminal Diagnostics):
 ```rust
 use aether_core::diagnostic::{Diagnostic, ErrorCode};
 

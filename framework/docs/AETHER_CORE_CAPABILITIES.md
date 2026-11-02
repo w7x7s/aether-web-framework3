@@ -99,8 +99,11 @@ This document specifies the core engineering assets, non-negotiable architectura
 > `aether::openapi` is more than a data model since track 108 (2026-10-31): `AetherApp::openapi_spec`
 > derives the document from the app's own route table, so what a user publishes is what the server
 > answers.
-> `aether-observability` and `aether-serialization` still build and test inside the workspace with
-> zero dependents. The `subtle` crate referenced here previously is not a dependency of any member.
+> The last two crates that built inside the workspace with zero dependents - the observability timer
+> and the serialization wrapper - were deleted in track 111 (2026-11-02): no member depended on
+> either, and neither carried a test, a test target or a doc example. The `subtle` crate referenced here
+> previously is not a
+> dependency of any member.
 
 ---
 
