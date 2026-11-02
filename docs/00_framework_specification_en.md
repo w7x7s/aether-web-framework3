@@ -119,7 +119,8 @@ The parser constructs a borrowed `RequestView<'req>` directly over socket bytes:
 | `param_parse` | `pub fn param_parse<T: FromStr>(&self, key: &str) -> Option<T>` | Parses a route parameter into a typed primitive (`u32`, `i64`, `bool`). |
 | `query` | `pub fn query(&self, key: &str) -> Option<&str>` | Retrieves query string parameter (`?page=2`). |
 | `header` | `pub fn header(&self, name: &str) -> Option<&str>` | Case-insensitive header lookup. |
-| `cookie` | `pub fn cookie(&self, name: &str) -> Option<&str>` | Extracts cookie value by name from `Cookie:` header. |
+| `cookie` | `pub fn cookie(&self, name: &str) -> Option<&str>` | Extracts cookie value by name from `Cookie:` header, exactly as the client wrote it. |
+| `signed_cookie` | `pub fn signed_cookie(&self, signer: &CookieSigner, name: &str) -> SignedCookie` | Reads a signed cookie, separating `Present` from `Absent`, `Invalid` and `Ambiguous`; the name is bound into the MAC. |
 | `body_str` | `pub fn body_str(&self) -> Result<&str, Utf8Error>` | Zero-copy UTF-8 view of request body. |
 | `json` | `pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error>` | Direct JSON deserialization from body bytes. |
 | `state` | `pub fn state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>>` | Retrieves typed shared state from the DI container. |

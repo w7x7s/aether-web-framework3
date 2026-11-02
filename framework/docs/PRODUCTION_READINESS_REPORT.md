@@ -634,7 +634,18 @@ two HTTP/1 halves over the streamed lane). Doc held at 16. Track 110 found **no 
 RFC 9113 §8.1.1 lists is either enforced by this framework's own code, where the wire test proves it
 rejects the mutant, or enforced by the `h2` crate's receive path before the head reaches this
 framework, which is what the division-of-responsibility note in `framework/aether/src/http2.rs` now
-names. This describes the tree in the repository now.
+names. That reading described the track-110 tree; the twenty-first reading below supersedes it.
+
+Re-measured a twenty-first time 2026-11-02, same method, on the tree that carries track 114's signed
+cookies: unit **446**, integration **378** across 30 targets, doc **19** over 14 doc runs, 63
+`test result:` lines, total **843 passed / 0 failed / 1 ignored**. Unit grew 431 → 446 with the fifteen
+`aether-security` cookie tests — the tag bound to its cookie name, the four shapes a presented value
+comes in, a payload that is not UTF-8, an empty secret, a `Debug` that prints no payload — which took
+that crate's lib line 42 → 57. Integration grew 367 → 378 in one new target, `tests/signed_cookies.rs`,
+over a real TCP listener. Doc grew 16 → 19: two `aether/src/cookie.rs` doctests and the `compile_fail`
+that keeps `CookieSigner` unprintable. The line count fell 66 → 63 because track 111 deleted two crates
+that each asked for a unit run and a doc run; the two lanes left the census, the suite kept its tests.
+This describes the tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -825,15 +836,45 @@ build took 44.26 s.
    closed 2026-10-27.** A session gets one `1001` going-away frame and ends on it; only a handler
    that never returns to `recv` is aborted, after a 1 s grace. HTTP connections drain properly,
    and `SIGTERM`/programmatic shutdown already existed.
-7. **Cookies are parsed but not signed/encrypted.**
-8. **CSP is an opt-in static header**, with no nonce/hash support.
-9. **The receive deadline covers body upload**, so a legitimately slow large upload can be
-    408'd; it is configurable only through the shared request-timeout setting.
+7. **~~Cookies are parsed but not signed/encrypted~~ — the signed half closed 2026-11-02
+   (track 114).** `aether_security::CookieSigner` issues
+   `base64url(payload).base64url(HMAC-SHA256)` and binds the cookie **name** into the tag, so a
+   value this server signed for `theme` cannot be presented as `session`;
+   `RequestContext::signed_cookie` answers `Present`, `Absent`, `Invalid` or `Ambiguous`, and a name
+   carried twice — on one `Cookie` line or across two — is refused instead of resolved by taking
+   one. Fifteen unit tests in `security/src/cookie.rs`, eleven wire tests in
+   `tests/tests/signed_cookies.rs`, two doctests, and one `compile_fail` assertion that the signer
+   never gains a `Debug`. **Encryption is still not implemented:** the payload is base64url, so the
+   browser reads it — this is integrity, not confidentiality, and anything the client must not see
+   belongs in server state behind an opaque id.
+8. **~~CSP is an opt-in static header, with no nonce/hash support~~ — closed 2026-10-29
+   (track 96).** `SecurityHeadersMiddleware` substitutes `CSP_NONCE_PLACEHOLDER` (the `{nonce}`
+   source expression) with a fresh `aether_security::CspNonce` on every response and puts the same
+   token in the request extensions, so an inline `<script nonce="…">` and the header cannot
+   disagree, and `csp_hash_sha256` produces the `'sha256-…'` form. Track 96's register record lists
+   its unit and wire tests. What survives of this row is the first clause: the whole thing is
+   opt-in, and an app that configures no policy sends no `Content-Security-Policy` header.
+9. **The receive deadline covers body upload** — by design, and it is its own setting. A body
+   that has not finished arriving inside `ServerLimits::receive_timeout` is refused: on a buffered
+   route the server answers `408` itself, on a streamed one the deadline fails the lane and
+   `BodyError::Timeout` reaches the handler's read (which is what track 100 bounds a slow upload
+   with). A legitimately slow large upload therefore needs a larger
+   `AETHER_MAX_RECEIVE_TIME_SECS`, and the second clause as this list used to state it —
+   "configurable only through the shared request-timeout setting" — is false:
+   `AetherConfig::max_receive_time` is separate from `max_request_time`, which bounds handler
+   execution (the two were split in track 84), and a `0` receive window is refused at parse time
+   because no request could finish arriving.
 10. **WebSocket compression is not implemented.** (Subprotocol negotiation was delivered in track
     95, 2026-10-29.)
-11. **WebSocket sessions have no post-upgrade read/write deadline.** An idle or non-reading
-    peer holds a connection permit until it closes or shutdown aborts the session; only the
-    101 response itself is covered by the HTTP write timeout.
+11. **~~WebSocket sessions have no post-upgrade read/write deadline~~ — both deadlines exist;
+    what the row priced was wrong.** `WebSocketLimits::read_timeout` (default 120 s, delivered as
+    F7 on 2026-10-19) bounds each socket wait in `recv`, and `write_timeout` (default 10 s) bounds
+    how slowly a peer may consume an outgoing frame — the write half was PROB-0030, closed by
+    track 72 on 2026-10-26. `AetherApp::with_websocket_limits` sets both app-wide, so the "only the
+    101 response is covered" clause is stale. What remains true is the consequence the row named
+    without pricing: an idle peer holds its connection slot and its permit until `read_timeout`
+    fires, so the cost of a stalled client is the configured window, not zero — and no deadline at
+    all is `None`, which an operator has to ask for deliberately.
 
 ### Public API compatibility
 

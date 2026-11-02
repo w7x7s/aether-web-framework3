@@ -209,10 +209,25 @@ pub trait IntoResponse: Send {
 * **الوصف:** استرجاع جميع معلمات الاستعلام كقاموس مفتاح-قيمة بدون استهلاك ذاكرة إضافية.
 
 #### `ctx.cookie(name: &str) -> Option<&str>`
-* **الوصف:** استخراج قيمة ملف تعريف الارتباط (Cookie) بالاسم مباشرة من ترويسة `Cookie`.
+* **الوصف:** استخراج قيمة ملف تعريف الارتباط (Cookie) بالاسم مباشرة من ترويسة `Cookie`. القيمة كما
+  كتبها العميل: يقرؤها العميل ويغيّرها، فلا تصلح مرجعاً لصلاحية شيء. للتوقيع اقرأ القسم 7، البند 6.
 * **مثال:**
   ```rust
   let session_token = req.cookie("session_id");
+  ```
+
+#### `ctx.signed_cookie(signer: &CookieSigner, name: &str) -> SignedCookie`
+* **الوصف:** قراءة كوكي موقَّع بقيمة لا يقررها العميل. يعيد `Present(payload)` حين حمل الطلب هذا
+  الاسم مرة واحدة وتحقّق وسمه، و`Absent` حين لم يحمله، و`Invalid` حين حمله ولم يتحقّق، و`Ambiguous`
+  حين حمله مرتين — فلا يُحسم التعارض بأخذ واحدة منهما. اسم الكوكي داخل الوسم، فقيمةٌ وُقّعت لاسم
+  لا تُقرأ تحت اسم آخر. التوقيع سلامة لا سرّية: الحِمل base64url والعميل يقرؤه.
+* **مثال:**
+  ```rust
+  match req.signed_cookie(&signer, "session") {
+      SignedCookie::Present(user_id) => Response::text_dynamic(user_id),
+      SignedCookie::Absent => Response::status(401, "Anonymous"),
+      SignedCookie::Invalid | SignedCookie::Ambiguous => Response::status(400, "Bad Request"),
+  }
   ```
 
 #### `ctx.form_data() -> HashMap<String, String>`
@@ -265,7 +280,10 @@ pub trait IntoResponse: Send {
 
 ### دوال التعديل والتخصيص:
 * `.header("Key", "Value")`: إضافة ترويسة جديدة للاستجابة.
-* `.set_cookie(name, value, http_only, secure, same_site, max_age_secs)`: إضافة ملف تعريف ارتباط آمن مع ترويسة `Set-Cookie`.
+* `.set_cookie(name, value, http_only, secure, same_site, max_age_secs)`: ترويسة `Set-Cookie` تحمل
+  الاسم والقيمة بعد percent-encoding، ثم `Path=/` و`SameSite` و`HttpOnly` و`Secure` و`Max-Age` حسب
+  وسائطها. الترويسة تخصّ المتصفح ولا توقّع شيئاً: `value` ما زالت كتابةً من العميل، فمن يعتمد عليها
+  مدخلاً موثوقاً يوقّعها بنفسه عبر `CookieSigner` (القسم 7، البند 6).
 
 ### تدفق الجسم (Response streaming)
 
@@ -515,6 +533,41 @@ app.post("/submit", |_| "accepted");
   صالح أو سر فارغ أو بادئة `/` تُفشل البناء فوراً بدل أول طلب.
 * السر مشترك: كل عملية خلف موازن الحمل يجب أن تحمل نفس `CSRF_SECRET`، وإلا رفضت عمليةٌ توكناً
   أصدرته أخرى بـ`403`.
+
+### 6. الكوكيز الموقَّعة (`CookieSigner`):
+
+كوكي المتصفح يكتبه العميل، فاعتماده بلا توقيع اعتمادٌ على مدخلات الخصم. `CookieSigner`
+(`framework/security/src/cookie.rs:115-190`) يصدر `base64url(payload).base64url(HMAC-SHA256)` ويفحصه،
+والاسم داخل الوسم: `name` فبايت `0x00` فالحِمل المرمَّز (`framework/security/src/cookie.rs:183-189`)
+— فلا تُقبل قيمةٌ وُقّعت لـ`theme` تحت `role`.
+
+```rust
+use aether::prelude::*;
+
+let value = signer.value("session", "user-42").expect("a token name");
+let response = Response::ok().set_cookie("session", &value, true, true, "Lax", Some(3600));
+
+match req.signed_cookie(&signer, "session") {
+    SignedCookie::Present(user_id) => Response::text_dynamic(user_id),
+    SignedCookie::Absent => Response::status(401, "Anonymous"),
+    SignedCookie::Invalid | SignedCookie::Ambiguous => Response::status(400, "Bad Request"),
+}
+```
+
+* الوسم HMAC-SHA256 يتحقق بـ`ring::hmac::verify`، وهي مقارنة ثابتة التوقيت، وكل فشل يجيب `None`
+  بشكل واحد: قيمة مقطوعة، وسم بطول خطأ، حِمل ليس UTF-8، أو توقيع صحيح على اسم آخر. تفريقها يخبر
+  المهاجم أي جزء أصاب، ولا شيء في الأعلى يفرّقها.
+* لا سرّية، وهذا مقصود: الحِمل base64url يقرؤه العميل. من يريد إخفاء القيمة يحتاج تشفيراً لا
+  توقيعاً، فسطر «Cookies» في مصفوفة الاكتمال يبقى نصفه الثاني مفتوحاً.
+* `CookieSigner::new` لا يعرف سرّاً افتراضياً؛ السرّ وسيط بناء، والفارغ يفشل فوراً بـpanic. كل
+  عملية يجب أن تحمل السرّ نفسه، وإلا رفضت ما أصدرته أختها.
+* `Ambiguous` ليست تفصيلاً: اسمٌ مكرر مرة أو مرات يُرفض (cookie tossing) بدل أن يختار الخادم
+  أوله أو آخره، لأن القيمتين لا تتفقان على من المتصل.
+* `CookieSigner` و`SignedCookie` و`CookieNameError` تخرج من `aether::prelude::*`، والقراءة على
+  السلك في `framework/aether/src/cookie.rs:31-91`.
+* الأدلة: 15 اختبار وحدة في `framework/security/src/cookie.rs:192-401`، و11 اختبار سلك في
+  `framework/tests/tests/signed_cookies.rs`، وdoctest اثنان، و`compile_fail` واحد يمنع `Debug`
+  على `CookieSigner`، صاحبة المفتاح؛ وأما `SignedCookie` فمخرجه المطبوع يبدي الحالة ويحجب الحِمل.
 
 ---
 

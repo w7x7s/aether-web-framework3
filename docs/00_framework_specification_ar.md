@@ -117,7 +117,8 @@
 | `param_parse` | `pub fn param_parse<T: FromStr>(&self, key: &str) -> Option<T>` | استخراج وتحويل معلمة المسار لنوع محدد (`u32`, `bool`, إلخ). |
 | `query` | `pub fn query(&self, key: &str) -> Option<&str>` | استخراج معلمة من الـ Query String (`?page=2`). |
 | `header` | `pub fn header(&self, name: &str) -> Option<&str>` | قراءة قيمة ترويسة معينة (غير حساسة لحالة الأحرف). |
-| `cookie` | `pub fn cookie(&self, name: &str) -> Option<&str>` | استخراج قيمة Cookie معينة من ترويسة `Cookie`. |
+| `cookie` | `pub fn cookie(&self, name: &str) -> Option<&str>` | استخراج قيمة Cookie معينة من ترويسة `Cookie` كما كتبها العميل. |
+| `signed_cookie` | `pub fn signed_cookie(&self, signer: &CookieSigner, name: &str) -> SignedCookie` | قراءة كوكي موقَّع؛ يفصل `Present` عن `Absent` و`Invalid` و`Ambiguous`، والاسم داخل الوسم. |
 | `body_str` | `pub fn body_str(&self) -> Result<&str, Utf8Error>` | قراءة جسم الطلب كنص UTF-8 بدون نسخ. |
 | `json` | `pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error>` | فك تشفير JSON مباشرة من بايتات الجسم إلى Struct. |
 | `state` | `pub fn state<T: Send + Sync + 'static>(&self) -> Option<Arc<T>>` | استرجاع خدمة أو حالة مشتركة من حاوية الـ DI. |

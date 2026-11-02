@@ -488,6 +488,17 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     ("framework/aether/src/app.rs", 1108, 1108): (
         r"pub fn enable_csrf\(&mut self, csrf: CsrfTokens\) -> &mut Self \{"
     ),
+    # docs/09 section 7.6 - the signer that issues and verifies a cookie value, and the tag
+    # input that binds the cookie name into its MAC.
+    ("framework/security/src/cookie.rs", 115, 190): (r"impl CookieSigner \{", r"^\}$"),
+    ("framework/security/src/cookie.rs", 183, 189): (
+        r"fn mac_input\(&self, name: &str, encoded: &str\) -> Vec<u8> \{",
+        r"^ {4}\}$",
+    ),
+    # docs/09 section 3 and 7.6 - the accessor that decides what the request carried.
+    ("framework/aether/src/cookie.rs", 31, 91): (r"impl RequestContext \{", r"^\}$"),
+    # docs/09 section 7.6 - the fifteen unit tests the section cites as its evidence.
+    ("framework/security/src/cookie.rs", 192, 401): (r"^#\[cfg\(test\)\]$", r"^\}$"),
 }
 
 

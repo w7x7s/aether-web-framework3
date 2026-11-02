@@ -428,14 +428,15 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-10-31 on the track-110 tree) is **814 tests, 0 failures, 1 ignored** — 431 unit +
-367 integration + 16 doc tests over 66 `test result:` lines — with
-the integration half spread over 29 checked-in targets: 78 raw-socket end-to-end tests in
+The suite (re-measured 2026-11-02 on the track-114 tree) is **843 tests, 0 failures, 1 ignored** — 446 unit +
+378 integration + 19 doc tests over 63 `test result:` lines — with
+the integration half spread over 30 checked-in targets: 78 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 67 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
 mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, 8 wire
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
-table, tracked by track 108), and
+table, tracked by track 108), 11 signed-cookie wire tests in `tests/tests/signed_cookies.rs` (what the
+client sent is not what this server issued), and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an
 installed `aether::set_error_reporter` under the response's own `X-Request-ID`), 2 credential-rendering
 tests in `security/tests/secret_rendering.rs` (the CSRF token's `Debug` is redacted and a refusal echoes
@@ -473,7 +474,9 @@ track-103 tree — which six later tracks had already moved to 750, then 756, th
 814 (track 108's 19 = 4 `route_listing` unit + 6 `aether-openapi` unit + 1 router property + 8 derivation
 wire tests; track 109 moved none, its work being a documentation gate; track 110's 19 = 11 `http2_e2e`
 + 5 `http_e2e` + 2 `streaming_request` wire tests + 1 `parser.rs` unit test, all of them pinning the
-request declared-length contract) while this paragraph still said 736; the counts above are re-derived
+request declared-length contract) while this paragraph still said 736; track 114's 29 = 15
+`security/src/cookie.rs` unit + 11 `tests/signed_cookies.rs` wire + 2 `aether/src/cookie.rs` doctests +
+1 `compile_fail` took it to 843; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read
 per app on 2026-10-30: it moved with `user_middleware.rs` (8 → 13 when track 94 added the
 per-route cases, two of which install their chain through the per-route API rather than

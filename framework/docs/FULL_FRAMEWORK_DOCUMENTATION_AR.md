@@ -213,7 +213,8 @@ app.post("/api/checkout", |req| {
 
     // 3. الترويسات والكوكيز (Headers & Cookies)
     let auth_header = req.header("authorization");
-    let session_cookie = req.cookie("session_id");
+    let session_cookie = req.cookie("session_id"); // القيمة كما كتبها العميل، لا دليل بها
+    // وكوكي لا يقرره العميل يُقرأ موقَّعاً: req.signed_cookie(&signer, "session") -> SignedCookie
 
     // 4. متغيرات الاستعلام (Query String) - نص أو محولة رقمياً
     let page: i32 = req.query_parse("page").unwrap_or(1);
