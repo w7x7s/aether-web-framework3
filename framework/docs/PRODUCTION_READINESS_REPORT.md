@@ -642,7 +642,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:929`; PROB-0022, closed).
+`framework/aether/src/http2.rs:939`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.

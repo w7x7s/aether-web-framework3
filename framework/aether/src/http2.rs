@@ -577,10 +577,20 @@ async fn serve_streamed(
 
 /// The payload length the head promised, when it named one.
 ///
-/// `h2` does not compare DATA against this field, so its one use here is the decision the frontend
-/// takes before dispatch: whether the transfer ceiling already forbids this body. A value that is
-/// not a length is not a promise this frontend can enforce; the body is then bounded by the
-/// ceiling as it arrives instead.
+/// RFC 9113 §8.1.1 makes a `content-length` that does not equal the sum of the stream's DATA frames
+/// a malformed request, and the enforcement of that — including here, where the value is read — is
+/// the dependency's, not this frontend's: `h2`'s receive path parses the field as digits only (no
+/// padding, no overflow), refuses a repeated field whose lines disagree, refuses `END_STREAM` on
+/// the head while a non-zero length is still owed, and decrements the promise for every DATA frame
+/// so that `END_STREAM` must find it at zero; each of those is a `RST_STREAM(PROTOCOL_ERROR)` on
+/// that stream, never an answer. The eight shapes in `http2_e2e.rs`
+/// (`a_body_longer_than_its_declared_length_is_reset_over_h2` and its siblings) pin that from
+/// bytes, because this function's safety rests on it: it takes the *first* line, which is the only
+/// line a request with several can have once the library is done with it.
+///
+/// What is left for this frontend is the promise read as a budget, i.e. the ceiling answer that
+/// goes out *before* dispatch, and a value that is not a length simply names no ceiling — the body
+/// is then bounded by the ceiling as it arrives instead.
 fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
     headers
         .get(http::header::CONTENT_LENGTH)?
