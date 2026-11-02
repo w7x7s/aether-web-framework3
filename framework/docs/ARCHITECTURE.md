@@ -2,7 +2,9 @@
 
 > **DESIGN DOCUMENT — 2026-10-18.** Parts of this document describe intended or aspirational
 > architecture, not the verified implementation. In particular, the server runs on Tokio's
-> multi-threaded work-stealing runtime (not thread-per-core); request bodies and headers are
+> multi-threaded work-stealing runtime (not thread-per-core; and the diagram's io_uring and epoll
+> interfaces are not in this tree either — no `.rs` file names either one, the reactor is Tokio's);
+> request bodies and headers are
 > copied into `RequestContext` before handlers run; and `RequestArena` is not used by the
 > server path. HTTP/3 is not implemented. HTTP/1.1 runs over plaintext *and* over TLS on the
 > same port (`transport.rs` + `tls.rs`, verified by `tests/tests/tls_e2e.rs`); HTTP/2 runs over

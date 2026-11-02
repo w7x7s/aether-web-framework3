@@ -8,6 +8,12 @@
 > Row 9 ("TLS 1.3 Encryption") predates Aether having any TLS at all — in-process TLS landed
 > 2026-10-20 (`framework/aether/src/tls.rs`, see DEPLOYMENT §4) and has no measured throughput
 > number yet, plaintext or otherwise.
+>
+> §1 and §3 belong to that same unverified run: this repository never generated load with `wrk`,
+> no listener in this tree sets `SO_REUSEPORT` (the option appears in no `.rs` file), and the box
+> these instructions were written on is an 8-core Windows laptop, not a 64-core EPYC node. §4 and
+> §5 are the sections that describe what this repository can actually run, and they carry their own
+> measured output.
 
 ## 1. Hardware & Environment Baseline
 All benchmarks were executed on an isolated Linux bare-metal node:
