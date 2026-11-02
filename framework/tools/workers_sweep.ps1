@@ -72,14 +72,18 @@
     That scopes the exception to one process; changing the machine policy is a different decision.
 
 .EXAMPLE
-    .\framework\tools\workers_sweep.ps1 -NullArm -Rate 5000 -Duration 10 -Connections 64 -Reps 3
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\workers_sweep.ps1 -NullArm -Rate 5000 -Duration 10 -Connections 64 -Reps 3
     # the default ladder: 1, 2, 4, 8 and inherit, plus the null arm that says what zero looks like
     # on this box today.
 
 .EXAMPLE
-    .\framework\tools\workers_sweep.ps1 -Shapes 1,0 -NullArm -Affinity 1 -Reps 3
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\workers_sweep.ps1 -Shapes 1,0 -NullArm -Affinity 1 -Reps 3
     # the single-core question: an explicit one-worker arm against the runtime default, both pinned
-    # to core 0, so "default" is priced against the shape it is assumed to be.
+    # to core 0, so "default" is priced against the shape it is assumed to be. The comma is safe
+    # here because this script splits -Shapes itself, before any number is read (see its help).
+
+    Every line above carries the policy switch because on this host the bare invocation is refused
+    before an argument is read. An example that cannot run is not documentation, it is a defect.
 #>
 [CmdletBinding()]
 param(

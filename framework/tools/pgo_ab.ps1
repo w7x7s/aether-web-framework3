@@ -64,20 +64,23 @@
     A script file needs an execution policy that permits it. On a host where all five policy scopes
     are Undefined the effective policy for a file is Restricted, and PowerShell refuses to load this
     script before it reads a single argument (measured 2026-11-02). Run it as:
-      powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Self -Rate 5000 -Duration 10 -Connections 64 -Reps 3
+      powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Self -Reps 3
     That scopes the exception to one process; changing the machine policy is a different decision.
 
 .EXAMPLE
-    .\framework\tools\pgo_ab.ps1 -Rate 5000 -Duration 10 -Connections 64 -Workers 1 -Affinity 1 -Reps 3
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Rate 5000 -Duration 10 -Connections 64 -Workers 1 -Affinity 1 -Reps 3
 
 .EXAMPLE
-    .\framework\tools\pgo_ab.ps1 -Self -Workers 1 -Affinity 1 -Reps 3
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Self -Workers 1 -Affinity 1 -Reps 3
     # noise floor: the same binary against itself in the same shape. Whatever delta prints here is
     # what this harness calls zero, and it is what any build or shape delta has to beat.
 
 .EXAMPLE
-    .\framework\tools\pgo_ab.ps1 -Self -Workers 1 -WorkersB 8 -Affinity 0 -Reps 3
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 -Self -Workers 1 -WorkersB 8 -Affinity 0 -Reps 3
     # the worker-count effect alone, one session, same binary, arms rotated.
+
+    Every line above carries the policy switch because on this host the bare invocation is refused
+    before an argument is read. An example that cannot run is not documentation, it is a defect.
 #>
 [CmdletBinding()]
 param(

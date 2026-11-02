@@ -50,7 +50,23 @@ cannot reduce the offered load and disappear from the latency percentiles (coord
 
 ```bash
 cargo build --release -p aether-tests --example openloop_loadgen
-openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 --connections 200
+```
+
+`--example` writes an artifact, it does not install a command. The binary is
+`framework/target/release/examples/openloop_loadgen.exe` — under `examples\`, and not on `PATH`, so
+naming the bare `openloop_loadgen` does not run it. Either name the path (from the repository root,
+on this box):
+
+```bash
+framework/target/release/examples/openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 --connections 200
+```
+
+or let cargo resolve it, from `framework/` (verified: it printed `Running
+target\release\examples\openloop_loadgen.exe`, then the generator's own usage line):
+
+```bash
+cargo run --release -p aether-tests --example openloop_loadgen -- \
+  --url http://127.0.0.1:3000/health --rate 20000 --duration 10 --connections 200
 ```
 
 - **Size `--connections` from the rate.** With one in-flight request per connection the sustained
@@ -85,11 +101,63 @@ openloop_loadgen --url http://127.0.0.1:3000/health --rate 20000 --duration 10 -
   looked broken until the argument was taken out of argv.
 - **Prove the arm is the arm.** A run whose port was already held by a leftover server from the
   previous run answered all six arms itself and printed plausible numbers for binaries that were never
-  started. `framework/tools/pgo_ab.ps1` therefore refuses to start an arm on a port that already
-  accepts, re-checks that its own process is the one answering, and checks the banner it captured
-  names the expected port and worker count.
+  started. The arm rules therefore refuse to start an arm on a port that already accepts, re-check
+  that the script's own process is the one answering, check the captured banner names the expected
+  port and worker count, and refuse to continue if a stopped server survived. They live in
+  `framework/tools/load_arm.ps1`, which both harnesses below dot-source: a guard that exists only in
+  a copy is a guard that gets left behind in the next harness.
 
-No throughput number is recorded in this document from this tool; the owner runs the measurement.
+### The worker-count sweep: `framework/tools/workers_sweep.ps1`
+
+`pgo_ab.ps1` answers "did this build change anything" for two arms. The question the runtime default
+owes is a different one: what does the worker count cost, measured rather than assumed, when the
+default is `num_cpus::get().max(1)` on a box the reader has not seen. This script runs one binary
+against N `AETHER_WORKERS` shapes in one session — `1,2,4,8,0` by default, where `0` means inherit —
+with the arms rotated every rep, medians taken over exit-0 reps only, the per-rep spread printed next
+to each median, and one row per arm taken from the arm's own banner: `banner_workers`. That column is
+why the `default` arm is worth having; it records what the runtime resolved to instead of guessing
+from the core count.
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\workers_sweep.ps1 -NullArm
+```
+
+- **`-NullArm` calibrates the harness's own zero.** It adds one extra arm identical to the first
+  shape, and the delta printed for it is measurement, not effect. Measured on this box at a 2-second
+  rep, four runs of the same shape: the null arm printed **+0.0%, +20.0%, +44.4% and +20.0% µs
+  CPU/request** against the shape it is identical to. A two-second rep is a mechanics check, not a
+  measurement, and that spread is the reason. The sweep also refuses a row whose banner reported no
+  worker count, and a rep that exited 0 but whose generator output did not parse — `rps=0` is a
+  parse failure, and a mean of zero turns every delta printed from it into `Infinity`.
+- **`-Shapes` is a string, not an int array, and that is a measured defect.** Under
+  `powershell -File`, the argv token `1,0` reaches an `[int[]]` parameter as one string, and the
+  locale's group separator turns it into the integer 10 — the probe printed `count=1 element '10'`
+  where `-Command` gave two elements. The sweep would have compared one shape against itself and
+  labelled it a ladder. So the script splits on commas and spaces itself, refuses a token that is not
+  a non-negative integer, and refuses a repeated shape (that is what `-NullArm` is for). After the
+  fix, the documented `-Shapes 1,0 -NullArm` line was run through `-File` again and printed
+  `arms=w1, default, null_w1`, with the `default` row's banner reporting 8 workers on this box.
+- **The refusal paths were run, not assumed:** a non-integer shape, a repeated shape, a rate above
+  the generator's 500/s-per-connection floor, a missing binary, and a port already answering each
+  exit before any arm is measured.
+- Every shape prints how many of its reps were rejected, because a shape that cannot hold the offered
+  rate is a result, not a failed run — on a box with fewer real cores than workers, more workers can
+  mean less throughput.
+
+### Running the `.ps1` harnesses on this box
+
+`framework/tools/*.ps1` are script files, and this host has every execution-policy scope
+`Undefined`, which makes the effective policy for a file `Restricted`. The documented bare form
+therefore does not run: `powershell -NoProfile -File framework\tools\pgo_ab.ps1` exits 1 with
+"cannot be loaded because running scripts is disabled on this system". Use
+`powershell -NoProfile -ExecutionPolicy Bypass -File <script>` as above. Changing the machine policy
+is the owner's call, and this document does not recommend it. Measured again on the final tree: the
+bare `-File` form exits 1 with that sentence, and the same line with `-ExecutionPolicy Bypass` exits
+0. The comment help inside each of the three scripts used to show only the bare invocation, so the
+`.EXAMPLE` lines in `pgo.ps1`, `pgo_ab.ps1` and `workers_sweep.ps1` now carry the form that runs — a
+reader who opens the script instead of this document gets the same command.
+
+No throughput number is recorded in this document from these tools; the owner runs the measurement.
 
 ## 5. Profile-guided optimisation: the route that works on this toolchain
 
@@ -98,6 +166,9 @@ No throughput number is recorded in this document from this tool; the owner runs
 assumed to: `-Cprofile-generate` links and runs, `llvm-profdata merge -sparse` accepts what it
 produces, and `-Cprofile-use` builds against this repo's release profile shape
 (`lto = "fat"`, `codegen-units = 1`, `panic = "unwind"`, `strip = true`).
+
+Each line below is the script and its arguments; run it through
+`powershell -NoProfile -ExecutionPolicy Bypass -File`, for the reason §4 records.
 
 ```powershell
 framework\tools\pgo.ps1 -Action train             # instrumented build + in-process training run

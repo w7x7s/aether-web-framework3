@@ -74,27 +74,38 @@
     Where the three build directories live. Separate --target-dir values keep the PGO artifacts out
     of target/release, so a plain release build is never silently an instrumented one.
 
+.NOTES
+    A script file needs an execution policy that permits it. On a host where all five policy scopes
+    are Undefined the effective policy for a file is Restricted, and PowerShell refuses to load this
+    script before it reads a single argument (measured 2026-11-02). Run it as:
+      powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action status
+    That scopes the exception to one process; changing the machine policy is a different decision.
+
 .EXAMPLE
-    .\framework\tools\pgo.ps1 -Action train
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action train
     # builds the instrumented training binary, runs it to a natural exit, and reports the profraw
     # files it left. Then: -Action merge, then -Action use.
 
 .EXAMPLE
-    $env:AETHER_WORKERS = '1'; .\framework\tools\pgo.ps1 -Action train
+    $env:AETHER_WORKERS = '1'; powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action train
     # the same, trained on a one-worker runtime, for the pinned-core ceiling route. The training
     # binary reads AETHER_WORKERS from the environment because it builds its runtime with
     # AetherApp::build_runtime, exactly like basic_api does.
 
 .EXAMPLE
-    .\framework\tools\pgo.ps1 -Action generate
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action generate
     # then: run framework\target\pgo-gen\release\basic_api.exe in a console under the load you want
     # trained on, press Ctrl+C (not taskkill), then:
-    .\framework\tools\pgo.ps1 -Action merge
-    .\framework\tools\pgo.ps1 -Action use
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action merge
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action use
 
 .EXAMPLE
-    .\framework\tools\pgo.ps1 -Action status
+    powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo.ps1 -Action status
     # reports the toolchain piece, the profraw count, and which artifacts exist yet.
+
+    Each line above carries the policy switch because on this host the bare invocation is refused
+    before an argument is read. Where a reader can see that in one place instead of four, the
+    comment help repeats it: an example that cannot run is not documentation, it is a defect.
 #>
 [CmdletBinding()]
 param(
