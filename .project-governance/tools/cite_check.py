@@ -23,8 +23,9 @@ spans, 21 of them spans the root set never cited; 10 coordinates were corrected,
 comma-separated pair (`error.rs:33,37`) rewritten as two citations the parser can read. Track 98c
 taught the CSRF layer in `docs/04` and `docs/09` and pinned the five spans those sections name.
 Track 104 made the production readiness report a live document — it had carried the snapshot marker
-while later tracks edited its maintained sections — so the census is 106 citations over 71 distinct
-spans in 16 live documents.
+while later tracks edited its maintained sections — so the census became 106 citations over 71 distinct
+spans in 16 live documents. Track 110 moved that census to 107 over 72 and left this sentence behind;
+on the track-111 tree the gate re-measures 107 citations over 72 distinct spans in 16 live documents.
 Track 109 brought both READMEs inside that set. They are the repository's first sentence and they
 state its loudest claims (the suite totals, the crate count, `AetherApp::enable_h2c`,
 `AetherApp::openapi_spec`) while sitting outside every gate, so the one page a reader is certain to
