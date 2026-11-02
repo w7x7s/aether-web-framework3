@@ -6334,8 +6334,13 @@ and `a_streamed_lane_whose_surplus_is_not_a_request_is_400_and_close`.
   and the reason is stated above.
 
 Each case asserted a unique anchor before writing, re-read the file after, and reported
-`sha_match=True`; `sha256sum -c` over all four touched files (parser.rs `95bcb0c8…`, body_pump.rs
-`dc094b18…`, http2.rs `cf53a94d…`, http2_e2e.rs `407bf00c…`) verifies OK on the final tree.
+`sha_match=True`, so every mutation was restored byte-identically inside its own case. The
+hashes are the pre-inject state of that sweep, not a claim about the committed tree: re-running
+`sha256sum -c` over all four touched files (parser.rs `95bcb0c8…`, body_pump.rs `dc094b18…`,
+http2.rs `cf53a94d…`, http2_e2e.rs `407bf00c…`) on the final tree reads 2 OK and 2 FAILED,
+exit 1 - `body_pump.rs` and `http2.rs` match, while `parser.rs` and `http2_e2e.rs` do not
+because `cargo fmt --all` re-flowed them after the sweep, which is the same formatting pass the
+Gates paragraph records as the reason the docs/04 citation moved a second time.
 
 **The recount this forced.** Re-derived from the tree, not carried: `cargo test --workspace` = **814
 passed / 0 failed / 1 ignored** over 66 `test result:` lines — 431 in-crate (21 runs) + 367 integration
