@@ -79,6 +79,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 110 | register heading | `## Track 110`; roadmap §19 row 110 — the request `content-length` promise over both frontends, the body rule that tracks 105 and 106 left unexamined |
 | 111 | register heading | `## Track 111`; roadmap §19 row 111 — the AI-generated site, the two zero-dependent crates and the twelve unused dependency declarations removed from the tree |
 | 112 | register heading | `## Track 112`; roadmap §19 row 112 — the measurement path the owner had to walk by hand: the shared arm-identity rules, the worker-count sweep, and the two documented commands that could not run as written |
+| 113 | register heading | `## Track 113`; roadmap §19 row 113 — live documents that named a mechanism the tree does not have: static-file `sendfile`, SIMD instructions, io_uring/epoll and a `SO_REUSEPORT` run environment |
 
 ## Rule from 2026-10-27
 
