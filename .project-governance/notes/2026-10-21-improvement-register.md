@@ -6362,7 +6362,7 @@ that was never unique — the gate says so explicitly now — and adding the fuz
 live documents, 72 distinct spans, 0 findings**; names pass 364 qualified and 1303 bare names over 27
 live documents, 34 sheltered by 28 exceptions, 9 attributed, 1 exempted proposal.
 
-**Gates.** **Gates.** `bash gates.sh` on this tree: fmt, clippy, tests, govtests, cite, evidence and validate
+**Gates.** `bash gates.sh` on this tree: fmt, clippy, tests, govtests, cite, evidence and validate
 all as expected - `cargo test --workspace` **814 passed / 0 failed / 1 ignored** over 66
 `test result:` lines (431 unit over 21 runs, 367 integration over 29 targets, 16 doc over 16 runs,
 re-derived from the run's own `target/gates/tests.log` by the same classifier that produced the
@@ -6378,7 +6378,7 @@ time (`971` to `991` for the insertion, `991` to `994` for rustfmt), which is th
 paragraph above carries. The ladder was re-run on the tree that holds this record; no gate reads the
 register, so writing these numbers into it changes no gate input.
 
-**Commit split.** **Commit split.** Six commits, split by the real diff, each verified on its own tree, no amend, nothing
+**Commit split.** Six commits, split by the real diff, each verified on its own tree, no amend, nothing
 pushed: `36ec26d` the eleven h2 wire tests (1 file, 275 insertions; `http2_e2e` read 67 passed / 0
 failed on that tree); `8c3984f` the five HTTP/1 wire tests, the parser unit test, and the docs/04
 coordinate plus the pin its insertion moved (4 files, 196 / 3; `http_e2e` 78 and `aether-http` lib
