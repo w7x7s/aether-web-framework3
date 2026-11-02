@@ -6406,3 +6406,167 @@ is a different promise and is not this track's: the tracks 39/52/67 rows hold it
 HTTP/3, and nothing here is a performance claim. No matrix row moved to `VERIFIED_IMPLEMENTED` because
 none of these rows was `NOT_IMPLEMENTED`: the four framing rows were rewritten with the measured
 behaviour and the tests that hold it, which is what a negative audit is allowed to do.
+
+## Track 111 — the artifacts an app-generator left inside the repository (2026-11-02)
+
+**What was asked.** «أعمل Vibe Coding Cleanup». The owner named a kind of debt, not a list, so the
+work began by finding what in this tree is the residue of a generated starter rather than a decision
+someone made and defended. Three things were, and none was deleted until its own evidence said the
+deletion was free: a presentation site at the repository root (111a, shipped as `34bc2a8`), two
+workspace crates that nothing depended on (111b), and twelve dependency declarations no source line
+named (111c). This track adds no feature, fixes no defect, and changes no behaviour: it removes.
+
+**111a — the site at the root.** Ten files and 1820 lines (`index.html`, `metadata.json`,
+`package.json`, `tsconfig.json`, `vite.config.ts`, `src/main.tsx`, `src/App.tsx`, `src/index.css` and
+two `src/data/*.ts` files), added by `1116e1a first commit` and touched by nothing since: a Vite/React
+page whose manifest is named `react-example`, whose `metadata.json` declares a server-side Gemini
+capability no file imports, and whose benchmark tab prints 860 000 req/s, "47x Pydantic" and 42 MB for
+100 000 connections — figures nothing in this repository produced, and which sit next to the only
+throughput number this tree does carry, the 17 247 rps
+`framework/docs/BASELINE_MEASUREMENTS.md` measured at 8 connections. The two are not the same
+experiment, and that is the point: the page had no experiment. The owner approved the
+deletion when asked, because a document inside the product tree that publishes unmeasured numbers is a
+documentation defect with a build system attached. One consequence was not cosmetic: that
+root `package.json` was the reason `framework/tests/examples/node_h2_interop.cjs` had to carry `.cjs`
+at all (a nearest-package `type` field decides how Node reads an extensionless-ambiguous file). With
+the manifest gone the tree reads a `.js` as CommonJS — re-measured with this tree's Node v24.18.0 —
+so the three documents that explained the suffix were restated in the past tense and `node --check`
+was run on the `.cjs` (exit 0). That commit also regenerated `PROJECT_MAP.md`, whose rows are derived
+from the tree, so the site's own rows left with it.
+
+**111b — the two crates that built alone.** `framework/observability` (`Cargo.toml` 8 lines,
+`src/lib.rs` 21) and `framework/serialization` (`Cargo.toml` 11, `src/lib.rs` 5, `src/json.rs` 21):
+five files, 66 lines, 47 of them Rust, declaring `aether-observability` and `aether-serialization`.
+Evidence they were alone: `git grep` over the nineteen manifests of the tree before this commit (the
+workspace root plus 18 members) returns four hits only — the two `members` entries in
+`framework/Cargo.toml` and each crate's own `name = ` line. In a Cargo workspace a dependent must
+declare the dependency, so an empty declarer set *is* the empty reverse-dependency set
+`cargo tree -i` would have printed; the capabilities note had already recorded "zero dependents" for
+these two. Evidence the deletion cost nothing measurable: the three source files hold no fenced code block, no
+`#[test]`, and neither crate has a `tests/` directory, so the only test surface they had was the
+doc-test lane, which counted their empty targets as runs. After the deletion `cargo test --workspace`
+reads **814 passed / 0 failed / 1 ignored** over 62 `test result:` lines — 431 in-crate over 19 runs,
+367 integration over 29 targets, 16 doc tests over 14 runs. Track 110 had measured the same 814 over
+66 lines: 431 unit over 21 runs, the same 367 integration over 29 targets, and 16 doc over 16 runs. The
+totals are identical and only the lanes that count targets moved, which is exactly what deleting two
+untested members predicts. `members` went 18 → 16, and `sonic-rs` left `[workspace.dependencies]`
+because the serialization wrapper was its only declarer — the claim that the workspace declared a
+JSON engine nothing used was already in the Arabic document's own wiring note, and it is now closed
+by deletion instead of by a caveat.
+
+**111c — the manifests declare only what the sources name.** Two rules, both mechanical, then a
+hand-check. Rule 1: every key in `[workspace.dependencies]` must be declared by at least one member
+manifest (comment lines stripped first, and a dotted key reduced to its base name, because
+`bytes.workspace = true` *is* a declaration of `bytes`). Rule 2: every dependency any member declares
+must appear as a whole-word identifier in at least one `.rs` under `framework/`. The audit script
+broke twice before it produced a true reading: its first regex could not match dotted keys and
+reported all ten workspace keys orphaned, and its second used a back-joined glob (`R +
+r"\*\*Cargo.toml"`) whose wildcards the backslashes escaped, so it read no member manifest and
+agreed with itself that everything was declared. Fixed, it found exactly two orphaned keys —
+`bitflags` and `tracing`, which no member declared and no source named — and ten member declarations
+whose name appears in none of that member's sources: `aether-runtime` and `aether-dependency` in
+`aether` (the facade imports `aether_runtime::` nowhere), `aether-core` in `benchmarks`, `middleware`
+and `router`, `bitflags` in `core` and `http`, `smallvec` in `core` and `middleware`, `serde` in
+`validation`. Each was read before it was cut: a name can be used through a re-export or a feature,
+so the compiler, not the grep, is the acceptance test — `cargo check --workspace --all-targets` exit
+0 and `cargo clippy --workspace --all-targets -- -D warnings` clean on the resulting tree.
+`framework/core/src/bitset.rs` also stopped describing itself as a "`bitflags`" implementation, because
+that word is a crate name this tree no longer declares and the comment read like a dependency claim.
+
+**The two graph facts this track got wrong at first sight.** `Cargo.lock` still lists `bitflags`
+after its workspace key is gone, because the lock is platform-agnostic and three packages hang it on
+themselves — `proptest` (lock:1019), `redox_syscall` (lock:1117) and `rustix` (lock:1178), none of
+which resolves to that edge on this Windows host. That is why `cargo tree -i bitflags` prints "nothing
+to print" here while the entry survives: the reverse tree answers for the host, the lock answers for
+all of them. And `tracing` stays in the graph legitimately — `cargo tree -i tracing` resolves
+`tracing ← h2 0.4.20 ← aether ← aether-examples`, re-run on this tree — so removing the workspace key
+removed a declaration, not a dependency. The lock moved twice and the two moves mean different things:
+29 lines left with stage A — the two member entries, the five edges only they had, and
+`tracing-attributes`. That last exit is the sharpest thing the lock said: observability declared
+`tracing.workspace = true` against a key written plain (`tracing = "0.1"`), so it took tracing's
+`default` features, which are `["std", "attributes"]`, and `attributes` means `tracing-attributes`.
+`h2` also depends on `tracing` but asks for `features = ["std"], default-features = false`, so once the
+only default-features user left the workspace the macro went and `tracing` stayed. Then 10 lines left
+with stage B, every one an edge this audit cut and not a single package entry.
+The package count reads 202 before the track and **199** on this tree: the two crates plus
+`tracing-attributes`. And `sonic-rs` was never in the lock at all — an unused
+`[workspace.dependencies]` key resolves no package — so its deletion changed no graph, and the lock's
+silence is a second, independent proof that the key declared nothing.
+
+**What the audit could not see.** Name-presence is not reachability: rule 2 would delete a dependency
+used only through a macro path or a feature name, and rule 1 cannot tell a stale key from one kept for
+an example a member adds next week. Both were answered by hand-checking all twelve removals and by
+the compiler, not by the script. This track deliberately ships no new gate for it — an unused-dependency
+check would be the eighth rung of `gates.sh`, and building a gate to protect a tree that has just been
+cleaned by hand, without a defect that shows the cleaning rotting, is the kind of scaffolding this
+same track is deleting. The reading is recorded here instead, and the next drift needs the same pass.
+
+**The documents this moved.** Five live documents and one tool docstring: `README.md` (18 → 16 crates,
+and the 814 claim re-measured); `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md` (the two crate
+table rows deleted, the wiring note rewritten for the eight packages `aether` really declares, §10
+retitled «التحقق السريع بـ SIMD» with its serialization subsection deleted, §14 retitled «محرك
+التشخيص الذكي» with its `RequestTimer` subsection deleted, and both §10 and §14 TOC anchors moved
+with them); `framework/docs/AETHER_CORE_CAPABILITIES.md` (the wiring note that said the two crates
+"still build and test inside the workspace with zero dependents" now says what happened to them);
+`docs/01_architecture_and_lifecycle.md` (§2 listed five crates under four names that the tree does
+not use — `http`, `router`, `middleware`, `observability` — and is now the eight that exist, with the
+`aether-http` row stating that it holds no HTTP/2 code because `h2` does the framing and the bridge is
+`aether/src/http2.rs`); `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` (doc-test lane 16 runs → 14,
+the gate census, and an explicit supersession sentence under the dated per-target breakdown so a
+reader cannot take a 2026-10-23 table for the current one). Deleted crate names are written as prose,
+never inside backticks: the names pass would otherwise turn a sentence about a removal into a phantom.
+
+**Two stale numbers that were not this track's doing.** The matrix's *README / docs accuracy* row and
+`cite_check.py`'s own docstring both still printed **106 citations over 71 spans**, which is track
+104's census, while track 110's record and the gate on HEAD's tree both read **107 over 72**. The
+re-count this track ran caught it; both now carry the measured reading, and the tool's docstring says
+in words that track 110 moved the census and left the sentence behind. That is one more sighting of
+the documents-count-drift family this project's notes already name, and it is worth saying why it keeps
+happening: a citation census is a property of the *gate*, so the track that changes it has no reason
+to open the sentence that quotes it.
+
+**Gates.** Four trees ran the ladder, because four commits carried the crate and manifest work. Stage A's tree (the two crates
+gone, every manifest still at HEAD): `bash gates.sh` green through all seven — tests **814 / 0 / 1**
+over 62 `test result:` lines (431 unit over 19 runs, 367 integration over 29 targets, 16 doc over 14
+runs), govtests **112 OK**, cite **107 citations over 72 distinct spans in 16 live documents, 0
+findings** with a names census of 364 qualified and **1301** bare, evidence 35 documents / 0 findings,
+validate exit 1 on the four pinned historical findings. Stage B's tree (all twelve declarations gone):
+the same seven green, the identical test census, and names at 364 qualified and **1302** bare — the
+one-name difference is the prose stage B adds, which is what a names census is: a property of the
+documents, not of the code. Stage C could only move the document gates, and they read cite 0 findings,
+evidence 35 / 0, govtests 112 OK. This record's tree ran all seven again after the governance files
+were written — tests **814 / 0 / 1** over the same 62 `test result:` lines, govtests **112 OK**, cite
+107 citations over 72 distinct spans in 16 live documents with 0 findings and a names census of 364
+qualified and 1302 bare, evidence 35 documents / 0 findings, validate exit 1 on the four pinned
+findings — because the index row and the register heading have to land together for
+`test_track_index.py` to pass. Nothing failed and nothing was smoothed: validate's exit 1 is the
+standing state the ladder already carried before this track — the four historical findings its own
+allow-list pins — not a finding of this track.
+
+**Commit split.** Five commits, split by the real diff, each verified on the tree it produces, no
+amend, nothing pushed: `34bc2a8` the root site, its documents' claims about it and the regenerated map
+(16 files, 56 / 1851); `e326844` the two crate deletions with their `members` entries, the `sonic-rs`
+key, the lock and the documents that describe the removal (11 files, 28 / 149); `a835738` the twelve
+dependency declarations no source names, the two orphaned workspace keys, and the `bitset.rs` wording
+(13 files, 18 / 35); `6555c25` the recount cascade — README, the matrix's doc lane and gate census, and
+the gate's own docstring (3 files, 13 / 8); and this record's commit, carrying the register section,
+roadmap §19's row 111, the `TRACK_INDEX.md` pointer and the repository map regenerated over the smaller
+workspace. The crate work is two commits and not one because A's tree still lets `aether` declare
+`aether-runtime`: every sentence about the facade waits for B, and B's tree is the first in which the
+manifests and the prose agree.
+Each earlier stage was built by reverting the later stages' files to HEAD, gating that tree, and
+restoring — so the numbers above are each stage's own reading, not the final tree's.
+
+**What this track does not claim.** It claims nothing about behaviour: no test was added and none was
+removed, and the identical 814 is the proof. It does not delete `aether-runtime`, `aether-validation`
+or `aether-dependency` — they remain workspace members and their tests still run (`connection` 3,
+`aether-dependency` 4, `aether-validation` 0 as before); removing a declaration from the facade
+changes what a user installs, not what this workspace checks. It publishes no performance number, and
+retiring the root site is not a verdict on dashboards — only on a page that carried figures nobody
+measured. It touches no Cargo declaration that a member still needs — after the twelve removals every
+key in `[workspace.dependencies]` has a declarer and every declared name has a source hit, which is
+the reading the audit prints on the final tree, not the one it printed before the cuts. Finally, this is
+a cleanup of *artifacts*, not of every document written by a model: the eight dated snapshots keep
+their wrong numbers behind their markers on purpose, because rewriting a historical report turns it
+into a different report — and this track's own register section will be read the same way by whoever
+comes after it.

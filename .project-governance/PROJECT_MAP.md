@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-11-02T14:48:27Z by 4.1-clean-en_
+_Generated: 2026-11-02T15:26:56Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 _Regenerate with: `python -B .project-governance/tools/project_governance_bootstrap.py map`_
 
@@ -8,7 +8,7 @@ _Regenerate with: `python -B .project-governance/tools/project_governance_bootst
 - Python
 
 ## ⚡ Source & Config Files
-Total Files Scanned: 140 executable/config files (markdown, data files, files over 800 KB and `.project-governance/` excluded)
+Total Files Scanned: 135 executable/config files (markdown, data files, files over 800 KB and `.project-governance/` excluded)
 
 | Path | Summary | Description |
 |---|---|---|
@@ -25,13 +25,11 @@ Total Files Scanned: 140 executable/config files (markdown, data files, files ov
 | `framework/fuzz/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/http/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/middleware/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
-| `framework/observability/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/openapi/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/router/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/runtime/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/scheduler/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/security/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
-| `framework/serialization/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/tests/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/validation/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
 | `framework/websocket/Cargo.toml` | Rust Config | Defines dependencies and package parameters |
@@ -84,7 +82,6 @@ Total Files Scanned: 140 executable/config files (markdown, data files, files ov
 | `framework/middleware/src/logger.rs` | Rust Code | framework/middleware/src | Key functions: new, enabled, start, log |
 | `framework/middleware/src/rate_limit.rs` | Rust Code | framework/middleware/src | Key functions: default, new |
 | `framework/middleware/src/security.rs` | Rust Code | framework/middleware/src | Key functions: default, new |
-| `framework/observability/src/lib.rs` | Rust Code | framework/observability/src | Key functions: start, elapsed_micros |
 | `framework/openapi/src/lib.rs` | Rust Code | framework/openapi/src | Source executable |
 | `framework/router/src/lib.rs` | Rust Code | framework/router/src | Source executable |
 | `framework/router/src/node.rs` | Rust Code | framework/router/src | Key functions: new, supports_method, get_handler, add_handler |
@@ -120,8 +117,6 @@ Total Files Scanned: 140 executable/config files (markdown, data files, files ov
 | `framework/security/src/lib.rs` | Rust Code | framework/security/src | Source executable |
 | `framework/security/src/smuggling.rs` | Rust Code | framework/security/src | Key functions: audit_request_desync |
 | `framework/security/tests/secret_rendering.rs` | Rust Code | framework/security/tests | Key functions: the_csrf_token_renders_a_placeholder, a_refusal_carries_no_credential |
-| `framework/serialization/src/json.rs` | Rust Code | framework/serialization/src | Key functions: from_slice, to_bytes |
-| `framework/serialization/src/lib.rs` | Rust Code | framework/serialization/src | Source executable |
 | `framework/tests/examples/h2_handframed_cap.py` | Python Script | framework/tests/examples | Python script or module |
 | `framework/tests/examples/h2_interop_server.rs` | Rust Code | framework/tests/examples | Key functions: pki |
 | `framework/tests/examples/openloop_loadgen.rs` | Rust Code | framework/tests/examples | Source executable |
