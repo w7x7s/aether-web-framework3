@@ -1,6 +1,10 @@
-//! # SIMD-Optimized Validation Primitives
+//! # Word-at-a-time validation primitives
 //!
 //! Validates ASCII character compliance, email structural bytes, and bounds checking.
+//! The module name is historical: no vector intrinsics are used here or anywhere in this
+//! tree (`core::arch` has no hits in any `.rs` file). The ASCII scan tests eight bytes at a
+//! time with one 64-bit mask, which is the "64-bit word ASCII scan" the completeness matrix's
+//! *SIMD-style validation* row prices as `PARTIALLY_IMPLEMENTED`.
 
 /// Fast ASCII check examining 8 bytes in parallel via 64-bit integer masks.
 #[inline(always)]

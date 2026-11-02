@@ -21,7 +21,7 @@ re-litigated from scratch in a later session.
 | Cancellation safety / orphan-free cleanup | RAII `AdmissionGuard`, `QueueToken` pin, `JoinSet` drain | `aborting_a_queued_admit_leaves_no_stranded_job` |
 | Slow-client + flood defenses | read/write/request timeouts, header count & byte budgets, body caps, resumable chunked decode, rate limiter, Host allow-list | 45 `http_e2e` wire tests, 21 middleware wire tests (8 in `user_middleware.rs` + 13 that register a WebSocket route *and* a middleware in `http_e2e.rs`; recounted 2026-10-22 from the test attributes — this row said 41/18 and predated the `101` and PROB-0014 slices) |
 | Keep-alive / connection reuse | HTTP/1.x persistence with correct close semantics incl. 1.0 | `http10_*`, `repeated_connection_lines_still_signal_close` |
-| SIMD where it pays | `framework/validation/src/simd.rs` | validation tests |
+| Word-at-a-time masking where it pays (no vector intrinsics exist anywhere in this tree) | `framework/validation/src/simd.rs` — `validate_ascii_fast` tests 8 bytes with one `u64` mask | one `aether-tests` test builds an `Email` (in `framework/tests/src/lib.rs`); the validation crate itself has no `#[test]` |
 
 ## Evidence-gated (do NOT implement without a measurement that justifies it)
 

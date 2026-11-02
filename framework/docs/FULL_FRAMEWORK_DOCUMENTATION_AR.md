@@ -50,7 +50,7 @@
 | `aether-runtime` | حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP |
 | `aether-middleware` | الترويسات الأمنية، CORS، ومسجل الطلبات الدقيق بالميكروثانية |
 | `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **موصولة بالواجهة الموحدة منذ المسار 91 (2026-10-28): `aether::{JwtValidator, JwtValidationOptions, VerifiedJwt, constant_time_eq, audit_request_desync}`** |
-| `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بسرعة تعليمات SIMD — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |
+| `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بقناع `u64` يفحص ثمانية بايتات في كل طلقة (فحص كلمة-بكلمة، لا تعليمات متجهية) — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |
 | `aether-dependency` | حاوية حقن التبعيات بحل شجرة الرسم البياني `Topological DAG Sort` |
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
 | `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، ويُولَّد المخطط من جدول المسارات منذ المسار 108 (2026-10-31) عبر `AetherApp::openapi_spec`** |
@@ -505,8 +505,13 @@ arena.reset();
 
 > `aether_validation` لا تزال خارج حزمة `aether` (انظر «حالة التوصيل» في §1). قسم التسلسل
 > الذي كان هنا حُذف مع حزمة serialization في المسار 111 (2026-11-02).
+>
+> تصحيح عنوان: لا تستخدم هاتان الدالتان تعليمات متجهية (لا يوجد `core::arch` في أي ملف `.rs`
+> من الشجرة). `validate_ascii_fast` يفحص ثمانية بايتات بقناع واحد من نوع `u64`، أي فحص
+> كلمة-بكلمة وليس SIMD، ومصفوفة الاكتمال تسجّله تحت هذا الاسم بحالة `PARTIALLY_IMPLEMENTED`.
+> بقي عنوان §10 بكلمة SIMD لأنه مقصد رابط الفهرس؛ هذه الملاحظة هي ما يجعل العبارة دقيقة.
 
-### أ) التحقق فائق السرعة عبر تعليمات المعالج (SIMD):
+### أ) الفحص السريع بقناع `u64` (كلمة-بكلمة، لا تعليمات متجهية):
 ```rust
 use aether_validation::{validate_email_format, validate_ascii_fast};
 
