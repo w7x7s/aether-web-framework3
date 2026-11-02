@@ -145,8 +145,11 @@ and WebSocket compression (9
 2026-10-31, re-read from the table above — this paragraph had carried 19/6, then 11/4, then 9/4, each one
 a stale copy of the count it sits beside, the same drift the improvement register records; nested
 routers and independent sub-apps left this list in track 107 when `Router`, `AetherApp::mount` and
-the copy-on-write scope container landed, and response streaming plus static-file `sendfile` left the list in
-track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed;
+the copy-on-write scope container landed, and response streaming plus the streamed static-file answer left the
+list in track 99 when `Response::stream`/`stream_with_length` and the streamed `FileBody` landed — the
+completeness-matrix row that carried that work is titled *Streaming / `sendfile`*, and what landed is a
+64 KiB userspace read loop (`STATIC_CHUNK` in `framework/aether/src/static_dir.rs`), not the literal
+`sendfile(2)` syscall, which stays on `framework/README.md`'s not-implemented list;
 request-body streaming left it in track 100b when the HTTP/2 frontend stopped collecting DATA
 before dispatch, so both frontends now hand the body to the handler as it arrives; directory
 listing and pre-compressed static selection left the list
@@ -904,8 +907,9 @@ lockfile. No dependency was removed.
    `a_client_that_stays_connected_is_not_cancelled` and
    `a_tls_client_that_half_closes_still_gets_its_response`.
 3. ~~Streaming request bodies.~~ **Delivered on both frontends** — HTTP/1.1 on 2026-10-29 in track 100, HTTP/2 on
-   2026-10-30 in track 100b — together with response streaming and static-file `sendfile`
-   in track 99. `AetherApp::route_stream`
+   2026-10-30 in track 100b — together with response streaming and the streamed static-file answer
+   in track 99 (`FileBody` reads its range in 64 KiB chunks inside userspace; the literal
+   `sendfile(2)` syscall is still not implemented). `AetherApp::route_stream`
    dispatches a route from its parsed head, before the body is read; the handler pulls chunks from
    `RequestContext::body_stream()` or reads the whole body with `read_body(max)`. The body is
    bounded by `max_stream_body_bytes` (a declared length over it is `413` before dispatch; a
