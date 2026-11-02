@@ -76,6 +76,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 107 | register heading | `## Track 107`; roadmap §19 D-15's follow-through — closes the matrix *Nested routers / independent sub-apps* row |
 | 108 | register heading | `## Track 108`; roadmap §19 — closes the *OpenAPI generation* row track 91 left partial (derive the document from `RadixRouter::route_listing`) |
 | 109 | register heading | `## Track 109`; roadmap §19 row 109 (no F-item and no register B-item named this defect - the defect was that nothing could name it)
+| 110 | register heading | `## Track 110`; roadmap §19 row 110 — the request `content-length` promise over both frontends, the body rule that tracks 105 and 106 left unexamined |
 
 ## Rule from 2026-10-27
 

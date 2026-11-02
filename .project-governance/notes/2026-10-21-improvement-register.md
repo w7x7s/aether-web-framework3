@@ -6203,3 +6203,201 @@ judge, and the nine attributed mentions are counted so that a future reader can 
 blind spot. The eight dated snapshots stay unvalidated on purpose, and two of them stay wrong behind a
 superseded banner. No matrix row moved: *README / docs accuracy* remains
 `PARTIALLY_IMPLEMENTED`, for the two reasons the row now states.
+
+## Track 110 — the request `content-length` promise, audited on both frontends (2026-10-31)
+
+**Question asked.** RFC 9113 §8.1.1 makes a request `content-length` that does not equal the sum of
+its stream's DATA payload lengths a malformed request, and §8.2.1 forbids padding, non-digits, an
+overflowing value and a repeated field whose lines disagree; RFC 9112 §6.3.2.2 states the same promise
+for HTTP/1. Tracks 105 and 106 had taken the request-target forms and the `:authority` precedence off
+that pair of documents and left the body rule alone. The suspicion was concrete: this frontend reads
+`content-length` in exactly one place — `declared_length` (`framework/aether/src/http2.rs:594`) — and
+uses it only as a budget, so a stream whose body did not match its head could reach a handler holding
+the wrong number of bytes.
+
+**Measured, before anything was written.** Answered on the wire, not by reading the dependency's
+source. Every shape under test is illegal, so no conforming client will send it: the frames were
+written by hand onto an h2c socket (`handframed`, `framework/tests/tests/http2_e2e.rs:2717`) and the
+eight refusals share one helper, `lying_length_is_reset` (`framework/tests/tests/http2_e2e.rs:3466`),
+which asserts the wire carries `RST_STREAM` with error code 1 (`PROTOCOL_ERROR`), that it is the only
+frame after the head, that no `GOAWAY` follows, and that **nothing was answered** — `answered == 0`,
+not merely "no body".
+
+**Result: no defect, on either frontend.** Over HTTP/2 the `h2` 0.4.20 receive path already enforces
+the whole list, each as a reset on that stream and never as an answer: non-digits
+(`a_non_numeric_content_length_is_reset_over_h2`), padding
+(`a_padded_content_length_is_reset_over_h2`), a value too large to name a length
+(`an_unparseably_large_content_length_is_reset_over_h2` — refused, not wrapped), a repeated field whose
+lines disagree (`conflicting_repeated_content_lengths_are_reset_over_h2`) where the agreeing pair is
+served (`matching_repeated_content_lengths_are_served_over_h2`), `END_STREAM` on the head while bytes
+are still owed (`a_head_that_promises_bytes_and_ends_where_it_is_reset_over_h2`), a body longer than
+the promise (`a_body_longer_than_its_declared_length_is_reset_over_h2`) and shorter than it
+(`a_body_shorter_than_its_declared_length_is_reset_over_h2`), and `content-length` beside
+`Transfer-Encoding` (`a_content_length_beside_transfer_encoding_is_reset_over_h2`). Two more pin what
+this frontend does own: a request needs no declared length to be served
+(`an_h2_request_needs_no_declared_length_to_be_served`), and a declared length over
+`max_stream_body_bytes` is answered `413` *before* dispatch, including when the promise arrives as a
+repeated field (`a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dispatch`,
+joining the single-value h2 case that already existed). Over HTTP/1 the rule is this framework's own and now
+has five wire tests: any second `Content-Length` line is a `400` even when it agrees
+(`a_repeated_content_length_is_refused_on_http_1_even_when_it_agrees`), OWS padding is read
+(`an_ows_padded_content_length_is_served_on_http_1`) while a non-ASCII pad is refused
+(`a_non_ascii_padded_content_length_is_refused_on_http_1`), and the body stops at the declared length
+so the surplus **is** the next message
+(`a_body_longer_than_its_declared_length_leaves_the_surplus_for_the_next_request`) unless it is not a
+request, in which case the connection gets `400` and closes
+(`bytes_past_the_declared_length_that_are_not_a_request_are_400_and_close`). The same stop-at-promise
+on the streamed lane: `a_streamed_lane_stops_at_its_declared_length_and_the_surplus_is_the_next_request`
+and `a_streamed_lane_whose_surplus_is_not_a_request_is_400_and_close`.
+
+**What the audit found instead — three things, all real.**
+
+* **A shipped rule with no test of its own, found only by mutation.** The buffered entry point
+  `RequestView::parse` (`framework/http/src/parser.rs:44`) frames the body from the declared length,
+  and the mutation that defeats that (`total = max(total, buf.len())`) left **all five new HTTP/1 wire
+  tests green** — the serving loop reads through `parse_request_incremental` (`parser.rs:611`), so the
+  wire cannot reach this function. What went red was one pre-existing unit test named for something
+  else (`test_consumed_offset_is_exact_for_pipelining`) — the rule was pinned incidentally, by a test
+  about the consumed-byte count, and nothing asserted that the *body* is the promise. That is now
+  `test_content_length_surplus_is_left_for_the_next_request` (`parser.rs:975`). Refused: a wire test for
+  it, which cannot exist — the entry point is off the wire, and inventing one would have meant
+  pretending `RequestView::parse` is what the app calls.
+* **`ows_trim`'s seam is narrower than its comment claimed.** Deleting the call so the declared length
+  is read untrimmed stayed **green on both the wire and the parser unit test**: `httparse` already
+  trims ASCII OWS on either side of a header value, so the helper is not what makes ` 5 ` parse. What
+  does hold the line is the refusal of a *non*-ASCII pad: replacing it with `str::trim()` turned
+  `a_non_ascii_padded_content_length_is_refused_on_http_1` and
+  `test_framing_headers_accept_only_ascii_ows` red while the SP/HTAB acceptance stayed green. Recorded
+  as the null arm it is, because a sensitivity run that only reports kills teaches nothing about which
+  seam carries the rule.
+* **Two documents were wrong, and one of them was wrong in a way coordinates could not see.**
+  `framework/docs/AETHER_CORE_CAPABILITIES.md` said `RequestView::parse` "is called only by the unused
+  `framework/runtime/src/worker.rs:32`". Both halves are false: that worker loop is exported by the
+  runtime crate and driven by its own `connection.rs` test target, and the fuzz oracle
+  (`framework/fuzz/src/lib.rs:87`), the `parser_properties` suite and the `aether-tests` harness helpers
+  call the function directly. The readiness report said 49 HTTP/2 wire tests where the file holds 67,
+  and 13 `http_e2e` tests that register a WebSocket route where the number is 15. The gate track 109
+  built caught the *name* half of this only because the recount put the sentences in front of it.
+
+**Decisions, and the weaker option each refused.**
+
+* **Test the dependency's promise instead of re-implementing it.** Refused: a second `content-length`
+  comparison inside `serve_request`. The bytes it would reject are never delivered, so the branch
+  could not be tested from any client, and a check that agrees with the library always and disagrees
+  never is not defense — it is dead code with a security comment on it. Mutation proved the same
+  point from the other side: making `declared_length` read the *last* value of a repeated field instead
+  of the first kept all 12 length-related h2 tests green, because a disagreeing pair is reset before
+  the function is ever called. Recorded as a null arm, and it is the reason the doc comment now says
+  the function's safety *rests on* the library rather than implying it stands alone.
+* **Refuse to answer a malformed h2 body in Aether's own voice.** `400` would be the HTTP/1 answer and
+  RFC 9113 names the reset; the reset already happened on that stream, so an answer here could only
+  either mask it or race it. `an_h2_request_needs_no_declared_length_to_be_served` keeps the opposite
+  case honest: absence of a promise is not a defect.
+* **Name the division of responsibility in the code, not only in the tests.** The `declared_length`
+  doc comment (`framework/aether/src/http2.rs:579-593`) now states which half is the dependency's and
+  which is this frontend's, and cites the eight tests by name — so the next reader of this function
+  does not run this whole audit again. Refused: a `// h2 validates this` one-liner, which is the
+  sentence that reads as an assumption rather than a finding.
+* **Pin the ceiling answer against the *repeated* field too.** `h2` hands a request with an agreeing
+  pair to the application, so the pre-dispatch `413` reads through `declared_length`, which is exactly
+  the function whose first-vs-last choice the null arm above says nothing can distinguish. The test
+  (`a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dispatch`) therefore pins the
+  ceiling, not the choice, and the choice stays named as untestable.
+
+**Sensitivity: ten mutants and two null arms, every file restored byte for byte.**
+
+* `I1a` the incremental site stops at the promise → `bytes_past_the_declared_length_that_are_not_a_request_are_400_and_close`
+  and `a_body_longer_than_its_declared_length_leaves_the_surplus_for_the_next_request` FAILED (3 passed,
+  73 filtered); the `aether-http` parser run stayed green, which is the proof that the wire and the
+  unit tests cover different sites.
+* `I1b` the buffered site stops at the promise → the 5 wire tests stayed green;
+  `test_consumed_offset_is_exact_for_pipelining` and the new
+  `test_content_length_surplus_is_left_for_the_next_request` FAILED.
+* `I2` the duplicate-`Content-Length` refusal disabled →
+  `a_repeated_content_length_is_refused_on_http_1_even_when_it_agrees` and
+  `test_smuggling_dual_content_length_rejected` FAILED.
+* `I3` **null arm** — `ows_trim` deleted → exit 0 on both runs (1 passed, 1 passed).
+* `I3b` `ows_trim` swapped for Unicode `str::trim()` → `a_non_ascii_padded_content_length_is_refused_on_http_1`
+  FAILED while `an_ows_padded_content_length_is_served_on_http_1` stayed ok, and
+  `test_framing_headers_accept_only_ascii_ows` FAILED: the refusal and the acceptance are separately
+  pinned.
+* `I4` the streamed lane stops at the promise → both `a_streamed_lane_*` FAILED (0 passed, 8 filtered).
+* `I5` the h2 pre-dispatch ceiling defeated → `a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dispatch`
+  and `a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch_over_h2` FAILED while
+  `an_h2_body_past_the_ceiling_mid_stream_fails_the_read` stayed ok — the before-dispatch and
+  mid-stream answers are two different protections and each has its own test.
+* `I6` the reset assertion read error code 0 instead of 1 → all eight hand-framed tests FAILED.
+* `I6b` the "nothing was answered" leg flipped to expect one answer → the same eight FAILED. These two
+  are the shape of the harness's own zero: a helper that only saw "a stream died" would have passed on
+  a `CANCEL`, on a GOAWAY, or on a served response followed by a reset.
+* `I7` **null arm** — `declared_length` reads the last value instead of the first → 12 passed, exit 0,
+  and the reason is stated above.
+
+Each case asserted a unique anchor before writing, re-read the file after, and reported
+`sha_match=True`; `sha256sum -c` over all four touched files (parser.rs `95bcb0c8…`, body_pump.rs
+`dc094b18…`, http2.rs `cf53a94d…`, http2_e2e.rs `407bf00c…`) verifies OK on the final tree.
+
+**The recount this forced.** Re-derived from the tree, not carried: `cargo test --workspace` = **814
+passed / 0 failed / 1 ignored** over 66 `test result:` lines — 431 in-crate (21 runs) + 367 integration
+(29 targets) + 16 doc (16 runs) — classified by the nearest preceding `Running` header, because a
+grep-filtered log hides the `Doc-tests` lines and the first pass misread all 16 as integration.
+`http_e2e` 73 → 78, `http2_e2e` 56 → 67, `streaming_request` 8 → 10, `aether-http` lib 105 → 106 (+1
+ignored). Six live documents carry the new reading: `FEATURE_COMPLETENESS_MATRIX.md` (its live total,
+the per-target chain, the four framing rows, the Unit/Integration rows), `BASELINE_MEASUREMENTS.md`,
+`PRODUCTION_READINESS_REPORT.md` (its twentieth reading, §9 and §10's evidence bullets), both READMEs,
+and `AETHER_CORE_CAPABILITIES.md`. The recount then broke the citation gate on itself, seven findings,
+all of them this track's own doing: three `http2.rs` coordinates shifted +10 when the doc comment grew
+(`829→839`, `929→939`, `1047→1057`), the parser insertion plus `cargo fmt`'s own re-flow of the new
+  test shifted `971→994`, a citation to
+`framework/fuzz/src/lib.rs:87` that no pin covered, and the `worker.rs:32` pin left orphaned by the
+sentence that had corrected it. Fixed by moving the coordinates in both the documents and the `PINS`
+table, re-pinning the docs/04 span on the test's own `fn` line rather than on a `let limits` body line
+that was never unique — the gate says so explicitly now — and adding the fuzz pin while putting the
+`worker.rs:32` citation back into the sentence that denies it. Final reading: **107 citations in 16
+live documents, 72 distinct spans, 0 findings**; names pass 364 qualified and 1303 bare names over 27
+live documents, 34 sheltered by 28 exceptions, 9 attributed, 1 exempted proposal.
+
+**Gates.** **Gates.** `bash gates.sh` on this tree: fmt, clippy, tests, govtests, cite, evidence and validate
+all as expected - `cargo test --workspace` **814 passed / 0 failed / 1 ignored** over 66
+`test result:` lines (431 unit over 21 runs, 367 integration over 29 targets, 16 doc over 16 runs,
+re-derived from the run's own `target/gates/tests.log` by the same classifier that produced the
+per-target table above), govtests **112 OK**, cite **107 citations in 16 live documents, 72 distinct
+spans, 0 findings** with the names census recorded above, evidence **35 documents scanned,
+0 findings**, validate exit 1 carrying only the four pinned historical findings. The first sweep of
+the ladder did not pass, and that is recorded as failed rather than smoothed: `fmt` FAILED and
+`govtests` FAILED - fmt on four of this track's own new `assert!` and `format!` wrappings, and
+govtests on the repository index test, which had already read the new `TRACK_INDEX.md` row and
+correctly refused a row that pointed at `## Track 110` before this record existed. `cargo fmt --all`
+then re-flowed the new code, and its re-flow of the parser test moved the docs/04 coordinate a second
+time (`971` to `991` for the insertion, `991` to `994` for rustfmt), which is the shift the recount
+paragraph above carries. The ladder was re-run on the tree that holds this record; no gate reads the
+register, so writing these numbers into it changes no gate input.
+
+**Commit split.** **Commit split.** Six commits, split by the real diff, each verified on its own tree, no amend, nothing
+pushed: `36ec26d` the eleven h2 wire tests (1 file, 275 insertions; `http2_e2e` read 67 passed / 0
+failed on that tree); `8c3984f` the five HTTP/1 wire tests, the parser unit test, and the docs/04
+coordinate plus the pin its insertion moved (4 files, 196 / 3; `http_e2e` 78 and `aether-http` lib
+106 + 1 ignored); `ca411d5` the streamed-lane pair (1 file, 93 / 2; 10 passed); `e964c09` the doc
+comment naming the division of responsibility, with the three `http2.rs` citations and their pins it
+shifted (5 files, 20 / 10; the twelve length tests green, `cargo clippy -p aether --all-targets -- -D
+warnings` clean); `49cbe98` the recount of the six live documents plus the fuzz pin and the restored
+worker.rs:32 citation (7 files, 107 / 54; cite 107 / 72 / 0, evidence 35 documents / 0, govtests 112
+OK); and this record as the sixth - the register section, roadmap §19 row 110 and the
+`TRACK_INDEX.md` row that points at both. Each earlier stage was built by reverting the later
+stages' files to HEAD and reading the gate on that tree, so the per-commit numbers above are that
+tree's readings, not the final tree's; the ladder the Gates paragraph reports ran on the final one.
+
+**What this track does not claim.** It claims a *contract*, verified from bytes on two frontends, and
+the contract is enforced by `h2` 0.4.20 on the h2 side — so the eleven h2 tests are as much a pin on
+that dependency's behaviour as on this repository's, and a `h2` upgrade can turn them red without
+anything in `framework/` having changed. That is the intended reading: the reset is the promise, and if
+the library stops making it, this frontend must learn about it from a failing test rather than from a
+CVE. It does not claim the dependency cannot be tricked — only that these eleven shapes were tried on
+the wire and each produced the answer the RFC names. It adds no HTTP/2 request-line semantics beyond
+the ceiling it already owned, and takes nothing away: the code change this track shipped is a doc
+comment, because no defect was found in code. The `first`-vs-`last` choice inside `declared_length`
+stays untested and is named as untestable. Response-side `content-length` (RFC 9113 §8.1's other half)
+is a different promise and is not this track's: the tracks 39/52/67 rows hold it. Nothing here touches
+HTTP/3, and nothing here is a performance claim. No matrix row moved to `VERIFIED_IMPLEMENTED` because
+none of these rows was `NOT_IMPLEMENTED`: the four framing rows were rewritten with the measured
+behaviour and the tests that hold it, which is what a negative audit is allowed to do.
