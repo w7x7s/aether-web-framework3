@@ -55,16 +55,18 @@
 | `aether-websocket` | محلل إطارات الـ WebSocket (RFC 6455) بدون تخصيص ذاكرة |
 | `aether-openapi` | مولد وثائق ومخططات OpenAPI v3.1 JSON — **موصولة عبر `aether::openapi` منذ المسار 91 (2026-10-28)، ويُولَّد المخطط من جدول المسارات منذ المسار 108 (2026-10-31) عبر `AetherApp::openapi_spec`** |
 
-> **حالة التوصيل (تحقّق 2026-10-20، صُحّحت 2026-10-28).** `aether` تعتمد الآن على عشر حزم:
-> `aether-core`، `aether-http`، `aether-router`، `aether-runtime`، `aether-middleware`،
-> `aether-dependency`، `aether-scheduler`، `aether-security`، `aether-websocket`، `aether-openapi`.
-> وُصلت `aether-security` و`aether-openapi` في المسار 91 وتُعاد تصديرهما عبر `aether::{security,
-> openapi}` وأسمائهما في جذر الواجهة، مع اختبارات `facade_wiring` التي تستورد من `aether::` فقط.
-> حذف المسار 111 حزمتي observability وserialization من الـ workspace: لا حزمة كانت
-> تعتمد عليهما — إعادة grep على كل Cargo.toml قبل الحذف لا تجد إلا سطر اسم كل
-> واحدة في حزمتها — ولا اختبار في أيٍّ منهما (لا `#[test]`، لا مجلد tests، لا
-> مثال موثّق في مصادرهما الثلاثة)، وهذا ما يفسّر بقاء مجموع الـ workspace
-> بعد الحذف 814 ناجحًا و0 فاشلًا و1 متجاهلًا كما هو قبله.
+> **حالة التوصيل (تحقّق 2026-10-20، صُحّحت 2026-10-28، وأعيدت في المسار 111 في 2026-11-02).**
+> `aether` تعتمد ثماني حزم: `aether-core`، `aether-http`، `aether-router`، `aether-middleware`،
+> `aether-scheduler`، `aether-security`، `aether-websocket`، `aether-openapi`. وُصلت
+> `aether-security` و`aether-openapi` في المسار 91 وتُعاد تصديرهما عبر `aether::{security, openapi}`
+> وأسمائهما في جذر الواجهة، مع اختبارات `facade_wiring` التي تستورد من `aether::` فقط.
+> حذف المسار 111 حزمتي observability وserialization من الـ workspace كله: لا حزمة كانت
+> تعتمد عليهما — إعادة grep على كل Cargo.toml قبل الحذف لا تجد إلا سطر اسم
+> كل واحدة في حزمتها — ولا اختبار في أيٍّ منهما (لا `#[test]`، لا مجلد tests، لا
+> مثال موثّق في مصادرهما الثلاثة)، وهذا ما يفسّر بقاء مجموع الـ workspace بعد الحذف
+> 814 ناجحًا و0 فاشلًا و1 متجاهلًا كما هو قبله. وأزال المسار نفسه عن `aether`
+> تبعتي runtime وdependency لأن لا سطر في مصادرهما يذكر اسم أيٍّ منهما؛ وبقيت
+> runtime وdependency داخل الـ workspace واختباراتهما تُشغّل كما كانت.
 
 ---
 

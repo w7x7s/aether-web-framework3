@@ -9,9 +9,7 @@ description = "High-performance, ergonomic Rust web framework"
 aether-core = { path = "../core" }
 aether-http = { path = "../http" }
 aether-router = { path = "../router" }
-aether-runtime = { path = "../runtime" }
 aether-middleware = { path = "../middleware" }
-aether-dependency = { path = "../dependency" }
 aether-scheduler = { path = "../scheduler" }
 aether-security = { path = "../security" }
 aether-websocket = { path = "../websocket" }

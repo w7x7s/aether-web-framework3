@@ -30,12 +30,10 @@ readme = "README.md"
 
 [workspace.dependencies]
 smallvec = "1.13"
-bitflags = "2.5"
 bytes = "1.6"
 httparse = "1.9"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1.38", features = ["full"] }
-tracing = "0.1"
 ring = "0.17"
 flate2 = "1.0"
 brotli = "6.0"

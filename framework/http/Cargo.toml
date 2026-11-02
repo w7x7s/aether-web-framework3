@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 aether-core = { path = "../core" }
-bitflags.workspace = true
 smallvec.workspace = true
 bytes.workspace = true
 httparse.workspace = true

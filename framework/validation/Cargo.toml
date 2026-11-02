@@ -6,4 +6,3 @@ license.workspace = true
 
 [dependencies]
 aether-core = { path = "../core" }
-serde.workspace = true

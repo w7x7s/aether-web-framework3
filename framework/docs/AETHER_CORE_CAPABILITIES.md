@@ -101,8 +101,10 @@ This document specifies the core engineering assets, non-negotiable architectura
 > answers.
 > The last two crates that built inside the workspace with zero dependents - the observability timer
 > and the serialization wrapper - were deleted in track 111 (2026-11-02): no member depended on
-> either, and neither carried a test, a test target or a doc example. The `subtle` crate referenced here
-> previously is not a
+> either, and neither carried a test, a test target or a doc example. The same track removed from
+> `aether/Cargo.toml` the `aether-runtime` and `aether-dependency` declarations that no source line
+> in `aether` named; both crates stay workspace members and their tests still run (`connection` 3 and
+> 4 unit respectively, re-measured here). The `subtle` crate referenced here previously is not a
 > dependency of any member.
 
 ---

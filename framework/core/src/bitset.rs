@@ -1,6 +1,6 @@
 //! # Aether Bitset Utilities
 //!
-//! Compact, allocation-free bit arrays and bitflags for routing method matching,
+//! Compact, allocation-free bit arrays and bit flags for routing method matching,
 //! connection flags, and capability tags.
 
 use std::fmt;

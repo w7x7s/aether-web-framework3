@@ -13,12 +13,10 @@ name = "aether"
 version = "0.1.0"
 dependencies = [
  "aether-core",
- "aether-dependency",
  "aether-http",
  "aether-middleware",
  "aether-openapi",
  "aether-router",
- "aether-runtime",
  "aether-scheduler",
  "aether-security",
  "aether-websocket",
@@ -43,7 +41,6 @@ dependencies = [
 name = "aether-benchmarks"
 version = "0.1.0"
 dependencies = [
- "aether-core",
  "aether-http",
  "aether-router",
  "aether-scheduler",
@@ -54,9 +51,7 @@ dependencies = [
 name = "aether-core"
 version = "0.1.0"
 dependencies = [
- "bitflags",
  "bytes",
- "smallvec",
 ]
 
 [[package]]
@@ -89,7 +84,6 @@ name = "aether-http"
 version = "0.1.0"
 dependencies = [
  "aether-core",
- "bitflags",
  "bytes",
  "httparse",
  "proptest",
@@ -100,12 +94,10 @@ dependencies = [
 name = "aether-middleware"
 version = "0.1.0"
 dependencies = [
- "aether-core",
  "aether-http",
  "brotli",
  "bytes",
  "flate2",
- "smallvec",
 ]
 
 [[package]]
@@ -120,7 +112,6 @@ dependencies = [
 name = "aether-router"
 version = "0.1.0"
 dependencies = [
- "aether-core",
  "aether-http",
  "proptest",
  "smallvec",
@@ -177,7 +168,6 @@ name = "aether-validation"
 version = "0.1.0"
 dependencies = [
  "aether-core",
- "serde",
 ]
 
 [[package]]

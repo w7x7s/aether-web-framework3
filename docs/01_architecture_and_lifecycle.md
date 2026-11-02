@@ -54,3 +54,4 @@
 - **`aether-runtime`**: حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP.
 - **`aether-middleware`**: معالجات الأمان وCORS وتسجيل الطلبات الموجه للأداء الفائق.
 - **`aether-security`، `aether-websocket`، `aether-openapi`، `aether-scheduler`**: التشفير والتحقق من JWT، محلل إطارات WebSocket (RFC 6455)، مولد OpenAPI v3.1 المشتق من جدول المسارات، والجدولة التكيفية — أربعتها موصولة بواجهة `aether`.
+- **`aether-validation`، `aether-dependency`**: حزمتان داخل الـ workspace لا تعتمد عليهما `aether` بعد المسار 111: الأولى تحقق SIMD للبريد والنصوص، والثانية حاوية حقن التبعيات (DAG).
