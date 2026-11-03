@@ -645,7 +645,14 @@ that crate's lib line 42 → 57. Integration grew 367 → 378 in one new target,
 over a real TCP listener. Doc grew 16 → 19: two `aether/src/cookie.rs` doctests and the `compile_fail`
 that keeps `CookieSigner` unprintable. The line count fell 66 → 63 because track 111 deleted two crates
 that each asked for a unit run and a doc run; the two lanes left the census, the suite kept its tests.
-This describes the tree in the repository now.
+This described the tree until track 115; the twenty-second reading below supersedes it.
+
+Re-measured a twenty-second time 2026-11-03, same method, on the tree that carries track 115's HTTP/2
+signed-cookie wire tests: unit **446**, integration **383** across 30 targets, doc **19** over 14 doc
+runs, 63 `test result:` lines, total **848 passed / 0 failed / 1 ignored**. Five tests moved and exactly
+one target moved with them — `tests/http2_e2e.rs` 67 → 72 — because the work was tests, not code: no
+crate gained a unit test, no lane entered or left the census, and the doc lane still holds track 114's
+three cookie examples. This describes the tree in the repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -843,8 +850,14 @@ build took 44.26 s.
    `RequestContext::signed_cookie` answers `Present`, `Absent`, `Invalid` or `Ambiguous`, and a name
    carried twice — on one `Cookie` line or across two — is refused instead of resolved by taking
    one. Fifteen unit tests in `security/src/cookie.rs`, eleven wire tests in
-   `tests/tests/signed_cookies.rs`, two doctests, and one `compile_fail` assertion that the signer
-   never gains a `Debug`. **Encryption is still not implemented:** the payload is base64url, so the
+   `tests/tests/signed_cookies.rs` and five more over the HTTP/2 frontend in `tests/tests/http2_e2e.rs`
+   (track 115, 2026-11-03: that frontend builds its own header store, so these are what prove the value it
+   hands the accessor is the value the peer sent — a `session` whose separator arrived as `%2E` is refused,
+   not decoded — that a name carried twice is still refused when the two halves come as two separate fields,
+   and that four streams in flight on one connection each answer for their own cookie. Four of the five run
+   on cleartext prior-knowledge h2c; the fifth round-trips the issued cookie and refuses a foreign MAC on TLS
+   with ALPN `h2`, and the duplicate shapes are not claimed over TLS), two doctests, and one `compile_fail`
+   assertion that the signer never gains a `Debug`. **Encryption is still not implemented:** the payload is base64url, so the
    browser reads it — this is integrity, not confidentiality, and anything the client must not see
    belongs in server state behind an opaque id.
 8. **~~CSP is an opt-in static header, with no nonce/hash support~~ — closed 2026-10-29

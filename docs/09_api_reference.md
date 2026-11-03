@@ -565,8 +565,11 @@ match req.signed_cookie(&signer, "session") {
   أوله أو آخره، لأن القيمتين لا تتفقان على من المتصل.
 * `CookieSigner` و`SignedCookie` و`CookieNameError` تخرج من `aether::prelude::*`، والقراءة على
   السلك في `framework/aether/src/cookie.rs:31-91`.
-* الأدلة: 15 اختبار وحدة في `framework/security/src/cookie.rs:192-401`، و11 اختبار سلك في
-  `framework/tests/tests/signed_cookies.rs`، وdoctest اثنان، و`compile_fail` واحد يمنع `Debug`
+* الأدلة: 15 اختبار وحدة في `framework/security/src/cookie.rs:192-401`، و11 اختبار سلك فوق HTTP/1 في
+  `framework/tests/tests/signed_cookies.rs`، و5 اختبارات سلك فوق HTTP/2 في
+  `framework/tests/tests/http2_e2e.rs` — أربعة منها على h2c بلا اتصال آمن وواحد بعد ALPN فوق TLS، وواحد
+  من هذه الأربعة يقرأ الكوكي الموقَّعة على أربعة تدفقات متزامنة في اتصال واحد — وdoctest اثنان،
+  و`compile_fail` واحد يمنع `Debug`
   على `CookieSigner`، صاحبة المفتاح؛ وأما `SignedCookie` فمخرجه المطبوع يبدي الحالة ويحجب الحِمل.
 
 ---

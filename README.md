@@ -17,9 +17,9 @@ records verified
 behavior against Axum and Actix Web and lists every missing feature; do not rely on older
 reports that predate the current audit.
 
-Verified in the current tree (re-measured 2026-11-02 on the track-114 tree, `cargo test --workspace`):
-**843 workspace tests pass, 0 fail, 1 ignored**, including
-78 checked-in raw-socket end-to-end tests, 67 HTTP/2 wire tests, 18 scheduling wire tests, nine
+Verified in the current tree (re-measured 2026-11-03 on the track-115 tree, `cargo test --workspace`):
+**848 workspace tests pass, 0 fail, 1 ignored**, including
+78 checked-in raw-socket end-to-end tests, 72 HTTP/2 wire tests, 18 scheduling wire tests, nine
 property tests (parser and router invariants, each shown to fail on a deliberate mutant), eighteen
 wire tests and one parser unit test pinning the request declared-length contract on both frontends
 (over HTTP/2 a body that does not match its `content-length` is reset with `RST_STREAM`
@@ -29,8 +29,8 @@ wire tests for the OpenAPI document `AetherApp::openapi_spec` derives from the a
 table, and a
 secret-rendering guarantee — the key-holding types cannot be printed at all, the CSRF token's `Debug`
 is redacted, and the TLS types' `Debug` carries no private-key bytes — pinned by two tests and three
-`compile_fail` doc tests; and twenty-six tests for a signed cookie — fifteen in `aether-security`
-and eleven on the wire — that refuse a value the client wrote, one issued for a different cookie name,
+`compile_fail` doc tests; and thirty-one tests for a signed cookie — fifteen in `aether-security`
+and sixteen on the wire, eleven over HTTP/1.1 and five over HTTP/2 — that refuse a value the client wrote, one issued for a different cookie name,
 and a name the request carried twice. Chunked request framing,
 pipelining, smuggling defenses, 405
 `Allow` generation, panic isolation, CORS, compression, duplicate header retention, multipart
