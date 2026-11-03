@@ -81,6 +81,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 112 | register heading | `## Track 112`; roadmap §19 row 112 — the measurement path the owner had to walk by hand: the shared arm-identity rules, the worker-count sweep, and the two documented commands that could not run as written |
 | 113 | register heading | `## Track 113`; roadmap §19 row 113 — live documents that named a mechanism the tree does not have: static-file `sendfile`, SIMD instructions, io_uring/epoll and a `SO_REUSEPORT` run environment |
 | 114 | register heading | `## Track 114`; roadmap §19.4 F-21 (new row), §19.7 row 114 - signed cookie values, the *Cookies* row's integrity half |
+| 115 | register heading | `## Track 115`; roadmap §19.7 row 115 - the signed cookie read over the second frontend: five HTTP/2 wire tests for `RequestContext::signed_cookie`, on cleartext h2c and on TLS with ALPN `h2` |
 
 ## Rule from 2026-10-27
 

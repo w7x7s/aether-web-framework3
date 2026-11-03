@@ -6929,7 +6929,7 @@ twenty-first reading and demotes the twentieth to "described the track-110 tree"
 
 **What is not claimed.** No HTTP/2 wire test covers the accessor: it reads decoded headers, so h2
 reaches the same code, but that is an argument from reading the shared serving core, not a test - and
-`signed_cookies.rs` is HTTP/1 only by the sentence above. No replay defence, no expiry and no rotation
+`signed_cookies.rs` is HTTP/1 only by the sentence above. *(Closed by track 115 on 2026-11-03: five wire tests appended at `framework/tests/tests/http2_e2e.rs:3716-4163` read the accessor through that frontend's own `header_maps`, on h2c and on TLS with ALPN `h2`; its record is the one below. The sentence stands as written, because it is what this record knew on 2026-11-02.)* No replay defence, no expiry and no rotation
 live inside the value: there is no timestamp and no key id, so an old-but-valid cookie stays valid
 until the handler's own `Max-Age` (a browser-side instruction) or a secret change ends it. Nothing
 about this track's cost is measured - no throughput, latency or CPU-per-request number appears in it,
@@ -6967,3 +6967,196 @@ belong to commit 1 and the 11 wire tests plus 2 doctests to commit 2, and 814 + 
 the arithmetic without a re-count later. The three files were then restored from the copies and each
 sha256 re-checked before staging. Two files stayed out of every commit and were not discarded: the
 evidence gate's own script and its test, which show only line-ending normalisation and no content diff.
+
+## Track 115 - the signed cookie read over the second frontend (2026-11-03)
+
+**What opened it.** Track 114 closed the integrity half of the *Cookies* row and then wrote, under its
+own "What is not claimed": *No HTTP/2 wire test covers the accessor: it reads decoded headers, so h2
+reaches the same code, but that is an argument from reading the shared serving core, not a test*. This
+track turns that sentence into a test, on the owner's standing instruction to take the next unblocked
+work and decide the details alone («كمل», «اتخذ قرار»). The argument was not weak - `header_maps`
+(`framework/aether/src/http2.rs:883-922`) is the only h2-specific piece between a HEADERS block and a
+handler - but it was an argument, and here a claim about a frontend is evidence only once something on
+that frontend has been made to answer for it. No production code changed. The whole track is five wire
+tests, appended at `framework/tests/tests/http2_e2e.rs:3716-4163`.
+
+**Seven decisions, each with the alternative it refused.**
+
+1. *Placement: the new tests went into `framework/tests/tests/http2_e2e.rs`, not a new target.* The
+   obvious shape was `signed_cookies_h2.rs`, but `H2Client` is file-local to the h2 suite: a second
+   target would have re-typed ~100 lines of TLS-with-ALPN, prior-knowledge-h2c, driver-task and
+   bounded-close code, and would then have had to re-earn the assertion that the connection really
+   negotiated `h2` - an assertion whose absence lets such a file silently measure the HTTP/1 frontend.
+   Cost: the h2 target's own count and every coordinate below the insertion point. That cost is why
+   decision 2 exists.
+2. *Everything appended below the last existing line, and `begin_with_headers` (`:3822`) is a free
+   function rather than a fifth `H2Client` method.* Twenty-one coordinates in the governance records
+   point into this file - the register's eight (highest at line 3466) and `WORKING_CONTEXT.md`'s
+   thirteen plus three spans - and none of them is protected by a gate: `cite_check.py` reads the live
+   documents, and no live document cites this file at all (a grep for `http2_e2e.rs:` over `docs/`,
+   `framework/docs/` and the two READMEs returns nothing). Inserting a method at 283, or an `use` line at
+   the top, would have shifted all twenty-one and nothing would have reported it: a shifted coordinate
+   turns a historical record into a wrong one silently. A free function in the appended block reaches
+   `client.send` and `client.uri()` because the whole file is one module. The final diff is one hunk,
+   `@@ -3714,0 +3715,449 @@`, purely additive, and `cite_check` still reports 0 findings on the tree.
+3. *The two repeated-field shapes were measured before anything was asserted about them.* The
+   accessor's `Ambiguous` answer depends on what the frontend hands it, and RFC 9113 lets a receiver
+   coalesce repeated fields. A throwaway probe ran against a live h2c server: `cookie: a=1; b=2` arrived
+   as one line with its value verbatim, `cookie: a=1` plus `cookie: b=2` as two lines in wire order, and
+   two identical fields as two lines. The probe was then deleted and the file truncated back to its
+   exact prior bytes (sha256 verified) before the real tests were written.
+4. *The four statuses are the HTTP/1 suite's four statuses.* 200/401/403/409, byte for byte, so a
+   difference between `tests/signed_cookies.rs` and this block can only come from the transport, never
+   from a handler written differently for the h2 case.
+5. *The concurrency premise is asserted per stream, not as one elapsed window.* Four handlers holding
+   100 ms each answer in ~100 ms together and in >= 400 ms serially, so the wall clock alone would have
+   accepted a chain that ran once per *connection*: one delayed stream, three instant answers, all four
+   statuses still right. `begin_with_headers` therefore returns each stream's own latency measured from
+   handing its request to draining its body, the loop at `:4091-4102` requires every one of the four to
+   carry the 100 ms, and the ceiling at `:4109` (`< 350 ms`) is what refutes serialising them. `worker_threads
+   = 4` does no work in that argument - `tokio::time::sleep` is a timer, so even one worker overlaps the
+   four - the thing that does is the per-stream task `http2.rs` spawns for each accepted stream.
+6. *The TLS/ALPN frontend gets the round trip plus one refusal, not the whole matrix.* The header store
+   is the same `header_maps` call whether the stream arrived over cleartext or after ALPN, so repeating
+   eight planted values there buys runtime, not a new code path. What the encrypted frontend has and h2c
+   does not is a real rustls handshake, an `h2` ALPN assertion and a warm HPACK context before the
+   negative arrives, which is what `:4120` is for. The docs say which half is h2c-only; see "not claimed".
+7. *No new citation pins.* `framework/tests/tests/http2_e2e.rs:3715-4163` would be a ~450-line span
+   frozen into `PINS`, and the file grows at the bottom, so the span would rot on the next append. The
+   documents name the file and the count instead, which the names pass resolves and no coordinate shift
+   can break.
+
+**A green suite that was not exercising anything, and then a review that found the second half of the
+same defect.** The overlap test wraps the app in a 100 ms middleware, because four handlers have to be
+in the chain at the same time. The first version built the app and *then* called `use_middleware`, and
+every assertion passed - because `use_middleware` wraps only the routes registered after it
+(`framework/aether/src/app.rs:962-990`), so the hold never ran, the four streams never overlapped, and
+the test was proving that a connection behaves when nothing is concurrent. What gave it away was the
+runtime: five tests finishing in 0.03 s when one of them sleeps for 100 ms. The fix is structural
+(`add_signed_cookie_routes` (`:3748`) is called after the middleware is installed, deliberately, and
+`:3767-3773` says so) and the check became a floor on elapsed time. An independent sensitivity review
+of this block then found that a floor plus a ceiling on one window is still not the premise: it is
+satisfied by a chain that ran once per connection, which is decision 5 above. Both shapes were injected
+after the fix and both now fail (M11 and M12 below), with the measured text naming the stream that
+answered too fast. The rule this track takes away is the one track 102 wrote for assertions: a premise
+has to be asserted in the shape that would fail if the premise were false, and "the whole thing took
+about 100 ms" is not that shape when one held stream is enough to produce it.
+
+**The same review's three other findings, each accepted and then measured.** (a) The accessor documents
+that it does not percent-decode (`framework/aether/src/cookie.rs:44-46`) and no request in the block
+contained a `%`: test 1's check was on the *outbound* value, which proves the setter did not encode and
+says nothing about the reader. A store that decoded on the way in would turn `session=<payload>%2E<mac>`
+into a well-formed signed value and answer 200 to a cookie nobody issued. That case is now in the refusal
+loop at `:3946`, and mutant M9 is exactly the decoding store. (b) The block's own header comment claimed
+the tests hold `header_maps` to "repeated fields stay separate lines". They do not: the accessor splits
+each line on `;` (`framework/aether/src/cookie.rs:69`), so a store that joined two `cookie` fields with
+`"; "` hands over the same pair multiset and the same four answers. The comment now says what is pinned -
+the value arrives untouched, and a name carried twice stays refused whichever field shape it arrived in -
+and the claim was tested rather than reworded: mutant M10 is that `"; "` join, and it survived. A
+surviving mutant is only worth recording once it has been run. (c) One assertion in the overlap test
+compared the body but not the status, so the single positive answer on a concurrent connection was half
+pinned; it now asserts the pair, as the two round-trip tests already did. Two smaller gaps from the same
+reading: `issued_pair` takes the first `set-cookie` field and nothing pinned it to one field - the HTTP/1
+suite does (`tests/signed_cookies.rs`, "two Set-Cookie lines on one response") - so `set_cookie_fields`
+(`:3810`) is asserted to be 1 in both round-trip tests.
+
+**Sensitivity by injection: 12 mutants, 11 killed, and the survivor is the informative one.** Each
+mutant is a plausible wrong implementation, not an absence. Anchor uniqueness was asserted before
+writing and every file's sha256 verified against a backup after each restore (`aether/src/cookie.rs`
+back to `c09dfba1f380`, the digest track 114 recorded for it; `aether/src/http2.rs` `cf53a94d2936`;
+`security/src/cookie.rs` `89914f45`). The eight in the first round were re-run against the final file
+after the review's fixes, so every number here describes the tree this record commits.
+
+| # | wrong implementation | what failed, with the measured assertion |
+|---|---|---|
+| M1 | duplicated name resolved by taking the first value | the duplicated-name test - "one cookie field carrying the name twice"; the overlap test - "the stream that carried the name twice while its neighbours carried it once" |
+| M2 | cookie-pair name matched case-insensitively | "Session matched `session` over h2c" |
+| M3 | accessor reads `header()` instead of `header_values()` | "two cookie fields with the same name: the store joined them instead of keeping them apart" + the overlap test |
+| M4 | `mac_input` drops the name binding | "a value this server signed, offered under another name was accepted over h2c: session=dXNlci00Mg.hV0Agl3Qk…" |
+| M5 | `header_maps` keeps only the first line of a repeated field | as M3, plus the overlap test |
+| M6 | `header_maps` coalesces repeated fields with ", " | 403 where 409 is required - the wrong decision about who the caller is |
+| M7 | `FORBIDDEN_FIELDS` gains "set-cookie" | both round-trip tests panic in `issued_pair`: "a Set-Cookie field on the response" |
+| M8 | `header_maps` never delivers `cookie` (the vacuity check) | all five tests |
+| M9 | `header_maps` percent-decodes field values | "a percent-decoding store turned this into a well-formed signed value was accepted over h2c: session=dXNlci00Mg%2EZiPLvgiNm0VylGqAcUL3c5STyvYU1CaPvFEvrvV_854" |
+| M10 | `header_maps` joins repeated `cookie` fields with "; " | **survived - 5 passed.** Not a missing test: through this accessor the two shapes are the same request. It is what decision (b) narrowed the comment to, and the reason the comment no longer claims separate lines are pinned. |
+| M11 | middleware registered after the routes, so it wraps nothing | the overlap test at `:4097`: "the valid stream answered in 2.6445ms, faster than the 100 ms hold every request is supposed to wait through" (whole target: 0.02 s) |
+| M12 | chain runs once per connection - one stream held, three instant | the same floor at `:4097`: "the valid stream answered in 3.0425ms, …" |
+
+M7, M8 and M10 are the three that say what the suite is and is not: the first shows the positive tests
+really read the field the server issued, the second shows all five watch the same header store rather
+than passing by accident, and the third bounds the claim - the h2-specific property these tests pin is
+the separator and the untouched value, not the number of lines the store happens to keep.
+
+**Counts.** Five tests, all inside the h2 target: `http2_e2e` 67 -> 72, integration 378 -> 383, unit 446
+and doc 19 unmoved. No production code changed, no target was added, so the census stayed at 63
+`test result:` lines and the workspace total moves **843 -> 848 passed / 0 failed / 1 ignored**
+(transcribed from the gate run below, and re-derived with two independent parsers of the `test result:`
+lines rather than read off a summary: 446 + 383 + 19 = 848, and the lane sum over 30 integration targets
+holds).
+
+**Docs.** Six live documents carry the new evidence, patched as bytes for CRLF and re-censused after the
+prose: root `README.md` (843 -> 848, 67 -> 72, "twenty-six tests for a signed cookie" -> "thirty-one …
+sixteen on the wire, eleven over HTTP/1.1 and five over HTTP/2"), `framework/README.md` (the same counts
+plus what the h2 half adds), `framework/docs/BASELINE_MEASUREMENTS.md` (the per-target table's h2 row and
+the integration lane), `framework/docs/FEATURE_COMPLETENESS_MATRIX.md` (the *Cookies* row now says the
+accessor is proven on both frontends and names which shapes are h2c-only; its §"gate" row re-measures the
+census date on the track-115 tree), `framework/docs/PRODUCTION_READINESS_REPORT.md` (§5 gains its
+twenty-second reading and the twenty-first's "This describes the tree in the repository now." is demoted
+to what it now is; §8 item 7's evidence sentence gains the five tests and their h2c/TLS split), and
+`docs/09_api_reference.md`'s Arabic الأدلة bullet. The citation gate reports the same corpus it did
+before the prose: **111 citations in 16 live documents over 76 distinct spans, 0 findings**, names pass
+**376 qualified / 1327 bare** (34 sheltered by 28 per-document reasons, 9 attributed to another crate, 1
+exempted proposal), 49 citations in 8 dated snapshots, evidence **35 documents scanned, 0 findings**. No
+number moved, because no citation was added and no file the gate reads moved above its own coordinates.
+
+**What is not claimed.** The duplicate-name shapes and the four-stream overlap are h2c results: the one
+TLS test round-trips the issued cookie and refuses a foreign MAC, so nothing here says those two behave
+after ALPN - they reach the same `header_maps`, and that is the same kind of argument track 114 refused
+to publish as a test. No test distinguishes the store keeping two `cookie` fields as two lines from
+joining them with `"; "`, because the accessor splits each line itself and mutant M10 proves the two are
+one behaviour through this API; what is claimed is the answers, not the internal shape. Nothing measured
+here is a claim about any other HTTP/2 implementation - the shapes were observed against this server and
+an `h2`-crate client, and the coalescing that RFC 9113 permits a receiver to do is left to each. The
+timing half of the overlap test is the flaky half: the 100 ms floors cannot go wrong from load, while the
+`< 350 ms` ceiling can, on a machine that serialises four streams because nothing else is available;
+measured here at 0.12 s for all five tests. The *Cookies* row's confidentiality half is still withheld -
+the payload is base64url, readable by whoever holds the cookie, and an AEAD needs a rotation and
+algorithm story this crate has not designed, which is an owner scope decision and stays on
+`PRODUCTION_READINESS_REPORT.md` §8 item 7's remaining-work wording. Nothing about cost is measured: no
+throughput, latency or CPU-per-request number appears in this record and no benchmark was run. The HTTP/1
+suite was not touched (`tests/signed_cookies.rs` stays at eleven tests) and no Linux behaviour is claimed,
+which stays blocked on `PROB-0012`; `PROB-0004` remains paused by the owner and `F-19`/`F-20` wait on his
+numbers.
+
+**One refusal by a gate, recorded as refused.** The first full ladder on this tree reported clippy FAIL:
+`manual implementation of split_once` at `tests/tests/http2_e2e.rs:3868-3872`, in the attribute assertion
+of the first new test (`splitn(2, ';').nth(1)`). It is a lint on the new code, not a pre-existing lane, so
+the run was stopped, the spot rewritten as `split_once(';')`, the five tests re-run green, and the ladder
+started again on the fixed tree. The Gates paragraph below is that second run.
+
+**Gates.** `bash gates.sh` exits 0 over the tree carrying all of the above and every number below is
+transcribed from that run: fmt PASS; clippy `--workspace --all-targets -- -D warnings` PASS; tests **848
+passed / 0 failed / 1 ignored over 63 `test result:` lines** - 446 unit + 383 integration across 30
+targets + 19 doc over 14 doc runs, with `tests/http2_e2e.rs` itself at **72 passed** - parsed by two
+independent readers of `target/gates/tests.log` that agree on all three lanes and on the 446 + 383 + 19 =
+848 sum; govtests **Ran 112 tests, OK**; cite **111 citations in 16 live documents, 76 distinct spans, 0
+findings**, names pass over 27 live documents resolving **376 qualified and 1327 bare names** (34
+sheltered by `NAME_EXCEPTIONS`, 28 in the table, 9 attributed to another crate, 1 exempted as a
+proposal), 49 citations in 8 dated snapshots marked and not validated; evidence **35 documents scanned, 0
+findings**; validate exit 1 on the four pinned historical findings (PROB-0007 x2, PROB-0017 x2, REQ-0001
+x3, REQ-0001 open-under-reused-ID) and nothing else. The refusal above means the ladder ran twice on this
+tree and only the second run reached the tests lane, so the 848 is one measurement, not two agreeing; the
+citation census was re-read after that run and reports the same figures as the standalone pass.
+
+**Commit split.** Three commits by kind of evidence, no amend, nothing pushed. `3468f85` carries the five
+wire tests and nothing else: the twelve-mutant table above was measured against exactly that file, and the
+new names re-run on that tree answer 5 passed in 0.11 s - the target's 72 and the workspace's 848 come
+from the gate run on the same bytes, and the only thing commit 1's tree lacks is six markdown files, which
+no crate embeds (`include_str!` over the workspace sources names none). `e9aee44` carries the six
+documents: its proof is the census re-read on the tree with that prose and no other change, 111 citations
+in 16 live documents over 76 spans with 0 findings, and evidence 35 documents with 0 findings. This
+record's commit carries roadmap 19.7 row 115, the `TRACK_INDEX.md` pointer, the dated pointer inside track
+114's own "What is not claimed", and the regenerated map.
+
+Two files stayed out of all three commits and were not discarded: the evidence gate's own script and its
+test, which show line-ending normalisation and no content diff.

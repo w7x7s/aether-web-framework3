@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-11-02T19:33:14Z by 4.1-clean-en_
+_Generated: 2026-11-03T01:18:26Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 _Regenerate with: `python -B .project-governance/tools/project_governance_bootstrap.py map`_
 
