@@ -3712,3 +3712,452 @@ async fn a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dis
     client.close().await;
     server.stop().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Signed cookies over HTTP/2.
+//
+// `RequestContext::signed_cookie` reads the request's decoded header store, and on this frontend
+// that store is built by `header_maps` in `framework/aether/src/http2.rs` — a second builder, not
+// the HTTP/1 loop's `header_stores`. So these tests are not `signed_cookies.rs` repeated on a
+// different socket: they hold that builder to the two properties the accessor depends on, namely
+// that a `cookie` field reaches the handler with its value untouched (not decoded, not case- or
+// separator-normalised) and that a name carried twice is answered `Ambiguous` whichever shape it
+// arrived in. Measured before writing: two `cookie` fields arrive as two lines and one field
+// carrying `a=1; b=2` arrives as one line. What the second property actually pins is the
+// *separator*: a store that joined repeated fields with a comma would still answer 409 for a name
+// sent twice on one line and 403 where the accessor must answer 409, because `session=a,session=b`
+// is one pair whose value is `b`'s bytes with `a`'s prefix. Joining them with `"; "` instead is
+// indistinguishable through this accessor — it splits each line on `;` itself — so no test here
+// claims to pin separate lines, and only the comma shape is refuted below.
+// ---------------------------------------------------------------------------------------------
+
+const COOKIE_SECRET: &[u8] = b"h2-wire-cookie-secret-0123456789ab";
+const FOREIGN_SECRET: &[u8] = b"the-attackers-own-secret-0123456789";
+
+fn h2_signer() -> Arc<CookieSigner> {
+    Arc::new(CookieSigner::new(COOKIE_SECRET))
+}
+
+/// `GET /login` issues one signed `session` cookie and `GET /whoami` classifies the one it
+/// receives. The four statuses are the ones `framework/tests/tests/signed_cookies.rs` answers
+/// with, so a difference between the two files can only come from the transport.
+///
+/// Registration is a function rather than an app builder because `use_middleware` wraps only the
+/// routes registered **after** it, so the held variant below has to install its middleware before
+/// calling this.
+fn add_signed_cookie_routes(app: &mut AetherApp, signer: &Arc<CookieSigner>) {
+    let set_side = Arc::clone(signer);
+    app.get("/login", move |_: RequestContext| {
+        let value = set_side.value("session", "user-42").expect("a token name");
+        Response::ok().set_cookie("session", &value, true, true, "Lax", Some(3600))
+    });
+    let read_side = Arc::clone(signer);
+    app.get("/whoami", move |req: RequestContext| {
+        match req.signed_cookie(&read_side, "session") {
+            SignedCookie::Present(payload) => Response::text_dynamic(payload),
+            SignedCookie::Absent => Response::status(401, "Unauthorized"),
+            SignedCookie::Invalid => Response::status(403, "Forbidden"),
+            SignedCookie::Ambiguous => Response::status(409, "Conflict"),
+        }
+    });
+}
+
+fn signed_cookie_app(signer: Arc<CookieSigner>) -> AetherApp {
+    let mut app = AetherApp::new();
+    add_signed_cookie_routes(&mut app, &signer);
+    app
+}
+
+/// The same two routes with every request held inside the middleware chain for 100 ms, so the
+/// streams of `overlapping_h2_streams_answer_for_their_own_cookie` genuinely overlap instead of
+/// queueing one after another down a single keep-alive line.
+///
+/// The middleware is registered first and deliberately: registered after the routes it wraps
+/// nothing and never runs, which costs this test its premise without costing it a single failure.
+/// The elapsed window asserted below is what catches that shape.
+fn held_signed_cookie_app(signer: Arc<CookieSigner>) -> AetherApp {
+    let mut app = AetherApp::new();
+    app.use_middleware(|req: RequestContext, next: Next| async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        next(req).await
+    });
+    add_signed_cookie_routes(&mut app, &signer);
+    app
+}
+
+/// The `session=<value>` pair out of the `set-cookie` field a response carried, attributes dropped.
+fn issued_pair(response: &H2Response) -> String {
+    response
+        .header("set-cookie")
+        .expect("a Set-Cookie field on the response")
+        .split(';')
+        .next()
+        .expect("the name=value pair")
+        .to_owned()
+}
+
+/// The signed value for `session`, minted without a socket: these tests need the bytes to plant,
+/// not a response to read them out of.
+fn issued_value(signer: &CookieSigner) -> String {
+    signer.value("session", "user-42").expect("a token name")
+}
+
+/// The number of `set-cookie` fields a response carried.
+///
+/// `issued_pair` below takes the first, and on HTTP/1 the same choice is pinned by
+/// `framework/tests/tests/signed_cookies.rs` refusing two `Set-Cookie` lines outright; this is the
+/// h2 half of that pin, so a store that split the issued cookie across fields cannot slip past it.
+fn set_cookie_fields(response: &H2Response) -> usize {
+    response
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .count()
+}
+
+/// `begin` with request headers, for the streams that must be in flight at the same time and each
+/// carry a cookie of their own. Answers with the response and how long *that stream alone* took,
+/// measured from handing its request to draining its body — the per-stream latency is what tells a
+/// connection that held all four apart from one that held the first and answered the rest instantly.
+fn begin_with_headers(
+    client: &mut H2Client,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> tokio::task::JoinHandle<(H2Response, Duration)> {
+    let mut send = client.send.clone();
+    let mut builder = http::Request::builder()
+        .method(method)
+        .uri(client.uri(path));
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder.body(()).expect("request");
+    let sent = Instant::now();
+    let (response_future, _send_stream) =
+        send.send_request(request, true).expect("stream accepted");
+    tokio::spawn(async move {
+        let response = read_body(response_future.await.expect("response head")).await;
+        (response, sent.elapsed())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_cookie_issued_over_h2c_round_trips_and_is_read_back() {
+    let server = TestServer::start(signed_cookie_app(h2_signer()).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let login = client.request("GET", "/login", None, &[]).await;
+    assert_eq!(login.status, 200, "body: {}", login.body);
+    assert_eq!(
+        set_cookie_fields(&login),
+        1,
+        "the issued cookie reached the h2 wire split across fields"
+    );
+    let pair = issued_pair(&login);
+    assert!(pair.starts_with("session="), "{pair}");
+    let value = pair.strip_prefix("session=").expect("a value");
+    assert_eq!(value.split('.').count(), 2, "{value}");
+    assert!(
+        !value.contains('=') && !value.contains('%'),
+        "a signed value is base64url of an RFC 6265-safe payload, so nothing on the way out \
+         should have had to encode it: {value}"
+    );
+
+    // The attributes are the other half of what `/login` set, and they ride the same field.
+    let attributes = login
+        .header("set-cookie")
+        .expect("a Set-Cookie field")
+        .split_once(';')
+        .expect("attributes after the pair")
+        .1
+        .to_owned();
+    for expected in [
+        "HttpOnly",
+        "Secure",
+        "SameSite=Lax",
+        "Path=/",
+        "Max-Age=3600",
+    ] {
+        assert!(
+            attributes.contains(expected),
+            "{attributes} lacks {expected}"
+        );
+    }
+
+    let whoami = client
+        .request("GET", "/whoami", None, &[("cookie", pair.as_str())])
+        .await;
+    assert_eq!(
+        (whoami.status, whoami.body.as_str()),
+        (200, "user-42"),
+        "the cleartext HTTP/2 frontend must hand the accessor byte-for-byte what it issued"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_planted_or_tampered_signed_cookie_is_refused_over_h2c() {
+    let signer = h2_signer();
+    let good = issued_value(&signer);
+    let planted = CookieSigner::new(FOREIGN_SECRET)
+        .value("session", "user-admin")
+        .expect("a token name");
+    let theme = signer.value("theme", "user-42").expect("a token name");
+    let mac = good.split_once('.').expect("two halves").1.to_owned();
+    let forged = format!(
+        "{}.{}",
+        aether::security::jwt::encode_base64url(b"user-43"),
+        mac
+    );
+    // The accessor documents that it does not percent-decode, and the only way to hold this
+    // frontend's store to that is to send a signed value whose separator is written `%2E`: as it
+    // arrives it carries no `.`, so it is a malformed value — and a store that decoded on the way
+    // in would hand `verify` a perfect one and answer 200 to a cookie nobody ever issued.
+    let encoded_separator = good.replace('.', "%2E");
+
+    let server = TestServer::start(signed_cookie_app(signer).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    for (cookie, why) in [
+        ("session=user-42".to_string(), "no signature at all"),
+        (
+            format!("session={planted}"),
+            "a real MAC under a key this server does not hold",
+        ),
+        (
+            format!("session={theme}"),
+            "a value this server signed, offered under another name",
+        ),
+        (
+            format!("session={forged}"),
+            "a payload swapped underneath a genuine MAC",
+        ),
+        (
+            format!("session={encoded_separator}"),
+            "a percent-decoding store turned this into a well-formed signed value",
+        ),
+    ] {
+        let response = client
+            .request("GET", "/whoami", None, &[("cookie", cookie.as_str())])
+            .await;
+        assert_eq!(
+            response.status, 403,
+            "{why} was accepted over h2c: {cookie}"
+        );
+    }
+
+    // Absent is its own decision, and so is a name that is not `session`: the field is there, the
+    // cookie the handler asked for is not.
+    let anonymous = client.request("GET", "/whoami", None, &[]).await;
+    assert_eq!(anonymous.status, 401, "a request with no cookie");
+    for name in ["Session", "SESSION", "sessions", "x-session", "sess"] {
+        let cookie = format!("{name}={good}");
+        let response = client
+            .request("GET", "/whoami", None, &[("cookie", cookie.as_str())])
+            .await;
+        assert_eq!(response.status, 401, "{name} matched `session` over h2c");
+    }
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicated_cookie_name_over_h2_is_ambiguous_whichever_shape_it_arrives_in() {
+    let signer = h2_signer();
+    let good = format!("session={}", issued_value(&signer));
+    let planted = format!(
+        "session={}",
+        CookieSigner::new(FOREIGN_SECRET)
+            .value("session", "user-admin")
+            .expect("a token name")
+    );
+    let server = TestServer::start(signed_cookie_app(signer).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    // One field carrying the name twice, and two fields the header store had to keep apart. The
+    // second shape only exists because HTTP/2 sends a repeated field as repeated block entries
+    // instead of continuation lines, and it is the shape this frontend's own builder is
+    // responsible for.
+    let joined = format!("{good}; {planted}");
+    let one_field = client
+        .request("GET", "/whoami", None, &[("cookie", joined.as_str())])
+        .await;
+    assert_eq!(
+        one_field.status, 409,
+        "one cookie field carrying the name twice"
+    );
+
+    let two_fields = client
+        .request(
+            "GET",
+            "/whoami",
+            None,
+            &[("cookie", good.as_str()), ("cookie", planted.as_str())],
+        )
+        .await;
+    assert_eq!(
+        two_fields.status, 409,
+        "two cookie fields with the same name: the store joined them instead of keeping them apart"
+    );
+
+    // Identical values duplicate just as loudly: the refusal is about the server having no basis
+    // to choose, not about the two values disagreeing.
+    let twice_same = client
+        .request(
+            "GET",
+            "/whoami",
+            None,
+            &[("cookie", good.as_str()), ("cookie", good.as_str())],
+        )
+        .await;
+    assert_eq!(twice_same.status, 409, "the same field sent twice");
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_h2_streams_answer_for_their_own_cookie() {
+    let signer = h2_signer();
+    let good = issued_value(&signer);
+    let planted = CookieSigner::new(FOREIGN_SECRET)
+        .value("session", "user-admin")
+        .expect("a token name");
+    let good_field = format!("session={good}");
+    let planted_field = format!("session={planted}");
+
+    let server = TestServer::start(held_signed_cookie_app(signer).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let started = Instant::now();
+    let valid = begin_with_headers(
+        &mut client,
+        "GET",
+        "/whoami",
+        &[("cookie", good_field.as_str())],
+    );
+    let foreign = begin_with_headers(
+        &mut client,
+        "GET",
+        "/whoami",
+        &[("cookie", planted_field.as_str())],
+    );
+    // One stream carries both of them: a store attached to the connection would have made every
+    // stream above answer the same thing, and this one would answer it too.
+    let both = begin_with_headers(
+        &mut client,
+        "GET",
+        "/whoami",
+        &[
+            ("cookie", good_field.as_str()),
+            ("cookie", planted_field.as_str()),
+        ],
+    );
+    let anonymous = begin_with_headers(&mut client, "GET", "/whoami", &[]);
+
+    let (valid, valid_took) = valid.await.expect("valid stream");
+    assert_eq!(
+        (valid.status, valid.body.as_str()),
+        (200, "user-42"),
+        "a stream sharing a connection with refused streams must still read its own cookie"
+    );
+    let (foreign, foreign_took) = foreign.await.expect("foreign stream");
+    assert_eq!(
+        foreign.status, 403,
+        "the stream that carried a MAC this server cannot verify"
+    );
+    let (both, both_took) = both.await.expect("duplicated stream");
+    assert_eq!(
+        both.status, 409,
+        "the stream that carried the name twice while its neighbours carried it once"
+    );
+    let (anonymous, anonymous_took) = anonymous.await.expect("anonymous stream");
+    assert_eq!(
+        anonymous.status, 401,
+        "the stream that carried no cookie at all"
+    );
+
+    // The isolation claim is only worth what the concurrency behind it is real, and four distinct
+    // answers do not by themselves prove any: a chain that ran once per *connection* would delay
+    // the first stream, answer the other three instantly, and still get all four statuses right.
+    // So each stream is timed on its own — every one of them has to carry the 100 ms the middleware
+    // puts on a request. That floor is also what catches a mis-registered middleware, which wraps
+    // nothing and never runs (see `held_signed_cookie_app`), and costs a test like this its premise
+    // without costing it a single status.
+    for (stream, took) in [
+        ("valid", valid_took),
+        ("foreign", foreign_took),
+        ("duplicated", both_took),
+        ("anonymous", anonymous_took),
+    ] {
+        assert!(
+            took >= Duration::from_millis(100),
+            "the {stream} stream answered in {took:?}, faster than the 100 ms hold every request \
+             is supposed to wait through"
+        );
+    }
+
+    // Four 100 ms holds one after another cost >= 400 ms; overlapping on one connection cost ~100.
+    // The ceiling is what separates the two, and it is deliberately above the four floors rather
+    // than tight: on a loaded machine a genuinely-overlapping connection can drift, while the
+    // serialised shape it is refuting cannot come in under 400 ms.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(350),
+        "the four streams did not overlap ({elapsed:?} for four 100 ms holds): the per-stream \
+         answers above would have passed on a connection that served them one at a time"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_cookie_issued_over_tls_http2_is_read_back_on_the_same_connection() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(signed_cookie_app(h2_signer()).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let login = client.request("GET", "/login", None, &[]).await;
+    assert_eq!(login.status, 200, "body: {}", login.body);
+    assert_eq!(
+        set_cookie_fields(&login),
+        1,
+        "the issued cookie reached the h2 wire split across fields"
+    );
+    let pair = issued_pair(&login);
+
+    let whoami = client
+        .request("GET", "/whoami", None, &[("cookie", pair.as_str())])
+        .await;
+    assert_eq!(
+        (whoami.status, whoami.body.as_str()),
+        (200, "user-42"),
+        "the ALPN-negotiated frontend must classify what its own response issued"
+    );
+
+    // The negative half on the same live connection, after a positive answer: with the HPACK
+    // context warm and everything, a value this server did not sign is still refused.
+    let planted = CookieSigner::new(FOREIGN_SECRET)
+        .value("session", "user-admin")
+        .expect("a token name");
+    let foreign = client
+        .request(
+            "GET",
+            "/whoami",
+            None,
+            &[("cookie", format!("session={planted}").as_str())],
+        )
+        .await;
+    assert_eq!(
+        foreign.status, 403,
+        "a foreign MAC accepted over TLS/HTTP/2"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
