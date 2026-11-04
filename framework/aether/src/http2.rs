@@ -35,6 +35,7 @@ use http::{HeaderName, HeaderValue, StatusCode};
 
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
+use aether_http::parser::{Expectation, classify_expectation};
 use aether_http::response::Response as AetherResponse;
 use aether_http::response::{
     BodyFraming, BodyStream, canonical_reason, http_date_now, sanitize_field_value,
@@ -313,6 +314,62 @@ async fn serve_request(
         return;
     }
 
+    // The field-line ceiling is decided before anything else that reads the head, for the two
+    // reasons the HTTP/1 parser decides it there. A head this server will not even hold must not be
+    // answered with a verdict about a promise it never reached: the same 9-line head carrying
+    // `Expect: foo=bar` answers 431 over HTTP/1, and an ordering that reached 417 first would make
+    // one request mean two things depending on which frontend it arrived on. It must also not make
+    // the client send a body just to learn the answer, so this sits above the body read below.
+    let Some((headers, header_multi)) = header_maps(&parts, &limits) else {
+        // More field lines than `max_headers_count`. HTTP/1 answers this with 431, not 400.
+        send(
+            &mut response,
+            method,
+            AetherResponse::status(431, "Request Header Fields Too Large"),
+            limits.write_timeout,
+            None,
+        )
+        .await;
+        return;
+    };
+
+    // RFC 9110 §10.1.1 puts `Expect` in the message semantics, not the connection ones, and
+    // RFC 9113 §8.2.3 allows an informational response over HTTP/2, so this frontend owes both
+    // answers too. The field is read with the same classifier the HTTP/1 parser uses, so one list
+    // of expectation tokens cannot mean two things depending on which socket it arrived on.
+    let expectation = classify_expectation(
+        parts
+            .headers
+            .get_all("expect")
+            .iter()
+            .map(|value| value.as_bytes()),
+    );
+    if expectation == Expectation::Unsupported {
+        // Refused from the head, before a single DATA frame is requested: the point of the
+        // expectation is that a client may not have to send the body, and dispatching a handler
+        // would make the promise moot.
+        send(
+            &mut response,
+            method,
+            AetherResponse::status(417, canonical_reason(417)),
+            limits.write_timeout,
+            None,
+        )
+        .await;
+        return;
+    }
+    // A stream that ended with its HEADERS frame has no body waiting on the answer, so the interim
+    // would be noise. `send_informational` fails on a stream the peer has already reset; that
+    // stream has no response to protect, and the final answer below is what a live stream gets.
+    if expectation == Expectation::Continue
+        && !body.is_end_stream()
+        && let Ok(interim) = http::Response::builder()
+            .status(StatusCode::CONTINUE)
+            .body(())
+    {
+        let _ = response.send_informational(interim);
+    }
+
     // The route decides how the body is read, and that decision is taken from the head alone: a
     // `route_stream` route is dispatched before its first DATA frame arrives, exactly as the
     // HTTP/1 loop dispatches it. Every other route keeps the buffered path below unchanged.
@@ -359,19 +416,6 @@ async fn serve_request(
                 return;
             }
         }
-    };
-
-    let Some((headers, header_multi)) = header_maps(&parts, &limits) else {
-        // More field lines than `max_headers_count`. HTTP/1 answers this with 431, not 400.
-        send(
-            &mut response,
-            method,
-            AetherResponse::status(431, "Request Header Fields Too Large"),
-            limits.write_timeout,
-            None,
-        )
-        .await;
-        return;
     };
 
     let path = parts.uri.path().to_string();

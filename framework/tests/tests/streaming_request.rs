@@ -4,7 +4,7 @@
 //! registered with `route_stream` is dispatched from its head, that the handler pulls the body in
 //! chunks it did not have to buffer first, that a `Content-Length` body and a chunked one reach
 //! the handler as the same bytes, that a declared length over the streaming ceiling is refused
-//! before dispatch, that a failed body closes the connection instead of leaving its tail to be
+//! before dispatch, that an unmet `Expect` refuses the lane before its handler is entered, that a failed body closes the connection instead of leaving its tail to be
 //! read as the next request, that an early answer either settles the body (small, already
 //! buffered) or closes (large, still on the wire), and that a body which overgrows the length its
 //! head promised ends the lane at that promise so the surplus is framed as the next request.
@@ -542,6 +542,41 @@ async fn a_streaming_route_answers_100_continue_before_the_body() {
     server.stop().await;
 }
 
+/// The other half of the same rule: a streamed route must not answer `Expect` for a request that
+/// is already whole. The interim exists because the client paused, and this client paused for
+/// nothing - head and body came in one write, exactly the shape the buffered path refuses in
+/// `expect_100_continue_is_not_sent_for_10_or_a_complete_request`. A streamed route that answered
+/// it anyway would make one request mean two things depending on which route the app registered,
+/// and `response()` here returns the *first* message, so an interim shows as a `100`, not as a
+/// delay.
+#[tokio::test]
+async fn a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole() {
+    let mut app = AetherApp::new();
+    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+        match req.read_body(1024).await {
+            Ok(body) => Response::text_dynamic(format!("{}", body.len())),
+            Err(error) => refuse(400, "Bad Request", error),
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"POST /up HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\nhello",
+        )
+        .await;
+
+    let response = client.response().await;
+    assert_eq!(
+        (response.status, response.body.as_slice()),
+        (200, b"5".as_slice()),
+        "a complete request on a streamed route was answered with an interim"
+    );
+
+    server.stop().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The declared length on a *streamed* route (track 110). The lane is the one place the framing
 // rule could plausibly bend: the handler is already running while the body arrives, and the whole
@@ -626,6 +661,53 @@ async fn a_streamed_lane_whose_surplus_is_not_a_request_is_400_and_close() {
         client.response().await.status,
         400,
         "the surplus is the next message and a streamed route reframes it no more than a buffered one"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The streamed lane is a third reader of the same head, so RFC 9110 §10.1.1 refuses it the same
+/// way: no handler is entered, no body pump is started, and the answer is `417` while the body is
+/// still unsent. The rule lives in the shared head parser precisely so this lane cannot bend it.
+#[tokio::test]
+async fn a_streaming_route_refuses_an_unsupported_expectation_before_dispatch() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let signal = Arc::clone(&entered);
+    let mut app = AetherApp::new();
+    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+        let signal = Arc::clone(&signal);
+        async move {
+            signal.fetch_add(1, Ordering::SeqCst);
+            match req.read_body(1024).await {
+                Ok(body) => Response::text_dynamic(format!("{}", body.len())),
+                Err(error) => refuse(400, "Bad Request", error),
+            }
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"POST /up HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nExpect: foo=bar\r\n\r\n")
+        .await;
+
+    let refusal = {
+        let mut chunk = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.stream.read(&mut chunk))
+            .await
+            .expect("no refusal of the unsupported expectation")
+            .expect("read the refusal");
+        String::from_utf8_lossy(&chunk[..read]).into_owned()
+    };
+    assert!(
+        refusal.starts_with("HTTP/1.1 417 "),
+        "unexpected answer on a streaming route: {refusal:?}"
+    );
+    assert_eq!(
+        entered.load(Ordering::SeqCst),
+        0,
+        "a streaming handler ran for a request refused on its expectation"
     );
     client.expect_closed().await;
 

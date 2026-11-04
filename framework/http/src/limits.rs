@@ -57,8 +57,11 @@ pub struct ServerLimits {
     /// Separate from [`ServerLimits::request_timeout`], which bounds handler execution. One
     /// number used to serve both roles, so a legitimately slow large upload shared its budget
     /// with the handler and could only be admitted by granting every handler the same extension.
-    /// Exceeding this budget answers `408` on HTTP/1 and on a stalled HTTP/2 body; the handler
-    /// deadline is counted only after the request has arrived.
+    /// A head or body that keeps arriving is answered `408` on HTTP/1 when this budget runs out,
+    /// and a stalled HTTP/2 streamed body fails its lane at the same deadline. A buffered HTTP/1
+    /// body that stops arriving at the socket is not: the per-read `read_timeout` closes that
+    /// connection with no answer, whatever this budget says. PROB-0034 records the gap and its
+    /// measured timings. The handler deadline is counted only after the request has arrived.
     pub receive_timeout: Duration,
     /// How long a TLS client may take to finish the handshake before the connection is
     /// dropped. A handshake is the same slowloris class as a header: the task and its

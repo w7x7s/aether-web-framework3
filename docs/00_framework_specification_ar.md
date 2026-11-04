@@ -37,7 +37,7 @@
 └───────────────────┬─────────────────────┘
                     ▼
 ┌─────────────────────────────────────────┐
-│ 3. محلل الطلب بدون نسخ (Incremental)    │  -> `parse_request_incremental` (`framework/http/src/parser.rs:611`) بمطابقة RFC 9112 وحظر Request Smuggling
+│ 3. محلل الطلب بدون نسخ (Incremental)    │  -> `parse_request_incremental` (`framework/http/src/parser.rs:725`) بمطابقة RFC 9112 وحظر Request Smuggling
 └───────────────────┬─────────────────────┘
                     ▼
 ┌─────────────────────────────────────────┐
@@ -70,7 +70,7 @@
 
 ### الحل الهندسي المعتمد:
 - **المسار السريع (Fast-Path Stack Buffer):** قراءة سريعة في مصفوفة 8KB على الـ Stack.
-- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2592` لموضع النداء، و`app.rs:2998-3008` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
+- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2603` لموضع النداء، و`app.rs:3013-3023` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
 - **الاقتطاع الذري (`split_to`):** عند اكتمال طلب بحجم $N$ بايت، يتم اقتطاع الحجم بدقة $O(1)$ دون نسخ، وإعادة فحص الباقي فوراً للطلبات التالية في وضع Keep-Alive.
 
 ---
@@ -198,14 +198,14 @@ pub struct ServerLimits {
 
 أصناف العدّاد هي `HeaderTooLarge` و`BodyLimitExceeded` و`MalformedRequest` و`RouteNotFound` و
 `MethodNotAllowed` و`ValidationFailed(String)` و`DependencyCycleDetected(String)` و`Timeout` و`Io`
-و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-16`)، ولا وجود لصنف
+و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-19`)، ولا وجود لصنف
 `PayloadTooLarge`. أما ما تفعله حلقة التحليل بها فهو مطابق بثلاثة فروع في
-`framework/aether/src/app.rs:2959-2963`:
+`framework/aether/src/app.rs:2970-2978`:
 
 - `AetherError::HeaderTooLarge` -> ينتج `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> ينتج `413 Content Too Large`.
 - أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
-- الثلاثة تُكتب مع `Connection: close` (`app.rs:2964`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
+- الثلاثة تُكتب مع `Connection: close` (`app.rs:2979`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
 - `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
   `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:943-948`)
   ويُلغى عمله المُنشأ (`abort_handle.abort()`).

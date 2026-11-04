@@ -22,6 +22,10 @@ pub enum ErrorCode {
     E3001MalformedRequest,
     /// E3002: HTTP payload budget exceeded (Headers or Body limit)
     E3002PayloadLimitExceeded,
+    /// E3003: `Expect` named an expectation-extension this server cannot meet (HTTP 417).
+    /// Kept out of `E3001` because a malformed head fails the grammar and this one passes it —
+    /// the request is well-formed, the promise is not.
+    E3003UnsupportedExpectation,
     /// E4001: JSON or form deserialization failure
     E4001DeserializationFailed,
     /// E4002: Input validation or constraint failure
@@ -47,6 +51,7 @@ impl ErrorCode {
             ErrorCode::E2003MethodNotAllowed => "E2003",
             ErrorCode::E3001MalformedRequest => "E3001",
             ErrorCode::E3002PayloadLimitExceeded => "E3002",
+            ErrorCode::E3003UnsupportedExpectation => "E3003",
             ErrorCode::E4001DeserializationFailed => "E4001",
             ErrorCode::E4002ValidationFailed => "E4002",
             ErrorCode::E4003HandlerReturnedError => "E4003",
@@ -64,6 +69,7 @@ impl ErrorCode {
             ErrorCode::E2003MethodNotAllowed => "Method not allowed for route",
             ErrorCode::E3001MalformedRequest => "Malformed HTTP request syntax",
             ErrorCode::E3002PayloadLimitExceeded => "HTTP payload budget exceeded",
+            ErrorCode::E3003UnsupportedExpectation => "Unsupported expectation",
             ErrorCode::E4001DeserializationFailed => "JSON/Form deserialization failure",
             ErrorCode::E4002ValidationFailed => "Input validation failed",
             ErrorCode::E4003HandlerReturnedError => "Handler returned an error",

@@ -40,6 +40,9 @@ pub async fn handle_connection(
                         AetherError::BodyLimitExceeded => {
                             Response::status(413, canonical_reason(413))
                         }
+                        AetherError::UnsupportedExpectation => {
+                            Response::status(417, canonical_reason(417))
+                        }
                         _ => Response::status(400, canonical_reason(400)),
                     };
                     res.add_header("Connection", "close");

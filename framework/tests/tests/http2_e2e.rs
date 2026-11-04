@@ -268,6 +268,106 @@ impl H2Client {
         read_body(response).await
     }
 
+    /// Send a request head and hold its body back, then report what the frontend did while the
+    /// stream was still paused.
+    ///
+    /// `h2` surfaces an informational response only through `ResponseFuture::poll_informational`,
+    /// a poll API with no async wrapper, so [`NextEvent`] is the client half of the interim answer:
+    /// without it the interim a frontend sends is invisible to a test, and a frontend that never
+    /// sends one looks identical.
+    async fn paused_body(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        while_paused: Duration,
+    ) -> PausedStream {
+        let mut builder = http::Request::builder().method(method).uri(self.uri(path));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(()).expect("request");
+        let mut send = self.send.clone();
+        // `end_stream` is false: the HEADERS frame arrives with no DATA behind it, which is what a
+        // client that stopped to wait for its expectation actually sends.
+        let (mut response_future, mut send_stream) =
+            send.send_request(request, false).expect("stream accepted");
+
+        let mut informational = Vec::new();
+        let answered_early = tokio::time::timeout(while_paused, async {
+            loop {
+                match NextEvent(&mut response_future).await {
+                    Some(Ok(head)) => informational.push(head.status().as_u16()),
+                    Some(Err(error)) => panic!("informational response failed: {error}"),
+                    // The queue says the next event is the final response, so this stream was
+                    // answered from its head.
+                    None => return true,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        let _ = send_stream.send_data(Bytes::from(body.to_vec()), true);
+        let response = tokio::time::timeout(Duration::from_secs(5), response_future)
+            .await
+            .expect("final response head within the bound")
+            .expect("final response head");
+        PausedStream {
+            informational,
+            answered_early,
+            response: read_body(response).await,
+        }
+    }
+
+    /// Send a request whose HEADERS frame already carries END_STREAM, and report what the
+    /// frontend queued before its final response.
+    ///
+    /// This is the client that never pauses: the body — here, no body at all — is complete before
+    /// the server looks at the expectation, so an interim would announce nothing. It is the h2
+    /// shape of HTTP/1's "a request that already arrived owes no `100`", and unlike a streamed
+    /// body it is not a race: END_STREAM is in the frame the verdict reads.
+    async fn ended_at_head(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        while_watching: Duration,
+    ) -> PausedStream {
+        let mut builder = http::Request::builder().method(method).uri(self.uri(path));
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder.body(()).expect("request");
+        let mut send = self.send.clone();
+        let (mut response_future, _send_stream) =
+            send.send_request(request, true).expect("stream accepted");
+
+        let mut informational = Vec::new();
+        let answered_early = tokio::time::timeout(while_watching, async {
+            loop {
+                match NextEvent(&mut response_future).await {
+                    Some(Ok(head)) => informational.push(head.status().as_u16()),
+                    Some(Err(error)) => panic!("informational response failed: {error}"),
+                    None => return true,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        let response = tokio::time::timeout(Duration::from_secs(5), response_future)
+            .await
+            .expect("final response head within the bound")
+            .expect("final response head");
+        PausedStream {
+            informational,
+            answered_early,
+            response: read_body(response).await,
+        }
+    }
+
     /// Send a request and hand back a task that resolves with its response, so several streams
     /// can genuinely be in flight at once.
     fn begin(&mut self, method: &str, path: &str) -> tokio::task::JoinHandle<H2Response> {
@@ -294,6 +394,34 @@ impl H2Client {
             }
         }
     }
+}
+
+/// The next event queued on a stream whose final response has not arrived: `Some` is a 1xx
+/// informational response, `None` says the event behind it is the final one.
+///
+/// This is `h2`'s own `ResponseFuture::poll_informational` contract, wrapped because the crate
+/// offers no async form of it.
+struct NextEvent<'a>(&'a mut h2::client::ResponseFuture);
+
+impl std::future::Future for NextEvent<'_> {
+    type Output = Option<Result<http::Response<()>, h2::Error>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.get_mut().0.poll_informational(cx)
+    }
+}
+
+/// What a frontend did to a stream whose body was deliberately held back.
+struct PausedStream {
+    /// Every 1xx the frontend sent while the body was still unsent, in arrival order.
+    informational: Vec<u16>,
+    /// True when the final response was already queued before a single body byte was written:
+    /// the frontend answered the head alone, which is what a refusal must do.
+    answered_early: bool,
+    response: H2Response,
 }
 
 struct H2Response {
@@ -4157,6 +4285,409 @@ async fn a_signed_cookie_issued_over_tls_http2_is_read_back_on_the_same_connecti
         foreign.status, 403,
         "a foreign MAC accepted over TLS/HTTP/2"
     );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// A `/upload` that records every handler entry, so a refusal over HTTP/2 can be shown to have
+/// refused before dispatch rather than answered after the route had run.
+fn expectation_upload_app(ran: Arc<AtomicUsize>) -> AetherApp {
+    let mut app = AetherApp::new();
+    app.put_async("/upload", move |req: RequestContext| {
+        let ran = Arc::clone(&ran);
+        async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Response::text_dynamic(format!("handler:{}", req.body.len()))
+        }
+    });
+    app
+}
+
+/// RFC 9110 §10.1.1 is message semantics, not connection semantics, so `Expect` means the same
+/// thing over HTTP/2: an unsupported expectation is refused, and the refusal comes from the HEADERS
+/// frame - no DATA frame is asked for, because the whole point is that the client may not send one.
+#[tokio::test]
+async fn an_unsupported_expectation_is_refused_over_http2_from_the_head() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let paused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "foo=bar")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        paused.answered_early,
+        "the h2 frontend waited for a body before refusing the expectation"
+    );
+    assert_eq!(paused.response.status, 417);
+    assert!(
+        paused.response.body.is_empty(),
+        "a refusal arrived with a body: {:?}",
+        paused.response.body
+    );
+    assert!(
+        paused.informational.is_empty(),
+        "an unsupported expectation was answered with an interim: {:?}",
+        paused.informational
+    );
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "a handler ran for a request refused on its expectation"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// One head can break two rules at once, and then both frontends must name the same one. HTTP/1
+/// refuses on the field-line ceiling before it reads the expectation, so HTTP/2 answers the same
+/// head the same way - and refuses it before its body is asked for, since a `100` would tell the
+/// client to send bytes for a request that is already refused.
+#[tokio::test]
+async fn the_field_line_ceiling_outranks_the_expectation_over_http2() {
+    const BUDGET: usize = 8;
+    let config = AetherConfig {
+        max_headers_count: BUDGET,
+        ..AetherConfig::default()
+    };
+    let server = TestServer::start(build_app(Some(config)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let many: Vec<(String, String)> = (0..BUDGET + 1)
+        .map(|i| (format!("x-pad-{i}"), "1".to_string()))
+        .collect();
+    let pads = || many.iter().map(|(n, v)| (n.as_str(), v.as_str()));
+
+    let unsupported: Vec<(&str, &str)> = std::iter::once(("expect", "foo=bar"))
+        .chain(pads())
+        .collect();
+    let paused = client
+        .paused_body(
+            "POST",
+            "/echo",
+            &unsupported,
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        paused.answered_early,
+        "the h2 frontend waited for DATA before refusing a head over the ceiling"
+    );
+    assert_eq!(
+        paused.response.status, 431,
+        "an over-ceiling head carrying an unsupported expectation must answer the ceiling"
+    );
+    assert!(
+        paused.informational.is_empty(),
+        "a head that will not be held was promised an interim: {:?}",
+        paused.informational
+    );
+    assert!(
+        paused.response.body.is_empty(),
+        "the refusal arrived with a body: {:?}",
+        paused.response.body
+    );
+
+    let supported: Vec<(&str, &str)> = std::iter::once(("expect", "100-continue"))
+        .chain(pads())
+        .collect();
+    let paused = client
+        .paused_body(
+            "POST",
+            "/echo",
+            &supported,
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        paused.answered_early,
+        "a paused stream over the ceiling waited for DATA"
+    );
+    assert_eq!(
+        paused.informational.as_slice(),
+        &[] as &[u16],
+        "a supported expectation beat the field-line ceiling over h2"
+    );
+    assert_eq!(paused.response.status, 431);
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// A list of expectations promises every element will be met, so one unsupported element refuses
+/// the request instead of earning a `100` for the supported half of it - the same reading the
+/// HTTP/1 parser applies, because both frontends call one classifier.
+#[tokio::test]
+async fn a_mixed_expectation_list_is_refused_over_http2_too() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let paused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "100-continue, foo=bar")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(paused.answered_early);
+    assert_eq!(paused.response.status, 417);
+    assert!(
+        paused.informational.is_empty(),
+        "a mixed expectation list was half-answered over h2: {:?}",
+        paused.informational
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// RFC 9110 §5.5 spells a list two ways: commas in one field, or the same field repeated. HTTP/2
+/// keeps both spellings observable, because a HEADERS block may carry the same name twice, so the
+/// frontend that reads only the first line would serve a request the parser refuses.
+#[tokio::test]
+async fn repeated_expectation_fields_are_one_list_over_http2_too() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let paused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "100-continue"), ("expect", "foo=bar")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        paused.answered_early,
+        "the h2 frontend answered only the first `expect` field line and waited for the body"
+    );
+    assert_eq!(paused.response.status, 417);
+    assert!(
+        paused.informational.is_empty(),
+        "repeated expectation fields were half-answered over h2: {:?}",
+        paused.informational
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// The interim answer this frontend owed before and never sent: a client that paused after its
+/// HEADERS frame with `Expect: 100-continue` gets a `100` while the stream is still open, then the
+/// handler's own response once the body arrives.
+#[tokio::test]
+async fn a_supported_expectation_earns_an_informational_response_over_http2() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let paused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "100-continue")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert_eq!(
+        paused.informational,
+        vec![100],
+        "a paused h2 stream holding a supported expectation was never answered"
+    );
+    assert!(
+        !paused.answered_early,
+        "the final response arrived before the body was ever sent"
+    );
+    assert_eq!(
+        (paused.response.status, paused.response.body.as_str()),
+        (200, "handler:5"),
+        "the request was not served after its expectation was met"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    // One expectation per request: a second stream that makes none is served with no interim at
+    // all, so the answer is not a property of the connection.
+    let plain = client
+        .paused_body("PUT", "/upload", &[], b"abc", Duration::from_millis(300))
+        .await;
+    assert!(
+        plain.informational.is_empty(),
+        "a request with no Expect was answered with an interim: {:?}",
+        plain.informational
+    );
+    assert_eq!(
+        (plain.response.status, plain.response.body.as_str()),
+        (200, "handler:3")
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// A `route_stream` route is dispatched from the HEADERS frame, so on this frontend the expectation
+/// is settled before that dispatch and both answers carry over to it: the refusal never enters the
+/// handler, and the interim arrives exactly once while no DATA frame has been written. A frontend
+/// that honoured `Expect` only on its buffered routes would pass every test above and fail here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_route_answers_its_expectation_before_it_dispatches() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let mut app = AetherApp::new();
+    let counter = Arc::clone(&entered);
+    app.route_stream(Method::Put, "/upload", move |mut req: RequestContext| {
+        let entered = Arc::clone(&counter);
+        async move {
+            entered.fetch_add(1, Ordering::SeqCst);
+            let mut bytes = 0usize;
+            while let Some(chunk) = req.body_stream().expect("lane").next_chunk().await {
+                match chunk {
+                    Ok(chunk) => bytes += chunk.len(),
+                    Err(error) => return Response::text_dynamic(format!("error: {error}")),
+                }
+            }
+            Response::text_dynamic(format!("streamed:{bytes}"))
+        }
+    });
+
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let refused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "foo=bar")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        refused.answered_early,
+        "a streamed h2 route waited for DATA before refusing the expectation"
+    );
+    assert_eq!(refused.response.status, 417);
+    assert!(
+        refused.informational.is_empty(),
+        "an unsupported expectation on a streamed route was answered with an interim: {:?}",
+        refused.informational
+    );
+    assert_eq!(
+        entered.load(Ordering::SeqCst),
+        0,
+        "a streamed handler ran for a request refused on its expectation"
+    );
+
+    let accepted = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", "100-continue")],
+            b"hello",
+            Duration::from_secs(2),
+        )
+        .await;
+    assert_eq!(
+        accepted.informational,
+        vec![100],
+        "a streamed h2 route must answer its supported expectation exactly once"
+    );
+    assert!(
+        !accepted.answered_early,
+        "the streamed route answered before its body was sent"
+    );
+    assert_eq!(
+        (accepted.response.status, accepted.response.body.as_str()),
+        (200, "streamed:5"),
+        "the streamed body was not served after its expectation was met"
+    );
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// An `Expect` field that names nothing (RFC 9110 §5.5's `#` rule drops the empty elements) is no
+/// expectation: the stream earns neither an interim nor a refusal, and the body is asked for as if
+/// the field had not been sent.
+#[tokio::test]
+async fn an_empty_expectation_list_owes_nothing_over_http2() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let paused = client
+        .paused_body(
+            "PUT",
+            "/upload",
+            &[("expect", ",")],
+            b"hello",
+            Duration::from_millis(300),
+        )
+        .await;
+    assert!(
+        !paused.answered_early,
+        "an empty expectation list was answered over h2"
+    );
+    assert!(paused.informational.is_empty());
+    assert_eq!(
+        (paused.response.status, paused.response.body.as_str()),
+        (200, "handler:5")
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// RFC 9112 §9.3.3 answers a client that stopped, not a client that never started. A stream whose
+/// HEADERS frame already ended the body has nothing pending, so a `100` over it would be noise:
+/// the request is served straight through, exactly as the HTTP/1 frontend serves a request that
+/// already arrived whole.
+#[tokio::test]
+async fn a_stream_that_already_ended_its_body_earns_no_informational_over_http2() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(expectation_upload_app(Arc::clone(&ran)).enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let sent = client
+        .ended_at_head(
+            "PUT",
+            "/upload",
+            &[("expect", "100-continue")],
+            Duration::from_secs(2),
+        )
+        .await;
+    assert!(
+        sent.answered_early,
+        "a stream with no pending body was not answered from its head"
+    );
+    assert!(
+        sent.informational.is_empty(),
+        "an interim was sent for a body that had already ended: {:?}",
+        sent.informational
+    );
+    assert_eq!(
+        (sent.response.status, sent.response.body.as_str()),
+        (200, "handler:0"),
+        "a supported expectation cost the request its answer"
+    );
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
 
     client.close().await;
     server.stop().await;

@@ -1,13 +1,15 @@
 //! The response exit: the last place a status, an identifier and a reason phrase can be
 //! corrected before a client reads them.
 //!
-//! Five claims, one per behaviour. A handler-declared error status outside `400..=599` must not
+//! Six claims, one per behaviour. A handler-declared error status outside `400..=599` must not
 //! become a success or an unparseable status line. `X-Request-ID` names one request and one
 //! access-log row, so a handler must not be able to publish a second, different value, and the
 //! `x_request_id` setting must actually gate the field. A `1xx`
 //! from a handler is not a protocol transition — only `101` can be, and the WebSocket tests pin
-//! that separately — so every `1xx` is refused here. And a `413` must carry RFC 9110's phrase
-//! wherever it is built, not only where it happens to go through `canonical_reason`.
+//! that separately — so every `1xx` is refused here. A `413` must carry RFC 9110's phrase
+//! wherever it is built, not only where it happens to go through `canonical_reason`. And the
+//! `code` a handler-declared status earns is derived from that status, so a declared `417` cannot
+//! answer with the generic handler code.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -101,6 +103,32 @@ async fn an_error_status_outside_the_error_range_answers_500() {
     assert_eq!(
         body["error"], "a message written for a status that is not an error",
         "an in-range 4xx keeps its detail"
+    );
+
+    client.shutdown().await;
+}
+
+/// A 417 built by a handler, not by the parser: the `code` field is derived from the status the
+/// error type declared, so a declared expectation refusal carries the expectation code rather than
+/// the generic handler one. This is the same derivation the parser's refusal leans on, and a user
+/// type reaches it without overriding `error_code`.
+#[tokio::test]
+async fn a_declared_expectation_refusal_inherits_the_code_of_its_status() {
+    let mut app = AetherApp::new();
+    app.get_async("/declared-417", |_req: RequestContext| async move {
+        Err::<&'static str, DeclaredStatus>(DeclaredStatus(417))
+    });
+
+    let client = TestClient::start(app).await;
+
+    let res = client.get("/declared-417").send().await;
+    assert_eq!(res.status, 417);
+    assert_eq!(res.status_text, "Expectation Failed");
+    let body: Value = res.json().expect("an error answer is JSON");
+    assert_eq!(body["code"], "E3003", "{body}");
+    assert_eq!(
+        body["error"], "a message written for a status that is not an error",
+        "a 4xx keeps its detail: {body}"
     );
 
     client.shutdown().await;

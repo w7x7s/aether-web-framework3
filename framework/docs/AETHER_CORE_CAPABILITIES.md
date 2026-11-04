@@ -17,9 +17,9 @@ This document specifies the core engineering assets, non-negotiable architectura
 
 ### 1.1 Single-Pass Zero-Copy HTTP/1.1 Parser (`RequestView`)
 - **Location:** `framework/http/src/parser.rs`
-- **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:611`), which returns
+- **Entry point the serving loop calls:** `parse_request_incremental` (`parser.rs:725`), which returns
   the borrowed `RequestView` plus the decoded body and the consumed-byte count. `RequestView::parse`
-  (`parser.rs:44`) is the `Content-Length`-only variant. The app's serving loop does not call it, but
+  (`parser.rs:59`) is the `Content-Length`-only variant. The app's serving loop does not call it, but
   "unused" would be wrong: `framework/runtime/src/worker.rs:32` is a worker loop the runtime crate
   still exports and its own `connection.rs` test target drives, `framework/fuzz/src/lib.rs:87` is the
   fuzz oracle, and the `parser_properties` suite plus the `aether-tests` harness helpers all call it

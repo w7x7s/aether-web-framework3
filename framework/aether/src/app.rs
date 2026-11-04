@@ -139,6 +139,7 @@ pub trait IntoResponseError: Send {
             404 => ErrorCode::E2002RouteNotFound,
             405 => ErrorCode::E2003MethodNotAllowed,
             413 | 431 => ErrorCode::E3002PayloadLimitExceeded,
+            417 => ErrorCode::E3003UnsupportedExpectation,
             _ => ErrorCode::E4003HandlerReturnedError,
         }
     }
@@ -189,6 +190,7 @@ impl IntoResponseError for AetherError {
         match self {
             AetherError::RouteNotFound => 404,
             AetherError::MethodNotAllowed => 405,
+            AetherError::UnsupportedExpectation => 417,
             AetherError::BodyLimitExceeded => 413,
             AetherError::HeaderTooLarge => 431,
             AetherError::Timeout => 504,
@@ -2379,7 +2381,10 @@ impl AetherServer {
                 let mut recv_started: Option<Instant> = None;
                 let mut served_any = false;
                 // Whether the `HTTP/1.1 100 Continue` interim response has been emitted for
-                // the request currently being received. Reset with every completed request,
+                // the buffered path's request currently being received: that head loop reads
+                // the same head again after every socket read, so it needs a latch.
+                // Reset with every completed request, so a pipelined `Expect` still earns its
+                // own interim response.
                 // so a pipelined `Expect` still earns its own interim response.
                 let mut continue_sent = false;
                 // The connection's memory registration, tracked beside `conn_buf` and kept
@@ -2459,11 +2464,17 @@ impl AetherServer {
                             }
                             // RFC 9112 §9.3.3: answer the expectation before the handler runs,
                             // for the same reason the buffered path does — the client is paused
-                            // and the handler is about to become the one waiting on it.
-                            if !continue_sent
-                                && aether_http::parser::awaits_100_continue(
+                            // and the handler is about to become the one waiting on it. The
+                            // pending check is the buffered path's `Ok(None)`: a head plus a body
+                            // that already arrived in full owes no interim answer on either path.
+                            // No latch is needed here, unlike the buffered path: this branch
+                            // splits the head off before the pump below, so one head is
+                            // examined exactly once and the interim decision cannot repeat.
+                            if aether_http::parser::awaits_100_continue(&conn_buf, &limits_clone)
+                                && aether_http::parser::body_is_pending(
                                     &conn_buf,
-                                    &limits_clone,
+                                    header_len,
+                                    framing,
                                 )
                                 && tokio::time::timeout(
                                     limits_clone.write_timeout,
@@ -2471,9 +2482,9 @@ impl AetherServer {
                                 )
                                 .await
                                 .map_or(true, |r| r.is_err())
-                                {
-                                    return;
-                                }
+                            {
+                                return;
+                            }
                             // Everything left in `conn_buf` is body, and how much of it is framed
                             // is the pump's decision, not this loop's.
                             let _ = conn_buf.split_to(header_len);
@@ -2959,6 +2970,10 @@ impl AetherServer {
                                 let mut err_res = match err {
                                     AetherError::HeaderTooLarge => Response::status(431, "Request Header Fields Too Large"),
                                     AetherError::BodyLimitExceeded => Response::status(413, aether_http::response::canonical_reason(413)),
+                                    // The parser refuses an unmet expectation as soon as the head
+                                    // is complete, so this is the branch a paused client is
+                                    // waiting on: it arrives before any body byte is read.
+                                    AetherError::UnsupportedExpectation => Response::status(417, aether_http::response::canonical_reason(417)),
                                     _ => Response::status(400, "Bad Request"),
                                 };
                                 err_res.headers.push(("Connection", "close".to_string()));

@@ -32,11 +32,12 @@
 | **`E2003`** | `MethodNotAllowed` | الفعل المستخدم (مثل `POST`) غير مفعل للمسار (HTTP 405) | تفعيل الفعل المطلوب عبر `app.post(...)` أو تعديل طلب العميل |
 | **`E3001`** | `MalformedRequest` | طلب HTTP غير متوافق مع قواعد RFC 9112 أو محاولة تهريب (Smuggling) | التحقق من سلامة عميل HTTP والتأكد من إرسال ترويسات قياسية |
 | **`E3002`** | `PayloadLimitExceeded` | حجم الترويسات أو جسم الطلب تجاوز الحد المسموح | زيادة `max_body_bytes` في `AetherConfig` |
+| **`E3003`** | `UnsupportedExpectation` | حقل `Expect` يسمّي توقّعًا لا يلبّيه الخادم (RFC 9110 §10.1.1)، أو قائمة تخلط متوقّعًا مدعومًا (`100-continue`) بمتوقّع غير مدعوم — والقائمة كلّها وعد واحد | أرسل `Expect: 100-continue` وحده أو احذف الحقل. الرفض `417` يصدر من رأس الطلب قبل قراءة أي بايت من الجسم، على الواجهتين HTTP/1.1 وHTTP/2، ولهذا كان الغرض من التوقّع محفوظًا: جسمٌ لا يحتاج الخادم إليه لا يُرسَل |
 | **`E4001`** | `DeserializationFailed` | حقول الـ JSON لا تتطابق مع بنية الـ Struct في Rust | مطابقة أسماء وأنواع الحقول في الـ Struct مع الـ Payload |
 | **`E4002`** | `ValidationFailed` | فشل في قيود التحقق من صحة المدخلات (SIMD Validator) | تصحيح البيانات المدخلة لتوافق الشروط المطلوبة |
-| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:123-220`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
+| **`E4003`** | `HandlerReturnedError` | الـ Handler أرجع `Err` وخطؤه اختار حالة **4xx** لا يغطّيها رمز أدقّ: `&'static str` و`String` (400) و`AetherError::Custom` (400) — كلها تُرسل رسالتها على السلك (`aether/src/app.rs:123-222`) | طبّق `IntoResponseError::error_status` على نوع خطأك لتحصل على حالة أخرى، أو أرجع `Response` مباشرة. يثبّته `a_handler_error_answers_400_and_says_so_in_the_body` |
 | **`E5001`** | `DependencyCycle` | حلقة مغلقة دائرية في شجرة حقن التبعيات (DAG) | فك الاعتمادية الدائرية بين الخدمات في الـ Graph؛ وإن أرجعه الـ Handler كخطأ فهو **500** مع `E5001` ورسالة مخفّاة |
-| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:187-201`، والرموز في `core/src/error.rs:33` و`core/src/error.rs:37`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ ومنذ 2026-10-27 لا تُهمَل الرسالة المخفية: تُسلَّم إلى مراسل الأخطاء إن ثُبِّت عبر `aether::set_error_reporter`، مقترنة بمعرّف `X-Request-ID` نفسه (انظر §أ) |
+| **`E5002`** | `InternalServerError` | خطأ Handler اختار حالة **5xx**: `AetherError::Io` ← 500 و`AetherError::Timeout` ← 504 (`aether/src/app.rs:188-203`، والرموز في `core/src/error.rs:37` و`core/src/error.rs:41`). صار يُرسل على السلك منذ 2026-10-24، بينما كان رمزًا لا يُرسل أبدًا لأن `Err` كلها كانت تُجبر على 400 مع `E4003` | الحالة 5xx تُخفي رسالة الخطأ ويحمل الجسم عبارة `"Internal Server Error"`؛ ومنذ 2026-10-27 لا تُهمَل الرسالة المخفية: تُسلَّم إلى مراسل الأخطاء إن ثُبِّت عبر `aether::set_error_reporter`، مقترنة بمعرّف `X-Request-ID` نفسه (انظر §أ) |
 
 ---
 
@@ -44,8 +45,8 @@
 
 التطبيق العام الذي كان `impl<T: IntoResponse, E: Display + Send> IntoResponse for Result<T, E>`
 يخمّن: كل `Err` بلا استثناء كان يجيب **400**. الآن الطلب صار `E: IntoResponseError`
-(`aether/src/app.rs:123-165`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
-كما ينفّذه `app.rs:167-263`:
+(`aether/src/app.rs:123-166`)، والسمة تُصرّح بالحالة بدل أن تُخمَن، والجدول التالي هو العقد كاملا
+كما ينفّذه `app.rs:168-265`:
 
 | نوع الخطأ | الحالة | `code` في الجسم | `error` في الجسم |
 | :--- | :--- | :--- | :--- |
@@ -57,6 +58,7 @@
 | `AetherError::RouteNotFound` | 404 | `E2002` | الرسالة نفسها |
 | `AetherError::MethodNotAllowed` | 405 | `E2003` | الرسالة نفسها |
 | `AetherError::BodyLimitExceeded` | 413 | `E3002` | الرسالة نفسها |
+| `AetherError::UnsupportedExpectation` | 417 | `E3003` | الرسالة نفسها |
 | `AetherError::HeaderTooLarge` | 431 | `E3002` | الرسالة نفسها |
 | `AetherError::DependencyCycleDetected(_)` | 500 | `E5001` | `"Internal Server Error"` |
 | `AetherError::Io(_)` | 500 | `E5002` | `"Internal Server Error"` |
@@ -88,6 +90,17 @@ app.get_async("/checkout", || async {
 }); // 400 + `{"error":"Validation failure: cart is empty","code":"E4002"}`
 ```
 
+وللحالة `417` وجهان على السلك، والفرق بينهما مقصود. الرفض الذي يصدره **المحلّل** — حقل `Expect` في
+رأس الطلب يسمّي ما لا يلبّيه الخادم — لا يمرّ بعقد أخطاء الـ Handler أصلا، لأن حلقة الاتصال تجيب قبل
+الاستدعاء بـ `AetherError::UnsupportedExpectation => Response::status(417, aether_http::response::canonical_reason(417))`
+(`app.rs:2976`)، فهي `417 (Expectation Failed)` مع `Connection: close` وبدون جسمٍ يحمل `code`:
+يثبّتها `an_unsupported_expectation_is_refused_before_the_body_is_sent` على HTTP/1.1 و
+`an_unsupported_expectation_is_refused_over_http2_from_the_head` على HTTP/2، وهذه تشترط صراحة أن يكون
+الجسم فارغا. أما الرفض الذي **يُصرّح عنه الـ Handler بنفسه** — `AetherError::UnsupportedExpectation`
+أو `DeclaredStatus(417)` — فيمرّ بالسمة أعلاه فيجيب `417` بجسم JSON حمله `code: "E3003"`، ويثبّته
+`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs`) و
+`a_declared_expectation_refusal_inherits_the_code_of_its_status` (`framework/tests/tests/response_exit.rs`).
+
 حذفان متعمّدان في السمة يجب معرفتهما قبل تصميم خطأ خاص:
 
 1. السمة **ليست** `IntoResponse`، والتطبيق العام لا يطلب `E: IntoResponse`. لو فعلت لأصبحت
@@ -106,7 +119,7 @@ app.get_async("/checkout", || async {
      `aether::IntoResponseError` لا في نص الرسالة.
 
 يثبّت الجدول اختباران على TCP حقيقي: `a_handler_error_answers_400_and_says_so_in_the_body` و
-`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:4135` و`:4171`).
+`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:4520` و`:4556`).
 
 ---
 

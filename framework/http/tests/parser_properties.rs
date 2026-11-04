@@ -10,8 +10,8 @@
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::parser::{
-    BodyFraming, ChunkedBodyDecoder, RequestView, awaits_100_continue, parse_request,
-    parse_request_head,
+    BodyFraming, ChunkedBodyDecoder, RequestView, awaits_100_continue, body_is_pending,
+    parse_request, parse_request_head,
 };
 use proptest::prelude::*;
 
@@ -174,6 +174,13 @@ proptest! {
         }
 
         let _ = awaits_100_continue(&bytes, &l);
+        // The pending-body rule is that check's companion on the frontend that dispatches from the
+        // head, and it is handed a length the caller read from the same buffer: it must survive an
+        // arbitrary buffer, a header length past the end, and a content length that cannot be added.
+        for framing in [BodyFraming::None, BodyFraming::Chunked] {
+            let _ = body_is_pending(&bytes, bytes.len() / 2, framing);
+        }
+        let _ = body_is_pending(&bytes, bytes.len() + 1, BodyFraming::ContentLength(usize::MAX));
 
         // The streaming decoder must also survive arbitrary input: it is the one entry point
         // that keeps state across calls, so a panic there would take a live connection down.

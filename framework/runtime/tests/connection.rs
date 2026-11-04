@@ -113,3 +113,20 @@ async fn a_malformed_request_is_answered_400_and_the_connection_closes() {
         "the rest of the stream is undecidable, so the answer must close: {response:?}"
     );
 }
+
+/// The legacy loop reads the same shared head parser as `aether`, so an unmet expectation is
+/// refused with the status that means it. A rule that answers `417` on one frontend and `400` on
+/// another is two rules, and clients only see one of them.
+#[tokio::test]
+async fn an_unsupported_expectation_is_refused_by_the_legacy_loop() {
+    let addr = serve_once(demo_router()).await;
+    let response = exchange(
+        addr,
+        &["POST /health HTTP/1.1\r\nHost: localhost\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\nhello"],
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 417 "),
+        "the legacy loop did not refuse the unmet expectation: {response:?}"
+    );
+}

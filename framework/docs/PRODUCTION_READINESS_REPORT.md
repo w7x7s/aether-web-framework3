@@ -183,15 +183,15 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 - Preserved and regression-tested smuggling defenses: dual `Content-Length`, `CL`+`TE`,
   malformed/overflowing lengths, unsupported codings, header count (including heap fallback
   above 64 slots) and header-byte budgets.
-- 53 crate tests at the time of this change (87 now), including every-prefix partial input,
+- 53 crate tests at the time of this change (110 passed plus the 1 ignored on this crate's lib line now, re-measured in the twenty-third reading below), including every-prefix partial input,
   pipelining offsets, exact-limit behavior, and hostile input.
 - 2026-10-20: chunked decoding became resumable. `ChunkedBodyDecoder` holds the validated
   offset and the decoded bytes between reads, so a body arriving in pieces is decoded once
   instead of re-decoding the whole buffer after each read; `parse_request_incremental` is the
   connection-loop entry point and `parse_request` is a whole-buffer wrapper. The same change
   added `Expect: 100-continue` (`HTTP/1.1 100 Continue` on a complete head with the body still
-  pending, HTTP/1.0 refused) and made the connection charge the decoder's held bytes to the
-  connection's memory reservation.
+  pending; an HTTP/1.0 head earns no interim and is served when its body arrives) and made
+  the connection charge the decoder's held bytes to the connection's memory reservation.
 - 2026-10-20: the response status line now carries the version of the request it answers
   (`Response::write_http1_to_for_request_version`, wired at the main response site), so a
   HTTP/1.0 client no longer reads `HTTP/1.1` and assume persistence the server has already
@@ -200,7 +200,36 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   default `max_headers_count` moved 64 → 100 field lines (hyper's ceiling); `max_header_bytes`
   is the budget that actually bounds per-line work, and the old default rejected legitimate
   clients without buying anything. Interim/error responses written before the request version
-  is known (`100 Continue`, 408, 431/413/400, the scheduler's 503) still claim `HTTP/1.1`.
+  is known (`100 Continue`, 408, 431/413/417/400, the scheduler's 503) still claim `HTTP/1.1`.
+- 2026-11-04: `Expect` is now one reading shared by both frontends and both verdicts. The
+  expectation is parsed as the RFC 9110 §10.1.1 extension list it is — comma-separated tokens
+  spread over repeated field lines, optional whitespace trimmed, empty elements dropped, and any
+  token the server cannot meet outweighing `100-continue` — and the refusal and the interim both
+  come from that one reading, so a request cannot be refused for one reading of its list and
+  answered with an interim for another. A head carrying an unmeetable token is refused
+  (`AetherError::UnsupportedExpectation`) while the head is still all the server has seen: the
+  HTTP/1 loop answers `417 (Expectation Failed)` with `Connection: close` before a body byte is
+  read, and the HTTP/2 frontend takes the same verdict from the decoded header block before
+  dispatch, streamed routes included. An HTTP/2 `100-continue` now earns a real informational
+  `100` on its stream (RFC 9113 §8.2.3) — the first time this frontend called
+  `send_informational`. What predates this change is the HTTP/1 interim itself and its
+  per-request latch; what is new is that the latch is pinned, because with the latch removed
+  every pre-existing HTTP/1 wire test still passed (measured: 88 of the target's 89) and only
+  the piecewise-body test below failed.
+  Pinned by `an_unsupported_expectation_is_refused_before_the_body_is_sent` on HTTP/1, by
+  `an_unsupported_expectation_is_refused_over_http2_from_the_head`,
+  `a_supported_expectation_earns_an_informational_response_over_http2` and
+  `a_streamed_h2_route_answers_its_expectation_before_it_dispatches` on HTTP/2, by
+  `a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole` for the streamed
+  no-interim rule, by `the_field_line_ceiling_outranks_the_expectation_over_http2` for the
+  field-line ceiling outranking the expectation, and by the parser unit tests
+  `test_unsupported_expectation_is_refused_from_the_head_ahead_of_the_body_budget`,
+  `test_header_count_refusal_outranks_the_expectation_refusal` and
+  `test_a_zero_header_budget_refuses_the_one_line_head_that_otherwise_parses`. The once-per-request
+  latch half of the claim above is pinned only by the *pair*
+  `a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece` and
+  `expect_100_continue_is_answered_before_the_body_arrives`; neither alone asserts the latch across a
+  keep-alive pair, so no sentence may credit one of them with it.
 
 ### 4.2 Server (`aether/src/app.rs`, new `aether/src/static_dir.rs`)
 
@@ -212,7 +241,9 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   `max_request_time`; incomplete requests receive `408` and the connection closes. The 5 s
   per-read idle timeout remains. **Superseded 2026-10-27 (track 84):** the receive deadline is now
   its own setting, `max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS`; `max_request_time` bounds
-  handler execution only.
+  handler execution only. **Narrowed again 2026-11-04:** the `408` this bullet promises holds
+  while bytes keep arriving; a buffered body that stops arriving at the socket is closed by the 5 s
+  per-read timeout with no answer at all — PROB-0034.
 - Added `static_dir` and `static_dir_with_cache`: async file I/O, MIME detection, strong ETag,
   `Cache-Control`, conditional GET, no directory listing, traversal protection. (Both behaviours
   named as absent there stay the default; `static_dir_with_options` opts into a listing and into
@@ -652,7 +683,21 @@ signed-cookie wire tests: unit **446**, integration **383** across 30 targets, d
 runs, 63 `test result:` lines, total **848 passed / 0 failed / 1 ignored**. Five tests moved and exactly
 one target moved with them — `tests/http2_e2e.rs` 67 → 72 — because the work was tests, not code: no
 crate gained a unit test, no lane entered or left the census, and the doc lane still holds track 114's
-three cookie examples. This describes the tree in the repository now.
+three cookie examples. This described the tree until track 116; the twenty-third reading below
+supersedes it.
+
+Re-measured a twenty-third time 2026-11-04, same method, on the tree that carries track 116's
+`Expect` work: unit **450** over 19 unit runs, integration **406** across 30 targets, doc **19** over
+14 doc runs, 63 `test result:` lines, total **875 passed / 0 failed / 1 ignored**. The cross-check
+still agrees: the 63 `running N tests` lines sum to **876**, which is 875 plus the single ignored
+test. Unit grew 446 → 450 — four new `aether-http` cases, taking that crate's lib line to 110 passed
+plus 1 ignored — and integration grew 383 → 406 in exactly the three targets this track touched:
+`tests/http_e2e.rs` 78 → 89, `tests/http2_e2e.rs` 72 → 80, `tests/streaming_request.rs` 10 → 12. Each
+prior figure was re-derived by counting `#[test]` attributes in that file at the committed tree and
+the same count on this one reproduces the log's number for all three (89, 80, 12), which is what makes
+the split a measurement rather than an inference from the total. No lane entered or left the census,
+and the doc lane still holds track 114's three cookie examples. This describes the tree in the
+repository now.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -681,7 +726,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:939`; PROB-0022, closed).
+`framework/aether/src/http2.rs:983`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -867,11 +912,15 @@ build took 44.26 s.
    disagree, and `csp_hash_sha256` produces the `'sha256-…'` form. Track 96's register record lists
    its unit and wire tests. What survives of this row is the first clause: the whole thing is
    opt-in, and an app that configures no policy sends no `Content-Security-Policy` header.
-9. **The receive deadline covers body upload** — by design, and it is its own setting. A body
-   that has not finished arriving inside `ServerLimits::receive_timeout` is refused: on a buffered
+9. **The receive deadline covers body upload** — by design, and it is its own setting, with one
+   hole named by PROB-0034. A body that has not finished arriving inside
+   `ServerLimits::receive_timeout` is refused **while bytes keep arriving**: on a buffered
    route the server answers `408` itself, on a streamed one the deadline fails the lane and
    `BodyError::Timeout` reaches the handler's read (which is what track 100 bounds a slow upload
-   with). A legitimately slow large upload therefore needs a larger
+   with). A buffered body that stops arriving at the socket entirely is the exception, and it is a
+   defect, not a design: the per-read timeout closes the connection before the receive budget is
+   ever consulted (measured 2026-11-04: EOF at 5.005 s with no body byte sent, 5.003 s with three of
+   five, 5.002 s even at the default 30 s budget). A legitimately slow large upload therefore needs a larger
    `AETHER_MAX_RECEIVE_TIME_SECS`, and the second clause as this list used to state it —
    "configurable only through the shared request-timeout setting" — is false:
    `AetherConfig::max_receive_time` is separate from `max_request_time`, which bounds handler
@@ -936,14 +985,14 @@ lockfile. No dependency was removed.
 
 1. ~~Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).~~
    **Delivered 2026-10-24 (D9), in the framework's own shape.** The bound is a local trait,
-   `E: IntoResponseError` (`framework/aether/src/app.rs:123-165`), not `IntoResponse for
+   `E: IntoResponseError` (`framework/aether/src/app.rs:123-166`), not `IntoResponse for
    AetherError`:
    re-bounding the blanket to `E: IntoResponse` was measured to answer an `Err` with **200**,
    because the same blanket serves `&'static str`, whose response is a successful plain-text one.
    The error type declares its status — `&'static str`/`String` at
-   `framework/aether/src/app.rs:167-185`, `AetherError` at `framework/aether/src/app.rs:187-220`
+   `framework/aether/src/app.rs:168-186`, `AetherError` at `framework/aether/src/app.rs:188-222`
    (`Io`/`DependencyCycleDetected` 500, `Timeout` 504) — the blanket impl at
-   `framework/aether/src/app.rs:222-263` builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
+   `framework/aether/src/app.rs:224-265` builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
    message while handing it to the reporter (PROB-0009). Pinned by
    `a_handler_error_answers_400_and_says_so_in_the_body` and
    `typed_handler_errors_answer_their_own_class`.

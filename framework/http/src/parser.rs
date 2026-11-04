@@ -36,6 +36,21 @@ fn ows_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c == ' ' || c == '\t')
 }
 
+/// [`ows_trim`]'s rule for a byte slice. Header values stay borrowed bytes until a consumer
+/// decides what they mean, and a field read with `str::trim` would accept padding this parser
+/// refuses everywhere else.
+fn ows_trim_bytes(s: &[u8]) -> &[u8] {
+    let mut start = 0;
+    let mut end = s.len();
+    while start < end && matches!(s[start], b' ' | b'\t') {
+        start += 1;
+    }
+    while end > start && matches!(s[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    &s[start..end]
+}
+
 impl<'req> RequestView<'req> {
     /// Parses a request whose body is framed by `Content-Length` only.
     ///
@@ -406,7 +421,10 @@ fn parse_head_into<'req>(
     // RFC 9112 بند 6.3: حظر الجمع بين Transfer-Encoding و Content-Length (منع ثغرات CL.TE و TE.CL)
     // The array is ceiling-sized on the attempt that gets here, so this can only decide the
     // case `max_headers_count` below 1 (the budget is floored at 1 slot to keep httparse's
-    // own precondition) — the count limit stays enforced either way.
+    // own precondition) — the count limit stays enforced either way. That one case is what
+    // `test_a_zero_header_budget_refuses_the_one_line_head_that_otherwise_parses` pins: deleting
+    // this check leaves the 431 verdict to [`RequestView::parse_head`]'s ceiling attempt above,
+    // which a zero budget still reaches, but only for a head with more than one field line.
     if headers.len() > limits.max_headers_count {
         return Err(AetherError::HeaderTooLarge);
     }
@@ -415,6 +433,17 @@ fn parse_head_into<'req>(
     }
     if te_count > 0 && !allow_transfer_encoding {
         return Err(AetherError::MalformedRequest);
+    }
+    // RFC 9110 §10.1.1: a server that receives an expectation-extension it cannot meet answers
+    // `417 (Expectation Failed)` rather than processing the request. This sits below the grammar
+    // and header-count refusals above and above the body-length refusal below, and that ordering
+    // is the whole claim: a head that cannot be framed is malformed whatever it promised, and a
+    // request already refused on its expectation must not be answered with a body-size verdict it
+    // never reached. Placed here rather than in [`validate_framed_head`] because every reader of a
+    // head - the buffered loop, the streaming loop and the `Content-Length`-only legacy entry
+    // point - passes through this function, so none can serve an unmet promise.
+    if expectation_of(&headers) == Expectation::Unsupported {
+        return Err(AetherError::UnsupportedExpectation);
     }
     if let Some(cl) = content_length
         && cl > limits.max_body_bytes
@@ -473,31 +502,107 @@ struct RequestHead<'req> {
     te_other: bool,
 }
 
-/// True when a *complete* request head has arrived, the body it frames is still
-/// incomplete, and the client asked for an interim response with
-/// `Expect: 100-continue`.
+/// What the `Expect` field of one request asks the server to do before the body is read.
 ///
-/// RFC 9112 §9.3.3 keeps `Expect` semantics in HTTP/1.1 and later, so an HTTP/1.0 request
-/// never earns one. The check is head-only by design: the whole point of the expectation
-/// is to let a client skip sending a body the server would reject, so answering it after
-/// buffering the body would defeat it.
-pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
-    let Ok(Some((head, _))) = RequestView::parse_head(buf, limits, true) else {
-        return false;
-    };
-    if head.version != 1 || head.version_minor < 1 {
-        return false;
+/// This is the single reading of the field on both frontends: the HTTP/1 parser feeds it the
+/// borrowed header lines of a head, the HTTP/2 bridge feeds it the `http::HeaderMap` of a
+/// HEADERS frame. Neither can therefore answer an expectation differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expectation {
+    /// No `Expect` field at all, or only empty list elements. Nothing is owed.
+    Absent,
+    /// Every non-empty element names `100-continue`, which this server supports.
+    Continue,
+    /// At least one element names an expectation this server cannot meet.
+    Unsupported,
+}
+
+/// Classify the `Expect` field values of one request.
+///
+/// The value is a comma-separated list of expectation tokens, so a value that merely *contains*
+/// the token (`100-continue-x`, `x100-continue`) or quotes it (`"100-continue"`) is a different
+/// expectation. Empty elements are skipped the way RFC 9110 §5.5's `#` rule skips them, so
+/// `Expect: , 100-continue` still reads as one expectation, while a list that mixes a supported
+/// and an unsupported element reads as unsupported: the field promises that *every* element is
+/// met before the body is sent, so answering the interim for half of it would be a lie.
+pub fn classify_expectation<'a, I>(values: I) -> Expectation
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    let mut saw_continue = false;
+    let mut saw_unsupported = false;
+    for value in values {
+        for element in value.split(|byte| *byte == b',') {
+            let element = ows_trim_bytes(element);
+            if element.is_empty() {
+                continue;
+            }
+            if element.eq_ignore_ascii_case(b"100-continue") {
+                saw_continue = true;
+            } else {
+                saw_unsupported = true;
+            }
+        }
     }
-    head.headers.iter().any(|h| {
-        // `Expect` is a comma-separated list of expectation tokens, so a value that
-        // merely *contains* the token (`100-continue-x`, `x100-continue`) is a different
-        // expectation and must not trigger an interim response.
-        h.name.eq_ignore_ascii_case("expect")
-            && std::str::from_utf8(h.value).is_ok_and(|v| {
-                v.split(',')
-                    .any(|tok| ows_trim(tok).eq_ignore_ascii_case("100-continue"))
-            })
-    })
+    if saw_unsupported {
+        Expectation::Unsupported
+    } else if saw_continue {
+        Expectation::Continue
+    } else {
+        Expectation::Absent
+    }
+}
+
+/// The expectation one set of header lines makes. The refusal in [`parse_head_into`] and
+/// [`awaits_100_continue`] both read the field through here, so a request cannot be refused for
+/// one reading of its list and answered with an interim for another.
+fn expectation_of(headers: &HeaderMap<'_>) -> Expectation {
+    classify_expectation(
+        headers
+            .iter()
+            .filter(|h| h.name.eq_ignore_ascii_case("expect"))
+            .map(|h| h.value),
+    )
+}
+
+/// True when a *complete* request head has arrived, the body it frames is still incomplete,
+/// and the client asked for an interim response with `Expect: 100-continue`.
+///
+/// RFC 9112 §9.3.3 keeps `Expect` semantics in HTTP/1.1 and later and forbids a 1xx for an
+/// HTTP/1.0 request, so a supported expectation on that version is answered by serving the
+/// request rather than by an interim response. The check is head-only by design: the whole point
+/// of the expectation is to let a client skip sending a body the server would reject, so
+/// answering it after buffering the body would defeat it.
+///
+/// A head whose expectation this server cannot meet never reads true here: [parse_head_into]
+/// refuses it with `AetherError::UnsupportedExpectation` before any body is read, and that
+/// refusal is the answer the client needs, not an interim one.
+pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
+    match RequestView::parse_head(buf, limits, true) {
+        Ok(Some((head, _))) => {
+            expectation_of(&head.headers) == Expectation::Continue
+                && head.version == 1
+                && head.version_minor >= 1
+        }
+        _ => false,
+    }
+}
+/// True while the body that a complete head frames has not all arrived.
+///
+/// The interim answer exists because a client paused to wait for it, so a request that is already
+/// whole owes nothing: the buffered loop reaches [`awaits_100_continue`] only after
+/// [`parse_request_incremental`] returned `Ok(None)`, which is this same rule for a loop that
+/// reads the body before dispatching. A frontend that dispatches from the head knows only the
+/// framing and how many bytes it holds, so the rule is stated here in those terms.
+///
+/// A chunked body is reported pending. Its completeness belongs to [`ChunkedBodyDecoder`], the one
+/// place the chunk framing rules live, and a second scan here could only disagree with it.
+pub fn body_is_pending(buf: &[u8], header_len: usize, framing: BodyFraming) -> bool {
+    match framing {
+        BodyFraming::None => false,
+        BodyFraming::ContentLength(len) => buf.len() < header_len.saturating_add(len),
+        BodyFraming::Chunked => true,
+    }
 }
 
 /// One decoded request: the borrowed head view, the owned body when the framing produced one
@@ -577,6 +682,16 @@ fn body_framing(head: &RequestHead<'_>) -> Result<BodyFraming, AetherError> {
     Ok(BodyFraming::Chunked)
 }
 
+/// Validate the head and decide how its body is framed.
+///
+/// The `Expect` promise is honoured one level below, inside the head parser, because every reader
+/// of a head passes there; this function is the shared remainder, so a streamed and a buffered
+/// request cannot disagree about framing.
+fn validate_framed_head(head: &RequestHead<'_>) -> Result<BodyFraming, AetherError> {
+    validate_head(head)?;
+    body_framing(head)
+}
+
 /// Parse a complete request head without waiting for its body.
 ///
 /// This is the streaming entry point: the head carries everything routing and the security gates
@@ -592,8 +707,7 @@ pub fn parse_request_head<'req>(
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
         return Ok(None);
     };
-    validate_head(&head)?;
-    let framing = body_framing(&head)?;
+    let framing = validate_framed_head(&head)?;
     Ok(Some(StreamingHead {
         view: RequestView::from_head(head, &[]),
         header_len,
@@ -616,8 +730,7 @@ pub fn parse_request_incremental<'req>(
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
         return Ok(None);
     };
-    validate_head(&head)?;
-    let framing = body_framing(&head)?;
+    let framing = validate_framed_head(&head)?;
 
     if framing == BodyFraming::None {
         return Ok(Some((RequestView::from_head(head, &[]), None, header_len)));
@@ -1909,8 +2022,9 @@ mod tests {
             b"PUT /f HTTP/1.1\r\nHost: t\r\nEXPECT: 100-Continue\r\nContent-Length: 5\r\n\r\n",
             &limits
         ));
-        // Comma-separated expectation lists still contain the token.
-        assert!(awaits_100_continue(
+        // A list that mixes the supported token with one this server cannot meet is refused, not
+        // answered: `Expect` promises every element is met before the body is sent.
+        assert!(!awaits_100_continue(
             b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: other, 100-continue\r\nContent-Length: 5\r\n\r\n",
             &limits
         ));
@@ -1926,6 +2040,204 @@ mod tests {
         assert!(!awaits_100_continue(
             b"PUT /f HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\n\r\n",
             &limits
+        ));
+    }
+
+    /// Every shape the `Expect` value can arrive in is decided here, by the one function both
+    /// frontends call, so no frontend has to re-read the list rule to answer.
+    #[test]
+    fn test_classify_expectation_reads_the_value_as_a_list_of_tokens() {
+        let classify = |values: &[&[u8]]| classify_expectation(values.iter().copied());
+        assert_eq!(classify(&[]), Expectation::Absent);
+        assert_eq!(
+            classify(&[b"100-continue".as_slice()]),
+            Expectation::Continue
+        );
+        // The field name and the token are both case-insensitive.
+        assert_eq!(
+            classify(&[b"100-CONTINUE".as_slice()]),
+            Expectation::Continue
+        );
+        // OWS around an element is not part of the token (RFC 9112 §5.6.1).
+        assert_eq!(
+            classify(&[b"  100-continue \t".as_slice()]),
+            Expectation::Continue
+        );
+        // RFC 9110 §5.5's `#` rule skips empty elements, so a stray comma is not a second
+        // expectation and a list of nothing but commas is no expectation at all.
+        assert_eq!(
+            classify(&[b", 100-continue".as_slice()]),
+            Expectation::Continue
+        );
+        assert_eq!(
+            classify(&[b"100-continue,,".as_slice()]),
+            Expectation::Continue
+        );
+        assert_eq!(classify(&[b",,".as_slice()]), Expectation::Absent);
+        // Two fields naming the same expectation are still one expectation.
+        assert_eq!(
+            classify(&[b"100-continue".as_slice(), b"100-continue".as_slice()]),
+            Expectation::Continue
+        );
+        assert_eq!(classify(&[b"foo=bar".as_slice()]), Expectation::Unsupported);
+        // A token that merely contains the supported one, or quotes it, is a different
+        // expectation; so is padding that OWS does not cover.
+        assert_eq!(
+            classify(&[b"100-continue-x".as_slice()]),
+            Expectation::Unsupported
+        );
+        assert_eq!(
+            classify(&[b"x100-continue".as_slice()]),
+            Expectation::Unsupported
+        );
+        assert_eq!(
+            classify(&[b"\"100-continue\"".as_slice()]),
+            Expectation::Unsupported
+        );
+        assert_eq!(
+            classify(&["\u{a0}100-continue".as_bytes()]),
+            Expectation::Unsupported
+        );
+        // Half a promise is not a met one: a list containing an unsupported element refuses even
+        // when the supported token is in it.
+        assert_eq!(
+            classify(&[b"100-continue, foo".as_slice()]),
+            Expectation::Unsupported
+        );
+        assert_eq!(
+            classify(&[b"foo".as_slice(), b"100-continue".as_slice()]),
+            Expectation::Unsupported
+        );
+    }
+
+    /// RFC 9110 §10.1.1 makes the refusal a verdict about the head, so it arrives before the body
+    /// is read and before any verdict about that body - and the grammar refusals still arrive
+    /// before it, because a head that cannot be framed has no promise to judge yet.
+    #[test]
+    fn test_unsupported_expectation_is_refused_from_the_head_ahead_of_the_body_budget() {
+        let limits = ServerLimits::default();
+        let pending = b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\n";
+        assert!(matches!(
+            parse_request(pending, &limits),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+        // The paused client is not answered with an interim on the way to the refusal.
+        assert!(!awaits_100_continue(pending, &limits));
+
+        let with_body =
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\nhello";
+        assert!(matches!(
+            parse_request(with_body, &limits),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+        // The streaming reader and the `Content-Length`-only legacy reader refuse identically: they
+        // parse the same head, so neither can dispatch a handler on an unmet promise.
+        assert!(matches!(
+            parse_request_head(with_body, &limits),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+        assert!(matches!(
+            RequestView::parse(with_body, &limits),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+
+        // The expectation verdict outranks the body budget: the request never reached the point
+        // where its size matters.
+        let one_byte = ServerLimits {
+            max_body_bytes: 1,
+            ..ServerLimits::default()
+        };
+        assert!(matches!(
+            parse_request(with_body, &one_byte),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+        // ...and the budget still stands on its own when the promise is met.
+        assert!(matches!(
+            parse_request(
+                b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello",
+                &one_byte
+            ),
+            Err(AetherError::BodyLimitExceeded)
+        ));
+
+        // HTTP/1.0 forbids the interim response, not the refusal.
+        assert!(matches!(
+            parse_request(
+                b"PUT /f HTTP/1.0\r\nExpect: foo\r\nContent-Length: 5\r\n\r\n",
+                &limits
+            ),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+        // Grammar first: a head that cannot be framed is malformed whatever it expected, so the
+        // `Content-Length` plus `Transfer-Encoding` request still answers 400, not 417.
+        assert!(matches!(
+            parse_request(
+                b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: foo\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+                &limits
+            ),
+            Err(AetherError::MalformedRequest)
+        ));
+        // A request that is not a request at all is not an expectation failure either.
+        assert!(!awaits_100_continue(b"NOT A REQUEST\r\n\r\n", &limits));
+    }
+
+    /// A head this server will not even hold is `431` whatever it promised: the capacity verdict is
+    /// reached before the expectation is judged. Measured shape of the claim, stated precisely — on
+    /// the shipped sizing that verdict comes from `parse_head`'s ceiling-sized attempt, which sits
+    /// above every check in `parse_head_into`; the count check inside `parse_head_into` is the
+    /// belt-and-braces that answers when the array is not capped to the ceiling. Injecting the
+    /// reordering alone is therefore behaviourally identical on the shipped tree (measured: this test
+    /// stayed green), and injecting it on top of an uncapped estimate turns this verdict into `417`
+    /// and fails here (measured, at this file's `over_limit` assertion).
+    #[test]
+    fn test_header_count_refusal_outranks_the_expectation_refusal() {
+        let tight = ServerLimits {
+            max_headers_count: 1,
+            ..ServerLimits::default()
+        };
+        let over_limit =
+            b"PUT /f HTTP/1.1\r\nHost: t\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\n";
+        assert!(
+            matches!(
+                parse_request(over_limit, &tight),
+                Err(AetherError::HeaderTooLarge)
+            ),
+            "a head past max_headers_count must answer 431, not 417"
+        );
+        assert!(!awaits_100_continue(over_limit, &tight));
+
+        assert!(matches!(
+            parse_request(over_limit, &ServerLimits::default()),
+            Err(AetherError::UnsupportedExpectation)
+        ));
+    }
+
+    /// The shape the count check inside [`parse_head_into`] is the only authority for. The sizing
+    /// above caps the slot array at `max_headers_count.max(1)`, so with any nonzero budget a head
+    /// that reaches that check can never hold more entries than the budget allows — a head past a
+    /// nonzero budget is refused by `parse_head`'s ceiling attempt instead. A zero budget means
+    /// "no field line is acceptable", and httparse still completes a one-line head into the single
+    /// slot the budget is floored to, so nothing but that check refuses it.
+    #[test]
+    fn test_a_zero_header_budget_refuses_the_one_line_head_that_otherwise_parses() {
+        let zero = ServerLimits {
+            max_headers_count: 0,
+            ..ServerLimits::default()
+        };
+        let one_line = b"PUT /f HTTP/1.1\r\nHost: t\r\n\r\n";
+        assert!(
+            matches!(
+                parse_request(one_line, &zero),
+                Err(AetherError::HeaderTooLarge)
+            ),
+            "a zero header budget must refuse even the single field line httparse can fit"
+        );
+
+        // The same head under the default budget is served, so the refusal above is the budget's
+        // doing and not the shape of the head.
+        assert!(matches!(
+            parse_request(one_line, &ServerLimits::default()),
+            Ok(Some(_))
         ));
     }
 

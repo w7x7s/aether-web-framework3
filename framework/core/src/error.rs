@@ -6,6 +6,9 @@ pub enum AetherError {
     HeaderTooLarge,
     BodyLimitExceeded,
     MalformedRequest,
+    /// `Expect` named an expectation-extension this server cannot meet (RFC 9110 §10.1.1).
+    /// Answered `417`, never `400`: the request grammar is fine, the promise is not.
+    UnsupportedExpectation,
     RouteNotFound,
     MethodNotAllowed,
     ValidationFailed(String),
@@ -26,6 +29,7 @@ impl AetherError {
                 ErrorCode::E3002PayloadLimitExceeded
             }
             AetherError::MalformedRequest => ErrorCode::E3001MalformedRequest,
+            AetherError::UnsupportedExpectation => ErrorCode::E3003UnsupportedExpectation,
             AetherError::RouteNotFound => ErrorCode::E2002RouteNotFound,
             AetherError::MethodNotAllowed => ErrorCode::E2003MethodNotAllowed,
             AetherError::ValidationFailed(_) => ErrorCode::E4002ValidationFailed,
@@ -63,6 +67,12 @@ impl AetherError {
             AetherError::BodyLimitExceeded => diag
                 .with_hint("Payload size exceeded the configured max_body_bytes limit.")
                 .with_suggestion("Increase ServerLimits::max_body_bytes if uploading large files."),
+            AetherError::UnsupportedExpectation => diag
+                .with_hint(
+                    "The Expect field promised an expectation-extension this server does not implement.",
+                )
+                .with_suggestion("Send `Expect: 100-continue`, the one token this server answers.")
+                .with_suggestion("Drop Expect when the client has no expectation to make."),
             AetherError::Serialization(msg) => diag
                 .with_context("Field Validation", msg.clone())
                 .with_hint("JSON structure does not match the target Rust struct DTO.")
@@ -80,6 +90,9 @@ impl fmt::Display for AetherError {
             }
             AetherError::BodyLimitExceeded => write!(f, "Request body exceeded payload limit"),
             AetherError::MalformedRequest => write!(f, "Malformed HTTP request syntax"),
+            AetherError::UnsupportedExpectation => {
+                write!(f, "Expect field names an unsupported expectation")
+            }
             AetherError::RouteNotFound => write!(f, "Route not found"),
             AetherError::MethodNotAllowed => write!(f, "HTTP method not allowed for route"),
             AetherError::ValidationFailed(msg) => write!(f, "Validation failure: {}", msg),

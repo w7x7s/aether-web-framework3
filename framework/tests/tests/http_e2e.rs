@@ -1778,6 +1778,51 @@ async fn expect_100_continue_is_answered_before_the_body_arrives() {
     server.stop().await;
 }
 
+/// One expectation, one answer — and the piecewise body is the only shape that proves it. The latch
+/// lives in the loop that reads the body, so a client that writes every byte at once never re-enters
+/// that branch with a head still pending, and a frontend that answered *per partial read* would look
+/// identical to this server on a single-packet upload. Head, pause, three bytes, pause, then the
+/// rest: three reads of the same complete head, and at most one `100` among them.
+#[tokio::test]
+async fn a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece() {
+    let mut app = AetherApp::new();
+    app.put("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 10\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), client.response(false))
+            .await
+            .expect("no interim response while the body was still pending")
+            .status,
+        100
+    );
+
+    // Three of the ten bytes: the reader needs more data and looks at the same head again.
+    client.send(b"abc").await.unwrap();
+    for _ in 0..8 {
+        assert!(
+            client.poll_response(false).await.is_none(),
+            "the interim response was repeated for a body that arrived in pieces"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    client.send(b"defghij").await.unwrap();
+    let served = client.response(true).await;
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (200, b"got:10".as_slice()),
+        "the split body was not assembled"
+    );
+
+    server.stop().await;
+}
+
 /// The interim response is scoped to HTTP/1.1 expectations, and a request that already
 /// arrived in full must not be preceded by one.
 #[tokio::test]
@@ -1819,6 +1864,346 @@ async fn expect_100_continue_is_not_sent_for_10_or_a_complete_request() {
         (served.status, served.body.as_slice()),
         (200, b"got:5".as_slice())
     );
+
+    server.stop().await;
+}
+
+/// A `/upload` that records every handler entry, so a refusal can be shown to have refused
+/// before dispatch rather than answered only after the route had already run.
+fn upload_counting_entries() -> (AetherApp, Arc<AtomicUsize>) {
+    upload_counting_entries_with(AetherConfig::default())
+}
+
+fn upload_counting_entries_with(config: AetherConfig) -> (AetherApp, Arc<AtomicUsize>) {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut app = AetherApp::with_config(config);
+    let counter = Arc::clone(&ran);
+    app.put("/upload", move |req| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        format!("got:{}", req.body.len())
+    });
+    (app, ran)
+}
+
+/// RFC 9110 §10.1.1: an expectation-extension the server cannot meet is answered `417
+/// (Expectation Failed)` and the request is not processed. The client is paused after the head, so
+/// this is also the proof that the answer does not wait for a body the client was told not to send.
+#[tokio::test]
+async fn an_unsupported_expectation_is_refused_before_the_body_is_sent() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    // Nothing else has been written by this client, so the only possible answer is the refusal.
+    let refusal = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("no response while the client was paused on its expectation");
+    assert_eq!(refusal.status, 417);
+    assert_eq!(refusal.version, "HTTP/1.1");
+    assert_eq!(refusal.header("Connection"), Some("close"));
+    // The refusal is the last word on this connection: the rest of the stream is undecidable, so
+    // the socket closes rather than carrying a second request the client may never have intended.
+    client.expect_closed().await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "a handler ran for a request refused on its expectation"
+    );
+
+    server.stop().await;
+}
+
+/// The `Expect` value is a list of tokens, not a substring search: `100-continue-x` names a
+/// different expectation-extension, so it is refused rather than answered with the interim the
+/// text inside it seems to ask for. A server that matched loosely would tell this client to send
+/// a body it is about to reject.
+#[tokio::test]
+async fn an_expectation_token_that_merely_contains_the_supported_one_is_refused() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue-x\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    let answer = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("a near-miss expectation was never answered");
+    assert_eq!(
+        answer.status, 417,
+        "a token containing `100-continue` was treated as that expectation"
+    );
+    client.expect_closed().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    server.stop().await;
+}
+
+/// The refusal judges the promise, not how much of the body had arrived. A client that ignored the
+/// expectation and sent everything anyway still gets `417` - and the answer still has to reach it,
+/// which on Windows means the unread request bytes must not destroy the response.
+#[tokio::test]
+async fn an_unsupported_expectation_refuses_a_body_that_already_arrived() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\nhello")
+        .await
+        .unwrap();
+
+    let refusal = client.response(false).await;
+    assert_eq!(refusal.status, 417);
+    client.expect_closed().await;
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        0,
+        "a handler ran for a request refused on its expectation"
+    );
+
+    server.stop().await;
+}
+
+/// A list of expectations promises *every* element will be met, so one unsupported element is
+/// enough to refuse the whole request: answering the interim for the half this server supports
+/// would tell the client to send a body that is about to be rejected anyway.
+#[tokio::test]
+async fn a_mixed_expectation_list_is_refused_rather_than_half_answered() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue, foo=bar\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    let refusal = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("no response while the client was paused on its expectation");
+    assert_eq!(
+        refusal.status, 417,
+        "a list containing an unsupported expectation was answered with {:?}",
+        refusal.status
+    );
+    client.expect_closed().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    server.stop().await;
+}
+
+/// A promise split over two `Expect` fields is still one list (RFC 9110 §5.5 joins repeated
+/// fields with commas), so the half the server cannot meet refuses the whole request. The second
+/// half of this test is the other side of the same rule: two fields naming the one supported
+/// expectation are one expectation, answered with exactly one interim - not two and not none.
+#[tokio::test]
+async fn repeated_expectation_fields_are_one_list() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+
+    let mut split = Client::connect(server.addr).await;
+    split
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nExpect: foo=bar\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+    let refusal = tokio::time::timeout(Duration::from_secs(5), split.response(false))
+        .await
+        .expect("a split promise was never answered");
+    assert_eq!(
+        refusal.status, 417,
+        "a repeated field naming an unsupported expectation was served rather than refused"
+    );
+    split.expect_closed().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    let mut doubled = Client::connect(server.addr).await;
+    doubled
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+    let interim = tokio::time::timeout(Duration::from_secs(5), doubled.response(false))
+        .await
+        .expect("two fields naming the supported expectation earned no interim");
+    assert_eq!(interim.status, 100);
+    assert!(
+        doubled.poll_response(false).await.is_none(),
+        "a duplicated expectation was answered twice"
+    );
+    doubled.send(b"hello").await.unwrap();
+    let served = doubled.response(true).await;
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (200, b"got:5".as_slice()),
+        "a duplicated supported expectation cost the request its answer"
+    );
+
+    server.stop().await;
+}
+
+/// RFC 9110 §5.5's `#` rule makes an empty element no element at all: `Expect:` carrying nothing
+/// but commas states no expectation, so nothing is owed - neither an interim nor a refusal - and
+/// the request is served as if the field were absent.
+#[tokio::test]
+async fn an_empty_expectation_list_owes_neither_an_interim_nor_a_refusal() {
+    let mut app = AetherApp::new();
+    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.1\r\nHost: test\r\nExpect: ,\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            client.poll_response(false).await.is_none(),
+            "an empty expectation list was answered"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    client.send(b"hello").await.unwrap();
+    let served = client.response(true).await;
+    assert_eq!(
+        (served.status, served.body.as_slice()),
+        (200, b"got:5".as_slice())
+    );
+
+    server.stop().await;
+}
+
+/// HTTP/1.0 forbids the interim response, not the refusal: `417` is an ordinary final answer, so
+/// the version rule that silences a supported expectation must not silence an unmet one.
+#[tokio::test]
+async fn an_unsupported_expectation_is_refused_on_http_10_too() {
+    let (app, ran) = upload_counting_entries();
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /upload HTTP/1.0\r\nExpect: foo\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    let refusal = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("no response while the client was paused on its expectation");
+    assert_eq!(refusal.status, 417);
+    client.expect_closed().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+    server.stop().await;
+}
+
+/// The expectation is judged while the head is being checked, so it outranks the verdict about the
+/// body's size: a request this server has already declined never reaches the budget it would have
+/// blown. Both refusals close the connection, so only the status distinguishes them.
+#[tokio::test]
+async fn an_unmet_expectation_outranks_the_body_budget_it_would_have_breached() {
+    let config = AetherConfig {
+        max_body_bytes: 4,
+        ..AetherConfig::default()
+    };
+    let (app, _) = upload_counting_entries_with(config);
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send_request(
+            "PUT",
+            "/upload",
+            &[("Expect", "foo=bar"), ("Content-Length", "5")],
+            b"hello",
+        )
+        .await
+        .unwrap();
+    let refusal = client.response(false).await;
+    assert_eq!(
+        refusal.status, 417,
+        "an over-budget body was judged before the expectation it was framed with"
+    );
+
+    // The same request with a met expectation reaches the budget verdict instead.
+    let mut sized = Client::connect(server.addr).await;
+    sized
+        .send_request(
+            "PUT",
+            "/upload",
+            &[("Expect", "100-continue"), ("Content-Length", "5")],
+            b"hello",
+        )
+        .await
+        .unwrap();
+    let over_budget = sized.response(false).await;
+    assert_eq!(over_budget.status, 413);
+
+    server.stop().await;
+}
+
+/// A WebSocket upgrade is a request like any other, and the `101` it asks for is a promise about a
+/// protocol this server has not agreed to yet. An unmet expectation refuses the request before that
+/// agreement, so no upgrade is built on a promise the server broke.
+#[tokio::test]
+async fn a_websocket_upgrade_cannot_be_built_on_an_unmet_expectation() {
+    let mut app = AetherApp::new();
+    app.ws("/ws", |_req, mut socket| async move {
+        while let Ok(Some(message)) = socket.recv().await {
+            match message {
+                WsMessage::Text(text) => {
+                    if socket.send_text(&text).await.is_err() {
+                        break;
+                    }
+                }
+                WsMessage::Binary(bytes) => {
+                    if socket.send_binary(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /ws HTTP/1.1\r\nHost: test\r\nExpect: foo\r\nUpgrade: websocket\r\n\
+              Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+
+    let refusal = client.response(false).await;
+    assert_eq!(
+        refusal.status, 417,
+        "an upgrade was accepted over an expectation the server could not meet"
+    );
+    assert_ne!(refusal.header("Upgrade"), Some("websocket"));
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The interim answer is not routed: a client holding a supported expectation is waiting on the
+/// server's willingness to take the body, and that is decided before the path is looked up. The
+/// `404` that follows is the route's own answer, delivered after the body arrived.
+#[tokio::test]
+async fn a_supported_expectation_is_answered_even_on_a_path_with_no_route() {
+    let mut app = AetherApp::new();
+    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"PUT /missing HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    let interim = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+        .await
+        .expect("no interim response while the body was still pending");
+    assert_eq!(interim.status, 100);
+    client.send(b"hello").await.unwrap();
+    assert_eq!(client.response(true).await.status, 404);
 
     server.stop().await;
 }
@@ -4184,6 +4569,11 @@ async fn typed_handler_errors_answer_their_own_class() {
     app.get_async("/deadline", || async {
         Err::<&'static str, AetherError>(AetherError::Timeout)
     });
+    // The same variant the parser raises for an unmet `Expect`, reached here as a handler's own
+    // answer: the status, the code and the message are three separate arms that must agree.
+    app.get_async("/unmet-expectation", || async {
+        Err::<&'static str, AetherError>(AetherError::UnsupportedExpectation)
+    });
 
     let server = TestServer::start(app).await;
 
@@ -4226,6 +4616,22 @@ async fn typed_handler_errors_answer_their_own_class() {
     let deadline = ask(server.addr, "/deadline").await;
     assert_eq!(504, deadline.status);
     assert_eq!("E5002", deadline.json()["code"].as_str().unwrap());
+
+    let expectation = ask(server.addr, "/unmet-expectation").await;
+    assert_eq!(417, expectation.status);
+    let expectation = expectation.json();
+    assert_eq!(
+        "E3003",
+        expectation["code"].as_str().unwrap(),
+        "a 417 must not answer with the payload-budget or generic 4xx code"
+    );
+    assert!(
+        expectation["error"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported expectation"),
+        "a 4xx names the caller's own promise: {expectation}"
+    );
 
     server.stop().await;
 }
