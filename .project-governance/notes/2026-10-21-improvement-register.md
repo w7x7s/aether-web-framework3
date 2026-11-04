@@ -7436,7 +7436,9 @@ one ignored test). Only one target moved: `--test http_e2e` 89 -> 93. No crate g
 no lane entered or left the census. Feature matrix: **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136**, unchanged —
 the only matrix cell this track touched is the *Slow-client protection* row's evidence, and no status
 cell moved (verified by diffing the matrix against the previous commit). PROB-0034 was closed through
-`project_governance_bootstrap.py done`, which logs the removal in `event_log.jsonl`.
+`project_governance_bootstrap.py done`, which logs the removal in `event_log.jsonl`. The open
+problem list is now four items — PROB-0004, PROB-0005, PROB-0011 and PROB-0012 — and every one
+of them is in the owner-gated list `OWNER_VISION.md` names.
 
 **What remains open after this track.**
 - Delivery of the `408` over TLS is unverified: the new tests run on cleartext sockets, and no TLS
