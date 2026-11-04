@@ -2084,12 +2084,24 @@ async fn an_unsupported_expectation_is_refused_before_the_body_is_sent() {
         .unwrap();
 
     // Nothing else has been written by this client, so the only possible answer is the refusal.
-    let refusal = tokio::time::timeout(Duration::from_secs(5), client.response(false))
+    // `true` reads the declared body, so the emptiness below is the wire's `Content-Length: 0`
+    // rather than the client's `expect_body = false` shortcut.
+    let refusal = tokio::time::timeout(Duration::from_secs(5), client.response(true))
         .await
         .expect("no response while the client was paused on its expectation");
     assert_eq!(refusal.status, 417);
     assert_eq!(refusal.version, "HTTP/1.1");
     assert_eq!(refusal.header("Connection"), Some("close"));
+    // The refusal promises nothing to read: 417 is an ordinary final answer whose whole content
+    // is the status, and a body here would be bytes the client must drain before the close it was
+    // told to expect. The HTTP/2 twin (`an_unsupported_expectation_is_refused_over_http2_from_the_head`)
+    // asserts the same emptiness; track 116 recorded that this frontend did not, track 118 pinned it.
+    assert!(
+        refusal.body.is_empty(),
+        "a refusal arrived with a body: {:?}",
+        refusal.body
+    );
+    assert_eq!(refusal.header("Content-Length"), Some("0"));
     // The refusal is the last word on this connection: the rest of the stream is undecidable, so
     // the socket closes rather than carrying a second request the client may never have intended.
     client.expect_closed().await;

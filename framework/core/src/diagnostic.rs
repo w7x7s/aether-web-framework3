@@ -209,3 +209,115 @@ impl ServerBanner {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every code, by value. `ErrorCode` is `Copy`, so a table is the whole enum rather than a
+    /// sample; a new arm without a row here fails the count assertion instead of escaping both
+    /// tests below.
+    const CODES: [ErrorCode; 13] = [
+        ErrorCode::E1001ServerStartupFailed,
+        ErrorCode::E1002InvalidConfig,
+        ErrorCode::E2001RouteCollision,
+        ErrorCode::E2002RouteNotFound,
+        ErrorCode::E2003MethodNotAllowed,
+        ErrorCode::E3001MalformedRequest,
+        ErrorCode::E3002PayloadLimitExceeded,
+        ErrorCode::E3003UnsupportedExpectation,
+        ErrorCode::E4001DeserializationFailed,
+        ErrorCode::E4002ValidationFailed,
+        ErrorCode::E4003HandlerReturnedError,
+        ErrorCode::E5001DependencyCycle,
+        ErrorCode::E5002InternalServerError,
+    ];
+
+    /// `code_str()` is what reaches the wire and the terminal; the variant name is what the
+    /// source reads. A code whose string and name disagree is a diagnostic that points at the
+    /// wrong place in the documentation, and no test compared them before track 118.
+    #[test]
+    fn every_code_string_agrees_with_its_own_variant_name() {
+        assert_eq!(CODES.len(), 13);
+        for code in CODES {
+            let text = code.code_str();
+            assert_eq!(text.len(), 5, "{code:?}");
+            assert!(text.starts_with('E'), "{code:?} -> {text}");
+            assert!(
+                text[1..].bytes().all(|byte| byte.is_ascii_digit()),
+                "{code:?} -> {text}"
+            );
+            assert!(
+                format!("{code:?}").starts_with(text),
+                "the variant name and its code disagree: {code:?} -> {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_title_is_present_and_distinct() {
+        let mut titles = std::collections::BTreeSet::new();
+        for code in CODES {
+            let title = code.title();
+            assert!(!title.trim().is_empty(), "{code:?}");
+            assert!(titles.insert(title), "two codes share the title {title:?}");
+        }
+        assert_eq!(titles.len(), CODES.len());
+    }
+
+    /// The exact rendered shape, not a substring: a report that dropped the context line, moved
+    /// `Reason` or lost its bullet would still satisfy `contains` checks on each fragment.
+    #[test]
+    fn the_terminal_form_renders_every_field_the_builder_accepts() {
+        let diag = Diagnostic::new(
+            ErrorCode::E4001DeserializationFailed,
+            "missing field `name`",
+        )
+        .with_context("Field Validation", "missing field `name`")
+        .with_hint("The body did not match the DTO.")
+        .with_suggestion("Send a `name` string.");
+
+        let expected = concat!(
+            "ERROR [E4001] JSON/Form deserialization failure\n",
+            "  Field Validation: missing field `name`\n",
+            "  Reason : missing field `name`\n",
+            "\n",
+            "  Hint:\n",
+            "  The body did not match the DTO.\n",
+            "\n",
+            "  Try:\n",
+            "  • Send a `name` string.\n",
+        );
+        assert_eq!(diag.format_terminal(false), expected);
+        assert_eq!(
+            diag.to_string(),
+            expected,
+            "Display must be the uncoloured form"
+        );
+
+        let coloured = concat!(
+            "\x1b[1;31mERROR [E4001]\x1b[0m ",
+            "\x1b[1mJSON/Form deserialization failure\x1b[0m\n",
+            "  Field Validation: missing field `name`\n",
+            "  Reason : missing field `name`\n",
+            "\n",
+            "  Hint:\n",
+            "  The body did not match the DTO.\n",
+            "\n",
+            "  Try:\n",
+            "  • Send a `name` string.\n",
+        );
+        assert_eq!(diag.format_terminal(true), coloured);
+    }
+
+    /// A report with no hint and no suggestions is two lines and no empty section headings.
+    #[test]
+    fn an_empty_builder_renders_no_empty_sections() {
+        let plain =
+            Diagnostic::new(ErrorCode::E5002InternalServerError, "boom").format_terminal(false);
+        assert_eq!(
+            plain,
+            "ERROR [E5002] Internal server error\n  Reason : boom\n"
+        );
+    }
+}

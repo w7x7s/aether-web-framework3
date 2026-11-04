@@ -711,7 +711,21 @@ of its declared length, a chunked body short of its final chunk), each answered 
 `Connection: close`, plus the idle keep-alive socket that must still close with no answer. The unit,
 doc and lane counts did not move, because the change is one helper and one read bound in
 `aether/src/app.rs`. Every prior figure was re-derived by counting `#[test]` attributes at the
-committed tree, and the same count on this one reproduces the log's 93 for `http_e2e`.
+committed tree, and the same count on this one reproduces the log's 93 for `http_e2e`. This described the tree
+until track 118; the twenty-fifth reading below supersedes it.
+
+Re-measured a twenty-fifth time 2026-11-04, same method, on the tree that carries track 118's
+diagnostic corrections: unit **463** over 19 unit runs, integration **410** across 30 targets,
+doc **19** over 14 doc runs, 63 `test result:` lines, total **892 passed / 0 failed / 1 ignored**.
+The cross-check agrees: the 63 `running N tests` lines sum to **893**, which is 892 plus the
+single ignored test. Unit grew 450 -> 463 in exactly two crates: `aether-core`'s lib line 8 -> 20
+(eight `error.rs` tests and four `diagnostic.rs` tests over every variant and every code) and
+`aether`'s lib line 96 -> 97 (the twelve-row status, code, detail and redaction cross-product).
+Integration held at 410 because the only wire change adds assertions inside an existing test,
+and the doc lane held because the change writes no example. Every prior figure was re-derived by
+counting `#[test]` attributes at the committed tree and the same count on this one reproduces the
+log's numbers — `error.rs` 0 -> 8, `diagnostic.rs` 0 -> 4, `app.rs` 20 -> 21, `http_e2e.rs`
+93 -> 93. This reading describes the tree that carries track 118.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS

@@ -5060,4 +5060,87 @@ mod tests {
             );
         });
     }
+
+    /// `IntoResponseError` picks the status in this crate and `AetherError::error_code` picks the
+    /// code in `aether-core`. Their agreement was documented on `error_code` and checked nowhere:
+    /// `typed_handler_errors_answer_their_own_class` covers four variants on the wire, and the
+    /// rest could drift one variant at a time. This walks every variant through the *conversion*
+    /// and reads the status, the code in the JSON body, the detail and the redaction together —
+    /// the four facts that made PROB-0009 a contradiction rather than a typo.
+    #[test]
+    fn every_aether_error_answers_the_status_class_its_code_names() {
+        let expected: [(AetherError, u16, &str); 12] = [
+            (AetherError::HeaderTooLarge, 431, "E3002"),
+            (AetherError::BodyLimitExceeded, 413, "E3002"),
+            (AetherError::MalformedRequest, 400, "E3001"),
+            (AetherError::UnsupportedExpectation, 417, "E3003"),
+            (AetherError::RouteNotFound, 404, "E2002"),
+            (AetherError::MethodNotAllowed, 405, "E2003"),
+            (
+                AetherError::ValidationFailed("bad".to_string()),
+                400,
+                "E4002",
+            ),
+            (
+                AetherError::DependencyCycleDetected("cycle".to_string()),
+                500,
+                "E5001",
+            ),
+            (AetherError::Timeout, 504, "E5002"),
+            (
+                AetherError::Io(std::io::Error::other("disk says no")),
+                500,
+                "E5002",
+            ),
+            (
+                AetherError::Serialization("missing".to_string()),
+                400,
+                "E4001",
+            ),
+            (AetherError::Custom("nope".to_string()), 400, "E4003"),
+        ];
+
+        for (error, status, code) in expected {
+            assert_eq!(error.error_status(), status, "{error:?}");
+            assert_eq!(error.error_code().code_str(), code, "{error:?}");
+            assert_eq!(
+                error.to_diagnostic().code.code_str(),
+                code,
+                "the developer's diagnostic and the wire body must name one code: {error:?}"
+            );
+
+            let internal = status >= 500;
+            assert_eq!(
+                internal,
+                code.starts_with("E5"),
+                "a {} status carries {}: {error:?}",
+                if internal { "5xx" } else { "4xx" },
+                code
+            );
+            assert_eq!(
+                error.error_detail().is_some(),
+                !internal,
+                "a 5xx body must redact its detail and a 4xx must send it: {error:?}"
+            );
+            assert_eq!(
+                error.redacted_detail().is_some(),
+                internal,
+                "only a redacted 5xx detail reaches the error reporter: {error:?}"
+            );
+
+            let response = Result::<&'static str, AetherError>::Err(error).into_response();
+            assert_eq!(response.status, status);
+            let body = String::from_utf8_lossy(&response.body);
+            assert!(
+                body.contains(&format!("\"code\":\"{code}\"")),
+                "the answer's own code is missing from its body: {body}"
+            );
+            if internal {
+                assert!(
+                    !body.contains("disk says no"),
+                    "an internal detail reached the wire: {body}"
+                );
+            }
+        }
+    }
 }
