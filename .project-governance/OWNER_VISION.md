@@ -238,20 +238,24 @@ run, not copied from another document.
 `running N tests` lines sum to 876, which is 875 plus the one ignored test). The completeness matrix
 is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
-findings, and its name pass resolves 382 qualified and 1365 bare names. The gate ladder
+findings, and its name pass resolves 382 qualified and 1370 bare names. The gate ladder
 (`bash gates.sh`) passes fmt, clippy, tests, govtests, cite and evidence; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
 open-vs-history consequence of that — and the ladder records that as its designed state. The last
-commit is track 115; everything track 116 changed is still uncommitted.
+two commits are track 116's: `ecaea8d` (the behaviour, its tests and the documents that describe them,
+27 files) and `86b7570` (this record and the ledgers). The working tree is clean apart from two
+governance tool files left deliberately unstaged, whose diff is line-ending normalisation and no
+content change.
 
-**In progress on 2026-11-04 (track 116).** The `Expect` contract: an `Expect` the framework cannot
-honour is refused with `417` on both frontends, `Expect: 100-continue` answers a latch-free interim
-for a streamed body and a latched one for a buffered body, HTTP/1.0 and unknown expectations are
-refused, and the header-count refusal outranks the expectation refusal over h2. Code, tests,
-sensitivity mutants, coordinates and documents are done or nearly done; what is left is the register
-record, the roadmap and index rows, `PROJECT_MAP` refresh, one more full gate run, and the commit
-split. Two items are recorded as refused rather than fixed: the HTTP/1 `417` wire test does not assert
-that the error body is empty (the h2 one does), and `to_diagnostic` is still uncalled workspace-wide.
+**Closed on 2026-11-04 (track 116).** The `Expect` contract is delivered: an `Expect` the framework
+cannot honour is refused with `417` from the head on both frontends, `Expect: 100-continue` answers a
+latch-free interim for a streamed body and a latched one for a buffered body, HTTP/1.0 and unknown
+expectations are refused, and the header-count refusal outranks the expectation refusal over h2. The
+track's own probe then found a defect it refused to bundle — a buffered body that stops arriving is
+closed with no `408` (PROB-0034) — and the four documents that taught the blanket promise were
+narrowed to the three shapes that hold. Two items are recorded as refused rather than fixed: the
+HTTP/1 `417` wire test does not assert that the error body is empty (the h2 one does), and
+`to_diagnostic` is still uncalled workspace-wide.
 
 **What remains, and to whom it belongs.**
 
@@ -264,9 +268,10 @@ that the error body is empty (the h2 one does), and `to_diagnostic` is still unc
   vs Actix is still unattributed), permessage-deflate (deferred by the owner until the framework
   problems are closed and Aether beats Actix by a measured margin), HTTP/3 (a scope decision, not a
   patch — no QUIC engine exists in this workspace), and the confidentiality half of the *Cookies* row.
-- Agent-side, next in line: close track 116's record and commit; fix the paused-body deadline hole
-  above once it is registered; then the improvement register's open items, which the register and
-  `TRACK_INDEX.md` enumerate — read those two, not this file, for the item-by-item list.
+- Agent-side, next in line: fix PROB-0034 (bound the waiting read by the shorter of `read_timeout`
+  and the receive budget's remaining time, then answer `408`), then the improvement register's open
+  items, which the register and `TRACK_INDEX.md` enumerate — read those two, not this file, for the
+  item-by-item list.
 - Deliberately refused: handler macros, hot reload, a `Secret<T>` wrapper, `Upgrade: h2c`, server
   push, and per-request stderr logging for a refused upgrade. The reasons are in roadmap §19.6 and
   they are reasons, not oversights.
