@@ -171,6 +171,113 @@ see whether the process is actually in force rather than only written down:
   work uncommitted, probes live under `C:/tmp`, and the counted measurements run from the sibling
   bench repo whose dependency is a path to this working tree.
 
+### Where the vision currently stands (agent record, 2026-11-04)
+
+Appended by the agent, after the owner's text above (unchanged) and after the 2026-10-24 record
+(unchanged). It is a hand-off, not a claim of completion: it says what the tree does, which of the
+subsystem demands below are still not met, and which of those is blocked on the owner rather than on
+an idea. Every number here was re-derived on 2026-11-04 from this working tree and the last full gate
+run, not copied from another document.
+
+**The six subsystems, read against the code.**
+
+1. *Multi-protocol universal engine* — **delivered.** One listener decides the protocol per
+   connection rather than per socket: `transport::classify` peeks the first bytes and tells a TLS
+   record header and the 24-byte HTTP/2 preface apart, ALPN offers `h2` before `http/1.1`, and both
+   frontends hand the same `ServiceCore` the same request. HTTP/1.1 (pipeline and keep-alive drain),
+   HTTP/2 over cleartext prior knowledge and over TLS, and WebSockets live on one port. What was
+   declined is declined on RFC grounds and named in the matrix, not overlooked: `Upgrade: h2c`
+   (RFC 9113 §3.1 deprecates it and prior-knowledge h2c serves the clients that need it) and server
+   push (RFC 9113 §8.2 and §10.8 deprecate it).
+2. *Zero-copy and SIMD parsing* — **the zero-copy half is delivered; the SIMD half does not exist.**
+   `RequestView` borrows `&'req str` and `&'req [u8]` straight out of the connection buffer, its
+   header slots start on the stack, and framing values stay bytes until something decides what they
+   mean. But `core::arch` has no hit in any `.rs` file in this tree: there is no intrinsic anywhere.
+   `validation/src/simd.rs` is a 64-bit word-at-a-time ASCII scan and its own header says the module
+   name is historical. The matrix prices the row `PARTIALLY_IMPLEMENTED`, and track 113 spent itself
+   deleting four documents that claimed processor instructions.
+3. *Custom arena and thread-local allocation* — **not on the served path.** `aether_core::RequestArena`
+   exists and is unit-tested, and `aether_runtime::handle_connection` builds one per connection — but
+   the facade exports that worker and only its own integration target drives it; `AetherApp`'s serving
+   loop never calls it. The request path allocates against the system allocator, and no
+   `#[global_allocator]` is declared in the framework (the repository's only occurrence is a bench
+   artefact under `framework/docs/perf-baseline/`). So vision §3's "bypass malloc on the hot path" is
+   still a wish, and the copy the parser avoids is paid again when `RequestContext` owns the header
+   field lines — which is PROB-0005, open because fixing it breaks a public field.
+4. *O(1) bitwise routing and fast hashing* — **the bitmask half is delivered, the hashing half is
+   not.** The radix trie matches a method with a `u64` bitmask and derives `Allow` from that same
+   mask, HEAD and OPTIONS folding included. No non-cryptographic hasher is a dependency anywhere in
+   the workspace, so every internal map hashes with the standard library's default. The "1–2 CPU
+   clock cycles" in vision §4 has never been measured here and no document claims it.
+5. *Resilience, backpressure, security hardening* — **the largest delivered area, with two named
+   holes.** Delivered and pinned on the wire rather than in prose: the four RFC 9112 request-target
+   forms on both frontends, the `Content-Length` and `Transfer-Encoding` promises including the
+   smuggling shapes, header and body budgets, `413`/`431` refusals that actually reach the client,
+   per-connection memory priced by capacity, the receive deadline separated from the handler deadline,
+   a handler cancelled when its client goes away, graceful shutdown (GOAWAY drain, WebSocket
+   going-away close frame), offline CRL and OCSP enforcement, trusted-proxy identity, CSRF, bearer
+   authentication, signed cookies over both frontends, and the `Expect` contract including the `417`
+   refusal (track 116, in progress). The holes: a body that simply stops arriving is closed by the
+   5 s per-read timeout instead of being answered `408` by `max_receive_time`, whatever the
+   budget says — measured on this tree on 2026-11-04: EOF after 5.005 s with a 2 s
+   budget and no body byte sent, 5.003 s with three of five bytes, and 5.002 s even at the default 30 s budget,
+   which is what makes it a paused-body hole rather than a short-budget artifact. Registered as PROB-0034 with
+   those numbers, not smoothed into the matrix row's evidence cell. Second hole: all of it is
+   **verified on Windows only.** PROB-0012 stays open because no Linux or macOS host exists on this
+   machine, and the Cross-Platform Rule at the top of this file makes that a requirement, not a
+   footnote.
+6. *Multi-agent architectural analysis* — **in force as process, not as decoration.** Each research
+   cycle records whether an independent reviewer actually ran; experiments are built under `C:/tmp`
+   on an exported tree, per owner ruling 3; and no throughput, latency, CPU or RAM figure enters a
+   record unless the owner measured it, per owner ruling 1. That is precisely why the optimisation
+   half of this vision (steps 6–8, and the F-19/F-20 rows of roadmap §19.4) is paused rather than unsolved: what
+   is missing is a measurement, not an idea.
+
+**What the tree measures at, today.** The suite is **875 passed / 0 failed / 1 ignored** over 63
+`test result:` lines, re-measured on the track-116 tree and cross-checked by a second rule (the
+`running N tests` lines sum to 876, which is 875 plus the one ignored test). The completeness matrix
+is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
+same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
+findings, and its name pass resolves 382 qualified and 1365 bare names. The gate ladder
+(`bash gates.sh`) passes fmt, clippy, tests, govtests, cite and evidence; `validate` exits 1 with
+exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
+open-vs-history consequence of that — and the ladder records that as its designed state. The last
+commit is track 115; everything track 116 changed is still uncommitted.
+
+**In progress on 2026-11-04 (track 116).** The `Expect` contract: an `Expect` the framework cannot
+honour is refused with `417` on both frontends, `Expect: 100-continue` answers a latch-free interim
+for a streamed body and a latched one for a buffered body, HTTP/1.0 and unknown expectations are
+refused, and the header-count refusal outranks the expectation refusal over h2. Code, tests,
+sensitivity mutants, coordinates and documents are done or nearly done; what is left is the register
+record, the roadmap and index rows, `PROJECT_MAP` refresh, one more full gate run, and the commit
+split. Two items are recorded as refused rather than fixed: the HTTP/1 `417` wire test does not assert
+that the error body is empty (the h2 one does), and `to_diagnostic` is still uncalled workspace-wide.
+
+**What remains, and to whom it belongs.**
+
+- Owner-gated, cannot be advanced here: F-19 (request arena, zero-copy head, SIMD validation in the
+  hot path — needs a profile that names the stage, and the owner measures), F-20 (thread-per-core
+  placement — needs the worker sweep run, `framework/tools/workers_sweep.ps1` exists for exactly
+  this), the release-shape decision that unblocks PROB-0005 and PROB-0011 (both are breaking API
+  changes), PROB-0004 (the owner paused the scheduler comparison sweep), PROB-0012 (a
+  Linux run of the suite — needs a machine or a CI runner), PRR item 9 and E1–E9 (the throughput gap
+  vs Actix is still unattributed), permessage-deflate (deferred by the owner until the framework
+  problems are closed and Aether beats Actix by a measured margin), HTTP/3 (a scope decision, not a
+  patch — no QUIC engine exists in this workspace), and the confidentiality half of the *Cookies* row.
+- Agent-side, next in line: close track 116's record and commit; fix the paused-body deadline hole
+  above once it is registered; then the improvement register's open items, which the register and
+  `TRACK_INDEX.md` enumerate — read those two, not this file, for the item-by-item list.
+- Deliberately refused: handler macros, hot reload, a `Secret<T>` wrapper, `Upgrade: h2c`, server
+  push, and per-request stderr logging for a refused upgrade. The reasons are in roadmap §19.6 and
+  they are reasons, not oversights.
+
+**How to pick this up.** `.project-governance/TRACK_INDEX.md` maps every track to where it is
+recorded; `.project-governance/notes/2026-10-21-improvement-register.md` is the live register (newest
+`## Track N` heading at the end); `.project-governance/notes/2026-10-26-remediation-roadmap.md` §19 is
+the inventory of what is open and blocked; `WORKING_CONTEXT.md` is frozen history and should not be
+appended to. `bash gates.sh` from the repository root is the verification ladder, and `validate`
+exiting 1 with those four findings is green, not a regression.
+
 ---
 
 ## نظام ضغط وفك ضغط HTTP وWebSocket — مؤجَّل بقرار المالك (2026-10-24)

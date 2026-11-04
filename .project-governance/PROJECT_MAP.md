@@ -1,5 +1,5 @@
 # PROJECT MAP - Current Repository Evidence Map
-_Generated: 2026-11-03T01:18:26Z by 4.1-clean-en_
+_Generated: 2026-11-04T15:27:23Z by 4.1-clean-en_
 _Root Path: C:\Users\hamza\Desktop\nwfm\aether-web-framework_
 _Regenerate with: `python -B .project-governance/tools/project_governance_bootstrap.py map`_
 
@@ -70,7 +70,7 @@ Total Files Scanned: 138 executable/config files (markdown, data files, files ov
 | `framework/http/src/limits.rs` | Rust Code | framework/http/src | Source executable |
 | `framework/http/src/method.rs` | Rust Code | framework/http/src | Key functions: bit, bitmask, from_bytes, as_str |
 | `framework/http/src/multipart.rs` | Rust Code | framework/http/src | Key functions: text, header, parse |
-| `framework/http/src/parser.rs` | Rust Code | framework/http/src | Key functions: ows_trim, parse, from_head |
+| `framework/http/src/parser.rs` | Rust Code | framework/http/src | Key functions: ows_trim, ows_trim_bytes, parse |
 | `framework/http/src/response.rs` | Rust Code | framework/http/src | Key functions: next_chunk, new, from_chunks, next_chunk |
 | `framework/http/src/static_files.rs` | Rust Code | framework/http/src | Key functions: mime_from_extension, generate_etag, etag_matches, safe_resolve_path |
 | `framework/http/src/url.rs` | Rust Code | framework/http/src | Key functions: hex_val, percent_decode_cow, percent_decode, form_decode |

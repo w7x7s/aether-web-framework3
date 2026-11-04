@@ -7160,3 +7160,172 @@ record's commit carries roadmap 19.7 row 115, the `TRACK_INDEX.md` pointer, the 
 
 Two files stayed out of all three commits and were not discarded: the evidence gate's own script and its
 test, which show line-ending normalisation and no content diff.
+
+## Track 116 - `Expect` honoured on both frontends (2026-11-04)
+
+**What this track changed, and what it did not.** Measured against `HEAD` before the first edit:
+HTTP/1 already answered a supported `Expect: 100-continue` with an interim on both dispatch paths
+(`framework/aether/src/app.rs` had two `100 Continue` write sites) and already latched the buffered
+path's answer per request through `awaits_100_continue`. **Nothing** in HTTP/2 looked at `Expect` at
+all, and no code anywhere produced `417`: the `AetherError::UnsupportedExpectation` variant, its
+`E3003UnsupportedExpectation` code and its diagnostic are new here. So this track's delta is:
+(1) `417 (Expectation Failed)` for an expectation-extension the server cannot meet, refused from the
+head on both frontends (RFC 9110 §10.1.1); (2) an HTTP/2 interim — a real informational `100` carried
+on the stream (RFC 9113 §8.2.3), the first time this frontend called `send_informational`; (3) the
+streamed HTTP/1 path no longer sends an interim for a request whose body already arrived in full;
+(4) the HTTP/2 field-line ceiling now decides `431` before the expectation decides anything; (5) the
+`max_headers_count == 0` guard became observable and got pinned.
+
+**One classifier, both frontends.** `classify_expectation` / `expectation_of`
+(`framework/http/src/parser.rs`) read the `Expect` value as a comma-separated token list (RFC 9110
+§10.1.1, §5.5), so a list that contains one unsupported element refuses the whole request instead of
+answering `100` for its supported half — and because both frontends call it, that reading cannot
+differ by protocol.
+
+**New shared helper.** `aether_http::parser::body_is_pending` is the streamed path's equivalent of the
+buffered path's `Ok(None)`: `BodyFraming::None` is never pending, a declared length is pending until
+`header_len + len` bytes have arrived, and `Chunked` is deliberately `true` — `ChunkedBodyDecoder` is
+the only place chunk framing rules live and duplicating that state machine in a helper would create a
+second, weaker owner.
+
+**Independent review (separate reviewer agent, limited-review protocol).** Verdict: the buffered-latch
+test OK, the h2 interim test OK, the count-vs-expectation ordering test SHOULD-FIX. It found defects
+the author had missed; each shipped as a fix with its own failing-first wire test.
+
+1. **h2 answered `417` before the field-line ceiling decided `431`.** Measured before the fix:
+   `PROBE_H2_VERDICT=417 lines=9` — a 9-line head carrying `Expect: foo=bar` over h2 got the
+   expectation refusal while the same head over HTTP/1 got `431`. The `header_maps` ceiling check was
+   hoisted above the `Expect` block in `framework/aether/src/http2.rs`, and
+   `the_field_line_ceiling_outranks_the_expectation_over_http2`
+   (`framework/tests/tests/http2_e2e.rs:4355`) was written red-first at its assert `:4385`
+   (`left: 417 / right: 431`), green after the hoist with 79 others passing.
+2. **A streamed route sent an interim for a request that had already arrived in whole.** Measured
+   before the fix: `PROBE_STREAMED_FIRST_READ="HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK ..."`.
+   `a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole`
+   (`framework/tests/tests/streaming_request.rs:553`) was written red-first at its assert `:571`
+   (`left: (100, [])` / `right: (200, [53])`); the fix is the `body_is_pending` conjunct on the
+   streamed interim site in `framework/aether/src/app.rs`.
+3. **`max_headers_count == 0` guard was unpinned.** Deleting the in-function count guard in
+   `framework/http/src/parser.rs` left 109 lib tests + 89 http_e2e tests green — the SHOULD-FIX. That
+   guard is reachable only for a zero budget with a one-field-line head (the ceiling-sized retry in
+   `parse_head` answers every taller head first), so
+   `test_a_zero_header_budget_refuses_the_one_line_head_that_otherwise_parses`
+   (`framework/http/src/parser.rs:2222`) pins exactly that shape and now kills the deletion.
+4. The review also flagged the streamed interim site's **missing per-request latch** as latent and
+   unreachable (`split_to(header_len)` runs immediately after it). The latch was added — and then the
+   **gate disproved it**: `cargo clippy --workspace --all-targets -- -D warnings` refused it as
+   `unused_assignments`, because the value written at the streamed site is unconditionally overwritten
+   by the completed-request reset before anything reads it. Recorded decision: the latch stays only
+   where it is load-bearing, in the buffered head loop, whose head really is re-examined after every
+   socket read; the streamed site documents the structural reason instead — it splits the head off
+   before the pump, so one head is examined exactly once and the interim decision cannot repeat.
+   `body_is_pending` and the write path are unchanged by that correction.
+
+**Sensitivity table (measured; kill sites are the `test result` panic coordinates).**
+
+| ID | Injection | Target run | Result |
+|---|---|---|---|
+| MUT-A1 | `framework/aether/src/http2.rs`: `&& !core.streams_route(...)` on the 417 condition | `--test http2_e2e` | KILLED by exactly 1 test: `a_streamed_h2_route_answers_its_expectation_before_it_dispatches`; 78 passed |
+| MUT-A2 | same conjunct on the interim condition | `--test http2_e2e` | KILLED by exactly 1 test: the same; 78 passed |
+| MUT-A3 | h2 ceiling left below the `Expect` block (the shipped defect, reversed) | `--test http2_e2e` | KILLED by `the_field_line_ceiling_outranks_the_expectation_over_http2` at http2_e2e.rs:4385, `left: 417 / right: 431`; 79 passed |
+| MUT-B | `framework/aether/src/app.rs` buffered site `if !continue_sent` to `if true` (latch deleted) | `--test http_e2e` | KILLED by exactly 1 test: `a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece`; 88 passed |
+| MUT-C1 | `framework/http/src/parser.rs` header-slot estimate ceiling `header_budget` to `usize::MAX` | `-p aether-http --lib` | GREEN (109 passed + 1 ignored) — recorded as a surviving probe: uncapping the estimate is behaviourally equivalent under the shipped defaults |
+| MUT-C2 | C1 plus moving the expectation check above the header-count check | `-p aether-http --lib` | 107 passed, 2 failed, 1 ignored; the failures are `test_unsupported_expectation_is_refused_from_the_head_ahead_of_the_body_budget` and `test_header_count_refusal_outranks_the_expectation_refusal`, so the ordering is falsifiable only in that configuration |
+| MUT-C3 | `framework/http/src/parser.rs` `if headers.len() > limits.max_headers_count` deleted | `-p aether-http --lib`, `--test http_e2e` | BEFORE this fix: 109 lib + 89 http_e2e green. AFTER: KILLED by `test_a_zero_header_budget_refuses_the_one_line_head_that_otherwise_parses` |
+| MUT-D1 | `framework/aether/src/app.rs` streamed site: drop the `body_is_pending` conjunct (always interim) | `--test streaming_request` | KILLED by exactly 1 test: `a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole` (streaming_request.rs:571); 11 passed. `-p aether-http --lib` alone stays green, which is why the fix needed a wire test |
+| MUT-D2 | streamed site: `body_is_pending(...)` to a never-true condition | `--test streaming_request` | KILLED by the pre-existing `a_streaming_route_answers_100_continue_before_the_body` (streaming_request.rs:523, `no interim response: Elapsed`); 11 passed |
+| MUT-D3 | `framework/http/src/parser.rs` `body_is_pending` off-by-one (`<` to `<=`) | `--test streaming_request` | KILLED by `a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole`; lib unaffected (re-measured on the final tree) |
+
+D1 and D2 were re-measured **after** the clippy-forced collapse of the streamed `if`, so both
+directions of the shape that ships are pinned on the final tree, not on an intermediate one.
+
+**Reviewer's caveats, kept in the record.**
+- `a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece`
+  (`framework/tests/tests/http_e2e.rs:1787`) pins the once-per-request half only together with
+  `expect_100_continue_is_answered_before_the_body_arrives`
+  (`framework/tests/tests/http_e2e.rs:1722`); on its own it does not assert the latch across a
+  keep-alive pair. No live document may credit it alone — the readiness report's `Pinned by` list now
+  says so explicitly.
+- An h2 interim relocated inside the client's 0-2 s window is wire-equivalent to a single one, so
+  "exactly one informational frame" is not pinable at that resolution.
+- `filter` to `find` in the expectation classifier survives this track's tests and is caught only by
+  `repeated_expectation_fields_are_one_list` (`framework/tests/tests/http_e2e.rs:2004`), which this
+  track added for that reason; the HTTP/2 twin
+  `repeated_expectation_fields_are_one_list_over_http2_too`
+  (`framework/tests/tests/http2_e2e.rs:4462`) pins the same reading on the other frontend.
+- Reviewer **not verified**: the h2 informational frame arriving after the final response; the
+  flakiness ceiling of the 240 ms polling window under a loaded CI (6 local runs only); whether
+  `max_headers_count == 0` is reachable from a production configuration; `parser_properties` behaviour
+  under the mutants; the argument that a substring-style `awaits_100_continue` cannot misfire was
+  structural, not measured.
+- One earlier review claim — "nothing asserts the `100 Continue` phrase" — was **wrong** and is
+  recorded as wrong: the phrase is asserted on the HTTP/1 wire by the tests named above.
+- The reviewer's word "pre-existing" for
+  `test_unsupported_expectation_is_refused_from_the_head_ahead_of_the_body_budget` meant "already in
+  the tree at that moment of this track": it belongs to this track, not to `HEAD`.
+
+**The defect this track found by measuring its own fix, and how far it got recorded.** While probing
+the interim, the same harness showed a *different* rule failing: a buffered request whose body stops
+arriving earns no `408`. Re-measured on the final tree with `AETHER_MAX_RECEIVE_TIME_SECS` at its
+default and at 2 s: EOF after 5.005 s with no body byte sent, 5.003 s with three of five bytes, and
+5.002 s even at the default 30 s budget, while a head that trickles inside the budget is answered `408`
+and a streamed body that stops is failed by its lane. The cause is structural: the receive deadline is
+consulted on the parser's need-more-data branch, and a socket that simply stops is ended by the 5 s
+per-read timeout arm that closes the connection without writing an answer. It was **not** fixed inside
+track 116 — widening a core connection loop deserves its own measurements and its own mutants — so it
+is registered as PROB-0034 with those four timings, and every document that taught the blanket promise
+was narrowed to the three shapes that are true: the `ServerLimits::receive_timeout` doc comment in
+`framework/http/src/limits.rs`, the matrix's *Slow-client protection* evidence cell, the `408`
+paragraph of `docs/07_limits_and_dos_mitigation.md`, §9 item 9 and §4.2's superseded bullet of the
+readiness report. The probe file was deleted after the measurement so it cannot enter the test census.
+
+**Gate ladder.** Run 1 refused and is recorded as refused: **fmt FAIL** (the new
+`framework/tests/tests/parser_properties.rs` import was hand-formatted) and **clippy FAIL**
+(`unused_assignments` on the streamed `continue_sent = true;`, the finding that produced correction 4).
+Both closed. Run 2, on the tree this record describes: `bash gates.sh` reports PASS for fmt, clippy,
+tests, govtests, cite and evidence, and PASS for validate in its designed state (exit 1 with exactly
+the four pinned findings and no fifth). The citation gate reads 112 citations in 16 live documents
+over 77 distinct spans with 0 findings, and its name pass resolves 382 qualified and 1366 bare names;
+the evidence gate scans 35 documents with 0 findings.
+
+**Measured counts on the final tree.** Suite: **875 passed / 0 failed / 1 ignored** over 63
+`test result:` lines — unit 450 over 19 unit runs, integration 406 across 30 targets, doc 19 over 14
+doc runs — cross-checked by the second rule (63 `running N tests` lines sum to 876 = 875 plus the one
+ignored test). The targets this track moved: `aether-http --lib` 106 + 1 ignored to 110 + 1 ignored,
+`--test http_e2e` 78 to 89, `--test http2_e2e` 72 to 80, `--test streaming_request` 10 to 12,
+`--test parser_properties` 4. The prior value of each of the three wire targets was re-derived by
+counting `#[test]` attributes in that file at `HEAD`, and the same count on this tree reproduces the
+log's number for all three, so the split is measured rather than inferred from the total. Feature
+matrix: **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136**, unchanged since track 108 — checked by diffing every
+(feature, status) pair against that track's commit, where the pair set is identical, and re-derived by
+two parsers over the same line set. The *HTTP/2 over TLS* row's own count moved 79 to 80 with this
+track's eight h2 wire tests.
+
+**Refused alternatives.** (a) Keep the streamed-path latch and silence clippy with
+`#[allow(unused_assignments)]` — refused: the value is provably never read, so the annotation would
+preserve dead state and teach the next reader that a latch is load-bearing there. (b) Collapse the
+streamed interim into the buffered loop — refused: the streamed path dispatches from the head, so the
+interim must be decided before the pump exists. (c) Answer `Expect` in the router or handler layer —
+refused: HTTP/1 must refuse before a body byte and only the head-only parser stage has that guarantee.
+(d) Read the h2 expectation after the body — refused, that inversion is the defect fixed in point 1.
+(e) Make the chunked half of `body_is_pending` exact by pulling `ChunkedBodyDecoder` state into it —
+refused: it would put a second copy of chunk framing outside the decoder that owns it. (f) Fix
+PROB-0034 inside this track — refused: it changes the connection loop's read arm and needs its own
+deadline measurement, its own 408-vs-close mutants and its own matrix evidence cell, which a track
+whose subject is `Expect` would have bundled dishonestly. (g) Flip the *Slow-client protection* row to
+`PARTIALLY_IMPLEMENTED` — refused: the row's promises (per-read timeout, receive deadline on a
+trickling request, both frontends) are all verified; the defect is one shape the row did not claim,
+and the honest move was to narrow the claim's wording and open the problem, not to redefine the row.
+
+**What remains open after this track.**
+- PROB-0034 (the paused buffered body earns no `408`), with its fix shape recorded: bound the waiting
+  read by the shorter of `read_timeout` and the receive budget's remaining time, and answer `408`.
+- The HTTP/1 `417` wire test does not yet assert an empty error body; the h2 one does. Recorded, not
+  widened here.
+- `to_diagnostic` is still called nowhere in the workspace, so the new `E3003` hint/title joins an
+  already-registered untested surface.
+- `OWNER_VISION.md` gained a dated agent record (2026-11-04) that states, subsystem by subsystem,
+  which of the vision's six demands the tree meets; the SIMD half, the request arena on the served
+  path and a non-cryptographic hasher are named there as not delivered, and the owner-gated
+  measurements (F-19, F-20, the release-shape decision behind PROB-0005/0011, the Linux run of
+  PROB-0012) as the reason they are not advancing here.

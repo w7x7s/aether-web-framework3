@@ -30,5 +30,13 @@
     "created_at": "2026-10-20T19:59:34Z",
     "status": "open",
     "type": "problem"
+  },
+  {
+    "id": "PROB-0034",
+    "title": "A buffered request whose body stops arriving is closed with no answer, not 408 by max_receive_time",
+    "description": "Measured 2026-11-04 on the track-116 tree (Windows, scratch probe target t117_probe, run then deleted so it never entered the census; command: cargo test -p aether-tests --test t117_probe -- --nocapture --test-threads=1). P1 budget 2s, head with Content-Length 5 and no body byte: connection closed after 5.005s, server sent 0 bytes. P2 budget 2s, 3 of 5 bytes then paused: 5.003s, 0 bytes. P3 budget 30s (the default), head only: 5.002s, 0 bytes - so this is not an artifact of a budget shorter than the read timeout, the per-read timeout always wins for a body that stops arriving. P4 budget 2s, one byte every 80ms so the body completes in 0.4s: served 200 got:5 at 0.653s, and the committed test slow_trickle_receives_408_within_the_total_receive_deadline shows a 408 does fire while bytes keep arriving. Cause: app.rs checks the receive deadline only on the parser's need-more-data branch after a read returned; the read itself is bounded by limits.read_timeout (5s default, http/src/limits.rs) and its timeout arm breaks the connection loop without writing a response. Consequence for the documents: the completeness matrix Slow-client-protection row and docs/07 claim the total receive deadline covers body upload - true for a trickling body and true for a streamed route, whose lane takes receive_timeout and answers 408 (committed test a_body_that_stops_arriving_times_out_for_the_handler), false for a buffered route whose body simply stops. Fix shape: bound the pending read by min(read_timeout, the receive budget remaining) and answer 408 when the budget expires rather than breaking silently.",
+    "created_at": "2026-11-04T13:41:22Z",
+    "status": "open",
+    "type": "problem"
   }
 ]
