@@ -83,6 +83,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 114 | register heading | `## Track 114`; roadmap §19.4 F-21 (new row), §19.7 row 114 - signed cookie values, the *Cookies* row's integrity half |
 | 115 | register heading | `## Track 115`; roadmap §19.7 row 115 - the signed cookie read over the second frontend: five HTTP/2 wire tests for `RequestContext::signed_cookie`, on cleartext h2c and on TLS with ALPN `h2` |
 | 116 | register heading | `## Track 116`; roadmap §19.7 row 116 - `Expect` honoured on both frontends, plus PROB-0034 (a paused buffered body earns no `408`) registered out of the track's own probe |
+| 117 | register heading | `## Track 117`; roadmap §19.7 row 117 - the receive budget answers a buffered body that stops arriving: two clocks, one `408` helper, four wire tests, six mutants killed, PROB-0034 closed |
 ## Rule from 2026-10-27
 
 A track is recorded **once**: a `## Track N` section in the improvement register. The roadmap row is

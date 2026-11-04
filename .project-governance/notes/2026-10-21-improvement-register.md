@@ -7329,3 +7329,123 @@ and the honest move was to narrow the claim's wording and open the problem, not 
   path and a non-cryptographic hasher are named there as not delivered, and the owner-gated
   measurements (F-19, F-20, the release-shape decision behind PROB-0005/0011, the Linux run of
   PROB-0012) as the reason they are not advancing here.
+
+
+## Track 117 - the receive budget answers a body that stops arriving (2026-11-04)
+
+**The defect, measured before the first edit.** PROB-0034 was registered out of track 116's own
+probe: a buffered HTTP/1 request whose body stopped arriving was closed by the 5 s per-read
+`read_timeout` with **no answer at all**, even when `receive_timeout` (`max_receive_time`) was
+shorter. Four timings on the track-116 tree: with a 2 s budget and `Content-Length: 5`, a head with
+no body byte ended in EOF after 5.005 s with 0 bytes sent; three of five bytes then paused, 5.003 s
+with 0 bytes; the default 30 s budget, head only, 5.002 s — so the per-read bound won whatever the
+budget said, which made it a paused-body hole rather than a short-budget artifact. A body trickling
+inside the budget was already answered `408`, and a streamed body that stops was already failed by
+its lane; only the buffered, silent peer fell through. The cause was structural: the receive deadline
+was consulted on the parser's need-more-data branch after a read returned (`app.rs:2918`), while the
+read itself was bounded by `limits.read_timeout` and its timeout arm `break`ed the connection loop
+without writing (`app.rs:3043` before this track).
+
+**The fix: two clocks, one answer.** A pending read is now bounded by the shorter of `read_timeout`
+and what is left of the receive budget whenever a request has begun arriving (`app.rs:3005-3026`):
+`recv_started` is set on the request's first byte, so a read begun just inside the budget cannot
+outlast it by a whole idle timeout. Both expiry sites — the parser's `Ok(None)` branch after a read
+returned, and the read's own timeout arm — call one helper, `answer_receive_timeout`
+(`framework/aether/src/app.rs:4222-4233`), which writes `408 Request Timeout` with
+`Connection: close` (RFC 9110 §15.5.9), bounds the write by `write_timeout`, and closes with a FIN.
+The answer carries no body, so the write buffer cannot grow past its initial block and nothing on
+this path is charged or released.
+
+**What did not change, deliberately.** An idle keep-alive socket still closes with no answer, and so
+does a connection that has not sent a byte: neither has a request to answer. The pre-first-response
+socket keeps the plain `read_timeout`. The streamed lane's deadline, the handler deadline that starts
+only after a request has arrived, and every HTTP/2 path are untouched.
+
+**Red first.** The reproduction was written before the fix and failed for the right reason: the
+budget test timed out as `Elapsed(())` at its 2 s outer wrap, and the default-budget test read
+"server closed the connection without answering the paused body" at the pre-fix EOF.
+
+**The four wire tests** (`framework/tests/tests/http_e2e.rs`):
+- `a_request_that_stops_arriving_is_answered_408_by_the_receive_budget` (`:1724`): a 600 ms budget;
+  four shapes — half a head, 0 of 5 body bytes, 3 of 5, and a chunked body missing its last chunk —
+  each answered `408` with `Connection: close` and then closed.
+- `a_stopped_body_waits_no_longer_than_the_budget_it_started_with` (`:1788`): a 1500 ms budget, one
+  byte at 1100 ms; the answer must arrive in `[1400 ms, 2000 ms)`, which pins the remainder cap
+  rather than merely the fact of an answer.
+- `a_body_that_stops_arriving_is_answered_408_by_the_idle_timeout` (`:1830`): the default 30 s
+  budget; a paused body is answered after at least 4 s — the per-read clock now answers instead of
+  closing silently.
+- `an_idle_keep_alive_connection_is_closed_without_an_answer` (`:1869`): after a served `/ok`, an
+  idle socket under a 300 ms `keep_alive_timeout` delivers no bytes at all; it also asserts the
+  served 200 left nothing coalesced in the client buffer, so the silence is not an artifact of an
+  unread earlier response.
+
+**Sensitivity by injection (six mutants, each killed by a named test).**
+
+| ID | Injection | Result |
+|---|---|---|
+| MUT-A | drop the remainder cap (wait the full `read_timeout`) | KILLED by `a_request_that_stops_arriving_is_answered_408_by_the_receive_budget` |
+| MUT-F | cap by the whole budget instead of what is left (wait `receive_timeout` from each read) | KILLED by `a_stopped_body_waits_no_longer_than_the_budget_it_started_with`; measured 1.004 s on the first test shape, then 2.605413 s after the late-byte test was given its own 1500 ms budget |
+| MUT-B | restore the silent `break` on a half-received read timeout (the pre-fix behaviour) | KILLED by both 408 tests |
+| MUT-C | answer `400` instead of `408` | KILLED by both 408 tests |
+| MUT-D | omit `Connection: close` from the answer | KILLED by both 408 tests |
+| MUT-E | answer `408` on every read timeout, including an idle keep-alive socket | KILLED by `an_idle_keep_alive_connection_is_closed_without_an_answer`; the wire text it read was `HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nDate: ...` |
+
+**Two independent reviews (separate reviewer agent, limited-review protocol).** The first returned
+SHOULD-FIX on the tests and the documents: the keep-alive test could pass vacuously on a coalesced
+408, its comment said 300 ms while the configured budget was 600 ms, an `elapsed() < 2 s` assertion
+was unreachable behind a 2 s outer wrap, and a `< 900 ms` bound was a flake risk; several live
+documents still taught the pre-fix promise. Fixes: `client.buffered.is_empty()` after the served 200,
+the 408+close assertions moved into the 408 tests, the outer wrap reduced to 1500 ms with the
+unreachable assertion dropped, the late-byte shape moved to its own 1500 ms-budget test with 500 ms
+margins on both sides, and the documents re-derived. The confirmation review returned **PASS** with
+residuals kept in the record: the late-byte test's `>= 1400 ms` has 100 ms of slack in the safe
+direction; an "answer immediately on the first timeout" mutant passes the four-shape test but is
+caught by the pre-existing `a_slow_upload_is_not_bounded_by_the_handler_timeout` and by the late-byte
+test's lower bound; delivery of the `408` over TLS and the RST race below are unverified. A second
+tautological `buffered.is_empty()` the confirmation review spotted after the raw read was removed.
+
+**Refused alternatives, and why.**
+- Drain the socket after the `408` (`discard_after_close`) — refused: this path is reached because
+  the peer is **silent**, so there is by definition nothing queued to discard; the generic parser
+  refusal (`400`/`413`/`431`) does not drain either, and the `413` drain exists because that client
+  is still sending. The residual RST race in the window between the answer and the close is named
+  below, not hidden.
+- Expose a separate per-read timeout knob — refused: the budget was already configurable
+  (`max_receive_time`), and the defect was that the loop did not honour the shorter clock it already
+  had. A knob would have made the two-clock relationship an operator's problem instead of the
+  loop's.
+- Answer `408` on every read timeout — refused, and killed by the keep-alive test: an idle socket
+  between requests has no request to answer, and inventing one would put a failure on the wire for
+  a healthy connection.
+- Narrow the documents instead of fixing the loop — refused: the streamed and trickling shapes were
+  already true, and the remaining shape was a real defect in the connection loop, not a claim to
+  reword.
+
+**Gate ladder.** The reproduction run is red by design and recorded above. The ladder on this
+track's committed tree reports PASS for fmt, clippy, tests, govtests, cite and evidence, and PASS
+for validate in its designed state (exit 1, exactly the four pinned findings, no fifth). The citation
+gate reads **112 citations in 16 live documents over 77 distinct spans, 0 findings**, and its name
+pass resolves 382 qualified and **1378** bare names; the evidence gate scans 35 documents with 0
+findings.
+
+**Measured counts on the final tree.** Suite: **879 passed / 0 failed / 1 ignored** over **63**
+`test result:` lines — unit 450 over 19 unit runs, integration 410 across 30 targets, doc 19 over 14
+doc runs — cross-checked by the second rule (63 `running N tests` lines sum to **880** = 879 + the
+one ignored test). Only one target moved: `--test http_e2e` 89 -> 93. No crate gained a unit test and
+no lane entered or left the census. Feature matrix: **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136**, unchanged —
+the only matrix cell this track touched is the *Slow-client protection* row's evidence, and no status
+cell moved (verified by diffing the matrix against the previous commit). PROB-0034 was closed through
+`project_governance_bootstrap.py done`, which logs the removal in `event_log.jsonl`.
+
+**What remains open after this track.**
+- Delivery of the `408` over TLS is unverified: the new tests run on cleartext sockets, and no TLS
+  wire test asserts this timeout answer.
+- In the narrow window between writing the answer and the FIN, a peer that resumes sending could
+  make Windows reset the connection over unread bytes (the same class the `413` drain exists for).
+  The peer is silent by definition when this path is entered, so the window is small but not zero;
+  it is named here rather than measured.
+- The late-byte test's lower bound carries 100 ms of slack in the safe direction; a slower host
+  would need the margin re-examined.
+- PROB-0012 (a Linux run of the suite) still blocks any cross-platform claim, and the owner-gated
+  measurements listed in `OWNER_VISION.md` are unchanged.

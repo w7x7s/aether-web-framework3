@@ -216,16 +216,14 @@ run, not copied from another document.
    per-connection memory priced by capacity, the receive deadline separated from the handler deadline,
    a handler cancelled when its client goes away, graceful shutdown (GOAWAY drain, WebSocket
    going-away close frame), offline CRL and OCSP enforcement, trusted-proxy identity, CSRF, bearer
-   authentication, signed cookies over both frontends, and the `Expect` contract including the `417`
-   refusal (track 116, in progress). The holes: a body that simply stops arriving is closed by the
-   5 s per-read timeout instead of being answered `408` by `max_receive_time`, whatever the
-   budget says — measured on this tree on 2026-11-04: EOF after 5.005 s with a 2 s
-   budget and no body byte sent, 5.003 s with three of five bytes, and 5.002 s even at the default 30 s budget,
-   which is what makes it a paused-body hole rather than a short-budget artifact. Registered as PROB-0034 with
-   those numbers, not smoothed into the matrix row's evidence cell. Second hole: all of it is
-   **verified on Windows only.** PROB-0012 stays open because no Linux or macOS host exists on this
-   machine, and the Cross-Platform Rule at the top of this file makes that a requirement, not a
-   footnote.
+   authentication, signed cookies over both frontends, the `Expect` contract including the `417`
+   refusal (track 116), and a body that stops arriving answered `408` by the shorter of the per-read
+   idle bound and what is left of `max_receive_time` (track 117; before it, measured on this tree on
+   2026-11-04: EOF after 5.005 s with a 2 s budget and no body byte sent, 5.003 s with three of five
+   bytes, and 5.002 s even at the default 30 s budget — the paused-body hole PROB-0034 registered and
+   this track closed). The hole that remains is **platform**, not shape: all of it is verified on
+   Windows only. PROB-0012 stays open because no Linux or macOS host exists on this machine, and the
+   Cross-Platform Rule at the top of this file makes that a requirement, not a footnote.
 6. *Multi-agent architectural analysis* — **in force as process, not as decoration.** Each research
    cycle records whether an independent reviewer actually ran; experiments are built under `C:/tmp`
    on an exported tree, per owner ruling 3; and no throughput, latency, CPU or RAM figure enters a
@@ -233,19 +231,19 @@ run, not copied from another document.
    half of this vision (steps 6–8, and the F-19/F-20 rows of roadmap §19.4) is paused rather than unsolved: what
    is missing is a measurement, not an idea.
 
-**What the tree measures at, today.** The suite is **875 passed / 0 failed / 1 ignored** over 63
-`test result:` lines, re-measured on the track-116 tree and cross-checked by a second rule (the
-`running N tests` lines sum to 876, which is 875 plus the one ignored test). The completeness matrix
+**What the tree measures at, today.** The suite is **879 passed / 0 failed / 1 ignored** over 63
+`test result:` lines, re-measured on the track-117 tree and cross-checked by a second rule (the
+`running N tests` lines sum to 880, which is 879 plus the one ignored test). The completeness matrix
 is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
-findings, and its name pass resolves 382 qualified and 1370 bare names. The gate ladder
+findings, and its name pass resolves 382 qualified and 1378 bare names. The gate ladder
 (`bash gates.sh`) passes fmt, clippy, tests, govtests, cite and evidence; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
-open-vs-history consequence of that — and the ladder records that as its designed state. The last
-two commits are track 116's: `ecaea8d` (the behaviour, its tests and the documents that describe them,
-27 files) and `86b7570` (this record and the ledgers). The working tree is clean apart from two
-governance tool files left deliberately unstaged, whose diff is line-ending normalisation and no
-content change.
+open-vs-history consequence of that — and the ladder records that as its designed state. The
+behaviour commit of the last track is `7408cd6` (the fix, its four wire tests and the documents that
+describe them, 12 files); this record and the ledgers ride in the commit that carries them. The
+working tree is clean apart from two governance tool files left deliberately unstaged, whose diff is
+line-ending normalisation and no content change.
 
 **Closed on 2026-11-04 (track 116).** The `Expect` contract is delivered: an `Expect` the framework
 cannot honour is refused with `417` from the head on both frontends, `Expect: 100-continue` answers a
@@ -256,6 +254,14 @@ closed with no `408` (PROB-0034) — and the four documents that taught the blan
 narrowed to the three shapes that hold. Two items are recorded as refused rather than fixed: the
 HTTP/1 `417` wire test does not assert that the error body is empty (the h2 one does), and
 `to_diagnostic` is still uncalled workspace-wide.
+
+**Closed on 2026-11-04 (track 117).** PROB-0034 is closed in the code: a buffered HTTP/1 request
+that began arriving and then stopped is answered `408` + `Connection: close` when the shorter of
+`read_timeout` and the remaining receive budget expires, from one helper called by both expiry
+sites; an idle keep-alive socket still closes with no answer. Four wire tests pin the shapes, six
+mutants were each killed by a named test, and two independent reviews (SHOULD-FIX, then PASS) are in
+the register. What stays unverified is named there: delivery of the `408` over TLS, a residual RST
+race in the close window, and 100 ms of slack on the late-byte test's lower bound.
 
 **What remains, and to whom it belongs.**
 
@@ -268,10 +274,8 @@ HTTP/1 `417` wire test does not assert that the error body is empty (the h2 one 
   vs Actix is still unattributed), permessage-deflate (deferred by the owner until the framework
   problems are closed and Aether beats Actix by a measured margin), HTTP/3 (a scope decision, not a
   patch — no QUIC engine exists in this workspace), and the confidentiality half of the *Cookies* row.
-- Agent-side, next in line: fix PROB-0034 (bound the waiting read by the shorter of `read_timeout`
-  and the receive budget's remaining time, then answer `408`), then the improvement register's open
-  items, which the register and `TRACK_INDEX.md` enumerate — read those two, not this file, for the
-  item-by-item list.
+- Agent-side, next in line: the improvement register's open items, which the register and
+  `TRACK_INDEX.md` enumerate — read those two, not this file, for the item-by-item list.
 - Deliberately refused: handler macros, hot reload, a `Secret<T>` wrapper, `Upgrade: h2c`, server
   push, and per-request stderr logging for a refused upgrade. The reasons are in roadmap §19.6 and
   they are reasons, not oversights.

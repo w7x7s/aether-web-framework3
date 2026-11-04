@@ -93,3 +93,5 @@
 {"time": "2026-11-03T01:18:26Z", "action": "map_refreshed"}
 {"time": "2026-11-04T13:41:22Z", "action": "new_problem", "id": "PROB-0034", "title": "A buffered request whose body stops arriving is closed with no answer, not 408 by max_receive_time"}
 {"time": "2026-11-04T15:27:23Z", "action": "map_refreshed"}
+{"time": "2026-11-04T16:35:30Z", "action": "done_and_deleted", "id": "PROB-0034", "from": "problems"}
+{"time": "2026-11-04T16:36:32Z", "action": "map_refreshed"}
