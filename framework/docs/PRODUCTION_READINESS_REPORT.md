@@ -242,8 +242,10 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   per-read idle timeout remains. **Superseded 2026-10-27 (track 84):** the receive deadline is now
   its own setting, `max_receive_time` / `AETHER_MAX_RECEIVE_TIME_SECS`; `max_request_time` bounds
   handler execution only. **Narrowed again 2026-11-04:** the `408` this bullet promises holds
-  while bytes keep arriving; a buffered body that stops arriving at the socket is closed by the 5 s
-  per-read timeout with no answer at all — PROB-0034.
+  while bytes keep arriving; **closed by track 117 (2026-11-04):** a request that stops arriving
+  is also answered — the pending read is bounded by the shorter of the idle timeout and the
+  receive budget's remainder, and expiry writes `408` + `Connection: close` (PROB-0034). An idle
+  keep-alive socket has no request to answer and is still closed silently.
 - Added `static_dir` and `static_dir_with_cache`: async file I/O, MIME detection, strong ETag,
   `Cache-Control`, conditional GET, no directory listing, traversal protection. (Both behaviours
   named as absent there stay the default; `static_dir_with_options` opts into a listing and into
@@ -696,8 +698,20 @@ plus 1 ignored — and integration grew 383 → 406 in exactly the three targets
 prior figure was re-derived by counting `#[test]` attributes in that file at the committed tree and
 the same count on this one reproduces the log's number for all three (89, 80, 12), which is what makes
 the split a measurement rather than an inference from the total. No lane entered or left the census,
-and the doc lane still holds track 114's three cookie examples. This describes the tree in the
-repository now.
+and the doc lane still holds track 114's three cookie examples. This described the tree until track 117; the twenty-fourth reading below
+supersedes it.
+
+Re-measured a twenty-fourth time 2026-11-04, same method, on the tree that carries track 117's
+receive-timeout answer: unit **450** over 19 unit runs (held), integration **410** across 30 targets,
+doc **19** over 14 doc runs, 63 `test result:` lines, total **879 passed / 0 failed / 1 ignored**.
+The cross-check agrees: the 63 `running N tests` lines sum to **880**, which is 879 plus the single
+ignored test. Integration grew 406 → 410 in exactly one target — `tests/http_e2e.rs` 89 → 93 — the
+four tests the fix brought: three shapes of a request that stops arriving (half a head, a body short
+of its declared length, a chunked body short of its final chunk), each answered `408` with
+`Connection: close`, plus the idle keep-alive socket that must still close with no answer. The unit,
+doc and lane counts did not move, because the change is one helper and one read bound in
+`aether/src/app.rs`. Every prior figure was re-derived by counting `#[test]` attributes at the
+committed tree, and the same count on this one reproduces the log's 93 for `http_e2e`.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -912,16 +926,18 @@ build took 44.26 s.
    disagree, and `csp_hash_sha256` produces the `'sha256-…'` form. Track 96's register record lists
    its unit and wire tests. What survives of this row is the first clause: the whole thing is
    opt-in, and an app that configures no policy sends no `Content-Security-Policy` header.
-9. **The receive deadline covers body upload** — by design, and it is its own setting, with one
-   hole named by PROB-0034. A body that has not finished arriving inside
-   `ServerLimits::receive_timeout` is refused **while bytes keep arriving**: on a buffered
-   route the server answers `408` itself, on a streamed one the deadline fails the lane and
-   `BodyError::Timeout` reaches the handler's read (which is what track 100 bounds a slow upload
-   with). A buffered body that stops arriving at the socket entirely is the exception, and it is a
-   defect, not a design: the per-read timeout closes the connection before the receive budget is
-   ever consulted (measured 2026-11-04: EOF at 5.005 s with no body byte sent, 5.003 s with three of
-   five, 5.002 s even at the default 30 s budget). A legitimately slow large upload therefore needs a larger
-   `AETHER_MAX_RECEIVE_TIME_SECS`, and the second clause as this list used to state it —
+9. **The receive deadline covers body upload** — by design, and it is its own setting. A body that
+   has not finished arriving inside `ServerLimits::receive_timeout` is refused: on a buffered
+   route the server answers `408` itself — from the parser's need-more-data branch while bytes
+   keep arriving, and since track 117 also from the read that times out, whose wait is capped by
+   `min(read_timeout, what is left of the budget)` — on a streamed one the deadline fails the
+   lane and `BodyError::Timeout` reaches the handler's read (which is what track 100 bounds a
+   slow upload with). Before track 117 a buffered body that stopped arriving at the socket
+   entirely was closed at the 5 s per-read timeout with no answer (measured 2026-11-04: EOF at
+   5.005 s with no body byte sent, 5.003 s with three of five, 5.002 s even at the default 30 s
+   budget); PROB-0034 recorded that, and track 117 answered it. An idle keep-alive socket has no
+   request to answer and is still closed silently. A legitimately slow large upload needs a
+   larger `AETHER_MAX_RECEIVE_TIME_SECS`, and the second clause as this list used to state it —
    "configurable only through the shared request-timeout setting" — is false:
    `AetherConfig::max_receive_time` is separate from `max_request_time`, which bounds handler
    execution (the two were split in track 84), and a `0` receive window is refused at parse time

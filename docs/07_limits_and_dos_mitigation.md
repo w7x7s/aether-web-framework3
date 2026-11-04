@@ -28,13 +28,23 @@ pub struct ServerLimits {
 ## 2. آليات الحماية المطبقة
 
 ### 1. الحماية من هجمات Slowloris (Read Timeout):
-يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:3013-3023`
+يتم تغليف كل عملية قراءة بمهلة زمنية. الجسم أدناه من `framework/aether/src/app.rs:3005-3026`
 (مع حذف التعليق): المهلة ليست ثابتاً واحداً — مقبس لم يُستلم منه طلب كامل بعد يخضع
-لـ`read_timeout`، ومقبس فارغ بين طلبَي keep-alive يخضع لـ`keep_alive_timeout`:
+لـ`read_timeout` مقتطعاً بما تبقّى من ميزانية الاستقبال، ومقبس فارغ بين طلبَي keep-alive
+يخضع لـ`keep_alive_timeout`:
 
 ```rust
-let read_limit = if recv_started.is_some() || !served_any {
-    limits_clone.read_timeout
+let half_received = recv_started.is_some();
+let read_limit = if half_received || !served_any {
+    let idle = limits_clone.read_timeout;
+    match recv_started {
+        Some(started) => idle.min(
+            limits_clone
+                .receive_timeout
+                .saturating_sub(started.elapsed()),
+        ),
+        None => idle,
+    }
 } else {
     limits_clone.keep_alive_timeout
 };
@@ -48,24 +58,30 @@ let read_result = tokio::select! {
 };
 
 match read_result {
-    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break, // إغلاق من العميل أو انتهاء المهلة
+    Ok(Ok(0)) | Ok(Err(_)) => break, // مغادرة العميل أو فشل المقبس: لا أحد يُجاب
+    Err(_) if half_received => { answer_receive_timeout(&mut stream, &mut write_buf, &limits_clone).await; /* ... */ }
+    Err(_) => break, // مقبس خامل بين الطلبات: يُغلق بلا جواب
     Ok(Ok(n)) => { conn_buf.extend_from_slice(&temp_buf[..n]); /* ... */ }
 }
 ```
-(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:3036` ثم يُضمّ المخزون بعد
+(الفرع الأخير مبسَّط: في المصدر يُفحص سقف البافر أولاً عند `app.rs:3051` ثم يُضمّ المخزون بعد
 خدمة الطلب عند `app.rs:2887-2891`.)
-إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، يتم إسقاط الاتصال فور
-انتهاء `read_timeout` (5 ثوانٍ افتراضياً) وتحرير الموارد.
+إذا حاول المهاجم فتح اتصال وإرسال بايت واحد كل دقيقة لإبقاء المقبس مفتوحاً، فإن انتظار القراءة
+الواحدة لا يتجاوز `read_timeout` (5 ثوانٍ افتراضياً)، ويُقتطع منه ما تبقّى من ميزانية الاستقبال؛
+فالطلب الذي بدأ وصوله ولم يكتمل يُجاب بـ`408` ويُغلق الاتصال، وتُحرَّر الموارد.
 
 وفوق مهلة القراءة المفردة، تُقيَّد مرحلة الاستقبال كاملةً (الترويسة والجسم معاً) بـ`receive_timeout`،
 وهو **مستقل** عن `request_timeout` الذي يقيس تنفيذ المعالج فقط: رفعٌ بطيء لكن مشروع لا يُرفض إلا
-بتجاوز ميزانية الاستقبال، ومعالج بطيء لا يُمدَّد له وقت الاستقبال. ما دام الطلب ما زال واصلاً
-ببايتات، يعيد HTTP/1 `408` ويُغلق الاتصال، وينتهي جسم التدفقة المتوقفة على HTTP/2 بالمهلة نفسها.
-أما الجسم المُخزَّن الذي يتوقف عن الوصول تمامًا إلى المقبس فلا يُجابَه بشيء: تُنهيه مهلة القراءة
-المفردة `read_timeout` (5 ثوانٍ) قبل أن تحلّ ميزانية الاستقبال، وهذا الفرق مسجَّل كمشكلة PROB-0034
-وليس سلوكًا مقصودًا للمهلة. يثبت الفصل
+بتجاوز ميزانية الاستقبال، ومعالج بطيء لا يُمدَّد له وقت الاستقبال. والانتظار لا يتجاوز الأقصر من
+`read_timeout` وما تبقّى من الميزانية، فالطلب الذي بدأ وصوله ثم توقف — ترويسة ناقصة، أو جسم لم
+يبدأ، أو جسم توقف في منتصفه، أو جسم chunked توقف قبل ختامه — يُجاب بـ`408` ويُغلق الاتصال،
+وينتهي جسم التدفقة المتوقفة على HTTP/2 بالمهلة نفسها. أما مقبس keep-alive خامل بين طلبين فلا
+طلب له يُجاب، فيُغلق صامتًا وهو الفرق الوحيد بين الحالتين. يثبت الفصل
 اختباران: `slow_trickle_receives_408_within_the_total_receive_deadline` و
-`a_slow_upload_is_not_bounded_by_the_handler_timeout`.
+`a_slow_upload_is_not_bounded_by_the_handler_timeout`؛ وتثبت حدود الميزانية هذه ثلاثة اختبارات:
+`a_request_that_stops_arriving_is_answered_408_by_the_receive_budget` و
+`a_stopped_body_waits_no_longer_than_the_budget_it_started_with` و
+`an_idle_keep_alive_connection_is_closed_without_an_answer`.
 
 ### 2. الحماية من بطء العميل (Write Timeout):
 يتم تغليف كتابة الاستجابة أيضاً بمهلة `write_timeout` لمنع العميل البطيء من احتجاز الـ Worker Task.
@@ -98,7 +114,7 @@ let permit = tokio::select! {
   (`framework/aether/src/http2.rs:883`).
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
-  (`framework/aether/src/app.rs:3036`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
+  (`framework/aether/src/app.rs:3051`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل
   أن يكبر البافر أكثر. هذا هو الحدّ الذي يحمي الذاكرة، لأن البايتات على الأسلاك والإسخة المفكوكة
   كلاهما مقيم في الطلب حتى يكتمل.
 

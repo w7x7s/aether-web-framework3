@@ -2918,19 +2918,7 @@ impl AetherServer {
                             Ok(None) => {
                                 // Need more data from the network
                                 if recv_started.is_some_and(|t| t.elapsed() > limits_clone.receive_timeout) {
-                                    let mut err_res = Response::status(408, "Request Timeout");
-                                    err_res.headers.push(("Connection", "close".to_string()));
-                                    // `Response::status` carries no body, so this write cannot
-                                    // grow `write_buf` past its initial block: no charge or
-                                    // release here. The h2 body goes to the h2 crate, not here.
-                                    write_buf.clear();
-                                    err_res.write_http1_to(&mut write_buf);
-                                    let _ = tokio::time::timeout(
-                                        limits_clone.write_timeout,
-                                        stream.write_all(&write_buf),
-                                    )
-                                    .await;
-                                    let _ = stream.shutdown().await;
+                                    answer_receive_timeout(&mut stream, &mut write_buf, &limits_clone).await;
                                     // We answered the request (408) and closed on our own
                                     // terms, so tally it like every other server-initiated
                                     // exit; only aborts and panics are cancellations.
@@ -3009,9 +2997,22 @@ impl AetherServer {
                     // Read next TCP chunk. While a request is half-received (or before the
                     // first response is served) the strict read timeout bounds slowloris
                     // trickling; once the socket is simply idle between keep-alive requests
-                    // the configured keep_alive_timeout applies instead.
-                    let read_limit = if recv_started.is_some() || !served_any {
-                        limits_clone.read_timeout
+                    // the configured keep_alive_timeout applies instead. A request that has
+                    // started arriving also waits no longer than what is left of its receive
+                    // budget: without that cap a read begun just inside the budget could
+                    // outlast it by a whole idle timeout, and the expiry would arrive late
+                    // enough to look like the wrong clock.
+                    let half_received = recv_started.is_some();
+                    let read_limit = if half_received || !served_any {
+                        let idle = limits_clone.read_timeout;
+                        match recv_started {
+                            Some(started) => idle.min(
+                                limits_clone
+                                    .receive_timeout
+                                    .saturating_sub(started.elapsed()),
+                            ),
+                            None => idle,
+                        }
                     } else {
                         limits_clone.keep_alive_timeout
                     };
@@ -3025,7 +3026,21 @@ impl AetherServer {
                     };
 
                     match read_result {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break, // Client closed or read timed out (Slowloris protection)
+                        // The peer closed or its socket failed: there is nobody left to answer.
+                        Ok(Ok(0)) | Ok(Err(_)) => break,
+                        // A read that times out with a request half-received is a receive
+                        // timeout, whichever of the two clocks expired, and RFC 9110 §15.5.9
+                        // gives it an answer. Before the first response the socket has no
+                        // request to answer — and neither has an idle keep-alive connection —
+                        // so those still close silently.
+                        Err(_) if half_received => {
+                            answer_receive_timeout(&mut stream, &mut write_buf, &limits_clone).await;
+                            if let Some(g) = conn_guard.take() {
+                                g.complete();
+                            }
+                            return;
+                        }
+                        Err(_) => break, // Read timed out with no request in flight (Slowloris protection)
                         Ok(Ok(n)) => {
                             // Refuse the request once its *wire* bytes pass the connection's budget.
                             // This is the memory bound — every byte here is resident beside the
@@ -4193,6 +4208,28 @@ async fn discard_after_close(
         }
     })
     .await;
+}
+
+/// Answer a receive phase that ran out, and close.
+///
+/// Two clocks expire while a request is arriving: the parser noticing that the receive budget has
+/// passed after a read returned, and the read itself timing out — the per-read idle bound, or
+/// what is left of the receive budget when that is shorter. Both are one event to the peer, a
+/// request it started and never finished, and RFC 9110 §15.5.9 gives it one answer. The write is
+/// bounded by `write_timeout` and the close is a FIN, for the same reasons as the other early
+/// refusals; the response carries no body (the h2 body goes to the h2 crate), so this cannot grow
+/// `write_buf` past its initial block and nothing here is charged or released.
+async fn answer_receive_timeout(
+    stream: &mut crate::transport::Stream,
+    write_buf: &mut BytesMut,
+    limits: &ServerLimits,
+) {
+    let mut err_res = Response::status(408, "Request Timeout");
+    err_res.headers.push(("Connection", "close".to_string()));
+    write_buf.clear();
+    err_res.write_http1_to(write_buf);
+    let _ = tokio::time::timeout(limits.write_timeout, stream.write_all(&write_buf[..])).await;
+    let _ = stream.shutdown().await;
 }
 
 /// Refuse the request this connection can no longer hold, and make sure the client reads the

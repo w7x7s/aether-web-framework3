@@ -1715,6 +1715,191 @@ async fn a_slow_upload_is_not_bounded_by_the_handler_timeout() {
     server.stop().await;
 }
 
+/// PROB-0034: a request that stops arriving is a *receive* timeout, and a receive timeout is
+/// answered. The budget is what expires here — 600 ms against a 5 s idle timeout — so a server
+/// that closes on the idle timeout instead cannot answer inside the window this asserts, and
+/// one that never answers fails the read. Shapes: a head that never finishes, a body that never
+/// starts, a body that stops part way, and a chunked body that stops mid-chunk.
+#[tokio::test]
+async fn a_request_that_stops_arriving_is_answered_408_by_the_receive_budget() {
+    let config = AetherConfig {
+        max_receive_time: Duration::from_millis(600),
+        ..AetherConfig::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app.post("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let head = b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\n";
+    async fn answer(client: &mut Client) -> HttpResponse {
+        tokio::time::timeout(Duration::from_millis(1500), client.response(true))
+            .await
+            .expect("the receive budget, not the 5 s idle timeout, must bound a stopped request")
+    }
+
+    // A head that starts and never finishes: the request has begun, so it is owed an answer.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"GET /upload HTTP/1.1\r\nHost: test\r\n")
+        .await
+        .unwrap();
+    let response = answer(&mut client).await;
+    assert_eq!(response.status, 408);
+    assert_eq!(response.header("Connection"), Some("close"));
+    client.expect_closed().await;
+
+    // Nothing of the body yet: the client paused after a complete head.
+    let mut client = Client::connect(server.addr).await;
+    client.send(head).await.unwrap();
+    let response = answer(&mut client).await;
+    assert_eq!(response.status, 408);
+    assert_eq!(response.header("Connection"), Some("close"));
+    client.expect_closed().await;
+
+    // Three of five bytes, then silence: a partially received body is bounded the same way.
+    let mut client = Client::connect(server.addr).await;
+    client.send(head).await.unwrap();
+    client.send(b"abc").await.unwrap();
+    let response = answer(&mut client).await;
+    assert_eq!(response.status, 408);
+    assert_eq!(response.header("Connection"), Some("close"));
+    client.expect_closed().await;
+
+    // The same pause against a chunked body: the clock is the receive phase, not the framing.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+    client.send(b"3\r\nabc\r\n").await.unwrap();
+    let response = answer(&mut client).await;
+    assert_eq!(response.status, 408);
+    assert_eq!(response.header("Connection"), Some("close"));
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The read that follows a late body byte waits for what is left of the budget, not for a fresh
+/// one. One byte at 1.1 s of a 1.5 s budget, then silence: the answer belongs at ~1.5 s. A read
+/// capped at the whole budget instead of the remainder would answer near 2.6 s, and one that
+/// answers any pause at once would answer at ~1.1 s — both miss the window below.
+#[tokio::test]
+async fn a_stopped_body_waits_no_longer_than_the_budget_it_started_with() {
+    let config = AetherConfig {
+        max_receive_time: Duration::from_millis(1500),
+        ..AetherConfig::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app.post("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    let started = Instant::now();
+    client
+        .send(b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    client.send(b"a").await.unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(3), client.response(true))
+        .await
+        .expect("a body that pauses late is still bounded by the budget it started with");
+    assert_eq!(response.status, 408);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "the answer waited for the budget, not for the first gap: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(2000),
+        "the wait was capped by the budget's remainder, not by a fresh budget: {:?}",
+        started.elapsed()
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The other clock still answers. With the default 30 s budget, a request that stops arriving
+/// is bounded by the 5 s per-read idle timeout, and that bound is a receive timeout too: the
+/// peer learns `408` instead of a bare FIN. A socket idle *between* keep-alive requests has no
+/// request to answer and is still closed without one, which is why this path stays silent.
+#[tokio::test]
+async fn a_body_that_stops_arriving_is_answered_408_by_the_idle_timeout() {
+    let mut app = AetherApp::new();
+    app.post("/upload", |req| format!("got:{}", req.body.len()));
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\n")
+        .await
+        .unwrap();
+
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(8);
+    let response = loop {
+        if let Some(response) = client.poll_response(false).await {
+            break response;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server closed the connection without answering the paused body"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(response.status, 408);
+    assert_eq!(response.header("Connection"), Some("close"));
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "the default 5 s idle timeout is what bounds this wait; answering sooner would refuse \
+         a client that merely paused"
+    );
+    client.expect_closed().await;
+
+    server.stop().await;
+}
+
+/// The idle close between keep-alive requests is not a receive timeout: once the request was
+/// served, the connection owes the peer nothing, so it closes without writing. This is the arm
+/// the `408` above must not swallow.
+#[tokio::test]
+async fn an_idle_keep_alive_connection_is_closed_without_an_answer() {
+    let config = AetherConfig {
+        keep_alive_timeout: Duration::from_millis(300),
+        ..AetherConfig::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app.get("/ok", |_| "ok");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client.send_request("GET", "/ok", &[], b"").await.unwrap();
+    assert_eq!(client.response(true).await.status, 200);
+    assert!(
+        client.buffered.is_empty(),
+        "the served response must not have dragged a second one with it: {:?}",
+        String::from_utf8_lossy(&client.buffered)
+    );
+
+    // Nothing more will be sent: the next thing on this socket must be the FIN, not a status.
+    let mut chunk = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_secs(3), client.stream.read(&mut chunk))
+        .await
+        .expect("the keep-alive budget never closed the idle connection")
+        .expect("read from the idle connection failed");
+    assert_eq!(
+        read,
+        0,
+        "an idle keep-alive connection must be closed, not answered: {:?}",
+        String::from_utf8_lossy(&chunk[..read])
+    );
+
+    server.stop().await;
+}
+
 /// RFC 9112 §9.3.3: a client that sends `Expect: 100-continue` stops after the head and
 /// waits for an interim response before sending the body. The server must answer while the
 /// body is still absent, then serve the request normally once it arrives.
