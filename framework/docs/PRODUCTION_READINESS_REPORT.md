@@ -724,7 +724,7 @@ single ignored test. Unit grew 450 -> 463 in exactly two crates: `aether-core`'s
 Integration held at 410 because the only wire change adds assertions inside an existing test,
 and the doc lane held because the change writes no example. Every prior figure was re-derived by
 counting `#[test]` attributes at the committed tree and the same count on this one reproduces the
-log's numbers — `error.rs` 0 -> 8, `diagnostic.rs` 0 -> 4, `app.rs` 20 -> 21, `http_e2e.rs`
+log's numbers — `error.rs` 0 -> 8, `diagnostic.rs` 0 -> 4, `app.rs` 21 -> 22, `http_e2e.rs`
 93 -> 93. This reading describes the tree that carries track 118.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
@@ -762,9 +762,9 @@ compression negotiation, and traversal probes.
 **Not verified:** memory-unsafety under the fuzz campaign — the runner proves no panic, not no undefined behavior, because no ASan/libFuzzer toolchain exists on this host — behavior behind
 a real TLS proxy, WebSocket compression (not implemented; subprotocol negotiation is no longer in
 this list — track 95 delivered it), and any HTTP/3 behavior
-(not implemented). HTTP/2 is **no longer** in this list — it has 49 tests in
+(not implemented). HTTP/2 is **no longer** in this list — it has 80 tests in
 `tests/tests/http2_e2e.rs` on the current tree (the per-target `test result:` line,
-2026-10-30) and its own addendum
+2026-11-04) and its own addendum
 (§11). The external clients those §11 rows were measured with are now checked in beside the server
 (`framework/tests/examples/node_h2_interop.cjs`, `h2_handframed_cap.py`), so the rows can be re-run
 from the repository; their last run was 2026-10-25, against the tree that carries §15's `101`
@@ -1106,11 +1106,11 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 78 raw-socket HTTP/1.1 end-to-end tests (recounted
-  2026-10-31 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
+- `framework/tests/tests/http_e2e.rs` — 93 raw-socket HTTP/1.1 end-to-end tests (recounted
+  2026-11-04 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
   test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880, then 53
   after track 84's receive-budget test that trickles a body past the handler timeout, then 73 across
-  tracks 86–108, and 78 after track 110's five declared-length tests);
+  tracks 86–108, 78 after track 110's five declared-length tests, 89 after track 116's `Expect` shapes, and 93 after tracks 117 and 118's receive-budget and diagnostic wire tests);
   15 of them register a
   WebSocket route *and* install middleware (re-counted mechanically from the file on 2026-10-31 by the
   rule the root README states — a test counts when its own body, or a same-file builder it calls,
@@ -1121,10 +1121,10 @@ cleanup of scratch files:
   pre-dated those two).
 - `framework/tests/tests/tls_e2e.rs` — 11 TLS handshake/wire tests (recounted 2026-10-27 after
   track 85's abrupt-departure and `close_notify`-half-close pair).
-- `framework/tests/tests/http2_e2e.rs` — 67 HTTP/2 wire tests (recounted 2026-10-31 from the test
+- `framework/tests/tests/http2_e2e.rs` — 80 HTTP/2 wire tests (recounted 2026-11-04 from the test
   attributes: 40 on 2026-10-27, three added by tracks 86–99, track 100b's six request-streaming
   tests, six request-target tests in track 106, one mounted-sub-app test in track 107 and eleven
-  declared-length tests in track 110), over TLS with ALPN `h2`, over
+  declared-length tests in track 110, 72 after track 115's five signed-cookie reads and 80 after track 116's `Expect` shapes), over TLS with ALPN `h2`, over
   cleartext `h2c` through the `h2` client, and over connections written as raw frames where a library
   client cannot produce the input the server must survive. The three shapes count out at 30
   `H2Client::connect` over TLS, 25 `H2Client::connect_plain` over cleartext and 12 that frame the

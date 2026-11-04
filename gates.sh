@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # gates.sh — run every gate this repository has, and exit with the truth.
 #
-#   bash gates.sh          # run all seven, print one line each, exit 0 or 1
+#   bash gates.sh          # run all eight, print one line each, exit 0 or 1
 #
 # The gates, in the order a reviewer wants them:
 #   fmt       cargo fmt --all -- --check
 #   clippy    cargo clippy --workspace --all-targets -- -D warnings
 #   tests     cargo test --workspace
-#   govtests  the governance tool's own unit tests
 #   cite      every docs/ path:line checked against the code it names, and every API name those
 #             documents assert checked against the names the tree actually declares
 #   evidence  every docs/ number checked against a source a reader can open
+#   counts    every suite and citation count in the live documents checked against the two logs
+#             this run just wrote; it runs after `tests` and `cite` so both are this run's
+#   govtests  the governance tool's own unit tests (after `cite`, so the count gate's own
+#             repository test compares the documents with the citation log this run wrote)
 #   validate  the ledger validator
 #
 # `validate` exits 1 by design: four findings are permanent history (two
@@ -59,14 +62,17 @@ report clippy $? "$LOG_DIR/clippy.log"
 ( cd framework && cargo test --workspace ) >"$LOG_DIR/tests.log" 2>&1
 report tests $? "$LOG_DIR/tests.log"
 
-"$PY" -B -m unittest discover -s .project-governance/tools/tests >"$LOG_DIR/govtests.log" 2>&1
-report govtests $? "$LOG_DIR/govtests.log"
-
 "$PY" -B .project-governance/tools/cite_check.py >"$LOG_DIR/cite.log" 2>&1
 report cite $? "$LOG_DIR/cite.log"
 
 "$PY" -B .project-governance/tools/evidence_check.py >"$LOG_DIR/evidence.log" 2>&1
 report evidence $? "$LOG_DIR/evidence.log"
+
+"$PY" -B .project-governance/tools/count_check.py >"$LOG_DIR/counts.log" 2>&1
+report counts $? "$LOG_DIR/counts.log"
+
+"$PY" -B -m unittest discover -s .project-governance/tools/tests >"$LOG_DIR/govtests.log" 2>&1
+report govtests $? "$LOG_DIR/govtests.log"
 
 "$PY" -B .project-governance/tools/project_governance_bootstrap.py validate \
   >"$LOG_DIR/validate.log" 2>"$LOG_DIR/validate.err"

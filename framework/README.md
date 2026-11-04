@@ -428,10 +428,10 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-11-03 on the track-115 tree) is **848 tests, 0 failures, 1 ignored** — 446 unit +
-383 integration + 19 doc tests over 63 `test result:` lines — with
-the integration half spread over 30 checked-in targets: 78 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 72 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
+The suite (re-measured 2026-11-04 on the track-118 tree) is **892 tests, 0 failures, 1 ignored** — 463 unit +
+410 integration + 19 doc tests over 63 `test result:` lines — with
+the integration half spread over 30 checked-in targets: 93 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 80 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
 mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 11 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, 8 wire
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
@@ -480,7 +480,9 @@ wire tests; track 109 moved none, its work being a documentation gate; track 110
 request declared-length contract) while this paragraph still said 736; track 114's 29 = 15
 `security/src/cookie.rs` unit + 11 `tests/signed_cookies.rs` wire + 2 `aether/src/cookie.rs` doctests +
 1 `compile_fail` took it to 843; track 115's 5 = five wire tests that read a signed cookie through the
-HTTP/2 frontend's own header store, appended to `tests/http2_e2e.rs`, took it to 848; the counts above are re-derived
+HTTP/2 frontend's own header store, appended to `tests/http2_e2e.rs`, took it to 848; tracks 116-118
+added the 44 that `Expect`, the receive budget and the diagnostic work brought — recounted per
+track in the improvement register — for 892 on this tree; the counts above are re-derived
 from the current tree's per-target `test result:` lines. The middleware-chain count was re-read
 per app on 2026-10-30: it moved with `user_middleware.rs` (8 → 13 when track 94 added the
 per-route cases, two of which install their chain through the per-route API rather than
