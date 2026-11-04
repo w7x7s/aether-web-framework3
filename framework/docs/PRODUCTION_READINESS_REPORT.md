@@ -107,13 +107,13 @@ comparable with published framework benchmarks.
 
 Full row-by-row matrix: [FEATURE_COMPLETENESS_MATRIX.md](FEATURE_COMPLETENESS_MATRIX.md).
 
-Status counts (136 audited rows, recounted mechanically on 2026-10-31 by the command below; track 108 moved exactly one row — *OpenAPI generation* — from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, the document being derived from the registered routes now rather than built by hand; track 107 moved *Nested routers / independent sub-apps* out of `NOT_IMPLEMENTED`; and the *Secret management* row still keeps `NOT_IMPLEMENTED` as a documented non-goal, track 103 having changed only its evidence cell):
+Status counts (136 audited rows, recounted mechanically on 2026-11-04 by the command below; track 108 moved exactly one row — *OpenAPI generation* — from `PARTIALLY_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, the document being derived from the registered routes now rather than built by hand; track 120 moved *Bounded response memory* from `NOT_IMPLEMENTED` to `VERIFIED_IMPLEMENTED`, its evidence having described the priced answer since track 74 while the status cell was never moved; track 107 moved *Nested routers / independent sub-apps* out of `NOT_IMPLEMENTED`; and the *Secret management* row still keeps `NOT_IMPLEMENTED` as a documented non-goal, track 103 having changed only its evidence cell):
 
 | Status | Rows |
 |---|---|
-| VERIFIED_IMPLEMENTED | 122 |
+| VERIFIED_IMPLEMENTED | 123 |
 | PARTIALLY_IMPLEMENTED | 3 |
-| NOT_IMPLEMENTED | 9 |
+| NOT_IMPLEMENTED | 8 |
 | UNWIRED_IMPLEMENTATION | 0 |
 | BROKEN | 0 |
 | UNVERIFIED | 0 |
@@ -132,7 +132,7 @@ that used to sit in this spot read 94 / 11 / 22 over 133 rows while the table be
 97 / 12 / 20 / 3 / 0 / 0 / 2 over 134 rows, both labelled 2026-10-21 — two counts of one table in
 one section, neither re-derived. It had drifted again by 2026-10-29, when the table said
 117 / 6 / 11 and this paragraph said 117 / 5 / 12; both now come from one run of the command above.
-The 2026-10-31 recount reads 122 / 3 / 9 / 0 / 0 / 0 / 2 over 136 rows (the 2026-10-30 run read 121 / 4 / 9): tracks 88–100b moved rows
+The 2026-11-04 recount reads 123 / 3 / 8 / 0 / 0 / 0 / 2 over 136 rows (the 2026-10-31 run read 122 / 3 / 9, the 2026-10-30 run 121 / 4 / 9): tracks 88–100b moved rows
 between statuses, track 101 moved *OCSP stapling / revocation* from partial to verified, track 102
 flipped *Property-based tests* to verified, track 107 flipped *Nested routers / independent sub-apps* to verified, track 108 flipped *OpenAPI generation* from partial to verified, and the
 count includes the row that had lost its closing pipe (131 rows on 2026-10-20 after the TLS work;
@@ -140,9 +140,9 @@ the previous 86/11/24/3/2 snapshot of 122–126 rows predated the transport/TLS 
 
 The rows not fully delivered include HTTP/3,
 HTTP/2 server push, the `Upgrade: h2c` exchange (declined, not overlooked),
-and WebSocket compression (9
+and WebSocket compression (8
 `NOT_IMPLEMENTED` and 3 `PARTIALLY_IMPLEMENTED` rows on
-2026-10-31, re-read from the table above — this paragraph had carried 19/6, then 11/4, then 9/4, each one
+2026-11-04, re-read from the table above — this paragraph had carried 19/6, then 11/4, then 9/4, each one
 a stale copy of the count it sits beside, the same drift the improvement register records; nested
 routers and independent sub-apps left this list in track 107 when `Router`, `AetherApp::mount` and
 the copy-on-write scope container landed, and response streaming plus the streamed static-file answer left the

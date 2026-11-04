@@ -232,14 +232,15 @@ run, not copied from another document.
    is missing is a measurement, not an idea.
 
 **What the tree measures at, today.** The suite is **892 passed / 0 failed / 1 ignored** over 63
-`test result:` lines, re-measured on the track-118 tree and cross-checked by a second rule (the
+`test result:` lines, re-measured on the track-120 tree and cross-checked by a second rule (the
 `running N tests` lines sum to 893, which is 892 plus the one ignored test). The completeness matrix
-is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
+is **123 / 3 / 8 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
 findings, and its name pass resolves 383 qualified and 1382 bare names. These figures are no
-longer copied: the `counts` gate (track 119) reads 31 sentences in the five live documents against
-this run's `tests.log` and `cite.log`, stores no number itself, and fails on a missing or stale
-log, a reworded sentence, or a crate or target the run measured that the documents do not name.
+longer copied: the `counts` gate (tracks 119-120) reads every pinned suite, citation and status
+count in six live documents against this run's `tests.log`, this run's `cite.log`, and a recount of
+the matrix's own five-column rows; it stores no number itself, and fails on a missing or stale log,
+a reworded sentence, or a crate or target the run measured that the documents do not name.
 The gate ladder
 (`bash gates.sh`) passes fmt, clippy, tests, cite, evidence, counts and govtests; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the

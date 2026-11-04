@@ -337,6 +337,188 @@ class SyntheticTreeTest(unittest.TestCase):
         self.assertEqual(findings, [])
 
 
+MATRIX_TEXT = """\
+| Feature | Aether | Axum | Actix Web | Evidence |
+| --- | --- | --- | --- | --- |
+| One | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `x` |
+| Two | VERIFIED_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `y` |
+| Three | PARTIALLY_IMPLEMENTED (ecosystem) | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `z` |
+| Four | NOT_IMPLEMENTED | NOT_IMPLEMENTED | NOT_IMPLEMENTED | `w` |
+| Five | NOT_APPLICABLE | NOT_APPLICABLE | NOT_APPLICABLE | `v` |
+
+## Status count (Aether only)
+
+| Status | Rows |
+|---|---|
+| VERIFIED_IMPLEMENTED | 2 |
+| PARTIALLY_IMPLEMENTED | 1 |
+| NOT_IMPLEMENTED | 1 |
+| NOT_APPLICABLE | 1 |
+| BROKEN | 0 |
+| UNVERIFIED | 0 |
+| UNWIRED_IMPLEMENTATION | 0 |
+
+Total: 5 rows.
+
+The current reading, re-derived from the rows above by the `counts` gate: **2 / 1 / 1 / 0 / 0 / 0 / 1 = 5 rows**.
+"""
+
+STATUS_PINS = (
+    count_check.Pin(
+        "MATRIX.md",
+        r"\| VERIFIED_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("VERIFIED_IMPLEMENTED",),
+    ),
+    count_check.Pin(
+        "MATRIX.md",
+        r"\| PARTIALLY_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("PARTIALLY_IMPLEMENTED",),
+    ),
+    count_check.Pin(
+        "MATRIX.md",
+        r"\| NOT_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("NOT_IMPLEMENTED",),
+    ),
+    count_check.Pin(
+        "MATRIX.md",
+        r"\| NOT_APPLICABLE \| (\d+) \|",
+        "status_table",
+        ("NOT_APPLICABLE",),
+    ),
+    count_check.Pin("MATRIX.md", r"\| BROKEN \| (\d+) \|", "status_table", ("BROKEN",)),
+    count_check.Pin("MATRIX.md", r"\| UNVERIFIED \| (\d+) \|", "status_table", ("UNVERIFIED",)),
+    count_check.Pin(
+        "MATRIX.md",
+        r"\| UNWIRED_IMPLEMENTATION \| (\d+) \|",
+        "status_table",
+        ("UNWIRED_IMPLEMENTATION",),
+    ),
+    count_check.Pin("MATRIX.md", r"Total: (\d+) rows\.", "status_total"),
+    count_check.Pin(
+        "MATRIX.md",
+        r"current reading, re-derived from the rows above by the `counts` gate: "
+        r"\*\*(\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) = (\d+) rows\*\*",
+        "status_reading",
+        count_check.MATRIX_STATUS_ORDER,
+    ),
+)
+
+
+class StatusTableTest(unittest.TestCase):
+    """The status table has a writer and now a reader: its cells are recounted from its own rows."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "gates").mkdir()
+        self.log = self.root / "gates" / "tests.log"
+        self.cite_log = self.root / "gates" / "cite.log"
+        self.log.write_text(LOG_TEXT, encoding="utf-8")
+        self.cite_log.write_text(CITE_TEXT, encoding="utf-8")
+        self.matrix = self.root / "MATRIX.md"
+        self.write_matrix(MATRIX_TEXT)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_matrix(self, text):
+        self.matrix.write_text(text, encoding="utf-8")
+
+    def messages(self, text=None):
+        if text is not None:
+            self.write_matrix(text)
+        _, findings = count_check.check(
+            self.root,
+            self.log,
+            self.cite_log,
+            require_fresh=False,
+            pins=STATUS_PINS,
+        )
+        return [finding.message for finding in findings]
+
+    def test_the_documented_rule_counts_five_cell_rows_only(self):
+        counts, total = count_check.status_census(MATRIX_TEXT)
+        self.assertEqual(total, 5)
+        self.assertEqual(counts["VERIFIED_IMPLEMENTED"], 2)
+        self.assertEqual(counts["PARTIALLY_IMPLEMENTED"], 1)
+        self.assertEqual(counts["NOT_APPLICABLE"], 1)
+
+    def test_a_misspelled_status_counts_toward_the_total_only(self):
+        text = MATRIX_TEXT.replace("| Four | NOT_IMPLEMENTED |", "| Four | NOT_IMPLEMENTD |")
+        counts, total = count_check.status_census(text)
+        self.assertEqual(total, 5)
+        self.assertEqual(counts.get("NOT_IMPLEMENTED", 0), 0)
+
+    def test_a_correct_status_table_is_silent(self):
+        self.assertEqual(self.messages(), [])
+
+    def test_a_wrong_cell_is_reported(self):
+        problems = self.messages(MATRIX_TEXT.replace("| VERIFIED_IMPLEMENTED | 2 |", "| VERIFIED_IMPLEMENTED | 3 |"))
+        self.assertTrue(
+            any("`VERIFIED_IMPLEMENTED` is printed as 3; the rows count 2" in p for p in problems),
+            problems,
+        )
+
+    def test_a_wrong_total_is_reported(self):
+        problems = self.messages(MATRIX_TEXT.replace("Total: 5 rows.", "Total: 6 rows."))
+        self.assertTrue(
+            any("row total is printed as 6; the table has 5 rows" in p for p in problems), problems
+        )
+
+    def test_a_wrong_reading_is_reported(self):
+        problems = self.messages(
+            MATRIX_TEXT.replace("**2 / 1 / 1 / 0 / 0 / 0 / 1 = 5 rows**", "**3 / 1 / 1 / 0 / 0 / 0 / 1 = 5 rows**")
+        )
+        self.assertTrue(
+            any("`VERIFIED_IMPLEMENTED` is printed as 3; the rows count 2" in p for p in problems),
+            problems,
+        )
+
+    def test_a_row_that_moves_is_caught_in_the_cells_and_the_reading(self):
+        flips = MATRIX_TEXT.replace(
+            "| Four | NOT_IMPLEMENTED |", "| Four | VERIFIED_IMPLEMENTED |"
+        )
+        problems = self.messages(flips)
+        self.assertTrue(any("`VERIFIED_IMPLEMENTED` is printed as 2; the rows count 3" in p for p in problems), problems)
+        self.assertTrue(any("`NOT_IMPLEMENTED` is printed as 1; the rows count 0" in p for p in problems), problems)
+
+    def test_a_zero_cell_is_reported_when_a_row_moves_into_it(self):
+        problems = self.messages(MATRIX_TEXT.replace("| BROKEN | 0 |", "| BROKEN | 1 |"))
+        self.assertTrue(
+            any("`BROKEN` is printed as 1; the rows count 0" in p for p in problems), problems
+        )
+
+    def test_a_reading_follows_the_matrix_tables_order(self):
+        moved = (
+            MATRIX_TEXT.replace("| Four | NOT_IMPLEMENTED |", "| Four | BROKEN |")
+            .replace("| NOT_IMPLEMENTED | 1 |", "| NOT_IMPLEMENTED | 0 |")
+            .replace("| BROKEN | 0 |", "| BROKEN | 1 |")
+            .replace("**2 / 1 / 1 / 0 / 0 / 0 / 1 = 5 rows**", "**2 / 1 / 0 / 1 / 0 / 0 / 1 = 5 rows**")
+        )
+        self.assertEqual(self.messages(moved), [])
+
+    def test_a_six_cell_row_is_not_counted(self):
+        extra = "| Six | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | VERIFIED_IMPLEMENTED | `u` | extra |\n"
+        self.assertEqual(self.messages(MATRIX_TEXT + extra), [])
+
+    def test_a_removed_table_row_is_reported_as_a_lost_claim(self):
+        problems = self.messages(MATRIX_TEXT.replace("| PARTIALLY_IMPLEMENTED | 1 |\n", ""))
+        self.assertTrue(any("not in the document any more" in p for p in problems), problems)
+
+    def test_a_missing_source_is_reported_rather_than_skipped(self):
+        self.write_matrix(MATRIX_TEXT)
+        _, findings = count_check.check(
+            self.root, self.log, self.cite_log, require_fresh=False,
+            pins=(count_check.Pin("MATRIX.md", r"\| VERIFIED_IMPLEMENTED \| (\d+) \|", "status_table",
+                                  ("VERIFIED_IMPLEMENTED",), "NOWHERE.md"),),
+        )
+        self.assertEqual(len(findings), 1)
+        self.assertIn("rows these numbers count are missing", findings[0].message)
+
+
 class RepositoryPinsTest(unittest.TestCase):
     def test_every_pin_names_one_live_sentence(self):
         for pin in count_check.PINS:
@@ -361,6 +543,7 @@ class RepositoryPinsTest(unittest.TestCase):
                 "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
                 "framework/docs/BASELINE_MEASUREMENTS.md",
                 "framework/docs/PRODUCTION_READINESS_REPORT.md",
+                ".project-governance/OWNER_VISION.md",
             },
         )
 
@@ -368,7 +551,7 @@ class RepositoryPinsTest(unittest.TestCase):
         if not TESTS_LOG.is_file() or not CITE_LOG.is_file():
             self.skipTest("no `bash gates.sh` run yet; its tests and cite gates write these logs")
         scanned, findings = count_check.check(REPO, TESTS_LOG, CITE_LOG, require_fresh=False)
-        self.assertEqual(scanned, 5)
+        self.assertEqual(scanned, 6)
         self.assertEqual(findings, [])
 
 

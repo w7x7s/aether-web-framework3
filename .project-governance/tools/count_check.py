@@ -26,6 +26,13 @@ away also fails: silently losing the claim is how the drift starts. Coverage run
 directions: a crate or test target this run measured must have a row or list entry, so a count the
 documents never name is a finding rather than an invisible one.
 
+The matrix's status table is the same rule over a second source: its cells are compared with a
+recount of the rows they summarise, not with another document. That table drifted from its own rows
+three times (tracks 96, 98b and 99-100) while every printed total stayed plausible. Track 120's
+defect sat one level below it - a row marked `NOT_IMPLEMENTED` whose evidence cell had described the
+priced answer since track 74 - and no count can see that; what this gate keeps is the summary and
+the rows agreeing, so the next track that corrects a row cannot leave the table behind.
+
 Run it from anywhere:
 
     python -B .project-governance/tools/count_check.py
@@ -53,6 +60,27 @@ NAMES = re.compile(
     r"(\d+) exempted"
 )
 
+# The readiness report prints the statuses in this order; the matrix table prints BROKEN and
+# UNVERIFIED before UNWIRED, so each reading pin carries its own order in `names`.
+STATUS_ORDER: tuple[str, ...] = (
+    "VERIFIED_IMPLEMENTED",
+    "PARTIALLY_IMPLEMENTED",
+    "NOT_IMPLEMENTED",
+    "UNWIRED_IMPLEMENTATION",
+    "BROKEN",
+    "UNVERIFIED",
+    "NOT_APPLICABLE",
+)
+MATRIX_STATUS_ORDER: tuple[str, ...] = (
+    "VERIFIED_IMPLEMENTED",
+    "PARTIALLY_IMPLEMENTED",
+    "NOT_IMPLEMENTED",
+    "BROKEN",
+    "UNVERIFIED",
+    "UNWIRED_IMPLEMENTATION",
+    "NOT_APPLICABLE",
+)
+
 
 class Finding(NamedTuple):
     where: str
@@ -69,12 +97,18 @@ class Pin(NamedTuple):
       target_list    - one group holding `name N, name N, ...` pairs
       crate_row      - two groups (crate, count); every match in the file is checked
       crate_row_list - a row naming several crates (group 1) and one shared count (group 2)
+      status_table   - one group, compared with the rows carrying `names[0]` as their status
+      status_total   - one group, compared with the number of status rows
+      status_reading - seven counts in `names` order then the total, all compared
+
+    `source` is the document whose rows the status kinds recount; it defaults to `file`.
     """
 
     file: str
     pattern: str
     kind: str
     names: tuple[str, ...] = ()
+    source: str = ""
 
 
 @dataclass
@@ -268,6 +302,149 @@ PINS: tuple[Pin, ...] = (
         "target",
         ("http2_e2e",),
     ),
+    # The matrix's status table is compared with a recount of the rows it summarises, not with the
+    # prose beside it. The current-reading line is rewritten whenever a row moves; the table cells,
+    # the total and the readiness report's copy are all checked against that same recount.
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| VERIFIED_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("VERIFIED_IMPLEMENTED",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| PARTIALLY_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("PARTIALLY_IMPLEMENTED",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| NOT_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("NOT_IMPLEMENTED",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| NOT_APPLICABLE \| (\d+) \|",
+        "status_table",
+        ("NOT_APPLICABLE",),
+    ),
+    # The three zero cells are pinned too: a row moved to BROKEN, UNVERIFIED or UNWIRED without a
+    # recount would otherwise leave the table claiming zero while the rows hold one.
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| BROKEN \| (\d+) \|",
+        "status_table",
+        ("BROKEN",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| UNVERIFIED \| (\d+) \|",
+        "status_table",
+        ("UNVERIFIED",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"\| UNWIRED_IMPLEMENTATION \| (\d+) \|",
+        "status_table",
+        ("UNWIRED_IMPLEMENTATION",),
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"Total: (\d+) rows\.",
+        "status_total",
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"current reading, re-derived from the rows above by the `counts` gate: "
+        r"\*\*(\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) = (\d+) rows\*\*",
+        "status_reading",
+        MATRIX_STATUS_ORDER,
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| VERIFIED_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("VERIFIED_IMPLEMENTED",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| PARTIALLY_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("PARTIALLY_IMPLEMENTED",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| NOT_IMPLEMENTED \| (\d+) \|",
+        "status_table",
+        ("NOT_IMPLEMENTED",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| NOT_APPLICABLE \| (\d+) \|",
+        "status_table",
+        ("NOT_APPLICABLE",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| BROKEN \| (\d+) \|",
+        "status_table",
+        ("BROKEN",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| UNVERIFIED \| (\d+) \|",
+        "status_table",
+        ("UNVERIFIED",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"\| UNWIRED_IMPLEMENTATION \| (\d+) \|",
+        "status_table",
+        ("UNWIRED_IMPLEMENTATION",),
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"recount reads (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) over (\d+) rows",
+        "status_reading",
+        STATUS_ORDER,
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
+    # The vision's live paragraph repeats the same figures, so it is held to the same run: a copy
+    # of a checked number with no reader of its own is the drift this gate exists to catch.
+    Pin(
+        ".project-governance/OWNER_VISION.md",
+        r"The suite is \*\*(\d+) passed / (\d+) failed / (\d+) ignored\*\* over (\d+)\s+"
+        r"`test result:` lines",
+        "field",
+        ("passed", "failed", "ignored", "result_lines"),
+    ),
+    Pin(
+        ".project-governance/OWNER_VISION.md",
+        r"The citation gate reads (\d+) citations in (\d+) live documents, (\d+) distinct spans",
+        "field",
+        ("citations", "citation_docs", "spans"),
+    ),
+    Pin(
+        ".project-governance/OWNER_VISION.md",
+        r"resolves (\d+) qualified and (\d+) bare names",
+        "field",
+        ("qualified", "bare"),
+    ),
+    Pin(
+        ".project-governance/OWNER_VISION.md",
+        r"is \*\*(\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) = (\d+) rows\*\*",
+        "status_reading",
+        MATRIX_STATUS_ORDER,
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+    ),
 )
 
 
@@ -335,6 +512,33 @@ def citations_from_log(census: Census, text: str) -> None:
         census.attributed,
         census.exempted,
     ) = (int(g) for g in names.groups())
+
+
+def status_census(text: str) -> tuple[dict[str, int], int]:
+    """Count the matrix's five-column rows by the status in the Aether cell.
+
+    The matrix splits its features across 13 tables that share one shape, so the recount is
+    file-wide: every row that strips to exactly five cells, is not a `Feature` header and is not a
+    separator. The status is the text before the first space or parenthesis in `cells[1]`, so
+    `PARTIALLY_IMPLEMENTED (ecosystem)` counts as partial, and the total is every such row -
+    including one whose status word is misspelled, which is how a typo shows up as a mismatch
+    instead of quietly leaving the table.
+    """
+    counts: dict[str, int] = {}
+    total = 0
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) != 5 or cells[0] == "Feature":
+            continue
+        if all(cell and set(cell) <= set("-: ") for cell in cells):
+            continue
+        total += 1
+        status = re.split(r"[ (]", cells[1])[0]
+        counts[status] = counts.get(status, 0) + 1
+    return counts, total
 
 
 def newest_tree_mtime(root: Path) -> float:
@@ -420,6 +624,7 @@ def check(
     findings: list[Finding] = []
     listed_crates: set[str] = set()
     listed_targets: set[str] = set()
+    status_cache: dict[Path, tuple[dict[str, int], int] | None] = {}
     for pin in pins:
         path = root / pin.file
         if not path.is_file():
@@ -527,6 +732,69 @@ def check(
                                 where,
                                 f"the {name} total is printed as {claimed}; the run measured {actual}",
                                 "re-derive it from this run",
+                            )
+                        )
+                continue
+            if pin.kind in ("status_table", "status_total", "status_reading"):
+                source = pin.source or pin.file
+                source_path = root / source
+                if source_path not in status_cache:
+                    if source_path.is_file():
+                        status_cache[source_path] = status_census(
+                            source_path.read_text(encoding="utf-8", errors="replace")
+                        )
+                    else:
+                        status_cache[source_path] = None
+                counted = status_cache[source_path]
+                if counted is None:
+                    findings.append(
+                        Finding(
+                            pin.file,
+                            f"the rows these numbers count are missing: {source}",
+                            "a status count with no table behind it is not compared",
+                        )
+                    )
+                    continue
+                counts, total = counted
+                if pin.kind == "status_table":
+                    expected = counts.get(pin.names[0], 0)
+                    claimed = int(match.group(1))
+                    if claimed != expected:
+                        findings.append(
+                            Finding(
+                                where,
+                                f"`{pin.names[0]}` is printed as {claimed}; the rows count {expected}",
+                                f"re-derive the cell from the five-column rows in {source}",
+                            )
+                        )
+                elif pin.kind == "status_total":
+                    claimed = int(match.group(1))
+                    if claimed != total:
+                        findings.append(
+                            Finding(
+                                where,
+                                f"the row total is printed as {claimed}; the table has {total} rows",
+                                f"re-derive the total from the five-column rows in {source}",
+                            )
+                        )
+                else:
+                    groups = [int(group) for group in match.groups()]
+                    for name, claimed in zip(pin.names, groups[:-1]):
+                        expected = counts.get(name, 0)
+                        if claimed != expected:
+                            findings.append(
+                                Finding(
+                                    where,
+                                    f"`{name}` is printed as {claimed}; the rows count {expected}",
+                                    f"re-derive the reading from the five-column rows in {source}",
+                                )
+                            )
+                    if groups[-1] != total:
+                        findings.append(
+                            Finding(
+                                where,
+                                f"the row total is printed as {groups[-1]}; the table has {total} rows",
+                                f"re-derive the total from the five-column rows in {source}",
                             )
                         )
                 continue
