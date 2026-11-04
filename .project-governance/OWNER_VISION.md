@@ -236,13 +236,17 @@ run, not copied from another document.
 `running N tests` lines sum to 893, which is 892 plus the one ignored test). The completeness matrix
 is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
-findings, and its name pass resolves 382 qualified and 1378 bare names. The gate ladder
-(`bash gates.sh`) passes fmt, clippy, tests, govtests, cite and evidence; `validate` exits 1 with
+findings, and its name pass resolves 383 qualified and 1382 bare names. These figures are no
+longer copied: the `counts` gate (track 119) reads 31 sentences in the five live documents against
+this run's `tests.log` and `cite.log`, stores no number itself, and fails on a missing or stale
+log, a reworded sentence, or a crate or target the run measured that the documents do not name.
+The gate ladder
+(`bash gates.sh`) passes fmt, clippy, tests, cite, evidence, counts and govtests; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
 open-vs-history consequence of that — and the ladder records that as its designed state. The
-behaviour commit of the last track is `53fba27` (the diagnostic correction, its eleven mutants and
-the unit and wire tests that pin them, with the three documents they teach, 8 files); this record
-and the ledgers ride in the commit that carries them. The
+behaviour commit of the last track is `c4beb08` (the count gate, its 36 tests and the five
+documents it re-derived, 8 files); this record and the ledgers ride in the commit that carries
+them. The
 working tree is clean apart from two governance tool files left deliberately unstaged, whose diff is
 line-ending normalisation and no content change.
 
@@ -274,6 +278,18 @@ body it asserts empty. Eleven mutants were each killed by a named test, and two 
 reviews returned SHOULD-FIX; every item they raised was applied — the byte-budget-only head
 advice, the non-actionable body knob, the vacuous empty-body assertion, and two citation pins
 shifted by the new lines.
+
+**Closed on 2026-11-04 (track 119).** A printed count is now a checked claim. `count_check.py`
+pins the 31 sentences that state a suite or citation figure in the five live documents to the
+run the ladder just performed, and stores none of the numbers itself: a track that adds tests
+updates the prose and leaves the tool alone. It fails closed on a missing or stale log, an
+unparsed citation summary, a sentence reworded or duplicated out of the pins, a result line no
+runner can place, and a crate or target the run measured that no document names. Re-deriving
+the five documents corrected the readiness report's stale 78/67 bullets and its "49 tests"
+line, and found that the committed baseline's `aether` row summed to 96 while the crate measured
+97 (`app.rs` holds 22 tests, not 21). Eighteen mutants were all caught on an exported tree, and
+one independent review returned SHOULD-FIX with seven findings, every one applied. The ladder is
+now eight gates.
 
 **What remains, and to whom it belongs.**
 

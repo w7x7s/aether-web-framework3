@@ -6,7 +6,7 @@ section. The index below names, for every track, the file and section that actua
 
 ## Current state, in reading order
 
-0. `bash gates.sh` — one command runs all seven gates and exits with the truth; run it before
+0. `bash gates.sh` — one command runs all eight gates and exits with the truth; run it before
    believing anything below.
 1. `problems.json` — the four open items, each with the evidence that keeps it open. Two are owner
    decisions (PROB-0005, PROB-0011), one needs the paused comparison sweep (PROB-0004), one is the
@@ -85,6 +85,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 116 | register heading | `## Track 116`; roadmap §19.7 row 116 - `Expect` honoured on both frontends, plus PROB-0034 (a paused buffered body earns no `408`) registered out of the track's own probe |
 | 117 | register heading | `## Track 117`; roadmap §19.7 row 117 - the receive budget answers a buffered body that stops arriving: two clocks, one `408` helper, four wire tests, six mutants killed, PROB-0034 closed |
 | 118 | register heading | `## Track 118`; roadmap §19.7 row 118 - the developer-facing diagnostic stopped describing a runtime `Io` as a bind failure: four arms corrected, twelve variants cross-checked against the wire contract, eleven mutants killed |
+| 119 | register heading | `## Track 119`; roadmap §19.7 row 119 - every printed suite and citation count checked against the run that produced it: 31 number-free pins over the five live documents, a stale `app.rs` count corrected by the recount, 18 mutants caught, one SHOULD-FIX review applied, the ladder now eight gates |
 ## Rule from 2026-10-27
 
 A track is recorded **once**: a `## Track N` section in the improvement register. The roadmap row is

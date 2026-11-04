@@ -7595,3 +7595,178 @@ PROB-0012.
   tracks 116-118 did not sweep them. The live counters are the readiness report's readings and
   `OWNER_VISION.md`, which this track updated to 892.
 - Delivery of these answers over TLS is not re-verified here; the tests are cleartext, as in track 117.
+
+## Track 119 - every printed count is checked against the run that produced it (2026-11-04)
+
+**The defect.** Tracks 60, 104 and 114 each re-derived the live test counts and each left the next
+one to rediscover the same drift. On this tree five live documents still printed the track-115
+reading - `README.md`, `framework/README.md`, the completeness matrix, the baseline and the
+readiness report - and track 118's own closing note listed them as still saying 848. The readiness
+report was worse than stale: its section 5 said 80 HTTP/2 tests while its section 10 bullets still
+said 78 raw-socket and 67 HTTP/2, both right on track 110's tree and untouched since; the matrix's
+live reading claimed 111 citations over 76 spans while the citation gate read 112 over 77. No gate
+looked at a number: `cite_check.py` checks where a document points and `evidence_check.py` checks
+that a path resolves, and a drifted count satisfies both. The structural fault is that every track
+copied these numbers by hand from a log it then deleted with its scratch directory.
+
+**The rule.** Every suite count in the five pinned documents equals the count in the run the ladder
+just performed, and every citation count equals what the citation gate just resolved. The gate does
+not compare two documents - that only tells two files to agree - it asks the tree.
+
+**The gate.** `.project-governance/tools/count_check.py` (619 lines) carries **31 pins over 5
+documents**: 12 `field` pins, 16 `target` pins, one `target_list`, one `crate_row` and one
+`crate_row_list`. A pin is a regex for the sentence plus the `Census` field or fields it states; the
+number itself is never stored, so a track that adds tests updates the documents and leaves the tool
+alone, and a pin whose sentence is reworded away fails instead of silently losing the claim.
+
+The census is read from `target/gates/tests.log`: 892 passed / 0 failed / 1 ignored over 63
+`test result:` lines; unit 463 over 19 runs, integration 410 across 30 targets, doc 19 over 14 doc
+runs. The citation figures come from `target/gates/cite.log`: 112 citations in 16 live documents over
+77 spans, and 383 qualified / 1382 bare names, 34 sheltered (28 in the table), 9 attributed to
+another crate, 1 exempted. `gates.sh` writes both before this gate runs.
+
+The lane rule is the project's own: `Doc-tests` names the doc lane, `Running tests/<name>.rs`
+names that integration target, and anything else is unit - with `where` reset after every result
+line, so a summary no runner can place is a finding (`unplaced`) rather than a silent unit test.
+
+It fails closed on: a missing log; a stale log (either log older than the newest
+`.rs`/`Cargo.toml`/`Cargo.lock` under `framework/`, with `docs/` and `target/` skipped, so an
+uncompiled doc example cannot redden it); an unparsed citation summary; a missing document; a
+sentence matching zero or more than one time; and coverage in both directions - a nonzero crate the
+run measured that no row names, and a target the run measured that no list names. `by_crate` reads
+`deps/<crate>-<hash>(.exe)?`, so a Linux binary name maps to the same crate.
+
+**What was corrected.**
+
+| Document | Before | Now |
+|---|---|---|
+| `README.md` | 848 / 0 / 1; 78 raw-socket; 72 HTTP/2; "track-115 tree, 2026-11-03" | 892 / 0 / 1; 93; 80; "track-118 tree, 2026-11-04" |
+| `framework/README.md` | 848 = 446 + 383 + 19 over 63 lines; 78 / 72 | 892 = 463 + 410 + 19; 93 / 80; the history paragraph now ends "tracks 116-118 added the 44 ... for 892 on this tree" |
+| matrix | 848; 446; 383; rows 446 and 383; 78 / 72 / 10; 111 / 76 | 892; 463; 410; 463 and 410; 93 / 80 / 12; 112 / 77; the track-110 sentence now reads "At that reading `http_e2e` was 78, `http2_e2e` 67" |
+| baseline | 446; 848; `aether-http` 106; `aether` 96 (`app.rs` 21); `aether-core` 8; total 446 + 383; target list 78 / 72 / 10 / 5 / 3 and 383 | 463; 892; 110; 97 (`app.rs` 22); 20; 463 + 410; 93 / 80 / 12 / 6 / 4 and 410; the zero-crate row unchanged |
+| PRR | section 10: 78 and 67; section 5: "49 tests" dated 2026-10-30; `app.rs` 20 -> 21 | 93 and 80 with their per-track histories; 80 dated 2026-11-04; `app.rs` 21 -> 22 |
+
+The matrix's present-tense "On this tree `http_e2e` is 78, `http2_e2e` 67 ... `streaming_request`
+10" became past tense, because it holds the track-110 reading inside a paragraph whose live numbers
+now sit in the row above it.
+
+**The arithmetic error the recount found.** The committed baseline row read `aether` (lib) 96 with
+`app.rs` 21, summing to 96, while the crate's own `test result:` line measured 97. The re-derived
+split is `tls.rs` 26 + `app.rs` 22 + `extensions.rs` 17 + `request_body.rs` 5 + `transport.rs` 3 +
+`static_dir.rs` 8 + `auth.rs` 1 + `http2.rs` 15 = 97, and `git show` of track 118's behaviour commit
+counts 22 `#[test]` attributes in `app.rs` against 21 at the commit before it. So the file went
+21 -> 22, not 20 -> 21 as the track-118 record said: the cross-product is the twenty-second test.
+The live row and the PRR sentence were corrected here; the track-118 record is left as written
+history.
+
+**Tests that pin the gate.** `.project-governance/tools/tests/test_count_check.py` (376 lines, **36
+tests**): five census tests (the lane split, a summary with no runner, a Linux binary name, the
+citation summary with and without its "against the tree's own sources" clause, and an unparsed
+summary leaving zero); twenty-eight synthetic-tree tests that make the gate fail on a wrong total,
+lane split, per-target count, target-list row, crate row, citation figure, a reworded sentence, a
+duplicated sentence, an empty list, a missing document, a missing log, a stale test log, a stale
+cite log, an unparsed summary, a runner-less log, a wrong `failed`/`ignored`, a pin whose target did
+not run, a crate the table does not name, a target the list does not name, and a docs-only source
+newer than the log (which must stay green), plus the line number every finding carries and `main()`
+returning 0 then 1; and three repository tests - every pin names exactly one live sentence, the pin
+set covers exactly the five documents, and the documents agree with the last `gates.sh` run unless
+it has not happened yet. The governance suite is 112 tests before this track's file and **148** with
+it.
+
+**Sensitivity by injection (eighteen mutants, each caught; `C:/tmp/t119/mutants.py`, log
+`C:/tmp/t119/mutants_final.log`).**
+
+| ID | Injection | Result |
+|---|---|---|
+| M1 | README total 892 -> 893 | CAUGHT at `README.md:21` |
+| M2 | `framework/README.md` unit lane 463 -> 462 | CAUGHT at `framework/README.md:431` |
+| M3 | matrix `http2_e2e` 80 -> 79 | CAUGHT at `FEATURE_COMPLETENESS_MATRIX.md:448` |
+| M4 | baseline `aether-core` row 20 -> 19 | CAUGHT at `BASELINE_MEASUREMENTS.md:137` |
+| M5 | PRR `http2_e2e` 80 -> 79 | CAUGHT at `PRODUCTION_READINESS_REPORT.md:765` |
+| M6 | reword the matrix citation sentence | CAUGHT: "this claim is not in the document any more" |
+| M7 | duplicate the baseline total row | CAUGHT: "this claim matches 2 times" |
+| M8 | corrupt the citation summary | CAUGHT: "this log has no citation summary to compare against" |
+| M9 | delete the tests log | CAUGHT: "there is no run to compare the documents against" |
+| M10 | touch a source newer than the logs | CAUGHT: "this log predates the tree it would be compared with" |
+| M11 | baseline target list `http_e2e` 93 -> 92 | CAUGHT at `BASELINE_MEASUREMENTS.md:143` |
+| M12 | README ignored 1 -> 2 | CAUGHT at `README.md:21` |
+| M13 | remove the `aether-core` crate row | CAUGHT: "the run measured 20 tests in `aether-core` and no table row names it" |
+| M14 | remove `http_e2e` from the target list | CAUGHT: "the run measured the `http_e2e` target and the target list does not name it" |
+| M15 | PRR raw-socket bullet 93 -> 92 | CAUGHT at `PRODUCTION_READINESS_REPORT.md:1109` |
+| M16 | PRR live reading 892 -> 891 | CAUGHT at `PRODUCTION_READINESS_REPORT.md:718` |
+| M17 | remove a result line's runner line | CAUGHT: "1 `test result:` line(s) have no preceding runner line" |
+| M18 | the zero-crate row claims 1 | CAUGHT at `BASELINE_MEASUREMENTS.md:144` |
+
+The exported copy with no mutant is silent (0 findings), and the repository was byte-identical after
+the run.
+
+**Harness isolation, and the incident it answers.** The first harness mutated the repository in
+place. One exact-restore failed on Windows with `OSError: [Errno 22] Invalid argument`, leaving the
+real matrix at `(79, five of them` for `http2_e2e`. It was restored to `(80,` at once and verified
+to the byte - CRLF count 817, 0 bare LF, counts gate green - and the harness was rewritten to export
+the five documents and both logs to `C:\tmp\t119\tree` and mutate only that copy, per the owner's
+isolation rule. All eighteen results above come from the exported copy; the repository was not
+written again.
+
+**One independent review (limited-review protocol, no-write), SHOULD-FIX.** Seven findings; every
+one was applied:
+1. PRR section 10's 78 and 67 were stale while section 5 said 80 - corrected to 93 and 80 with their
+   histories, and pinned as targets (M15, M5).
+2. PRR's live reading had no pin, so a later track could update four documents and leave it behind -
+   a ten-field pin now reads it (M16).
+3. `failed` and `ignored` were parsed but never compared, so an `#[ignore]` added to the suite would
+   leave five "1 ignored" claims false and the gate green - both are fields of the README and PRR
+   pins (M12).
+4. Coverage was one-directional: a row was checked only if a regex matched it, so a crate or target
+   gaining its first tests could leave a stale `0` or a missing entry - coverage now runs both ways,
+   and the zero-crate row is pinned through `crate_row_list` (M13, M14, M18).
+5. `DEP_CRATE` ended in `\.`, so a Linux dep line never matched and every crate row would report
+   "no unit run" - fixed to `(?:\.exe)?` with a Linux-name fixture test.
+6. `test_an_unknown_target_is_reported` stopped its pin from matching instead of exercising the
+   unknown-target branch - it now uses a synthetic pin whose sentence matches and whose target the
+   log lacks.
+7. Freshness read the uncompiled `framework/docs/*.rs`, and `main()`'s exit code and a stale *cite*
+   log were untested; the `census_from_log` docstring said a runner-less line is "refused" where
+   `check` refuses the whole log - `docs/` and `target/` are now skipped by freshness (with a test
+   that a docs-only edit stays green), two tests were added (a stale `cite.log` reported on its own,
+   and `main()` returning 0 then 1), and the docstring's wording is the whole-log refusal `check`
+   performs. The reviewer is read-only and ran nothing; the 36 tests and the eighteen mutants were
+   run here.
+
+**Refused alternatives, and why.**
+- Keep the numbers in one checked-in manifest every document quotes - refused: two documents
+  agreeing with each other is exactly what the gate exists not to trust, and the manifest would
+  drift from the run just as the prose did.
+- Run `cargo test` inside the gate - refused: the ladder's `tests` gate already does, and a
+  comparison should read the log that run wrote rather than rebuild the workspace a second time.
+- Pin a hash of each document - refused: any wording edit fails the gate while saying nothing about
+  whether the number is right.
+- Skip when a log is missing (the fresh-checkout case) - refused: a skipped comparison is the
+  vacuous green this track removes; `gates.sh` writes both logs before `counts` runs.
+- Require a row for every crate the workspace builds, zero included - refused in one direction:
+  `aether-runtime` and `aether-validation` build no test binary, so only nonzero crates require a
+  row; the zero row is still pinned with its claimed count (M18).
+- Pin the per-file `#[test]` splits the baseline states - refused: that would compile a second
+  census out of source text; the crate row's total and the log agree, and the split is prose
+  re-derived by hand - which is how the `app.rs` error above was found.
+- Pin the historical sentences in the register, `WORKING_CONTEXT.md` and the dated reports -
+  refused: they are history, and rewriting them would make them different records.
+
+**Gate ladder.** `bash gates.sh` on this tree: fmt, clippy, tests, cite, evidence, counts and
+govtests PASS, and `validate` exits 1 with exactly its four pinned findings and no fifth - the
+ladder's designed state, recorded rather than silenced. The new gate reads `5 documents scanned,
+0 finding(s)`; the citation gate reads 112 citations in 16 live documents over 77 distinct spans
+and resolves 383 qualified and 1382 bare names; the evidence gate scans 35 documents with 0
+findings; the governance suite ran 148 tests, all passing; and the `tests` log holds 892 passed /
+0 failed / 1 ignored over 63 `test result:` lines. The two evidence-tool files whose only diff is
+line-ending normalisation are left unstaged, as they have been for every track since.
+
+**What remains open after this track.**
+- The gate checks numbers, not prose: a sentence whose number is right can still misdescribe it (the
+  matrix's "five of them the signed cookie read" qualifier is unchecked).
+- The per-file splits in the baseline's prose are not gated; only the crate totals they sum to are.
+- The citation pins compare the documents with the citation gate's own summary, so a pin can agree
+  with a wrong summary; that summary is itself derived from the corpus, not independently measured.
+- The Linux binary-name lane is tested synthetically; no Linux run has been made (PROB-0012 stays
+  owner-gated).
+- The dated records keep their 848 figures behind their snapshot markers, by policy.
