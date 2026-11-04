@@ -7451,3 +7451,147 @@ of them is in the owner-gated list `OWNER_VISION.md` names.
   would need the margin re-examined.
 - PROB-0012 (a Linux run of the suite) still blocks any cross-platform claim, and the owner-gated
   measurements listed in `OWNER_VISION.md` are unchanged.
+
+
+## Track 118 - the developer-facing diagnostic stops describing a runtime failure as a bind failure (2026-11-04)
+
+**The defect.** `AetherError::to_diagnostic` was written when `AetherError::Io` meant a startup
+failure: its `Io` arm told the reader to check whether the port was taken, change `AETHER_PORT`, and
+kill the process listening there. The 2026-10-24 C′ error contract
+(`impl IntoResponseError for AetherError`, `framework/aether/src/app.rs:188-222`) moved `Io` to a
+request-time failure answered **500 / E5002** (status table `:189-204`), and the startup bind failure
+still builds and prints its own `E1001` diagnostic at `framework/aether/src/app.rs:2002` before
+returning `AetherError::Io` at `:2010` (`bind_with_config`, `:1992`). So the one report a developer
+could read about a failed handler write sent them to restart a healthy server. Nothing in the
+workspace called `to_diagnostic`, and no test read it, which is why the stale port advice survived
+tracks 89-117 (track 116's own record named the method as still uncalled).
+
+**Three adjacent defects found while pinning it, in the same method.**
+- `HeaderTooLarge` is raised for **two** budgets: the field-line count (`framework/http/src/parser.rs:428`,
+  `framework/aether/src/http2.rs:324`, knob `AETHER_MAX_HEADERS_COUNT` at
+  `framework/aether/src/config.rs:181`) and the head's bytes (`AETHER_MAX_HEADER_BYTES`, `config.rs:131`).
+  An arm that names only the byte budget repeats the wrong-knob failure this track fixes for `Io`.
+- `BodyLimitExceeded` named only `ServerLimits::max_body_bytes`, a type the facade never lets an app
+  set — `AetherApp` maps `AetherConfig` into it at `app.rs:2037-2049` and exposes no setter. The
+  actionable knob is `AETHER_MAX_BODY_BYTES` (`config.rs:110`).
+- `Timeout`'s `Display` said "Connection timeout". A 504 is the **handler** deadline; the receive
+  deadline answers `408` itself and never becomes an `AetherError` (track 117). The diagnostic now
+  names `max_request_time` / `AETHER_MAX_REQUEST_TIME_SECS` and the `Display` says
+  "Request handler timed out".
+
+**The fix.** `framework/core/src/error.rs` (`to_diagnostic`, `:58`): the `Io` arm (`:69`) names a
+runtime I/O failure, the 5xx redaction, `aether::set_error_reporter` (detail arrives with the
+response's `X-Request-ID`) and the file, directory or socket the failed operation named; the
+`HeaderTooLarge` arm (`:82`) names both budgets; `BodyLimitExceeded` (`:95`) names
+`AETHER_MAX_BODY_BYTES`; `Timeout` (`:102`) names the handler deadline; `Display` (`:142`) says
+"Request handler timed out". The doc comment (`:50-58`) states that `bind()` returns a boxed `Io` after
+printing E1001, so a caller that feeds that value into `to_diagnostic` reads runtime wording.
+
+**Red first.** The eight new `error.rs` tests were written before the fix: three failed for the right
+reasons — `a_handler_io_failure_is_not_told_to_move_the_listening_port` (`:235`) printed the old
+`AETHER_PORT` advice, and the payload-budget (`:255`) and timeout (`:304`) tests found no hint on
+`HeaderTooLarge` and the wrong clock name on `Timeout`. The other five passed as pins.
+
+**Tests that pin the contract.**
+- `framework/core/src/error.rs:159` — eight tests: one value of every variant (`:165`) plus a count
+  guard (`:183`), the exact twelve-pair code table (`:194`, which also pins that the diagnostic's code
+  and reason are the ones `error_code`/`Display` produce), the Io report (`:235`), both payload
+  budgets (`:255`), the timeout clock (`:304`), the 100-continue teaching (`:323`) and the structured
+  serialization context (`:336`).
+- `framework/core/src/diagnostic.rs:214` — four tests: every code string agrees with its own variant
+  name (`:240`), every title is present and distinct (`:258`), the terminal form renders every field
+  the builder accepts (`:271`, exact plain and coloured strings), and an empty builder renders no
+  empty sections (`:315`).
+- `framework/aether/src/app.rs:5071` — `every_aether_error_answers_the_status_class_its_code_names`
+  walks all twelve variants through the **conversion**: `error_status`, `error_code`, the body's
+  `code`, the 4xx detail and 5xx redaction, and then `Result::<&'static str, AetherError>::Err(..).into_response()`'s
+  status, JSON body and absent internal detail. Before this track the status/code agreement was a
+  comment and four variants on the wire.
+- `framework/tests/tests/http_e2e.rs:2077` — the HTTP/1 `417` refusal now reads its declared body
+  (`response(true)`, `:2088`) and asserts it is empty (`:2098-2103`) with `Content-Length: 0`
+  (`:2104`), the same emptiness the h2 twin has asserted since track 116. The previous form used
+  `response(false)`, which hardcodes a zero-length body, so the assertion could not fail.
+
+**Sensitivity by injection (eleven mutants, each killed by a named test; `C:/tmp/t118/mutants.py`,
+log `mutants_final2.log`).**
+
+| ID | Injection | Result |
+|---|---|---|
+| M1 | restore the old port-advice `Io` arm | KILLED by `a_handler_io_failure_is_not_told_to_move_the_listening_port` |
+| M2 | delete the `HeaderTooLarge` arm | KILLED by `the_two_payload_budgets_name_their_own_limit` |
+| M3 | delete the `Timeout` arm | KILLED by `a_timeout_points_at_the_deadline_that_expired` |
+| M4 | `Timeout` Display back to "Connection timeout" | KILLED by `a_timeout_points_at_the_deadline_that_expired` |
+| M5 | `UnsupportedExpectation` mapped to E3001 | KILLED by `every_variant_keeps_the_code_the_error_contract_names` |
+| M6 | E3003 shares E3001's title | KILLED by `every_title_is_present_and_distinct` |
+| M7 | the coloured prefix loses its colour | KILLED by `the_terminal_form_renders_every_field_the_builder_accepts` |
+| M8 | the 417 answers 400 | KILLED by `every_aether_error_answers_the_status_class_its_code_names` |
+| M9 | the 417 refusal carries a body | KILLED by `an_unsupported_expectation_is_refused_before_the_body_is_sent` (the private-client variant; `response(true)` reads the body the mutant declares) |
+| M10 | body refusal points at `ServerLimits` again | KILLED by `the_two_payload_budgets_name_their_own_limit` |
+| M11 | head refusal names only the byte budget | KILLED by `the_two_payload_budgets_name_their_own_limit`; failure text names the missing `AETHER_MAX_HEADERS_COUNT` suggestion |
+
+M11 was first written as a whole-block deletion, which was killed by a **compile error** rather than
+the assertion; the case was rewritten to keep the arm syntactically valid, and the re-run above is
+the assertion failure (`error.rs:267`). That is recorded because a mutant killed by a broken build
+proves nothing about the test.
+
+**Two independent reviews (separate reviewer agents, limited-review protocol), both SHOULD-FIX.**
+- Review 1: `client.response(false)` made the new empty-body assertion vacuous, and the new lines in
+  `http_e2e.rs` shifted two `cite_check.py` pins (4705/4741) and the Arabic guide's citation.
+  Applied: `response(true)`, pins moved to 4717/4753 (`cite_check.py:425-426`,
+  `framework/docs/ERROR_HANDLING_GUIDE_AR.md:122`).
+- Review 2: the `HeaderTooLarge` hint named a budget that cannot fix a field-count refusal; the
+  `BodyLimitExceeded` suggestion named a knob the facade cannot set; the record must attribute
+  `bind_with_config` to `app.rs`, not `serve.rs`; the matrix sentence claimed a knob the code did not
+  yet name (it did after the same pass); and the cross-product's code/reason equivalence is a
+  derivation pin, not an independent oracle. Applied: both head budgets named (M11), the body knob
+  corrected (M10), coordinates attributed to `framework/aether/src/app.rs:1992`, matrix wording
+  corrected, and the derivation pin kept deliberately and described here as such. Review 2's snapshot
+  also predated the final census; the 892/893 figures below were read from the completed
+  `cargo test --workspace` log, not inferred.
+
+**Refused alternatives, and why.**
+- Branch the `Io` diagnostic on whether a listener exists — refused: the type carries no context that
+  distinguishes startup from request time, and the bind failure has already printed its own E1001; a
+  hedge would keep sending runtime failures to a port.
+- Replace `bind()`'s `Io` with a typed startup variant — refused: `AetherApp::bind` returns
+  `Box<dyn Error + Send + Sync>`, so this is a public breaking change and not a diagnostics track's
+  call; it is named as an open residual instead.
+- Make `to_diagnostic` the single source of the response body — refused: the body is client JSON and
+  the diagnostic is developer terminal prose; the part that must not diverge is the code and reason,
+  which the cross-product pins.
+- Name only the byte budget on `HeaderTooLarge` — refused, and killed by M11.
+- Drop the `to_diagnostic`/`error_code` assertions as tautological — refused: the table is the
+  oracle, and those two assertions are the pin that a future rewrite cannot decouple the developer
+  report from the wire code. They are described as a derivation pin, not counted as defect detection.
+
+**Gate ladder.** `bash gates.sh` on this tree: fmt, clippy, tests, cite, evidence and validate PASS
+(validate in its designed state: exit 1 with exactly the four pinned findings, no fifth). The first
+govtests run failed with one finding — the track-index row below pointed at a `## Track 118` heading
+that did not exist yet because this section was written after the row; on the re-run after this
+record was added, govtests passes. The citation gate reads **112 citations in 16 live documents over
+77 distinct spans, 0 findings** and resolves 382 qualified and 1378 bare names; the evidence gate
+scans 35 documents with 0 findings. No gate was silenced and nothing was staged.
+
+**Measured counts on the final tree.** Suite: **892 passed / 0 failed / 1 ignored** over **63**
+`test result:` lines — unit 463 over 19 unit runs, integration 410 across 30 targets, doc 19 over 14
+doc runs — cross-checked by the second rule (63 `running N tests` lines sum to **893** = 892 + the
+one ignored test). Unit grew 450 -> 463 in exactly two lanes: `aether-core`'s lib line 8 -> 20
+(eight `error.rs` + four `diagnostic.rs` tests) and `aether`'s lib line 96 -> 97 (the cross-product);
+integration held at 410 because the wire change adds assertions to an existing test, and the doc lane
+held. Per-file `#[test]` counts reproduce the log: `error.rs` 0 -> 8, `diagnostic.rs` 0 -> 4,
+`app.rs` 20 -> 21, `http_e2e.rs` 93 -> 93. Feature matrix: **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136**,
+unchanged — this track edited the *Request diagnostics* row's evidence only, and no status cell
+moved. The open problem list is the same four owner-gated items — PROB-0004, PROB-0005, PROB-0011 and
+PROB-0012.
+
+**What remains open after this track.**
+- `to_diagnostic` still has no production caller: the tests are its only readers. Rendering it at the
+  two places the framework builds an `AetherError` would be a UX decision with its own output-format
+  question, not a silent extra print.
+- `bind()` returns a boxed `Io` after printing E1001, so that value's `to_diagnostic` reads runtime
+  wording. The doc comment states it; a typed startup variant is the public API change refused above.
+- `framework/docs/FEATURE_COMPLETENESS_MATRIX.md:23`, `README.md:431` and
+  `framework/docs/BASELINE_MEASUREMENTS.md:91,145` still print **848** from the track-115 dateline;
+  tracks 116-118 did not sweep them. The live counters are the readiness report's readings and
+  `OWNER_VISION.md`, which this track updated to 892.
+- Delivery of these answers over TLS is not re-verified here; the tests are cleartext, as in track 117.

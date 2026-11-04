@@ -231,17 +231,18 @@ run, not copied from another document.
    half of this vision (steps 6–8, and the F-19/F-20 rows of roadmap §19.4) is paused rather than unsolved: what
    is missing is a measurement, not an idea.
 
-**What the tree measures at, today.** The suite is **879 passed / 0 failed / 1 ignored** over 63
-`test result:` lines, re-measured on the track-117 tree and cross-checked by a second rule (the
-`running N tests` lines sum to 880, which is 879 plus the one ignored test). The completeness matrix
+**What the tree measures at, today.** The suite is **892 passed / 0 failed / 1 ignored** over 63
+`test result:` lines, re-measured on the track-118 tree and cross-checked by a second rule (the
+`running N tests` lines sum to 893, which is 892 plus the one ignored test). The completeness matrix
 is **122 / 3 / 9 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
 findings, and its name pass resolves 382 qualified and 1378 bare names. The gate ladder
 (`bash gates.sh`) passes fmt, clippy, tests, govtests, cite and evidence; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
 open-vs-history consequence of that — and the ladder records that as its designed state. The
-behaviour commit of the last track is `7408cd6` (the fix, its four wire tests and the documents that
-describe them, 12 files); this record and the ledgers ride in the commit that carries them. The
+behaviour commit of the last track is `53fba27` (the diagnostic correction, its eleven mutants and
+the unit and wire tests that pin them, with the three documents they teach, 8 files); this record
+and the ledgers ride in the commit that carries them. The
 working tree is clean apart from two governance tool files left deliberately unstaged, whose diff is
 line-ending normalisation and no content change.
 
@@ -262,6 +263,17 @@ sites; an idle keep-alive socket still closes with no answer. Four wire tests pi
 mutants were each killed by a named test, and two independent reviews (SHOULD-FIX, then PASS) are in
 the register. What stays unverified is named there: delivery of the `408` over TLS, a residual RST
 race in the close window, and 100 ms of slack on the late-byte test's lower bound.
+
+**Closed on 2026-11-04 (track 118).** The developer-facing diagnostic no longer describes a
+runtime failure as a startup one: `AetherError::to_diagnostic`'s `Io` arm names the 500/E5002 it
+now is (5xx redaction, the error reporter, the file or socket the operation named), both head
+budgets and the body budget name the knobs an app can actually set, and `Timeout` names the
+handler deadline instead of a connection timeout. The status/code agreement is pinned as a
+twelve-row cross-product rather than a comment, and the HTTP/1 `417` wire test now reads the
+body it asserts empty. Eleven mutants were each killed by a named test, and two independent
+reviews returned SHOULD-FIX; every item they raised was applied — the byte-budget-only head
+advice, the non-actionable body knob, the vacuous empty-body assertion, and two citation pins
+shifted by the new lines.
 
 **What remains, and to whom it belongs.**
 
