@@ -86,6 +86,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 117 | register heading | `## Track 117`; roadmap §19.7 row 117 - the receive budget answers a buffered body that stops arriving: two clocks, one `408` helper, four wire tests, six mutants killed, PROB-0034 closed |
 | 118 | register heading | `## Track 118`; roadmap §19.7 row 118 - the developer-facing diagnostic stopped describing a runtime `Io` as a bind failure: four arms corrected, twelve variants cross-checked against the wire contract, eleven mutants killed |
 | 119 | register heading | `## Track 119`; roadmap §19.7 row 119 - every printed suite and citation count checked against the run that produced it: 31 number-free pins over the five live documents, a stale `app.rs` count corrected by the recount, 18 mutants caught, one SHOULD-FIX review applied, the ladder now eight gates |
+| 120 | register heading | `## Track 120`; roadmap §19.7 row 120 - the completeness matrix's *Bounded response memory* cell contradicted its own evidence cell: row flipped to `VERIFIED_IMPLEMENTED`, every printed count re-derived (123 / 3 / 8 = 136), `count_check.py` extended to recount the matrix's own status rows and pin the summary in three documents (52 pins over six documents), 48 tests, 18 document mutants plus three code mutants killed, one SHOULD-FIX review applied |
 ## Rule from 2026-10-27
 
 A track is recorded **once**: a `## Track N` section in the improvement register. The roadmap row is

@@ -614,20 +614,21 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted; 88–10
 | 117 | PROB-0034: a buffered request whose body stops arriving is closed with no answer instead of being answered `408` by the receive budget | no | **done 2026-11-04**: the pending read waits the shorter of `read_timeout` and what is left of `receive_timeout`, and a request already arriving is answered `408` + `Connection: close` from one helper on both expiry sites; an idle keep-alive socket still closes silently. Four wire tests, six mutants each killed, two independent reviews (SHOULD-FIX then PASS), PROB-0034 closed; suite 879 passed — see the improvement register's track-117 record |
 | 118 | `AetherError::to_diagnostic` still described a runtime `Io` as a bind failure, and nothing called or tested it | no | **done 2026-11-04**: the `Io` arm describes the runtime 500/E5002 it now is (5xx redaction, `set_error_reporter`, the file/directory/socket named); `HeaderTooLarge` names both head budgets (`AETHER_MAX_HEADER_BYTES`, `AETHER_MAX_HEADERS_COUNT`), `BodyLimitExceeded` names `AETHER_MAX_BODY_BYTES` instead of a `ServerLimits` field the facade cannot set, and `Timeout` names the handler deadline (`AETHER_MAX_REQUEST_TIME_SECS`); `Display` stops calling a 504 a connection timeout. Twelve variants are pinned as a status/code/detail/redaction cross-product, and the HTTP/1 `417` wire test now reads the body it asserted empty. Eleven mutants killed, two independent reviews (both SHOULD-FIX, all items applied); suite 892 passed — see the improvement register's track-118 record |
 | 119 | the live documents print suite and citation counts that no gate compares with the run | no | **done 2026-11-04**: `count_check.py` pins 31 sentences across the five live documents (README, framework/README, the completeness matrix, the baseline, the readiness report) to the census of this run's `tests.log` and the citation summary of this run's `cite.log`, stores no number, and fails closed on a missing or stale log, an unparsed summary, a reworded or duplicated sentence, a runner-less summary line, and a crate or target the run measured that the documents do not name. The five documents were re-derived (892 passed / 0 failed / 1 ignored over 63 result lines; 112 citations over 77 spans), one stale per-crate row corrected (`aether` 96 to 97, `app.rs` 22), eighteen mutants all caught, one independent review (SHOULD-FIX, all seven findings applied); the ladder is eight gates - see the improvement register's track-119 record
+| 120 | the completeness matrix marked *Bounded response memory* `NOT_IMPLEMENTED` while its own evidence cell had described the priced answer since tracks 74-75 | no | **done 2026-11-04**: the row is `VERIFIED_IMPLEMENTED`, every printed copy of the count reads 123 / 3 / 8 / 0 / 0 / 0 / 2 = 136, and `count_check.py` now recounts the matrix's own status rows and pins that summary in the matrix, the readiness report and `OWNER_VISION.md` - 52 pins over six documents, 48 tests, 18 mutants (17 caught and one null arm), three code mutants killed, one SHOULD-FIX review applied; the ladder is still eight gates - see the improvement register's track-120 record
 Two rules bind every track above: a failed gate is recorded as failed rather than smoothed with a
 looser bound, and no performance claim is published that the owner did not measure. Dated and
 historical documents keep their coordinates; only live documents are re-derived.
 
 ### 19.8 What this plan does not claim
 
-- It does not claim every `NOT_IMPLEMENTED` row becomes `VERIFIED_IMPLEMENTED`. The set is 9 rows on
-  the track-108 tree (19 when this plan was written, 10 after tracks 88–103, track 107 moved one of
-  those ten, and track 108 moved none — it flipped a *partial*): six are refusals or an owner-deferred
-  item — `Upgrade: h2c`, HTTP/3, *Secret
-  management*, permessage-deflate, *Handler macros*, *Hot reload* — and the remaining three are the
+- It does not claim every `NOT_IMPLEMENTED` row becomes `VERIFIED_IMPLEMENTED`. The set is 8 rows on
+  the track-120 tree (19 when this plan was written, 10 after tracks 88–103, track 107 moved one of
+  those ten, track 108 moved none — it flipped a *partial* — and track 120 moved *Bounded response
+  memory*, whose evidence cell had described the priced answer since tracks 74-75): six are refusals
+  or an owner-deferred item — `Upgrade: h2c`, HTTP/3, *Secret
+  management*, permessage-deflate, *Handler macros*, *Hot reload* — and the remaining two are the
   F-19/F-20 shaped work this plan cannot price without a profile the owner measures: *Request arena*
-  and *Thread-per-core runtime* are blocked on it, and *Bounded response memory* keeps its status
-  because the budget is charged best-effort and never withholds an answer the handler produced.
+  and *Thread-per-core runtime* are blocked on it.
 - It does not claim Axum/Actix parity as a finish line. The parity rows are the ones this
   repository chose to measure, not an exhaustive list of what those frameworks do.
 - It does not claim any Linux or macOS behaviour. Every green number stays Windows 10.0.26200 x64

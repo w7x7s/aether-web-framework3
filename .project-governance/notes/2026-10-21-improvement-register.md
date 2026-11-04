@@ -7770,3 +7770,123 @@ line-ending normalisation are left unstaged, as they have been for every track s
 - The Linux binary-name lane is tested synthetically; no Linux run has been made (PROB-0012 stays
   owner-gated).
 - The dated records keep their 848 figures behind their snapshot markers, by policy.
+
+## Track 120 - the matrix row that contradicted its own evidence cell (2026-11-04)
+
+**The defect.** The completeness matrix's *Aether* column marked **Bounded response memory**
+`NOT_IMPLEMENTED`, while the same row's evidence cell had described the priced response since tracks
+74-75 and named the tests that hold it. No count could see it: the summary table (122 / 3 / 9 = 136)
+agreed with the rows, and both disagreed with the tree. The summary had drifted from its rows three
+earlier times (tracks 96, 98b and 99-100), which is why track 119 built a gate for printed counts;
+this defect sat one level below that gate - a status wrong about the product rather than about the
+table.
+
+**The verification, before the flip.** By substring, the three HTTP/2 tests the row names pass
+(`a_response_body_is_registered_by_its_block_while_the_stream_holds_it`,
+`a_response_body_over_the_budget_is_sent_anyway` and
+`a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection`), and the four functions the
+cell names exist (`price_response_body`, `price_stream_chunk`, `reprice_conn_memory`,
+`release_stream_write_buf`). The status cell was the last stale copy in a row whose prose had already
+been corrected twice.
+
+**What was corrected.**
+
+| Copy | Before | Now |
+|---|---|---|
+| matrix row 422 | `NOT_IMPLEMENTED` | `VERIFIED_IMPLEMENTED` |
+| matrix summary table | 122 / 3 / 9 | 123 / 3 / 8 |
+| matrix current-reading line | absent | `123 / 3 / 8 / 0 / 0 / 0 / 2 = 136 rows`, re-derived by the gate |
+| matrix history paragraph | ended at track 116 | a track-120 sentence; the pair-set sentence now says "unchanged through track 116" |
+| matrix *README / docs accuracy* | "checked mechanically on two axes" | "four axes", with the `counts` gate named in the evidence cell |
+| PRR section 3 table and parenthetical | 122 / 3 / 9; "recounted mechanically on 2026-10-31" | 123 / 3 / 8; 2026-11-04 |
+| PRR recount sentence | "The 2026-10-31 recount reads 122 / 3 / 9" | "The 2026-11-04 recount reads 123 / 3 / 8 ... (the 2026-10-31 run read 122 / 3 / 9)" |
+| PRR not-delivered paragraph | "9 `NOT_IMPLEMENTED` ... on 2026-10-31" | "8 ... on 2026-11-04" |
+| OWNER_VISION live paragraph | 122 / 3 / 9; the gate "reads 31 sentences" | 123 / 3 / 8; the sentence names no pin count (see below) |
+| roadmap section 19.8 | 9 rows, *Bounded response memory* listed among them | 8 rows; the row left the list |
+
+The vision's "31 sentences" is the drift this track exists to stop, one document over: track 119
+wrote it, this track's first pass made it 42, and the review found it still saying 31. Rather than add
+a pin that counts pins, the sentence now says the gate "reads every pinned suite, citation and status
+count in six live documents", and the register carries the gate's size per track.
+
+**The gate.** `count_check.py` carries **52 pins over six documents**: the 31 log pins from track 119,
+17 status pins, and 4 pins on `OWNER_VISION.md`'s live paragraph. `status_census` recounts the matrix
+file-wide - its 13 category tables share the five-column shape - with the rule the matrix states:
+exactly five cells, header and separator skipped, the status taken before the first space or
+parenthesis, and a misspelled status counted in the total only, so a typo surfaces as a mismatch.
+
+Each reading pin carries its own status order in `names`, because the matrix prints BROKEN and
+UNVERIFIED before UNWIRED while the readiness report prints UNWIRED first. All three are zero today,
+which is exactly why one shared order would have stayed invisible until one of them moved; the review
+caught it, and a test now moves a row to BROKEN to pin the order. The three zero cells are pinned in
+both documents, so a row moved into one cannot leave a printed 0 behind.
+
+**Tests that pin the gate.** `test_count_check.py` is **48 tests** (46 after the first pass, two added
+by the review): the documented rule, a misspelled status, a correct table left silent, a wrong cell, a
+wrong total, a wrong reading, a reading in the matrix's own order, a zero cell, a row that moves caught
+in both the cells and the reading, a six-cell row ignored, a lost summary row, a missing source, and
+the repository tests that every pin names one live sentence, that the pin set is exactly the six live
+documents, and that those documents agree with the last ladder run. The governance suite is **160
+tests** (`Ran 160 tests in 81.821s` / `OK`).
+
+**Sensitivity by injection.** Eighteen document mutants on the exported tree
+(`C:/tmp/t120/mutants2.py`), seventeen caught and the six-cell null arm survived: matrix VERIFIED
+123 -> 122 (`:498`), NOT 8 -> 9 (`:500`), total 136 -> 135 (`:506`), reading 123 -> 122 and total
+136 -> 135 (`:508`), PRR VERIFIED (`:114`) and reading (`:135`), a row flipped VERIFIED -> NOT
+(`:498`, `:500`, `:508`), a five-cell row added without a recount (`:499`, `:507`, `:509`), a
+summary row removed, a misspelled status (`:498`, `:508`, and PRR `:114`), matrix BROKEN 0 -> 1
+(`:501`), PRR BROKEN 0 -> 1 (`:118`), and the vision's 892 -> 891 (`:234`), 123 -> 122 (`:237`),
+112 -> 111 (`:238`) and 1382 -> 1381 (`:239`). Three code mutants on a copy of the tools tree were
+each killed by a named test: the header guard removed and the separator guard removed both redden
+`test_the_documented_rule_counts_five_cell_rows_only` (the fixtures now carry the real five columns),
+and restoring `zip(STATUS_ORDER, ...)` in the reading branch reddens
+`test_a_reading_follows_the_matrix_tables_order` with the exact message the review predicted
+(`UNWIRED_IMPLEMENTATION is printed as 1; the rows count 0`). The first harness aborted at its fourth
+mutant because the pinned reading string now occurs in the history sentence as well; it was anchored
+to the current-reading line and re-run. The clean tree reads `6 documents scanned, 0 finding(s)`, and
+the repository was not written: each mutant is restored from a backup copy of the exported tree.
+
+**The ladder.** `bash gates.sh`: fmt, clippy, tests, cite, evidence, counts and govtests PASS;
+validate exits 1 with exactly the four pinned findings. `counts` reads six documents with 0 findings;
+`govtests` runs 160 tests, OK.
+
+**One independent review (limited-review protocol, no-write), SHOULD-FIX.** Every finding was
+applied:
+1. The reading branch zipped one global order, which is the PRR's, against the matrix's table, which
+   prints BROKEN and UNVERIFIED before UNWIRED - invisible while all three are zero. Each pin now
+   names its own order, with `MATRIX_STATUS_ORDER`, and a test moves a row to BROKEN.
+2. Only the four nonzero statuses had cell pins; a row edited into BROKEN, UNVERIFIED or UNWIRED in
+   either document left its printed 0 unchecked. Six zero-cell pins were added (mutants M13, M14).
+3. The synthetic header and separator were four-cell, so deleting either guard left every test green.
+   The fixture now uses the real five-column shape, and both guards are killed by code mutants.
+4. The row-flip test could not tell a cell finding from a reading finding because the messages are
+   identical; the dedicated wrong-reading and order tests now cover that branch on their own.
+5. Three printed copies were still stale: the PRR's section 3 date, its "9 `NOT_IMPLEMENTED`"
+   paragraph, and the vision's "31 sentences". All three were corrected; the vision's track-119
+   history entry keeps its 31, by the register's rule that dated records are not rewritten.
+6. `OWNER_VISION.md` was not in the pinned set at all, so its four copied figures were checked by
+   nobody. Four pins now hold them to the same run (M15-M18).
+7. The module docstring said the table "drifted from its own rows four times ... and 120"; track 120's
+   cell agreed with its rows, so it was a different class. The docstring now says three times and
+   states the distinction. `status_census`'s docstring also now says the recount is file-wide over 13
+   tables and takes the text before the first space or parenthesis, which is what the code does.
+8. The matrix's "the pair set is unchanged" sat in the same paragraph as track 120's first pair change
+   since track 108; it now reads "unchanged through track 116".
+
+The reviewer ran nothing and could not re-diff the pair set against `9329a19`; the tests, the
+mutants and the ladder above were run here after applying the fixes.
+
+**Refused alternatives.**
+- A `pin_count` kind so the vision could keep stating the gate's size - refused: the sentence now
+  names no number, and a pin that counts pins makes the sentence's own value depend on itself.
+- Gate the row statuses against the tree - refused: there is no mechanical definition of "implemented"
+  independent of the tests the row names. What can be gated is that the summary equals the rows (now
+  done) and that the named tests exist and pass (`cite_check` plus the suite).
+- Recount each of the 13 tables separately - refused: the summary is over all rows, and thirteen
+  per-table totals would be thirteen numbers with no reader.
+- Compare the matrix's summary with the readiness report's copy - refused: two documents agreeing is
+  exactly what the count gate exists not to trust; both are held to the row recount instead.
+
+**What this track does not claim.** The gate keeps the summary equal to the rows; it cannot tell
+whether a row's status is true. Track 120's defect was found by reading the row against its evidence
+and the tree, and that remains a review step. No performance number was produced.
