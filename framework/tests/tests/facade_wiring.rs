@@ -57,6 +57,11 @@ fn a_jwt_verifies_through_the_facade() {
         validator.verify(WRONG_KEY_TOKEN, &options).is_err(),
         "a token signed with another key must not verify"
     );
+
+    assert!(
+        validator.verify(&format!("{TOKEN}="), &options).is_err(),
+        "a padded signature is one credential under a second spelling, not a token to admit"
+    );
 }
 
 #[test]

@@ -7,6 +7,9 @@ use aether_core::error::AetherError;
 use ring::hmac;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Canonical base64url length of an HMAC-SHA256 tag: 32 bytes encode to 43 characters, unpadded.
+const SIGNATURE_CHARS: usize = 43;
+
 /// Verifies an HMAC-SHA256 tag under a key given at construction.
 ///
 /// The key is not reachable from outside and the type implements no `Debug`, so a configuration
@@ -77,6 +80,10 @@ impl JwtValidator {
     }
 
     /// Verifies the token signature and returns the raw header and payload segments.
+    ///
+    /// The signature segment must be the canonical unpadded base64url of the 32-byte tag. A padded
+    /// spelling is refused rather than trimmed: the tag is the one segment no MAC covers, so
+    /// trimming would let one credential be written as many strings.
     pub fn verify_signature<'a>(&self, token: &'a str) -> Result<(&'a str, &'a str), AetherError> {
         let mut parts = token.split('.');
         let header = parts.next().ok_or(AetherError::MalformedRequest)?;
@@ -90,6 +97,16 @@ impl JwtValidator {
         if header.is_empty() || payload.is_empty() || sig.is_empty() {
             return Err(AetherError::ValidationFailed(
                 "Empty token component".into(),
+            ));
+        }
+
+        // RFC 7515 §2 spells every segment as base64url without padding, and HMAC-SHA256 always
+        // yields 32 bytes, so the tag has exactly one canonical spelling of 43 characters. Padding
+        // only makes it longer, and no other length decodes to 32 bytes, so this rejects the
+        // aliases without narrowing what a genuine tag can be.
+        if sig.len() != SIGNATURE_CHARS {
+            return Err(AetherError::ValidationFailed(
+                "Signature is not a canonical base64url tag".into(),
             ));
         }
 
@@ -394,6 +411,42 @@ mod tests {
             assert!(
                 validator.verify(&token, &options).is_err(),
                 "alg={alg} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn a_padded_signature_is_not_another_spelling_of_the_token() {
+        // RFC 7515 §2 spells every segment as base64url without padding, and HMAC-SHA256 always
+        // produces a 32-byte tag, so one tag has exactly one canonical spelling. The tag is the
+        // one segment no MAC covers, so nothing else would reject a padded copy: accepting it
+        // would mint a second string for the same credential, and a caller that stores token text
+        // (a deny-list, a replay cache) would treat the two spellings as different credentials.
+        let validator = JwtValidator::new(SECRET);
+        let header = encode_base64url(br#"{"alg":"HS256"}"#);
+        let payload = encode_base64url(br#"{"sub":"a"}"#);
+        let token = sign(&validator, &header, &payload);
+        let options = JwtValidationOptions {
+            now_unix: Some(1_000),
+            ..JwtValidationOptions::default()
+        };
+        assert_eq!(
+            token.rsplit('.').next().map(str::len),
+            Some(43),
+            "an HMAC-SHA256 tag is 43 unpadded base64url characters"
+        );
+        assert!(
+            validator.verify(&token, &options).is_ok(),
+            "the canonical token verifies"
+        );
+        for padded in [
+            format!("{token}="),
+            format!("{token}=="),
+            format!("{token}========="),
+        ] {
+            assert!(
+                validator.verify(&padded, &options).is_err(),
+                "{padded:?} carries the same tag under a padded spelling"
             );
         }
     }
