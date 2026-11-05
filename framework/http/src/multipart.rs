@@ -108,8 +108,14 @@ impl<'a> MultipartForm<'a> {
 
             let next =
                 find_delimiter(body, &delimiter, cursor).ok_or(MultipartError::MalformedBody)?;
-            // The CRLF immediately preceding the next delimiter belongs to that delimiter.
-            parts.push(parse_part(&body[cursor..next.delimiter_start])?);
+            // The CRLF immediately preceding the next delimiter belongs to that delimiter. When
+            // two delimiter lines are adjacent, that CRLF is the one this loop already consumed
+            // as the previous delimiter's terminator, so the part between them is empty and the
+            // range would run backwards. Clamping at the cursor hands the empty part to
+            // `parse_part`, which refuses it for having no header block — the same answer every
+            // other headerless part gets — instead of slicing out of bounds.
+            let part_end = next.delimiter_start.max(cursor);
+            parts.push(parse_part(&body[cursor..part_end])?);
 
             if next.closing {
                 // Epilogue after the closing delimiter is ignored (RFC 2046 §5.1.1).
@@ -726,6 +732,33 @@ line\r\n\r\n\
             MultipartForm::parse("multipart/form-data; boundary=b", bare_lf).unwrap_err(),
             MultipartError::InvalidPartHeader
         );
+    }
+
+    /// Regression: two delimiter lines with nothing between them have no part to describe.
+    ///
+    /// The CRLF that ends the first delimiter line is also what makes the next line a line
+    /// start, and the parser already consumed it as the first delimiter's terminator. The
+    /// part range therefore ran backwards (`body[5..3]`) and the slice panicked — a remote
+    /// crash through any handler that reads `ctx.multipart()`.
+    #[test]
+    fn adjacent_delimiter_lines_are_refused_without_panicking() {
+        for body in [
+            b"--b\r\n--b--".as_slice(),
+            b"--b\r\n--b--\r\n".as_slice(),
+            // A blank line where the part's header block belongs: an empty part, refused for
+            // the same reason, and the case that shows the clamp is not hiding a legal part.
+            b"--b\r\n\r\n--b--".as_slice(),
+            // The same shape after a well-formed part: the loop reaches the empty part on its
+            // second pass, so the fix has to hold for every iteration and not just the first.
+            b"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nv\r\n--b\r\n--b--"
+                .as_slice(),
+        ] {
+            assert_eq!(
+                MultipartForm::parse("multipart/form-data; boundary=b", body).unwrap_err(),
+                MultipartError::MissingPartHeaders,
+                "body {body:?}"
+            );
+        }
     }
 
     #[test]

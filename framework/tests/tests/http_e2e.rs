@@ -747,6 +747,32 @@ file-data\r\n\
             .contains("boundary")
     );
 
+    // Two delimiter lines with nothing between them describe no part at all. This used to
+    // slice the part's byte range backwards and panic the handler, which the loop answers as
+    // a 500 of its own; the 400 is the pin that the refusal happens before any panic.
+    let adjacent = format!("--{boundary}\r\n--{boundary}--\r\n");
+    client
+        .send_request(
+            "POST",
+            "/upload",
+            &[(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )],
+            adjacent.as_bytes(),
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(response.status, 400);
+    assert!(
+        response.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("header block"),
+        "the empty part must be refused for the header block it lacks"
+    );
+
     server.stop().await;
 }
 
