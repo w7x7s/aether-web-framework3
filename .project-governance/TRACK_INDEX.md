@@ -93,6 +93,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 124 | register heading | `## Track 124`; roadmap §19.7 row 124 - the stage ladder rebuilt on this tree: every rung re-priced (parser +0.00 after G15, header materialization +18.00 still the largest, route lookup +0.00), the scheduling rung matching the production mirror at +2.00 allocs / +64 B, a runner denominator that had inflated every production arm by 6.67 %, and a decision of no framework change because no stage was named |
 | 125 | register heading | `## Track 125`; roadmap §19.7 row 125 - five HTTP/2 wire pins for track 123's CORS-refusal and identity answers, the approval side included, with six injected mutants |
 | 126 | register heading | `## Track 126`; roadmap §19.7 row 126 - the plain `cookie()` accessor reads every `Cookie` field line instead of the first, two wire pins (HTTP/1.1 and h2c) red before the fix, three injected mutants, case sensitivity pinned on HTTP/1.1 only |
+| 127 | register heading | `## Track 127`; roadmap §19.7 row 127 - the decoded query lookup applies the form rule to the key as well as the value, so a browser-encoded name (`first+name`) is found; a borrowing `form_decode_cow` added, one wire pin and one unit pin red before the fix, three injected mutants killed, and the `+`-before-percent order pinned with `%2B` |
 
 ## Rule from 2026-10-27
 
