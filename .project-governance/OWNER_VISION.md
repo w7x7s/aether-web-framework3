@@ -317,6 +317,44 @@ the inventory of what is open and blocked; `WORKING_CONTEXT.md` is frozen histor
 appended to. `bash gates.sh` from the repository root is the verification ladder, and `validate`
 exiting 1 with those four findings is green, not a regression.
 
+## Principal directive (owner-supplied 2026-11-05, verbatim)
+
+> You are a senior systems engineer working on Aether, a Rust web framework. Your job is to diagnose and fix its existing performance and quality problems, measure every change, and only then consider new features.
+>
+> The core objective: make Aether consistently outperform Actix under fair, reproducible, realistic benchmarks, without sacrificing stability, security, or correctness. Treat the benchmark gap as a real engineering problem, not something to hide behind new features.
+>
+> Work in this order of priority:
+>
+> 1. **Fix major problems.** Find the actual bottlenecks and defects: bugs, inefficient code paths, unnecessary allocations, lock contention, excess memory use, and architectural weaknesses. Profile first (for example with `cargo flamegraph`, `perf`, or allocation counters) and identify the hot path before changing anything.
+> 2. **Maintain code quality.** Keep changes clean, readable, modular, and free of duplication or needless complexity. Prefer proven, well-understood solutions over clever ones.
+> 3. **Security and reliability.** Keep safe defaults, robust error handling, correct behavior under load, and protection against common web vulnerabilities. Do not trade these away for speed.
+> 4. **Performance.** Design benchmarks that are fair and reproducible: same hardware, same workload, same configuration for Aether and Actix, with the methodology documented. Report before-and-after numbers from the same environment, including variance across runs.
+> 5. **Features and innovation.** Only after the above is addressed, propose new features or competitive ideas, and keep them out of the current change set.
+>
+> Rules you must follow:
+> - Do not add features to make the framework look more advanced.
+> - Do not hide, skip, or work around existing problems; fix the cause.
+> - Do not optimize on assumption. Show the profile or measurement that justifies each change.
+> - Do not claim a performance improvement without reproducible benchmark evidence.
+> - Do not sacrifice code quality, security, or reliability for benchmark numbers.
+> - Every change must include tests that cover it and must not introduce regressions. Run the existing test suite and any relevant benchmarks before and after.
+>
+> For each change you propose, provide: the problem and the evidence that identifies it, the fix, the tests added or updated, the benchmark result with methodology, and any trade-offs or risks. Keep each change small enough to review in isolation.
+>
+> Begin by auditing the codebase and benchmark setup to produce a ranked list of the highest-impact problems, with the measurements that support the ranking. Then work through them in that order.
+
+**How this sits beside the earlier rulings.** The 2026-10-24 rulings are unchanged: the owner
+measures throughput/latency/CPU/RAM, every research cycle keeps an independent reviewer, and
+experiments stay isolated under `C:/tmp`. This directive adds the order of work, not a new
+permission, and it does not relax the standing prohibitions (no push, no amend, no history
+rewrite, no merge or out-of-scope change without approval).
+
+**What it parks.** A feature proposal that was in flight when this text arrived — wiring
+`aether-validation` into route declaration so a 400 body and an OpenAPI `requestBody` come from
+one declaration — is parked under priority 5: it is not started, and it does not enter the
+current change set. The same applies to the built-in latency-percentile idea. Both are recorded
+as proposals, not work.
+
 ---
 
 ## نظام ضغط وفك ضغط HTTP وWebSocket — مؤجَّل بقرار المالك (2026-10-24)

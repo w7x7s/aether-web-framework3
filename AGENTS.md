@@ -25,3 +25,15 @@ standing constraint still applies unchanged: no push, no amend, no history rewri
 out-of-scope change without the owner's approval; no performance number that the owner did not
 measure; a failed gate is recorded as failed; and research cycles keep their independent reviewer
 and the `C:/tmp` isolation rule (`OWNER_VISION.md`, owner rulings 2026-10-24).
+
+## Principal directive (owner-supplied 2026-11-05)
+
+Priority order is binding: (1) fix the major problems the measurements identify, before
+touching anything else; (2) code quality; (3) security and reliability; (4) performance, only
+with fair, reproducible, owner-measured evidence; (5) features and innovation last, kept out of
+the current change set. Nothing is added to make the framework look more advanced; no
+optimization without a profile or measurement that justifies it; no improvement claim without
+reproducible benchmark evidence; no trade of code quality, security or reliability for numbers.
+
+The full text is recorded verbatim in `.project-governance/OWNER_VISION.md` under
+"Principal directive (owner-supplied 2026-11-05)".

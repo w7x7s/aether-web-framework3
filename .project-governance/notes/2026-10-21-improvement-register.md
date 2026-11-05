@@ -1180,6 +1180,11 @@ D4. `cargo fmt` is not a gate: `cargo fmt --all --check` reports 567 diff blocks
     570/65 as recorded.
     Note the edition: `framework/aether/Cargo.toml` sets `edition.workspace = true`, so a standalone
     `rustfmt` run has to name the edition or it measures a different language level than `cargo fmt`.
+    **CLOSED 2026-11-05.** Re-run on this tree from `framework/`: `cargo fmt --all --check`
+    exits 0 and prints no `Diff in` line (0 hunks over 0 files), and `gates.sh:80` runs that
+    command as the ladder's first gate. The readings above stay as the history of the debt;
+    they are no longer a live finding, and this line is corrected rather than deleted so the
+    next audit does not re-derive the same answer. No code or formatting changed.
 D5. Two gaps found while closing PROB-0008 and registered instead of fixed, because each changes
     when work is shed and neither had a test that reads the value. **Both closed 2026-10-23.**
     **PROB-0017** — the HTTP/1 `write_buf` is the response-side mirror of the read buffer: the whole
