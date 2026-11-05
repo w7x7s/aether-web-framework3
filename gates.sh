@@ -10,8 +10,9 @@
 #   cite      every docs/ path:line checked against the code it names, and every API name those
 #             documents assert checked against the names the tree actually declares
 #   evidence  every docs/ number checked against a source a reader can open
-#   counts    every suite and citation count in the live documents checked against the two logs
-#             this run just wrote; it runs after `tests` and `cite` so both are this run's
+#   counts    every suite, citation, corpus and workspace figure in the live documents checked
+#             against the three logs and the manifest this run just read; it runs after `tests`,
+#             `cite` and `evidence` so all three are this run's
 #   govtests  the governance tool's own unit tests (after `cite`, so the count gate's own
 #             repository test compares the documents with the citation log this run wrote)
 #   validate  the ledger validator

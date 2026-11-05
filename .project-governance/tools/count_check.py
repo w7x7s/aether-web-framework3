@@ -14,11 +14,17 @@ The rule this file enforces:
     and every citation count equals what the citation gate just resolved.
 
 The suite figures are read from the `test result:` lines of `target/gates/tests.log`; the citation
-figures from the summary `target/gates/cite.log` prints. `gates.sh` writes both earlier in the same
-run. There is no checked-in copy of either number: a gate that compares a document to a
-second document only tells two files to agree, while this one asks the tree. If a log is missing or
-older than the newest framework source, this fails rather than skipping - a comparison against a
-stale run is the vacuous pass the rule exists to prevent.
+figures from the summary `target/gates/cite.log` prints; the corpus the document gates read from
+`target/gates/evidence.log`; and the workspace's crate count from its own manifest,
+`framework/Cargo.toml`. `gates.sh` writes the three logs earlier in the same run. There is no
+checked-in copy of any of these numbers: a gate that compares a document to a second document only
+tells two files to agree, while this one asks the tree. If a log is missing or older than the newest
+framework source, this fails rather than skipping - a comparison against a stale run is the vacuous
+pass the rule exists to prevent.
+
+The cross-check sentence those documents print is pinned too: the `running N tests` lines of the
+run sum to one more than the passed count, and both halves are compared, so the explanation beside
+a total cannot keep an old total.
 
 The pins carry no numbers, only the sentence that states one and which figure it is, so a track
 that adds tests updates the documents and leaves this file alone. A pin whose sentence is reworded
@@ -49,8 +55,12 @@ from typing import NamedTuple
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOG = REPO_ROOT / "target" / "gates" / "tests.log"
 DEFAULT_CITE_LOG = REPO_ROOT / "target" / "gates" / "cite.log"
+DEFAULT_EVIDENCE_LOG = REPO_ROOT / "target" / "gates" / "evidence.log"
 
 RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
+RUNNING = re.compile(r"^running (\d+) tests?$")
+CORPUS = re.compile(r"(\d+) documents scanned")
+MEMBERS = re.compile(r"^members\s*=\s*\[(.*?)\]", re.MULTILINE | re.DOTALL)
 DEP_CRATE = re.compile(r"deps/([A-Za-z0-9_]+)-[0-9a-f]{8,}(?:\.exe)?\)")
 CITATIONS = re.compile(r"(\d+) citations in (\d+) live documents, (\d+) distinct spans")
 NAMES = re.compile(
@@ -100,6 +110,8 @@ class Pin(NamedTuple):
       status_table   - one group, compared with the rows carrying `names[0]` as their status
       status_total   - one group, compared with the number of status rows
       status_reading - seven counts in `names` order then the total, all compared
+      corpus         - one group, compared with the document count the evidence gate scanned
+      workspace_members - one group, compared with the crates `framework/Cargo.toml` lists
 
     `source` is the document whose rows the status kinds recount; it defaults to `file`.
     """
@@ -116,6 +128,7 @@ class Census:
     passed: int = 0
     failed: int = 0
     ignored: int = 0
+    running: int = 0
     result_lines: int = 0
     unit: int = 0
     unit_runs: int = 0
@@ -445,6 +458,32 @@ PINS: tuple[Pin, ...] = (
         MATRIX_STATUS_ORDER,
         "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
     ),
+    # The figures around the figures: the crate count two documents print, the corpus size the
+    # document gates read, and the cross-check that sits beside the suite total. Each has a source
+    # a reader can open, and none of them was read by any gate.
+    Pin("README.md", r"Cargo workspace: (\d+) crates", "workspace_members"),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"(\d+) workspace crates",
+        "workspace_members",
+    ),
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"read an identical corpus \(\d+ → (\d+) documents\)",
+        "corpus",
+    ),
+    Pin(
+        "framework/docs/PRODUCTION_READINESS_REPORT.md",
+        r"lines sum to \*\*(\d+)\*\*, which is (\d+) plus the\s+single ignored test",
+        "field",
+        ("running", "passed"),
+    ),
+    Pin(
+        ".project-governance/OWNER_VISION.md",
+        r"`running N tests` lines sum to (\d+), which is (\d+) plus the one ignored test",
+        "field",
+        ("running", "passed"),
+    ),
 )
 
 
@@ -461,6 +500,10 @@ def census_from_log(text: str) -> Census:
         line = raw.strip().replace("\\", "/")
         if line.startswith(("Running ", "Doc-tests ")):
             where = line
+            continue
+        running = RUNNING.match(line)
+        if running:
+            census.running += int(running.group(1))
             continue
         match = RESULT.match(line)
         if not match:
@@ -541,6 +584,21 @@ def status_census(text: str) -> tuple[dict[str, int], int]:
     return counts, total
 
 
+def workspace_members(root: Path) -> int | None:
+    """Count the crates `framework/Cargo.toml` lists as workspace members.
+
+    The pattern anchors on a line that starts with `members`, so `default-members` is not read as
+    the member list, and the count is of quoted entries in its bracket.
+    """
+    path = root / "framework" / "Cargo.toml"
+    if not path.is_file():
+        return None
+    match = MEMBERS.search(path.read_text(encoding="utf-8", errors="replace"))
+    if not match:
+        return None
+    return len(re.findall(r'"[^"]+"', match.group(1)))
+
+
 def newest_tree_mtime(root: Path) -> float:
     """The newest mtime among the sources the suite is built from."""
     newest = 0.0
@@ -569,17 +627,21 @@ def check(
     *,
     require_fresh: bool = True,
     pins: tuple[Pin, ...] = PINS,
+    evidence_log: Path | None = None,
 ) -> tuple[int, list[Finding]]:
     """Compare every pinned claim against the runs in `log` and `cite_log`."""
     documents = sorted({pin.file for pin in pins})
     logs = [log] if cite_log is None else [log, cite_log]
+    evidence = evidence_log or (log.parent / "evidence.log")
+    if any(pin.kind == "corpus" for pin in pins):
+        logs.append(evidence)
     for path in logs:
         if not path.is_file():
             return len(documents), [
                 Finding(
                     path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path),
                     "there is no run to compare the documents against",
-                    "run `bash gates.sh` (its tests and cite gates write these logs)",
+                    "run `bash gates.sh` (its tests, cite and evidence gates write these logs)",
                 )
             ]
 
@@ -621,6 +683,22 @@ def check(
                     "would make every citation pin look satisfied",
                 )
             ]
+    corpus: int | None = None
+    if any(pin.kind == "corpus" for pin in pins):
+        match = CORPUS.search(evidence.read_text(encoding="utf-8", errors="replace"))
+        if not match:
+            return len(documents), [
+                Finding(
+                    evidence.relative_to(root).as_posix()
+                    if evidence.is_relative_to(root)
+                    else str(evidence),
+                    "this log has no corpus summary to compare against",
+                    "the gate reads the `N documents scanned` line; an unparsed summary would make "
+                    "a corpus pin look satisfied",
+                )
+            ]
+        corpus = int(match.group(1))
+    members = workspace_members(root)
     findings: list[Finding] = []
     listed_crates: set[str] = set()
     listed_targets: set[str] = set()
@@ -798,6 +876,37 @@ def check(
                             )
                         )
                 continue
+            if pin.kind == "workspace_members":
+                claimed = int(match.group(1))
+                if members is None:
+                    findings.append(
+                        Finding(
+                            where,
+                            "the manifest this number counts is missing or lists no members",
+                            "read `framework/Cargo.toml`; a crate count with no manifest behind it "
+                            "is not compared",
+                        )
+                    )
+                elif claimed != members:
+                    findings.append(
+                        Finding(
+                            where,
+                            f"the workspace lists {members} crates; this prints {claimed}",
+                            "re-derive the count from `framework/Cargo.toml`",
+                        )
+                    )
+                continue
+            if pin.kind == "corpus":
+                claimed = int(match.group(1))
+                if claimed != corpus:
+                    findings.append(
+                        Finding(
+                            where,
+                            f"the corpus is printed as {claimed}; the evidence gate scanned {corpus}",
+                            "re-derive the sentence from this run",
+                        )
+                    )
+                continue
             if pin.kind == "target":
                 claimed, actual = int(match.group(1)), _number(census, f"target:{pin.names[0]}")
                 if actual is None:
@@ -866,6 +975,9 @@ def main(argv: list[str] | None = None, *, pins: tuple[Pin, ...] = PINS) -> int:
     parser.add_argument(
         "--cite-log", default=str(DEFAULT_CITE_LOG), help="citation gate log to read"
     )
+    parser.add_argument(
+        "--evidence-log", default=str(DEFAULT_EVIDENCE_LOG), help="evidence gate log to read"
+    )
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -874,6 +986,7 @@ def main(argv: list[str] | None = None, *, pins: tuple[Pin, ...] = PINS) -> int:
         Path(args.log).resolve(),
         Path(args.cite_log).resolve(),
         pins=pins,
+        evidence_log=Path(args.evidence_log).resolve(),
     )
     for finding in findings:
         print(f"FAIL  {finding.where}")

@@ -33,14 +33,19 @@ CITE_LOG = REPO / "target" / "gates" / "cite.log"
 LOG_TEXT = """\
    Compiling aether-core v0.1.0
      Running unittests src/lib.rs (target/debug/deps/aether_core-0123456789abcdef)
+running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
      Running unittests src/lib.rs (target/debug/deps/aether-0123456789abcdef.exe)
+running 7 tests
 test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
      Running tests/wire.rs (target/debug/deps/wire-0123456789abcdef.exe)
+running 5 tests
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
      Running tests/http2.rs (target/debug/deps/http2-0123456789abcdef.exe)
+running 2 tests
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
    Doc-tests aether
+running 3 tests
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 """
 
@@ -100,6 +105,8 @@ class CensusTest(unittest.TestCase):
     def test_the_lanes_and_their_totals(self):
         census = count_check.census_from_log(LOG_TEXT)
         self.assertEqual((census.passed, census.failed, census.ignored), (20, 0, 1))
+        # `running` counts what was scheduled, so it carries the ignored test.
+        self.assertEqual(census.running, 21)
         self.assertEqual(census.result_lines, 5)
         self.assertEqual((census.unit, census.unit_runs), (10, 2))
         self.assertEqual((census.integration, census.targets), (7, 2))
@@ -517,6 +524,142 @@ class StatusTableTest(unittest.TestCase):
         )
         self.assertEqual(len(findings), 1)
         self.assertIn("rows these numbers count are missing", findings[0].message)
+
+
+SOURCE_LOG = """     Running unittests src/lib.rs (target/debug/deps/aether-0123456789abcdef.exe)
+running 6 tests
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/wire.rs (target/debug/deps/wire-0123456789abcdef.exe)
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"""
+
+CARGO_TEXT = """[workspace]
+members = [
+    "core",
+    "http",
+    "router",
+]
+default-members = ["examples"]
+"""
+
+SOURCE_DOC = """The tree: Cargo workspace: 3 crates, and the matrix's 3 workspace crates.
+The corpus: the two document gates read an identical corpus (33 → 3 documents).
+The cross-check: the 2 `running N tests` lines sum to **10**, which is 9 plus the one ignored test.
+"""
+
+SOURCE_PINS = (
+    count_check.Pin("DOC.md", r"Cargo workspace: (\d+) crates", "workspace_members"),
+    count_check.Pin("DOC.md", r"(\d+) workspace crates", "workspace_members"),
+    count_check.Pin("DOC.md", r"read an identical corpus \(\d+ → (\d+) documents\)", "corpus"),
+    count_check.Pin(
+        "DOC.md",
+        r"lines sum to \*\*(\d+)\*\*, which is (\d+) plus the one ignored test",
+        "field",
+        ("running", "passed"),
+    ),
+)
+
+
+class TreeSourceTest(unittest.TestCase):
+    """The crate count, the corpus size and the cross-check each read a source of their own."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "gates").mkdir()
+        (self.root / "framework").mkdir()
+        self.log = self.root / "gates" / "tests.log"
+        self.evidence = self.root / "gates" / "evidence.log"
+        self.log.write_text(SOURCE_LOG, encoding="utf-8")
+        self.evidence.write_text("3 documents scanned, 0 finding(s)\n", encoding="utf-8")
+        (self.root / "framework" / "Cargo.toml").write_text(CARGO_TEXT, encoding="utf-8")
+        self.doc = self.root / "DOC.md"
+        self.write_doc(SOURCE_DOC)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_doc(self, text):
+        self.doc.write_text(text, encoding="utf-8")
+
+    def messages(self, text=None):
+        if text is not None:
+            self.write_doc(text)
+        _, findings = count_check.check(
+            self.root,
+            self.log,
+            None,
+            require_fresh=False,
+            pins=SOURCE_PINS,
+            evidence_log=self.evidence,
+        )
+        return [finding.message for finding in findings]
+
+    def test_the_crate_and_corpus_sources_are_read(self):
+        self.assertEqual(count_check.workspace_members(self.root), 3)
+        self.assertEqual(count_check.census_from_log(SOURCE_LOG).running, 10)
+
+    def test_a_correct_tree_is_silent(self):
+        self.assertEqual(self.messages(), [])
+
+    def test_a_wrong_crate_count_is_reported(self):
+        problems = self.messages(SOURCE_DOC.replace("Cargo workspace: 3 crates", "Cargo workspace: 4 crates"))
+        self.assertTrue(any("the workspace lists 3 crates; this prints 4" in p for p in problems), problems)
+
+    def test_the_matrix_copy_is_checked_too(self):
+        problems = self.messages(SOURCE_DOC.replace("the matrix's 3 workspace", "the matrix's 4 workspace"))
+        self.assertTrue(any("the workspace lists 3 crates; this prints 4" in p for p in problems), problems)
+
+    def test_a_missing_manifest_is_reported(self):
+        (self.root / "framework" / "Cargo.toml").unlink()
+        problems = self.messages()
+        self.assertTrue(any("manifest this number counts is missing" in p for p in problems), problems)
+
+    def test_a_manifest_without_members_is_reported(self):
+        (self.root / "framework" / "Cargo.toml").write_text(
+            "[workspace]\ndefault-members = [\"examples\"]\n", encoding="utf-8"
+        )
+        problems = self.messages()
+        self.assertTrue(any("manifest this number counts is missing" in p for p in problems), problems)
+
+    def test_a_wrong_corpus_is_reported(self):
+        problems = self.messages(SOURCE_DOC.replace("(33 → 3 documents)", "(33 → 4 documents)"))
+        self.assertTrue(
+            any("the corpus is printed as 4; the evidence gate scanned 3" in p for p in problems), problems
+        )
+
+    def test_a_missing_evidence_log_is_reported(self):
+        self.evidence.unlink()
+        problems = self.messages()
+        self.assertTrue(any("there is no run to compare the documents against" in p for p in problems), problems)
+
+    def test_an_unparsed_evidence_log_is_reported(self):
+        self.evidence.write_text("nothing to read here\n", encoding="utf-8")
+        problems = self.messages()
+        self.assertTrue(any("this log has no corpus summary" in p for p in problems), problems)
+    def test_a_stale_evidence_log_is_refused(self):
+        stale = time.time() - 3600
+        os.utime(self.evidence, (stale, stale))
+        (self.root / "framework" / "src.rs").write_text("fn main() {}", encoding="utf-8")
+        _, findings = count_check.check(
+            self.root,
+            self.log,
+            None,
+            require_fresh=True,
+            pins=SOURCE_PINS,
+            evidence_log=self.evidence,
+        )
+        self.assertTrue(any("predates the tree" in f.message for f in findings), findings)
+
+
+    def test_a_wrong_running_sum_is_reported(self):
+        problems = self.messages(SOURCE_DOC.replace("sum to **10**", "sum to **11**"))
+        self.assertTrue(any("running is printed as 11; the run measured 10" in p for p in problems), problems)
+
+    def test_the_explanation_beside_the_total_is_checked(self):
+        problems = self.messages(SOURCE_DOC.replace("which is 9 plus", "which is 8 plus"))
+        self.assertTrue(any("passed is printed as 8; the run measured 9" in p for p in problems), problems)
 
 
 class RepositoryPinsTest(unittest.TestCase):
