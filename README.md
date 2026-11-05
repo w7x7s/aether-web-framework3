@@ -17,8 +17,8 @@ records verified
 behavior against Axum and Actix Web and lists every missing feature; do not rely on older
 reports that predate the current audit.
 
-Verified on the current tree (re-measured 2026-11-06 on the track-137 tree with `cargo test --workspace`):
-**940 workspace tests pass, 0 fail, 1 ignored**, including
+Verified on the current tree (re-measured 2026-11-06 on the track-139 tree with `cargo test --workspace`):
+**941 workspace tests pass, 0 fail, 1 ignored**, including
 101 checked-in raw-socket end-to-end tests, 86 HTTP/2 wire tests, 18 scheduling wire tests, nine
 property tests (parser and router invariants, each shown to fail on a deliberate mutant), eighteen
 wire tests and one parser unit test pinning the request declared-length contract on both frontends
