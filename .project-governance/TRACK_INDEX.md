@@ -95,6 +95,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 126 | register heading | `## Track 126`; roadmap §19.7 row 126 - the plain `cookie()` accessor reads every `Cookie` field line instead of the first, two wire pins (HTTP/1.1 and h2c) red before the fix, three injected mutants, case sensitivity pinned on HTTP/1.1 only |
 | 127 | register heading | `## Track 127`; roadmap §19.7 row 127 - the decoded query lookup applies the form rule to the key as well as the value, so a browser-encoded name (`first+name`) is found; a borrowing `form_decode_cow` added, one wire pin and one unit pin red before the fix, three injected mutants killed, and the `+`-before-percent order pinned with `%2B` |
 | 128 | register heading | `## Track 128`; roadmap §19.7 row 128 - the static root already refused a junction that leaves it; a wire pin now proves it (out -> 404 empty body, the link's directory -> 404, a link that stays inside -> 200), with two injected mutants of the containment check killed and no production change |
+| 129 | register heading | `## Track 129`; roadmap §19.7 row 129 - track 117's TLS `408` gap closed by one wire pin: two stopped shapes answered at the budget, `Connection: close` and a clean `close_notify`; four mutants, one of them TLS-only |
 
 ## Rule from 2026-10-27
 
