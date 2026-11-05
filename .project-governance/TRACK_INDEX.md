@@ -104,6 +104,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 135 | register heading | `## Track 135`; roadmap §19.7 row 135 - the h2 graceful-drain test slept instead of synchronizing with the server having received the request, so `GOAWAY`/`NO_ERROR` could fail it; it now waits for the handler to start, no production line changed, and the flake could not be reproduced on demand |
 | 136 | register heading | `## Track 136`; roadmap §19.7 row 136 - the desync audit refused a repeated `Transfer-Encoding` and any coding that is not exactly one `chunked`, though the parser refuses both: the rule set aligned with `body_framing`, six unit pins (three red first), two more facade shapes, five killed mutants |
 | 137 | register heading | `## Track 137`; roadmap §19.7 row 137 - a padded JWT signature segment verified as a second spelling of the same token; a canonical 43-character tag length is enforced before decoding, one unit pin + one facade assertion, three killed variants and two surviving-by-equivalence, and the six count documents plus the moved `jwt.rs` citation re-derived |
+| 138 | register heading | `## Track 138`; roadmap §19.7 row 138 - the h2 mid-stream ceiling test expected every client write to succeed, though a server reset after the read fails legitimately refuses one; it now stops at the first refusal and requires more than 64 bytes enqueued, so the crossing precedes any reset |
 
 ## Rule from 2026-10-27
 

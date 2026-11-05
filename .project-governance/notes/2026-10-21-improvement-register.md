@@ -8652,3 +8652,31 @@ The committed `smuggling.rs` hashes `76efd19c...5a4f53` after the campaign; `fac
 - Add a new public option to accept padded tokens - refused: RFC 7515 §2 spells the segments unpadded, and an option to admit aliases would create the attack surface the fix closes.
 
 **What this track does not claim.** No performance number was produced; nothing was timed, and the guard is one length comparison before an existing decode. No wire test was added: the JWT path is exercised through the facade test, not a socket, and this track adds an assertion to that existing test rather than a new target. The fix does not make token text canonical anywhere else (a caller still handles the original string), and it does not touch the signed cookie or CSRF paths, which already require a 43-character MAC and reject `=`. The run is Windows-only; PROB-0012 still blocks a cross-platform claim.
+
+## Track 138 - the h2 mid-stream ceiling test asserted a scheduling order (2026-11-06)
+
+**What was open.** Surfaced as a failed gate during track 137's first full-suite run, recorded there as failed and deferred here. `an_h2_body_past_the_ceiling_mid_stream_fails_the_read` (`framework/tests/tests/http2_e2e.rs:1368`) sends four 50-byte DATA frames without END_STREAM against a 64-byte `max_stream_body_bytes` ceiling, then expects the handler's 413. It asserted that every client write was accepted (`.expect("chunk accepted")`), and the suite failed at `http2_e2e.rs:1398` with `chunk accepted: Error { kind: User(InactiveStreamId) }`. The failure is timing-dependent: that run stopped after 35 of 63 result lines, five isolated reruns passed, and the rerun used for track 137's census was green.
+
+**Root cause.** The framework's answer is correct: past the ceiling, `read_body` fails with `TooLarge`, the handler returns 413, and the server resets the request stream so the client stops uploading. What the client observes is when that RST_STREAM lands relative to its own queued writes: the four `send_data` calls are enqueued without awaiting the connection, so usually all four succeed locally, but if the reset is processed between two calls the next one legitimately returns `InactiveStreamId`. The test asserted "all four writes are accepted", which is not a property of the refusal; it is a property of the race between client queueing and the server's reset. No other assertion in the test covered an error-raising write, so the shape was never chosen deliberately.
+
+**The fix.** The loop counts the bytes the client accepted, stops at the first refused write, and asserts `sent > 64` before reading the response (`http2_e2e.rs:1395-1408`). Crossing the ceiling stays a real precondition: a reset that arrives before 64 bytes were enqueued fails the test instead of making it vacuous. The rest is unchanged and still strict: the response must be 413 and the same connection must serve a following GET, so a broken connection cannot hide behind the tolerance.
+
+**Reproduction and sensitivity.** Red first, before the edit: a 100 ms sleep was inserted after the second chunk with the old loop, and the test failed deterministically at `chunk accepted: Error { kind: User(InactiveStreamId) }` (0 passed, 1 failed).
+- S1, the old loop with that forced reset: fails as above.
+- S2, the new loop with the same forced reset: passes (1 passed), so the tolerance covers exactly the write the old shape rejected.
+- S3, ceiling injected to 0 and the same 100 ms sleep before the third chunk: the precondition fires - "the body must cross the 64-byte ceiling before any reset: only 50 bytes were enqueued" - proving the guard rejects a reset that precedes the crossing.
+- S4, at the shipped 64-byte ceiling a reset before the crossing is unreachable by construction (the first chunk is 50 bytes and the server cannot fail the read before more than 64 arrive), so removing the guard leaves the test green today. The guard is recorded as a defensive precondition, not a live assertion; S3 is the injection that shows it fires.
+- Without any injected sleep the fixed test passed 10 of 10 consecutive runs.
+
+The file was restored byte-identically after each injection; `http2_e2e.rs` hashed `d8086c280aa6af4888a77e47526a302b995a894ec02d08914c799d453a7f6ff3` before the change and `260d91a16ea04d7f650dd7ab3e38b0c45dcd5d20d38e67a00b80fa3994bc9295` after it.
+
+**Counts and gates.** No test was added, renamed or removed: the suite stays 940 passed / 0 failed / 1 ignored over 63 result lines (494 unit over 19 runs, 427 integration across 30 targets, 19 doc over 14 runs), so no count document was re-derived. The full ladder is green on this tree, including a fresh `cargo test --workspace`.
+
+**Refused alternatives.**
+- Keep `.expect("chunk accepted")` and accept the flake - refused: a gate that fails on scheduling teaches nothing and hides real failures.
+- Insert a yield or sleep between chunks so every write lands before the reset - refused: that is the same scheduling dependence written the other way, and it makes the test slower without making it true.
+- Tolerate any send error without the byte precondition - refused: a reset before the crossing would then pass silently.
+- Match only `User(InactiveStreamId)` - refused as the shipped rule: it couples the test to one h2 error mapping, while the 413 answer and the following request already distinguish a dead connection from a stream reset.
+- Make the server drain the remaining body instead of resetting - refused: that reads an unbounded upload to prove a refusal it has already given; the reset is the correct signal to stop sending.
+
+**What this track does not claim.** No product code changed: the refusal, the reset and the 413 were already correct, and this is a test-shape fix. No performance number was produced. The tolerance does not weaken the assertions about the refusal; it removes one assertion about client-side write ordering that was never part of the contract. The run is Windows-only; PROB-0012 still blocks a cross-platform claim.
