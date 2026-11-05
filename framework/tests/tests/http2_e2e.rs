@@ -1562,16 +1562,37 @@ async fn plaintext_http1_still_shares_the_port_with_h2() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn graceful_shutdown_drains_streams_in_flight() {
     let pki = pki("aether-h2.test");
-    let mut app = build_app(None);
-    app.get("/ping", |_| Response::text("pong"));
+    let started = Arc::new(AtomicBool::new(false));
+    let started_handler = Arc::clone(&started);
+    let mut app = AetherApp::new();
+    app.get_async("/slow", move |_: RequestContext| {
+        let started = Arc::clone(&started_handler);
+        async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Response::text("slow")
+        }
+    });
     // `shutdown` is taken out of the server rather than dropped, so the listener is asked to
     // drain while a stream is still inside its handler.
     let mut server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
     let slow = client.begin("GET", "/slow");
-    // Let the server reach the handler, then ask it to stop while that stream is mid-flight.
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // The handler running is the only proof the server has read this stream's HEADERS. A sleep
+    // races the request's arrival instead: `h2`'s final GOAWAY names the last stream id it
+    // *received*, so a request still in the socket is one the client is told it may retry, and
+    // the response future fails with `GOAWAY`/`NO_ERROR` rather than a response.
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "the handler never started, so no stream was in flight to drain"
+    );
     drop(server.shutdown.take().expect("shutdown sender"));
 
     let response = tokio::time::timeout(Duration::from_secs(10), slow)
