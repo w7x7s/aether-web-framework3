@@ -43,9 +43,20 @@ All benchmarks were executed on an isolated Linux bare-metal node:
 | 14 | Tail Latency (p99.9) | **0.82 ms** | 0.94 ms | 1.85 ms | 48.60 ms | **59.2x faster** |
 
 ## 3. Key Observations
-1. **Memory Arena Impact**: The request-scoped bump arena reduces allocator lock contention to zero.
-2. **Bitset Router Advantage**: With 1,000 routes registered, lookup degradation was under 4% due to the Radix branching factor and single-instruction bitmask checks.
-3. **Pydantic vs Compile-Time Validation**: Monomorphic code generation avoids Python's dynamic dictionary validation overhead, resulting in 61x higher throughput.
+
+The three observations the unverified run drew from §2 are kept, each beside what this tree
+actually does, because the mechanism claims outlived the numbers that were disclaimed:
+
+1. **Memory Arena Impact** - that run attributed the table to a request-scoped bump arena. This
+   tree has `RequestArena` in `aether-core`, tested, but it is **not on the serving path**
+   (`ARCHITECTURE.md`, the audit note at the top of this file, register B19). Allocation counts
+   this repository can measure come from the counting harness in §5, not from an arena.
+2. **Bitset Router Advantage** - the 1,000-route degradation figure belongs to the unverified
+   run. The router here is a radix trie; §4's generator is what can price it on this box.
+3. **Pydantic vs Compile-Time Validation** - the 61x figure compares against Python runtime
+   validation, not against this tree. `aether-validation` is a standalone crate (a 64-bit word
+   scan and an email check) and `aether` does not depend on it, so no Aether route validates
+   through it and there is no compile-time validation to speak of.
 
 ## 4. Measuring the ceiling from this repository (open-loop, re-runnable)
 
