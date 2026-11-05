@@ -5301,6 +5301,81 @@ async fn a_refused_identity_is_answered_on_the_wire() {
     server.stop().await;
 }
 
+/// `serve_static` is the framework's own strong-validator path — a content hash plus
+/// `Accept-Ranges: bytes` — and it is exactly the shape compression transforms. The coded
+/// answer must not carry the validator or the range promise that named the bytes it replaced,
+/// while the identity answer, which is the stored representation, keeps both. Otherwise a client
+/// caches a gzip body under the identity ETag, and a later `Range` with `If-Range` is answered
+/// from the stored bytes and spliced into the compressed entry.
+#[tokio::test]
+async fn a_compressed_static_answer_drops_the_validator_the_identity_answer_keeps() {
+    let payload = Bytes::from("const answer = 42;\n".repeat(400));
+    let mut app = AetherApp::new();
+    app.enable_compression();
+    let asset = payload.clone();
+    app.get("/asset.js", move |_| {
+        serve_static("asset.js", asset.clone(), None, 60)
+    });
+    let server = TestServer::start(app).await;
+
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /asset.js HTTP/1.1\r\nHost: test\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let coded = client.response(true).await;
+    assert_eq!(coded.status, 200);
+    assert_eq!(coded.header("Content-Encoding"), Some("gzip"));
+    assert_eq!(
+        coded.header("ETag"),
+        None,
+        "the coded body carried the identity validator: {:?}",
+        coded.header("ETag")
+    );
+    assert_eq!(
+        coded.header("Accept-Ranges"),
+        None,
+        "the coded body advertised ranges of the stored bytes"
+    );
+    assert!(
+        coded
+            .header("Vary")
+            .is_some_and(|vary| vary.contains("Accept-Encoding")),
+        "the coded answer must still Vary on Accept-Encoding"
+    );
+    let declared: usize = coded
+        .header("Content-Length")
+        .expect("a body must declare its length")
+        .parse()
+        .expect("Content-Length is a number");
+    assert_eq!(
+        declared,
+        coded.body.len(),
+        "Content-Length matches the coded body"
+    );
+
+    // The same resource under the identity coding is the stored representation, so its
+    // validator and range support still describe the bytes now on the wire.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /asset.js HTTP/1.1\r\nHost: test\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let plain = client.response(true).await;
+    assert_eq!(plain.status, 200);
+    assert_eq!(plain.header("Content-Encoding"), None);
+    let etag = generate_etag(&payload);
+    assert_eq!(plain.header("ETag"), Some(etag.as_str()));
+    assert_eq!(plain.header("Accept-Ranges"), Some("bytes"));
+    assert_eq!(plain.body, payload);
+
+    server.stop().await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The declared length of a *request* body on HTTP/1 (RFC 9112 §6.3) — the other half of the
 // division track 110 measured. Every shape below was run on the wire before it was written down.

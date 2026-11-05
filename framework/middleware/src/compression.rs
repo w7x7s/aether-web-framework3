@@ -135,6 +135,9 @@ impl CompressionMiddleware {
                 response.body = body;
                 response.add_header("Content-Encoding", encoding);
                 self.update_content_length(response);
+                // The body is now a different representation: anything that asserted what the
+                // old bytes were, or promised them as a range, no longer describes this one.
+                strip_stale_representation_metadata(response);
             }
             Ok(_) => {}
             Err(_) if !identity_ok => refuse_not_acceptable(response),
@@ -188,6 +191,9 @@ fn refuse_not_acceptable(response: &mut Response) {
     response.status_text = "Not Acceptable";
     response.body = Bytes::new();
     response.stream = None;
+    // The refusal carries no representation at all, so it cannot keep the validators or the
+    // range promise that described the one it withheld.
+    strip_stale_representation_metadata(response);
     response.headers.retain(|(k, _)| {
         !k.eq_ignore_ascii_case("content-length")
             && !k.eq_ignore_ascii_case("content-encoding")
@@ -195,9 +201,30 @@ fn refuse_not_acceptable(response: &mut Response) {
             && !k.eq_ignore_ascii_case("content-type")
             && !k.eq_ignore_ascii_case("content-disposition")
             && !k.eq_ignore_ascii_case("content-language")
-            && !k.eq_ignore_ascii_case("etag")
             && !k.eq_ignore_ascii_case("last-modified")
             && !k.eq_ignore_ascii_case("transfer-encoding")
+    });
+}
+
+/// Drops the fields that described the representation before its body was replaced.
+///
+/// A strong `ETag` and the integrity fields — `Content-MD5`, the legacy `Digest` of RFC 3230,
+/// and `Content-Digest`/`Repr-Digest` of RFC 9530 — are assertions about these exact bytes, and
+/// `Accept-Ranges: bytes` promises these bytes can be range-served. None of that is true of a
+/// coded body, so keeping it hands a client a validator it will present on a later conditional
+/// or `Range` request, which the handler then answers from the *stored* representation —
+/// identity bytes spliced into a compressed cache entry. The middleware cannot mint a
+/// replacement validator either: the handler is the only party that can compare one, and it
+/// never sees the coded bytes. Nginx clears the same field when it gzips. `Last-Modified` stays:
+/// it dates the resource, not the coding.
+fn strip_stale_representation_metadata(response: &mut Response) {
+    response.headers.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("etag")
+            && !k.eq_ignore_ascii_case("content-md5")
+            && !k.eq_ignore_ascii_case("digest")
+            && !k.eq_ignore_ascii_case("content-digest")
+            && !k.eq_ignore_ascii_case("repr-digest")
+            && !k.eq_ignore_ascii_case("accept-ranges")
     });
 }
 
@@ -774,31 +801,36 @@ mod tests {
     }
 
     /// An incompressible body must not be replaced by a larger "compressed" one.
+    ///
+    /// The fixture is a full-state LCG: the previous one (`i * const >> 13`) re-derived each
+    /// byte from its index alone and deflated to a quarter of its size, so this test only ever
+    /// exercised the shrinking path and its "left alone" assertion never ran.
     #[test]
     fn test_incompressible_body_is_left_alone() {
         let middleware = CompressionMiddleware::default();
 
-        // Pseudorandom bytes do not compress; gzip framing would make them bigger.
-        let noise: Vec<u8> = (0..4096u32)
-            .map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xFF) as u8)
+        let mut state = 0x1234_5678u32;
+        let noise: Vec<u8> = (0..4096)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
             .collect();
         let mut response = Response::bytes(Bytes::from(noise.clone()), "application/octet-stream");
 
         middleware.apply(&mut response, Some("gzip"));
-        assert!(
-            response.body.len() <= noise.len(),
-            "body grew from {} to {}",
+        assert_eq!(
+            response.body.len(),
             noise.len(),
-            response.body.len()
+            "the fixture must be incompressible for this test to mean anything"
         );
-        if response.body.len() == noise.len() {
-            assert!(
-                response
-                    .headers
-                    .iter()
-                    .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
-            );
-        }
+        assert!(
+            response
+                .headers
+                .iter()
+                .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding")),
+            "an incompressible body must not be replaced by a larger coded one"
+        );
     }
 
     fn vary_contains(response: &Response, token: &str) -> bool {
@@ -808,6 +840,13 @@ mod tests {
             .filter(|(k, _)| k.eq_ignore_ascii_case("vary"))
             .flat_map(|(_, v)| v.split(','))
             .any(|t| t.trim().eq_ignore_ascii_case(token))
+    }
+
+    fn has_header(response: &Response, name: &str) -> bool {
+        response
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
     }
 
     fn encoded_with(response: &Response) -> Option<&str> {
@@ -1041,6 +1080,20 @@ mod tests {
         response.add_header("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT");
         response.add_header("Content-Disposition", "attachment; filename=\"a.bin\"");
         response.add_header("Content-Language", "en");
+        response.add_header("Accept-Ranges", "bytes");
+        response.add_header("Content-MD5", "sQqNsWTgdUEFt6mb5y4/5Q==");
+        response.add_header(
+            "Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
+        response.add_header(
+            "Content-Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
+        response.add_header(
+            "Repr-Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
 
         middleware.apply(&mut response, Some("gzip, identity;q=0"));
 
@@ -1054,6 +1107,11 @@ mod tests {
             "content-language",
             "etag",
             "last-modified",
+            "accept-ranges",
+            "content-md5",
+            "digest",
+            "content-digest",
+            "repr-digest",
         ] {
             assert!(
                 !response
@@ -1064,6 +1122,103 @@ mod tests {
             );
         }
         assert!(vary_contains(&response, "Accept-Encoding"));
+    }
+
+    /// A re-coded body is a different representation, so the metadata that described the bytes
+    /// it replaced cannot ride along. `ETag` and the integrity fields are assertions about
+    /// *these* bytes; `Accept-Ranges` promises they can be range-served. A client that cached
+    /// the coded body would otherwise revalidate — or ask for a range — with the identity
+    /// validator, and the handler would answer it from the stored representation, splicing
+    /// identity bytes into a compressed entry. Nginx clears the same field on gzip for the same
+    /// reason. `Last-Modified` stays: it dates the resource, not the coding.
+    #[test]
+    fn a_transformed_body_loses_the_metadata_that_described_the_original_bytes() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(4000));
+        response.add_header("ETag", "\"v1\"");
+        response.add_header("Accept-Ranges", "bytes");
+        response.add_header("Content-MD5", "sQqNsWTgdUEFt6mb5y4/5Q==");
+        response.add_header(
+            "Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
+        response.add_header(
+            "Content-Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
+        response.add_header(
+            "Repr-Digest",
+            "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+        );
+        response.add_header("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT");
+
+        middleware.apply(&mut response, Some("gzip"));
+
+        assert!(
+            has_header(&response, "content-encoding"),
+            "the fixture must actually be transformed for this test to mean anything"
+        );
+        for name in [
+            "etag",
+            "accept-ranges",
+            "content-md5",
+            "digest",
+            "content-digest",
+            "repr-digest",
+        ] {
+            assert!(
+                !has_header(&response, name),
+                "{name} survived a body the response no longer carries"
+            );
+        }
+        assert!(
+            has_header(&response, "last-modified"),
+            "Last-Modified dates the resource, not the coding"
+        );
+    }
+
+    /// The strip is tied to the transform, not to the header: a body the middleware leaves
+    /// alone — below the floor, already-compressed media, or incompressible — still carries a
+    /// validator that describes it exactly.
+    #[test]
+    fn an_untransformed_body_keeps_its_validator() {
+        let middleware = CompressionMiddleware::default();
+        let mut small = Response::text("tiny");
+        small.add_header("ETag", "\"v1\"");
+        small.add_header("Accept-Ranges", "bytes");
+        middleware.apply(&mut small, Some("gzip"));
+        assert!(!has_header(&small, "content-encoding"));
+        assert!(has_header(&small, "etag") && has_header(&small, "accept-ranges"));
+
+        // A full-state LCG does not shrink, so the original body is the one sent.
+        let mut state = 0x1234_5678u32;
+        let noise: Vec<u8> = (0..4096)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let mut incompressible =
+            Response::bytes(Bytes::from(noise.clone()), "application/octet-stream");
+        incompressible.add_header("ETag", "\"v2\"");
+        incompressible.add_header("Accept-Ranges", "bytes");
+        middleware.apply(&mut incompressible, Some("gzip"));
+        // The precondition is asserted, not assumed: a fixture that stopped being
+        // incompressible would otherwise skip the check and pass silently.
+        assert_eq!(
+            incompressible.body.len(),
+            noise.len(),
+            "the fixture must stay incompressible for this test to mean anything"
+        );
+        assert_eq!(
+            incompressible
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
+                .map(|(_, v)| v.as_str()),
+            Some("\"v2\""),
+            "a body that was not rewritten lost the validator that describes it"
+        );
     }
 
     /// Brotli must round-trip when enabled.
