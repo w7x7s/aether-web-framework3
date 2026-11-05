@@ -25,7 +25,10 @@
 # validator exits with anything but 1. That pin is the same set the
 # `test_recycling_ratchet` unit test guards; the two must agree.
 #
-# Logs: target/gates/*.log. Nothing is deleted; a FAIL names its log.
+# Logs: target/gates/*.log. Nothing is deleted; a FAIL names its log. Two runs share those
+# files, and a run that outlives its terminal writes them concurrently: measured 2026-11-05,
+# an interrupted run spliced a second doctest tail into tests.log and made `counts` report 22
+# findings against a tree that had none. A second run is refused instead.
 
 set -u
 
@@ -33,6 +36,26 @@ cd "$(dirname "$0")" || { echo "FAIL  env       cannot cd to the repository root
 
 LOG_DIR="target/gates"
 mkdir -p "$LOG_DIR"
+
+# One run at a time: the logs below are written by name, not per-run, so a second writer can
+# only corrupt the first. `mkdir` is the atomic test-and-set this shell has on both platforms.
+LOCK_DIR="$LOG_DIR/.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  holder="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    echo "FAIL  env       another gates.sh run holds $LOCK_DIR (pid $holder)"
+    exit 2
+  fi
+  # A crash leaves the directory behind; the pid is gone, so the lock is stale.
+  rm -rf "$LOCK_DIR"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "FAIL  env       cannot acquire $LOCK_DIR"
+    exit 2
+  fi
+fi
+echo $$ >"$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR"' EXIT
+trap 'exit 130' INT TERM
 
 if command -v python >/dev/null 2>&1; then
   PY=python
