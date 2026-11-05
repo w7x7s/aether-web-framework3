@@ -391,14 +391,14 @@ impl ServiceCore {
 
         // 3. Security rejections: host allow-list, rate limit, CSRF. All run before the handler,
         // so a request they refuse never reaches a handler, a static file, or the WebSocket
-        // upgrade path. The route match above is the one piece of work a refusal still pays for:
+        // upgrade path. The route match above is the one routing work a refusal still pays for:
         // it is a deterministic, side-effect-free lookup whose result the CORS, OPTIONS and
-        // dispatch branches below all reuse. Among the checks themselves the order is by cost:
-        // the host allow-list is a header comparison, the limiter takes a lock, and CSRF is the
-        // only one that does cryptographic work — verifying the cookie's HMAC and, on a safe
-        // request without one, minting a token from OS entropy. A request the two cheaper checks
-        // refuse never reaches it, which leaves a flood to be absorbed by the limiter rather than
-        // by HMAC work.
+        // dispatch branches below all reuse. A configured CSP nonce is drawn above it as well,
+        // because a refused response carries the policy header too. Among the checks the order is
+        // by cost: the host allow-list is a header comparison, the limiter takes a lock, and CSRF
+        // is the only one that does cryptographic work — verifying the cookie's HMAC and, on a
+        // safe request without one, minting a token from OS entropy. A request the two cheaper
+        // checks refuse never reaches it, leaving a flood to the limiter rather than to HMAC work.
 
         // The host value is only needed by the validator, so it is read inside its arm:
         // an app with no host allow-list should not pay a String per request for a check
