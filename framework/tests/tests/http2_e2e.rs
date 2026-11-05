@@ -428,6 +428,9 @@ struct H2Response {
     status: u16,
     headers: Vec<(String, String)>,
     body: String,
+    /// The payload exactly as sent. A coded body is not UTF-8, so a pin about gzip has to read
+    /// bytes rather than the lossy string above.
+    raw: Vec<u8>,
 }
 
 impl H2Response {
@@ -487,6 +490,7 @@ async fn read_body(response: http::Response<h2::RecvStream>) -> H2Response {
             })
             .collect(),
         body: String::from_utf8_lossy(&payload).into_owned(),
+        raw: payload,
     }
 }
 
@@ -4688,6 +4692,209 @@ async fn a_stream_that_already_ended_its_body_earns_no_informational_over_http2(
         "a supported expectation cost the request its answer"
     );
     assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+    client.close().await;
+    server.stop().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Track 123 answered two request-dependent questions on the shared response path: content
+// negotiation honours a refused identity, and every CORS refusal names the fields that decided
+// it. Those fixes were pinned on HTTP/1.1 only, because that is where the wire was read. Both
+// frontends run the same `ServiceCore` response exit, so the h2 pins below exist to prove the
+// claim travels the multiplexed path too rather than to re-argue it: if the core ever grew a
+// frontend-specific exit, these fail while the HTTP/1 pins stay green.
+// ---------------------------------------------------------------------------------------------
+
+fn cors_app(allowed: &'static [&'static str], methods: &'static str) -> AetherApp {
+    let mut app = build_app(None);
+    app.enable_cors(CorsMiddleware::new(CorsConfig {
+        allowed_origins: allowed,
+        allow_methods: methods,
+        ..CorsConfig::default()
+    }));
+    app.get("/data", |_| Response::text("payload"));
+    app
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_origin_varies_on_origin_over_h2() {
+    let pki = pki("aether-h2.test");
+    let server =
+        TestServer::start(cors_app(&["https://app.example.com"], "GET, POST").tls(acceptor(&pki)))
+            .await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let denied = client
+        .request(
+            "GET",
+            "/data",
+            None,
+            &[("origin", "https://evil.example.com")],
+        )
+        .await;
+    assert_eq!(denied.status, 200, "body: {}", denied.body);
+    assert_eq!(
+        denied.header("access-control-allow-origin"),
+        None,
+        "an origin outside the allow-list must not be echoed"
+    );
+    assert!(
+        denied
+            .header("vary")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("origin"),
+        "a refusal must vary on Origin, got {:?}",
+        denied.header("vary")
+    );
+
+    let allowed = client
+        .request(
+            "GET",
+            "/data",
+            None,
+            &[("origin", "https://app.example.com")],
+        )
+        .await;
+    assert_eq!(
+        allowed.header("access-control-allow-origin"),
+        Some("https://app.example.com"),
+        "the allow-listed origin must still be reflected on the same connection"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_preflight_varies_on_the_fields_that_decided_it_over_h2() {
+    let pki = pki("aether-h2.test");
+    let server =
+        TestServer::start(cors_app(&["https://app.example.com"], "GET, POST").tls(acceptor(&pki)))
+            .await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let refused = client
+        .request(
+            "OPTIONS",
+            "/echo",
+            None,
+            &[
+                ("origin", "https://app.example.com"),
+                ("access-control-request-method", "DELETE"),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, 403, "body: {}", refused.body);
+    assert_eq!(refused.header("access-control-allow-origin"), None);
+    let vary = refused
+        .header("vary")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for token in [
+        "origin",
+        "access-control-request-method",
+        "access-control-request-headers",
+    ] {
+        assert!(
+            vary.contains(token),
+            "{token} missing from {:?} on an h2 refusal",
+            refused.header("vary")
+        );
+    }
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_preflight_for_an_unroutable_method_is_answered_without_cors_headers_over_h2() {
+    let pki = pki("aether-h2.test");
+    let server = TestServer::start(
+        cors_app(&["https://app.example.com"], "GET, POST, PATCH").tls(acceptor(&pki)),
+    )
+    .await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // PATCH is allowed by the CORS config, so the middleware would approve it, but no route
+    // serves PATCH here and the answer is a rebuilt 403. The approval headers must not survive
+    // that rebuild, and the `Vary` the middleware wrote must.
+    let refused = client
+        .request(
+            "OPTIONS",
+            "/echo",
+            None,
+            &[
+                ("origin", "https://app.example.com"),
+                ("access-control-request-method", "PATCH"),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, 403, "body: {}", refused.body);
+    for name in [
+        "access-control-allow-origin",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+        "access-control-max-age",
+    ] {
+        assert_eq!(refused.header(name), None, "{name} leaked onto the 403");
+    }
+    assert!(
+        refused
+            .header("vary")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("origin"),
+        "the rebuilt refusal is still origin-dependent"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_identity_is_answered_over_h2() {
+    let pki = pki("aether-h2.test");
+    let mut app = build_app(None);
+    app.enable_compression();
+    app.get("/big", |_| Response::text_dynamic("a".repeat(8_000)));
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let refused = client
+        .request("GET", "/big", None, &[("accept-encoding", "identity;q=0")])
+        .await;
+    assert_eq!(refused.status, 406, "body: {}", refused.body);
+    assert!(
+        refused.raw.is_empty(),
+        "a 406 must not carry the representation it is refusing"
+    );
+    assert_eq!(refused.header("content-encoding"), None);
+    assert!(
+        refused
+            .header("vary")
+            .is_some_and(|vary| vary.contains("Accept-Encoding")),
+        "the refusal depends on Accept-Encoding and must say so, got {:?}",
+        refused.header("vary")
+    );
+
+    let coded = client
+        .request(
+            "GET",
+            "/big",
+            None,
+            &[("accept-encoding", "gzip, identity;q=0")],
+        )
+        .await;
+    assert_eq!(coded.status, 200);
+    assert_eq!(coded.header("content-encoding"), Some("gzip"));
+    // A shape-only pin goes green on a garbled body, so read the gzip member's own signature.
+    assert!(
+        coded.raw.starts_with(&[0x1f, 0x8b]),
+        "a body labelled gzip must start with the gzip magic, got {:02x?}",
+        &coded.raw[..coded.raw.len().min(4)]
+    );
 
     client.close().await;
     server.stop().await;
