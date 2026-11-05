@@ -860,6 +860,93 @@ async fn static_files_support_conditional_and_range_requests() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A link inside the static root is a name, not a boundary: the answer is decided by where its
+/// canonical target lives. `..` and `%2e%2e` are refused lexically before the filesystem is
+/// touched, so a reparse point is the one way a name spelled under the root can reach an inode
+/// outside it — and the precompressed sibling and `index.html` are already checked this way.
+#[tokio::test]
+async fn static_dir_does_not_follow_a_link_out_of_its_root() {
+    let base = temp_dir("static_link");
+    let public = base.join("public");
+    let outside = base.join("outside");
+    let real = public.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(real.join("ok.txt"), b"inside").unwrap();
+    std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+
+    make_directory_link(&public.join("escape"), &outside)
+        .expect("create a directory link out of the static root");
+    make_directory_link(&public.join("inner"), &real)
+        .expect("create a directory link inside the static root");
+
+    let mut app = AetherApp::new();
+    app.static_dir("/assets", public.clone());
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("GET", "/assets/escape/secret.txt", &[], b"")
+        .await
+        .unwrap();
+    let escaped = client.response(true).await;
+    assert_eq!(
+        escaped.status, 404,
+        "a link out of the root served a file outside it"
+    );
+    assert_eq!(
+        escaped.body, b"",
+        "the refusal must not carry the file it refused"
+    );
+
+    client
+        .send_request("GET", "/assets/escape", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(
+        client.response(true).await.status,
+        404,
+        "the directory the link names is outside the root too"
+    );
+
+    client
+        .send_request("GET", "/assets/inner/ok.txt", &[], b"")
+        .await
+        .unwrap();
+    let inside = client.response(true).await;
+    assert_eq!(
+        inside.status, 200,
+        "a link that stays inside the root is still a served name"
+    );
+    assert_eq!(inside.body, b"inside");
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(windows)]
+fn make_directory_link(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    // A junction is a reparse point an unprivileged account can create; a file symlink would
+    // need developer mode or elevation, which the test machine does not have.
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("mklink /J failed"))
+    }
+}
+
+#[cfg(unix)]
+fn make_directory_link(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 #[tokio::test]
 async fn static_file_serves_disk_content_over_async_route() {
     let base = temp_dir("static_file");
