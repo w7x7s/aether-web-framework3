@@ -97,6 +97,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 128 | register heading | `## Track 128`; roadmap §19.7 row 128 - the static root already refused a junction that leaves it; a wire pin now proves it (out -> 404 empty body, the link's directory -> 404, a link that stays inside -> 200), with two injected mutants of the containment check killed and no production change |
 | 129 | register heading | `## Track 129`; roadmap §19.7 row 129 - track 117's TLS `408` gap closed by one wire pin: two stopped shapes answered at the budget, `Connection: close` and a clean `close_notify`; four mutants, one of them TLS-only |
 | 130 | register heading | `## Track 130`; roadmap §19.7 row 130 - adjacent multipart delimiter lines panicked the handler on a 10-byte body; the part end is clamped at the cursor so the empty part takes the existing header-block refusal, with a four-shape unit pin, a wire 400 pin, two mutants and a limited independent PASS review |
+| 131 | register heading | `## Track 131`; roadmap §19.7 row 131 - a compressed body kept the identity representation's `ETag`, integrity digests and `Accept-Ranges`; one helper strips them on the transform path and the bodyless `406`, `Last-Modified` stays, three unit pins + one wire pin, five mutants killed, a limited independent PASS review and a repaired vacuous incompressible fixture |
 
 ## Rule from 2026-10-27
 
