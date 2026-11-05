@@ -238,8 +238,18 @@ fn builder(limits: &ServerLimits) -> h2::server::Builder {
     b.max_concurrent_streams(limits.max_concurrent_streams);
     // The header byte budget, advertised *and* used as the decoder's cap: an oversized header
     // list earns a 431 from `h2` itself, before this module sees the request.
-    b.max_header_list_size(limits.max_header_bytes as u32);
+    b.max_header_list_size(header_list_cap(limits.max_header_bytes));
     b
+}
+
+/// The header budget as the `u32` SETTINGS field HTTP/2 needs, saturated rather than wrapped.
+///
+/// A cast would take `AETHER_MAX_HEADER_BYTES=4294967296` to `0`, and `h2` reads a zero cap as
+/// "no header list is acceptable": the HTTP/1 frontend honours the configured value while every
+/// h2 request is refused, on the same listener and the same config. Above the ceiling the only
+/// honest cap is the ceiling itself.
+fn header_list_cap(max_header_bytes: usize) -> u32 {
+    max_header_bytes.min(u32::MAX as usize) as u32
 }
 
 /// Turns a peer's `RST_STREAM` into the core's disconnect signal.
@@ -1433,6 +1443,23 @@ mod tests {
     use aether_router::trie::RadixRouter;
     use aether_scheduler::{NewJob, ResourceConfig, SchedulingConfig};
     use aether_websocket::WebSocketLimits;
+
+    /// A configured budget above the SETTINGS ceiling must clamp, never wrap: `4294967296 as u32`
+    /// is `0`, and a zero cap makes `h2` refuse every header list while the HTTP/1 frontend on the
+    /// same listener honours the configured value.
+    #[test]
+    fn the_h2_header_cap_saturates_instead_of_wrapping() {
+        assert_eq!(header_list_cap(8 * 1024), 8 * 1024);
+        assert_eq!(header_list_cap(u32::MAX as usize), u32::MAX);
+        assert_eq!(header_list_cap(usize::MAX), u32::MAX);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_h2_header_cap_does_not_wrap_just_past_the_ceiling() {
+        assert_eq!(header_list_cap(u32::MAX as usize + 1), u32::MAX);
+        assert_eq!(header_list_cap(4 * 1024 * 1024 * 1024), u32::MAX);
+    }
 
     fn parts(headers: &[(&str, &str)], uri: &str) -> http::request::Parts {
         let mut builder = http::Request::builder().uri(uri);
