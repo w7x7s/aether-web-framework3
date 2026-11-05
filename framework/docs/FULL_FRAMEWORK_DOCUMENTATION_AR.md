@@ -462,6 +462,8 @@ if let Ok((header, payload)) = validator.verify_signature(raw_token) {
 
 - `JwtValidator` و`BearerAuth` و`CsrfTokens` لا تنفّذ `Debug` إطلاقاً، ولكل واحدة كتلة
   `compile_fail,E0277` توثيقية تسقط إن أُضيفت `Debug`.
+- `JwtValidator::new` و`BearerAuth::new` ترفضان سرّاً فارغاً ذعراً عند البناء، لأن مفتاح HMAC
+  بطول صفر يقبل كل توكن وُقّع به؛ و`CookieSigner::new` و`CsrfTokens::new` ترفضان القيمة نفسها.
 - `CsrfToken` تطبع `CsrfToken(<redacted>)` وحدها `as_str()` تعيد النص.
 - خريطة `Extensions` تطبع العدد والبایتات المحجوزة، لا القيم.
 - `BearerError` لا تحمل سبباً ولا نصّ الاعتماد نفسه؛ ورفض CSRF فارغ الجسم.

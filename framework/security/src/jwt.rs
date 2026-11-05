@@ -59,7 +59,18 @@ pub struct VerifiedJwt<'a> {
 }
 
 impl JwtValidator {
+    /// Build from the shared secret the issuer signs with.
+    ///
+    /// Panics on an empty secret. `ring` accepts a zero-length HMAC key, so an empty secret
+    /// would not fail closed: it verifies every token minted under the same public emptiness,
+    /// and anyone can mint one. The crate's other two key-holders (`CookieSigner`,
+    /// `CsrfTokens`) refuse the same value at construction, and a misconfiguration is cheaper
+    /// to discover at startup than at the first forged request.
     pub fn new(secret: &[u8]) -> Self {
+        assert!(
+            !secret.is_empty(),
+            "the JWT signing secret must not be empty"
+        );
         Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, secret),
         }
@@ -424,5 +435,28 @@ mod tests {
     fn test_constant_time_helper_still_available() {
         assert!(constant_time_eq(b"a", b"a"));
         assert!(!constant_time_eq(b"a", b"b"));
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be empty")]
+    fn an_empty_secret_panics() {
+        // `ring` accepts a zero-length HMAC key, so before this refusal an empty secret
+        // verified every token minted under it — anyone can compute one.
+        JwtValidator::new(b"");
+    }
+
+    #[test]
+    fn a_short_but_non_empty_secret_is_accepted() {
+        // The refusal is emptiness, not length: this type documents no minimum, and a short
+        // key is still a secret the issuer chose. A length rule would be a different policy.
+        let validator = JwtValidator::new(b"x");
+        let header = encode_base64url(br#"{"alg":"HS256"}"#);
+        let payload = encode_base64url(br#"{"sub":"a"}"#);
+        let token = sign(&validator, &header, &payload);
+        let options = JwtValidationOptions {
+            now_unix: Some(1_000),
+            ..JwtValidationOptions::default()
+        };
+        assert!(validator.verify(&token, &options).is_ok());
     }
 }

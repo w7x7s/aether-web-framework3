@@ -92,6 +92,10 @@ pub struct BearerAuth {
 
 impl BearerAuth {
     /// Build from a shared secret and the claim checks the issuer's tokens must satisfy.
+    ///
+    /// Panics on an empty secret, through [`JwtValidator::new`]: a zero-length HMAC key
+    /// verifies every token minted under it, so it is a forgery surface rather than a
+    /// hardening gap.
     pub fn new(secret: impl AsRef<[u8]>, options: JwtValidationOptions) -> Self {
         Self {
             validator: Arc::new(JwtValidator::new(secret.as_ref())),
@@ -346,5 +350,13 @@ mod tests {
         );
         let token = mint(SECRET, r#"{"alg":"HS256"}"#, r#"{"sub":"a"}"#);
         assert!(auth.authenticate(&[&format!("Bearer {token}")]).is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "must not be empty")]
+    fn the_bearer_layer_refuses_an_empty_secret() {
+        // The layer has no key handling of its own: this pins that construction reaches the
+        // validator's refusal instead of building a validator anyone can sign for.
+        BearerAuth::new(b"", JwtValidationOptions::default());
     }
 }
