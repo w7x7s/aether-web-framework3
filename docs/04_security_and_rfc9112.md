@@ -141,7 +141,7 @@ HTTP/1 (`options_asterisk_answers_for_the_whole_server_over_h2`)؛ و`*` على 
 
 عند التحقق من تواقيع JWT أو رموز الأمان:
 - لا يتم استخدام مقارنة السلاسل النصية القياسية `==` (والتي تخرج مبكراً عند أول بايت غير متطابق مسببة تسريب توقيت - Timing Attack).
-- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:106`)، وهي مقارنة ثابتة التوقيت
+- يتم استخدام `ring::hmac::verify` (`framework/security/src/jwt.rs:123`)، وهي مقارنة ثابتة التوقيت
   فوق الوسم بالكامل، إضافةً إلى مساعد المشروع نفسه
   `aether_security::constant_time::constant_time_eq` للمقارنات فوق البايتات
   (`framework/security/src/constant_time.rs:6`). لا يعتمد المشروع على crate اسمه `subtle`.

@@ -346,7 +346,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # `let limits = ServerLimits::default();` body line is not unique in this file.
     ("framework/http/src/parser.rs", 1107, 1107): r"fn test_smuggling_cl_te_conflict_rejected\(\) \{",
     # docs/04, docs/10 - HMAC verification, constant time by construction of `ring`.
-    ("framework/security/src/jwt.rs", 106, 106): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
+    ("framework/security/src/jwt.rs", 123, 123): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
     # docs/04, docs/10 - the project's own constant-time comparison helper.
     ("framework/security/src/constant_time.rs", 6, 6): r"pub fn constant_time_eq\(a: &\[u8\], b: &\[u8\]\) -> bool \{",
     # docs/05 - the request context the accessors are the API for.
