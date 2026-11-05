@@ -7890,3 +7890,50 @@ mutants and the ladder above were run here after applying the fixes.
 **What this track does not claim.** The gate keeps the summary equal to the rows; it cannot tell
 whether a row's status is true. Track 120's defect was found by reading the row against its evidence
 and the tree, and that remains a review step. No performance number was produced.
+
+## Track 121 - the figures around the figures are pinned too (2026-11-05)
+
+**What was open.** Tracks 119 and 120 pinned every suite total and every status-cell count to the run
+that wrote them, but three printed figures still had no mechanical source: the workspace crate count
+(the root README and the completeness matrix), the document-gate corpus size (the matrix), and the
+`running N tests` cross-check beside the suite total (the readiness report and `OWNER_VISION.md`).
+A gate that is green is not evidence that every number in the documents is checked.
+
+**What is now compared, and against what.**
+- `workspace_members`, a new pin kind: counts the quoted entries of `members = [...]` in
+  `framework/Cargo.toml`. It pins the root README's "Cargo workspace: 16 crates" and the matrix's
+  "16 workspace crates".
+- `corpus`, a new pin kind: reads "N documents scanned" from `target/gates/evidence.log`. It pins the
+  matrix's "an identical corpus (33 -> 35 documents)".
+- a `field` pin over `("running", "passed")`: the census sums every `^running N tests$` line of the
+  run (893) and compares it with the printed passed count (892) in the same sentence, in both the
+  readiness report and the vision. The explanation beside a total can no longer keep an old half.
+
+That is five pins, 52 -> 57 over six documents. The gate's tests went 48 -> 60, and `gates.sh`'s
+`counts` header now names the three logs and the manifest instead of "the two logs".
+
+**Sensitivity.** On an exported tree under `C:/tmp/t121`, twelve document and source mutants each
+went red with the expected message: crates 16 -> 15 in both documents; corpus 35 -> 36; running
+893 -> 894 and passed 892 -> 891 in both documents; the README sentence reworded away; one member
+removed from the manifest; the evidence corpus read as 34; the evidence sentence removed; the
+evidence log deleted. Two code mutants were killed by the gate's own suite: dropping the `running`
+accumulation failed five tests, and a greedy members pattern that counts `default-members` failed
+five. The exported tree returned to 0 findings after every restore.
+
+**Measured values.** 16 workspace crates, 35 documents in the evidence corpus, and 893 running lines
+= 892 passed + 1 ignored. No document changed in this track: the three printed sets were already
+true, which is the point of pinning them rather than trusting them.
+
+**Refused alternatives.**
+- Count every quoted string in `Cargo.toml` - refused: `default-members = ["examples"]` is not a
+  workspace member, and a count that includes it is off by one.
+- Derive the corpus from `cite.log` - refused: the citation gate and the evidence gate scan different
+  sets, and the sentence names the evidence gate's own reading.
+- Compare the running sum with `result_lines` - refused: the cross-check states
+  `running = passed + ignored`, so the passed count is the half it has to agree with.
+- Pin the same figures inside the dated records - refused: a dated record keeps the numbers of its
+  own run; only live sentences are re-derived.
+
+**What this track does not claim.** A matching digit is not a true sentence. The pins match a
+sentence shape, so a reworded or deleted claim fails closed rather than being understood. No
+performance number was produced.
