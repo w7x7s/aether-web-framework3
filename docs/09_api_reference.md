@@ -210,7 +210,10 @@ pub trait IntoResponse: Send {
 
 #### `ctx.cookie(name: &str) -> Option<&str>`
 * **الوصف:** استخراج قيمة ملف تعريف الارتباط (Cookie) بالاسم مباشرة من ترويسة `Cookie`. القيمة كما
-  كتبها العميل: يقرؤها العميل ويغيّرها، فلا تصلح مرجعاً لصلاحية شيء. للتوقيع اقرأ القسم 7، البند 6.
+  كتبها العميل: يقرؤها العميل ويغيّرها، فلا تصلح مرجعاً لصلاحية شيء. تُقرأ كل أسطر `Cookie` المتكررة
+  كوعاء واحد (RFC 9113 §8.2.3 يسمح للعميل بتجزئة الكوكيز على حقول متكررة، وRFC 6265 §5.4 يضمّ الوعاء
+  كله في حقل واحد)، وأول ظهور للاسم هو الذي يُعاد حين يتكرر عبر الأسطر. لرفض التكرار بدل الاختيار
+  استخدم `signed_cookie`. للتوقيع اقرأ القسم 7، البند 6.
 * **مثال:**
   ```rust
   let session_token = req.cookie("session_id");
@@ -512,7 +515,7 @@ app.get("/form", |ctx: RequestContext| {
 app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1110`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1119`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا

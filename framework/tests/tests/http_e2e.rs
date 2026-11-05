@@ -440,6 +440,56 @@ async fn duplicate_request_header_fields_are_preserved() {
     server.stop().await;
 }
 
+/// RFC 9113 §8.2.3 lets a client split `Cookie` across repeated fields, and a receiver reads the
+/// combined field; RFC 6265 §5.4 wraps the whole jar in one `Cookie` field for exactly that
+/// reason. A name that arrived on the second line is present, not absent — and `cookie()` used to
+/// answer from the first line alone, while `signed_cookie` and the CSRF check read them all.
+#[tokio::test]
+async fn cookie_lookup_reads_every_cookie_field_line() {
+    let mut app = AetherApp::new();
+    app.get("/probe", |req| {
+        Response::json(Bytes::from(
+            json!({
+                "first_line": req.cookie("a"),
+                "second_line": req.cookie("theme"),
+                "missing": req.cookie("absent"),
+                "duplicated": req.cookie("dupe"),
+                "case_variant": req.cookie("THEME"),
+            })
+            .to_string(),
+        ))
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /probe HTTP/1.1\r\nHost: test\r\nCookie: a=1; dupe=first\r\nCookie: theme=dark; dupe=second\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(response.status, 200);
+    let json = response.json();
+    assert_eq!(json["first_line"], "1");
+    assert_eq!(
+        json["second_line"], "dark",
+        "a cookie that arrived on the second field line is a cookie the client sent"
+    );
+    assert_eq!(json["missing"], Value::Null);
+    assert_eq!(
+        json["duplicated"], "first",
+        "the first occurrence wins across lines exactly as it does within one"
+    );
+    assert_eq!(
+        json["case_variant"],
+        Value::Null,
+        "a cookie name is case-sensitive (RFC 6265 §5.2), and reading more lines must not blur it"
+    );
+
+    server.stop().await;
+}
+
 /// The public `headers` map and `header()` must never disagree, and the map must not hold
 /// two entries for one field name just because the client changed its casing.
 #[tokio::test]

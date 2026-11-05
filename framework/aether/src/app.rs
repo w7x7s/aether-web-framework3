@@ -725,14 +725,23 @@ impl RequestContext {
     }
 
     /// قراءة قيمة ملف تعريف الارتباط (Cookie) بالاسم من ترويسة `Cookie`
+    ///
+    /// The `Cookie` field is not a list header in the `#field` sense, but a receiver still reads
+    /// repeated lines as one jar: RFC 9113 §8.2.3 lets an HTTP/2 client split `Cookie` across
+    /// fields, and RFC 6265 §5.4 wraps the whole jar in one field for that reason. Reading only
+    /// the first line reported a cookie the client sent as absent — and inconsistently, since
+    /// [`Self::signed_cookie`] and the CSRF check already read every line. When a name is carried
+    /// more than once, the first occurrence wins exactly as it does within one field;
+    /// [`Self::signed_cookie`] is the accessor that refuses that ambiguity instead of choosing.
     pub fn cookie(&self, name: &str) -> Option<&str> {
-        let cookie_hdr = self.header("cookie")?;
-        for part in cookie_hdr.split(';') {
-            let trimmed = part.trim();
-            if let Some((k, v)) = trimmed.split_once('=')
-                && k.trim() == name
-            {
-                return Some(v.trim());
+        for line in self.lines_for("cookie")? {
+            for part in line.split(';') {
+                let trimmed = part.trim();
+                if let Some((k, v)) = trimmed.split_once('=')
+                    && k.trim() == name
+                {
+                    return Some(v.trim());
+                }
             }
         }
         None

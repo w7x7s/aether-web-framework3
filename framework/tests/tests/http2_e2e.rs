@@ -4152,6 +4152,45 @@ async fn a_duplicated_cookie_name_over_h2_is_ambiguous_whichever_shape_it_arrive
     server.stop().await;
 }
 
+/// The plain accessor over the multiplexed frontend. RFC 9113 §8.2.3 lets a client split `Cookie`
+/// across repeated fields, which makes the fields one jar rather than two headers — the same
+/// property `signed_cookie` and the CSRF check already rely on. `cookie()` used to read the first
+/// line alone, so a name the client sent on the second was reported as never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cookie_split_across_fields_is_read_by_the_plain_accessor_over_h2() {
+    let mut app = AetherApp::new();
+    app.get("/probe", |req| {
+        Response::text_dynamic(format!(
+            "second={}|dupe={}|absent={}",
+            req.cookie("theme").unwrap_or("<absent>"),
+            req.cookie("dupe").unwrap_or("<absent>"),
+            req.cookie("missing").is_none(),
+        ))
+    });
+    let server = TestServer::start(app.enable_h2c()).await;
+    let mut client = H2Client::connect_plain(server.addr).await;
+
+    let reply = client
+        .request(
+            "GET",
+            "/probe",
+            None,
+            &[
+                ("cookie", "a=1; dupe=first"),
+                ("cookie", "theme=dark; dupe=second"),
+            ],
+        )
+        .await;
+    assert_eq!(reply.status, 200, "body: {}", reply.body);
+    assert_eq!(
+        reply.body, "second=dark|dupe=first|absent=true",
+        "the second field is the same jar as the first, and the first occurrence still wins"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn overlapping_h2_streams_answer_for_their_own_cookie() {
     let signer = h2_signer();

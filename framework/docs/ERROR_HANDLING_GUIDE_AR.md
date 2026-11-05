@@ -93,7 +93,7 @@ app.get_async("/checkout", || async {
 وللحالة `417` وجهان على السلك، والفرق بينهما مقصود. الرفض الذي يصدره **المحلّل** — حقل `Expect` في
 رأس الطلب يسمّي ما لا يلبّيه الخادم — لا يمرّ بعقد أخطاء الـ Handler أصلا، لأن حلقة الاتصال تجيب قبل
 الاستدعاء بـ `AetherError::UnsupportedExpectation => Response::status(417, aether_http::response::canonical_reason(417))`
-(`app.rs:2964`)، فهي `417 (Expectation Failed)` مع `Connection: close` وبدون جسمٍ يحمل `code`:
+(`app.rs:2973`)، فهي `417 (Expectation Failed)` مع `Connection: close` وبدون جسمٍ يحمل `code`:
 يثبّتها `an_unsupported_expectation_is_refused_before_the_body_is_sent` على HTTP/1.1 و
 `an_unsupported_expectation_is_refused_over_http2_from_the_head` على HTTP/2، وهذه تشترط صراحة أن يكون
 الجسم فارغا. أما الرفض الذي **يُصرّح عنه الـ Handler بنفسه** — `AetherError::UnsupportedExpectation`
@@ -119,7 +119,7 @@ app.get_async("/checkout", || async {
      `aether::IntoResponseError` لا في نص الرسالة.
 
 يثبّت الجدول اختباران على TCP حقيقي: `a_handler_error_answers_400_and_says_so_in_the_body` و
-`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:4866` و`:4902`).
+`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:4916` و`:4952`).
 
 ---
 
