@@ -64,7 +64,7 @@ audit against Axum and Actix Web, including everything that is missing.
   shutdown helpers.
 
 The regression suite includes 73 checked-in raw-socket end-to-end tests
-(`tests/tests/http_e2e.rs`), 11 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
+(`tests/tests/http_e2e.rs`), 12 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
 tests (`tests/tests/extensions_e2e.rs`) and 49 HTTP/2 wire tests
 (`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`
 on 2026-10-30), which cover
@@ -428,11 +428,11 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-11-05 on the track-128 tree) is **921 tests, 0 failures, 1 ignored** — 479 unit +
-423 integration + 19 doc tests over 63 `test result:` lines — with
+The suite (re-measured 2026-11-05 on the track-129 tree) is **922 tests, 0 failures, 1 ignored** — 479 unit +
+424 integration + 19 doc tests over 63 `test result:` lines — with
 the integration half spread over 30 checked-in targets: 100 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 86 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
-mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 11 TLS wire tests in
+mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 12 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, 8 wire
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
 table, tracked by track 108), 11 signed-cookie wire tests in `tests/tests/signed_cookies.rs` (what the

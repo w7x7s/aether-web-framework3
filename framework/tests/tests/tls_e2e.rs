@@ -513,6 +513,83 @@ async fn a_connection_that_never_speaks_is_closed_by_the_read_timeout() {
     server.stop().await;
 }
 
+/// CONTRACT: the receive-budget answer belongs to the serving loop, not to the plaintext
+/// frontend. Track 117 fixed the silent close of a buffered request whose bytes stopped arriving
+/// and pinned it on cleartext sockets only, so nothing asserted that the same `408` reaches a TLS
+/// client — where the answer has to be TLS application data and the end has to be a
+/// `close_notify` rather than a bare FIN. The budget is 600 ms against the 5 s idle timeout, so a
+/// server that closes on the idle timeout cannot answer inside the wrap, and the lower bound
+/// rejects a server that answers at the first pause instead of at the budget.
+#[tokio::test]
+async fn a_partial_request_over_tls_is_answered_408_and_closed() {
+    let config = AetherConfig {
+        max_receive_time: Duration::from_millis(600),
+        ..AetherConfig::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app.get("/ping", |_| "pong");
+    app.post("/upload", |req| format!("got:{}", req.body.len()));
+
+    let pki = pki("localhost");
+    let acceptor = TlsAcceptor::new(cert_set(&pki)).expect("acceptor");
+    let server = TestServer::start(app.tls(acceptor)).await;
+    let head = b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\n";
+
+    async fn answer(mut tls: tokio_rustls::client::TlsStream<TcpStream>) {
+        let started = std::time::Instant::now();
+        let text = tokio::time::timeout(Duration::from_millis(1500), read_response(&mut tls))
+            .await
+            .expect("the receive budget, not the 5 s idle timeout, must bound a stopped request");
+        let elapsed = started.elapsed();
+        assert!(
+            text.starts_with("HTTP/1.1 408"),
+            "a stopped request over TLS was answered with {:?}",
+            &text[..40.min(text.len())]
+        );
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("\r\nconnection: close\r\n"),
+            "the 408 over TLS must close the connection: {text:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(400),
+            "answered after {elapsed:?}, earlier than the 600 ms receive budget"
+        );
+        let mut rest = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), tls.read(&mut rest))
+            .await
+            .expect("the server did not close after its 408")
+            .expect("the TLS connection must end with a close_notify, not a truncated record");
+        assert_eq!(
+            n, 0,
+            "bytes arrived after the 408 that promised `Connection: close`"
+        );
+    }
+
+    // A complete head whose body never starts.
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(head).await.expect("send head");
+    answer(tls).await;
+
+    // Three of five body bytes, then silence.
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(head).await.expect("send head");
+    tls.write_all(b"abc").await.expect("send partial body");
+    answer(tls).await;
+
+    // The refusal belongs to the connection, not the listener.
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake after a refused connection");
+    tls.write_all(PING).await.expect("send");
+    assert!(read_response(&mut tls).await.ends_with("pong"));
+    server.stop().await;
+}
+
 /// CONTRACT: the transport beneath TLS is watched too, so a TLS client that vanishes mid-handler
 /// is not an exception. Only an *abrupt* end counts: dropping the stream sends no `close_notify`,
 /// which rustls reports as an EOF where a record was expected. A `close_notify` is the clean
