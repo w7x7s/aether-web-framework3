@@ -192,9 +192,10 @@ impl SchedulingLayer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn pump_now(&self) {
+    fn pump_and_state(&self, id: JobId) -> Option<JobState> {
         let mut e = self.lock();
         e.pump(self.now());
+        e.job_state(id)
     }
 
     /// Re-price a live job's memory registration. A shrink gives the freed bytes to the
@@ -238,7 +239,7 @@ impl SchedulingLayer {
     /// returned future while still queued is also safe: a `QueueToken` cancels
     /// the job exactly once, so aborts cannot leave orphaned queue entries.
     pub async fn admit(self: &Arc<Self>, job: NewJob) -> Result<AdmissionGuard, AdmitFailure> {
-        let id = {
+        let (id, active) = {
             let mut e = self.lock();
             let now = self.now();
             let id = e.admit(job, now).map_err(|r| match r {
@@ -246,7 +247,9 @@ impl SchedulingLayer {
                 RejectReason::MemoryBudget => AdmitFailure::MemoryBudget,
             })?;
             e.pump(now);
-            id
+            // Read under the lock that admitted: no other holder can see this id
+            // yet, so its state cannot change between the pump and this read.
+            (id, e.job_state(id) == Some(JobState::Active))
         };
         // Covers the window between engine admission and AdmissionGuard creation.
         let mut token = QueueToken {
@@ -254,7 +257,7 @@ impl SchedulingLayer {
             id,
             armed: true,
         };
-        if self.lock().job_state(id) == Some(JobState::Active) {
+        if active {
             token.disarm();
             return Ok(self.guard(id));
         }
@@ -265,8 +268,7 @@ impl SchedulingLayer {
             let wait = self.notify.notified();
             tokio::pin!(wait);
             wait.as_mut().enable();
-            self.pump_now();
-            match self.lock().job_state(id) {
+            match self.pump_and_state(id) {
                 Some(JobState::Active) => {
                     token.disarm();
                     return Ok(self.guard(id));
