@@ -98,6 +98,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 129 | register heading | `## Track 129`; roadmap §19.7 row 129 - track 117's TLS `408` gap closed by one wire pin: two stopped shapes answered at the budget, `Connection: close` and a clean `close_notify`; four mutants, one of them TLS-only |
 | 130 | register heading | `## Track 130`; roadmap §19.7 row 130 - adjacent multipart delimiter lines panicked the handler on a 10-byte body; the part end is clamped at the cursor so the empty part takes the existing header-block refusal, with a four-shape unit pin, a wire 400 pin, two mutants and a limited independent PASS review |
 | 131 | register heading | `## Track 131`; roadmap §19.7 row 131 - a compressed body kept the identity representation's `ETag`, integrity digests and `Accept-Ranges`; one helper strips them on the transform path and the bodyless `406`, `Last-Modified` stays, three unit pins + one wire pin, five mutants killed, a limited independent PASS review and a repaired vacuous incompressible fixture |
+| 132 | register heading | `## Track 132`; roadmap §19.7 row 132 - an empty JWT signing secret was accepted by `JwtValidator::new` and verified every token minted under the same empty key; the constructor now panics on emptiness (not length), `BearerAuth::new` inherits it, three unit pins, three mutants killed, a limited independent PASS review, and the six count documents plus three teaching docs re-derived |
 
 ## Rule from 2026-10-27
 
