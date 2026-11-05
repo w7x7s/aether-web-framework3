@@ -545,7 +545,18 @@ impl<T: DeserializeOwned> FromRequest for Json<T> {
     fn from_request(ctx: RequestContext) -> Result<Self, Response> {
         if let Some(content_type) = ctx.header("content-type") {
             let mime = content_type.split(';').next().unwrap_or("").trim();
-            if !mime.eq_ignore_ascii_case("application/json") && !mime.ends_with("+json") {
+            // RFC 9110 §8.3.1 makes a media type case-insensitive, which covers the
+            // structured-syntax suffix too: `application/vnd.api+JSON` names the same type as
+            // its lowercase spelling. A case-sensitive `ends_with("+json")` answered 415 to a
+            // legal request. The suffix is read through `get`, so a value whose fifth-from-last
+            // byte splits a multi-byte character is declined rather than panicked on.
+            let suffix = mime
+                .len()
+                .checked_sub("+json".len())
+                .and_then(|start| mime.get(start..));
+            let is_json = mime.eq_ignore_ascii_case("application/json")
+                || suffix.is_some_and(|s| s.eq_ignore_ascii_case("+json"));
+            if !is_json {
                 return Err(reject(
                     415,
                     "Unsupported Media Type",

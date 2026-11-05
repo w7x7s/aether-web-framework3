@@ -225,13 +225,73 @@ async fn json_body_roundtrip() {
 #[tokio::test]
 async fn json_rejects_wrong_content_type_with_415() {
     let client = TestClient::start(extractor_app()).await;
+    for content_type in [
+        "text/plain",
+        // A JSON *sequence* is a framed stream of texts, not one JSON document; accepting it
+        // here would hand `serde_json` a body it parses differently from the type it names.
+        "application/json-seq",
+        // `json` inside a parameter or another subtype is not the media type.
+        "text/plain; format=json",
+        // The structured suffix is the last five characters of the subtype. A type that merely
+        // contains `+json` earlier, or ends in bare `json`, is not a JSON document type.
+        "application/vnd.foo+jsonx",
+        "application/x-json",
+    ] {
+        let res = client
+            .post("/json")
+            .header("Content-Type", content_type)
+            .body("name=Zaid")
+            .send()
+            .await;
+        assert_eq!(
+            res.status, 415,
+            "{content_type:?} is not a JSON document type"
+        );
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn json_media_type_is_case_insensitive_on_both_sides() {
+    // RFC 9110 §8.3.1 makes a media type case-insensitive, and the extractor's own doc says a
+    // `+json` media type is accepted. `application/vnd.api+JSON` is therefore the same type as
+    // `application/vnd.api+json`: refusing it answers a legal request with 415.
+    let client = TestClient::start(extractor_app()).await;
+    for content_type in [
+        "application/json",
+        "APPLICATION/JSON",
+        "application/vnd.api+json",
+        "application/vnd.api+JSON",
+        "application/vnd.api+Json",
+        "Application/Vnd.Api+JSON; charset=utf-8",
+        // Optional whitespace before the parameter delimiter is the sender's formatting, not
+        // part of the media type.
+        "application/vnd.api+json ; charset=utf-8",
+    ] {
+        let res = client
+            .post("/json")
+            .header("Content-Type", content_type)
+            .body(r#"{"name":"Zaid","age":30}"#)
+            .send()
+            .await;
+        assert_eq!(res.status, 200, "{content_type:?} is a JSON media type");
+        assert_eq!(res.text(), "Zaid is 30");
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn json_without_a_content_type_is_parsed_leniently() {
+    // `Json`'s own type doc states the media-type check runs only when the field is present, so
+    // a request from a client that omits it is still parsed rather than answered 415.
+    let client = TestClient::start(extractor_app()).await;
     let res = client
         .post("/json")
-        .header("Content-Type", "text/plain")
-        .body("name=Zaid")
+        .body(r#"{"name":"Zaid","age":30}"#)
         .send()
         .await;
-    assert_eq!(res.status, 415);
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "Zaid is 30");
     client.shutdown().await;
 }
 
