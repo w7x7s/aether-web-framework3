@@ -4771,10 +4771,12 @@ async fn a_denied_origin_varies_on_origin_over_h2() {
 async fn a_refused_preflight_varies_on_the_fields_that_decided_it_over_h2() {
     let pki = pki("aether-h2.test");
     let server =
-        TestServer::start(cors_app(&["https://app.example.com"], "GET, POST").tls(acceptor(&pki)))
-            .await;
+        TestServer::start(cors_app(&["https://app.example.com"], "GET").tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
+    // `POST /echo` exists, so the target is routable and only the middleware's method check can
+    // refuse this. With a method the app does not serve, the rebuild would refuse it on its own
+    // and this pin would stay green with the check deleted.
     let refused = client
         .request(
             "OPTIONS",
@@ -4782,7 +4784,7 @@ async fn a_refused_preflight_varies_on_the_fields_that_decided_it_over_h2() {
             None,
             &[
                 ("origin", "https://app.example.com"),
-                ("access-control-request-method", "DELETE"),
+                ("access-control-request-method", "POST"),
             ],
         )
         .await;
@@ -4854,6 +4856,79 @@ async fn an_approved_preflight_for_an_unroutable_method_is_answered_without_cors
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_preflight_is_answered_with_its_allow_fields_over_h2() {
+    let pki = pki("aether-h2.test");
+    let server =
+        TestServer::start(cors_app(&["https://app.example.com"], "GET, POST").tls(acceptor(&pki)))
+            .await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // The refusal pins above are all satisfied by a server that refuses every preflight, so the
+    // approval side is pinned on the same connection: `POST /echo` exists and is allowed, and
+    // `authorization` is in the configured allow-headers list.
+    let approved = client
+        .request(
+            "OPTIONS",
+            "/echo",
+            None,
+            &[
+                ("origin", "https://app.example.com"),
+                ("access-control-request-method", "POST"),
+                ("access-control-request-headers", "authorization"),
+            ],
+        )
+        .await;
+    assert_eq!(approved.status, 204, "body: {}", approved.body);
+    assert!(approved.raw.is_empty(), "a 204 preflight carries no body");
+    assert_eq!(
+        approved.header("access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(
+        approved.header("access-control-allow-methods"),
+        Some("GET, POST")
+    );
+    assert_eq!(
+        approved.header("access-control-allow-headers"),
+        Some("Authorization, Content-Type, Accept")
+    );
+    let vary = approved
+        .header("vary")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for token in [
+        "origin",
+        "access-control-request-method",
+        "access-control-request-headers",
+    ] {
+        assert!(
+            vary.contains(token),
+            "{token} missing from {:?} on an h2 approval",
+            approved.header("vary")
+        );
+    }
+
+    let refused = client
+        .request(
+            "OPTIONS",
+            "/echo",
+            None,
+            &[
+                ("origin", "https://evil.example.com"),
+                ("access-control-request-method", "POST"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        refused.status, 403,
+        "a server that approves every preflight must fail here"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_identity_is_answered_over_h2() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
@@ -4871,10 +4946,16 @@ async fn a_refused_identity_is_answered_over_h2() {
         "a 406 must not carry the representation it is refusing"
     );
     assert_eq!(refused.header("content-encoding"), None);
+    // The HTTP/1.1 sibling asserts a `Content-Length: 0` on this answer. The h2 writer may omit
+    // the field for a bodyless response, but a length left over from the withheld representation
+    // is a defect either way.
+    if let Some(len) = refused.header("content-length") {
+        assert_eq!(len, "0", "a bodyless 406 kept a stale content-length");
+    }
     assert!(
         refused
             .header("vary")
-            .is_some_and(|vary| vary.contains("Accept-Encoding")),
+            .is_some_and(|vary| vary.to_ascii_lowercase().contains("accept-encoding")),
         "the refusal depends on Accept-Encoding and must say so, got {:?}",
         refused.header("vary")
     );
@@ -4889,12 +4970,35 @@ async fn a_refused_identity_is_answered_over_h2() {
         .await;
     assert_eq!(coded.status, 200);
     assert_eq!(coded.header("content-encoding"), Some("gzip"));
-    // A shape-only pin goes green on a garbled body, so read the gzip member's own signature.
+    // A shape-only pin goes green on a garbled body, so read the member's own framing: the magic
+    // at the front, and the trailer's ISIZE (last four bytes, little-endian) reporting the 8,000
+    // bytes this body decodes to. A member truncated after its header fails the second check.
     assert!(
         coded.raw.starts_with(&[0x1f, 0x8b]),
         "a body labelled gzip must start with the gzip magic, got {:02x?}",
         &coded.raw[..coded.raw.len().min(4)]
     );
+    assert!(
+        coded.raw.len() > 18,
+        "a gzip member is at least its 10-byte header and an 8-byte trailer, got {}",
+        coded.raw.len()
+    );
+    let isize = u32::from_le_bytes(
+        coded.raw[coded.raw.len() - 4..]
+            .try_into()
+            .expect("the slice is four bytes"),
+    );
+    assert_eq!(
+        isize, 8_000,
+        "the gzip trailer must report the decoded length"
+    );
+    if let Some(len) = coded.header("content-length") {
+        assert_eq!(
+            len.parse::<usize>().ok(),
+            Some(coded.raw.len()),
+            "content-length must describe the coded body"
+        );
+    }
 
     client.close().await;
     server.stop().await;
