@@ -111,7 +111,7 @@ let permit = tokio::select! {
 - **المفكوك (decoded):** المحلّل يفحص حجم الجسم بعد فك الترميز ضد `max_body_bytes` (2 MB
   افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:449`) ولل chunked
   التراكمي (`framework/http/src/parser.rs:1042`، `:1059`)، وللـ DATA على HTTP/2
-  (`framework/aether/src/http2.rs:883`).
+  (`framework/aether/src/http2.rs:893`).
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
   (`framework/aether/src/app.rs:3061`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل

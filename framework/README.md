@@ -428,7 +428,7 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-11-06 on the track-133 tree) is **931 tests, 0 failures, 1 ignored** — 485 unit +
+The suite (re-measured 2026-11-06 on the track-134 tree) is **933 tests, 0 failures, 1 ignored** — 487 unit +
 427 integration + 19 doc tests over 63 `test result:` lines — with
 the integration half spread over 30 checked-in targets: 101 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 86 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
