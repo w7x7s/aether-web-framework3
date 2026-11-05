@@ -671,34 +671,37 @@ pub fn http_date_now() -> String {
     format_http_date(secs)
 }
 
-/// Writes the `Date` field, reusing one formatted value per UNIX second.
+/// Writes the `Date` field, reusing one formatted value per UNIX second per thread.
 ///
 /// IMF-fixdate has one-second granularity (RFC 9110 §5.6.7), so every response in the same
 /// second is byte-identical in this field. Caching it removes a calendar computation, a
-/// `format!`, and a heap allocation from each response. The lock is held only across the
-/// memcpy-fast write path — never across I/O or `await`. Poisoning cannot leave this cache
-/// inconsistent (the value is a plain `(secs, string)` pair), so the data is kept on recovery.
+/// `format!`, and a heap allocation from each response. The cache is thread-local: a process-
+/// wide `Mutex` put every response behind one lock and bounced the cached string between
+/// cores, while a miss now costs one `format!` per second per thread that writes responses.
 /// A clock that steps back (NTP) regenerates the string for the new, earlier second.
 fn write_http_date_now<W: std::io::Write>(writer: &mut W) {
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<Option<(u64, String)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    use std::cell::RefCell;
+    thread_local! {
+        static CACHE: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
+    }
 
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_none_or(|(s, _)| *s != secs) {
-        *guard = Some((secs, format_http_date(secs)));
-    }
-    // Unset immediately after the assignment above; unwrap cannot fail here.
-    let date = guard
-        .as_ref()
-        .expect("date cache populated above")
-        .1
-        .as_str();
-    let _ = write!(writer, "Date: {date}\r\n");
+    CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        if slot.as_ref().is_none_or(|(s, _)| *s != secs) {
+            *slot = Some((secs, format_http_date(secs)));
+        }
+        // Populated immediately above; the borrow cannot be re-entered while held.
+        let date = slot
+            .as_ref()
+            .expect("date cache populated above")
+            .1
+            .as_str();
+        let _ = write!(writer, "Date: {date}\r\n");
+    });
 }
 
 #[cfg(test)]
