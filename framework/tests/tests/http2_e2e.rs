@@ -1392,11 +1392,20 @@ async fn an_h2_body_past_the_ceiling_mid_stream_fails_the_read() {
     let (response_future, mut send_stream) = send.send_request(request, false).expect("stream");
     // No declared length: the ceiling has to be met while the body is arriving, which is the case
     // a real upload hits.
+    let mut sent = 0;
     for _ in 0..4 {
-        send_stream
-            .send_data(Bytes::from_static(&[b'x'; 50]), false)
-            .expect("chunk accepted");
+        match send_stream.send_data(Bytes::from_static(&[b'x'; 50]), false) {
+            Ok(()) => sent += 50,
+            // Once the handler's read has failed, the server may reset the request stream, and a
+            // later write is then refused on the client. That refusal follows the crossing this
+            // test is about, so it is not the property under test.
+            Err(_) => break,
+        }
     }
+    assert!(
+        sent > 64,
+        "the body must cross the 64-byte ceiling before any reset: only {sent} bytes were enqueued"
+    );
 
     let response = read_body(response_future.await.expect("response head")).await;
     assert_eq!(response.status, 413, "{}", response.body);
