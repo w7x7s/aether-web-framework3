@@ -1337,6 +1337,155 @@ async fn cors_preflight_is_scoped_to_real_routes() {
     server.stop().await;
 }
 
+/// A CORS decision depends on the request's `Origin`, so a refusal must vary on it too
+/// (RFC 9111 §4.1). Without the field a shared cache can store the bare refusal and replay
+/// it to an origin the allow-list does accept.
+#[tokio::test]
+async fn a_denied_origin_response_still_varies_on_origin() {
+    let mut app = AetherApp::new();
+    app.enable_cors(CorsMiddleware::new(CorsConfig {
+        allowed_origins: &["https://app.example.com"],
+        ..CorsConfig::default()
+    }));
+    app.get("/data", |_| "payload");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request(
+            "GET",
+            "/data",
+            &[("Origin", "https://evil.example.com")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let denied = client.response(true).await;
+    assert_eq!(denied.status, 200);
+    assert_eq!(denied.header("Access-Control-Allow-Origin"), None);
+    assert!(
+        denied
+            .header("Vary")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("origin"),
+        "a refusal must vary on Origin, got {:?}",
+        denied.header("Vary")
+    );
+
+    client
+        .send_request(
+            "GET",
+            "/data",
+            &[("Origin", "https://app.example.com")],
+            b"",
+        )
+        .await
+        .unwrap();
+    let allowed = client.response(true).await;
+    assert_eq!(
+        allowed.header("Access-Control-Allow-Origin"),
+        Some("https://app.example.com")
+    );
+
+    server.stop().await;
+}
+
+/// An approved preflight for a method the router does not serve is still a refusal, and the
+/// rebuilt 403 must not carry the approval headers the middleware had started to write.
+#[tokio::test]
+async fn an_approved_preflight_for_an_unroutable_method_is_answered_without_cors_headers() {
+    let mut app = AetherApp::new();
+    app.enable_cors(CorsMiddleware::new(CorsConfig {
+        allowed_origins: &["https://app.example.com"],
+        allow_methods: "GET, POST, PATCH",
+        ..CorsConfig::default()
+    }));
+    app.post("/submit", |_| "submitted");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request(
+            "OPTIONS",
+            "/submit",
+            &[
+                ("Origin", "https://app.example.com"),
+                ("Access-Control-Request-Method", "PATCH"),
+            ],
+            b"",
+        )
+        .await
+        .unwrap();
+    let refused = client.response(true).await;
+    assert_eq!(refused.status, 403);
+    for name in [
+        "Access-Control-Allow-Origin",
+        "Access-Control-Allow-Methods",
+        "Access-Control-Allow-Headers",
+        "Access-Control-Max-Age",
+    ] {
+        assert_eq!(refused.header(name), None, "{name} leaked onto the 403");
+    }
+    assert!(
+        refused
+            .header("Vary")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .contains("origin"),
+        "the refusal is still origin-dependent"
+    );
+
+    server.stop().await;
+}
+
+/// A refused preflight is decided by the same three request fields as an approved one, and
+/// the serving core must keep the `Vary` the middleware recorded when it rebuilds the 403.
+#[tokio::test]
+async fn a_refused_preflight_still_varies_on_the_fields_that_decided_it() {
+    let mut app = AetherApp::new();
+    app.enable_cors(CorsMiddleware::new(CorsConfig {
+        allowed_origins: &["https://app.example.com"],
+        allow_methods: "GET, POST",
+        ..CorsConfig::default()
+    }));
+    app.post("/submit", |_| "submitted");
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request(
+            "OPTIONS",
+            "/submit",
+            &[
+                ("Origin", "https://app.example.com"),
+                ("Access-Control-Request-Method", "DELETE"),
+            ],
+            b"",
+        )
+        .await
+        .unwrap();
+    let refused = client.response(true).await;
+    assert_eq!(refused.status, 403);
+    assert_eq!(refused.header("Access-Control-Allow-Origin"), None);
+    let vary = refused
+        .header("Vary")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for token in [
+        "origin",
+        "access-control-request-method",
+        "access-control-request-headers",
+    ] {
+        assert!(vary.contains(token), "{token} missing from {:?}", vary);
+    }
+
+    server.stop().await;
+}
+
 /// A CSP nonce is only worth anything if the header and the markup carry the *same* value: a
 /// policy that names one nonce and a page that renders another blocks the page's own script.
 /// This is the end-to-end claim — one value drawn by the server, substituted into the header,
@@ -4884,6 +5033,52 @@ async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
         "an app that never enabled compression must not answer with a coded body"
     );
     assert_eq!(resp.body.len(), 8_000);
+    server.stop().await;
+}
+
+/// The unit tests call `CompressionMiddleware::apply` directly; this pin is the wire answer.
+/// A client that refuses identity with no coding to fall back on gets a bodyless 406 that
+/// keeps `Vary`, and one that offers gzip gets the coded body instead.
+#[tokio::test]
+async fn a_refused_identity_is_answered_on_the_wire() {
+    let mut app = AetherApp::new();
+    app.enable_compression();
+    app.get("/big", |_| "a".repeat(8_000));
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send(
+            b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: identity;q=0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let refused = client.response(true).await;
+    assert_eq!(refused.status, 406);
+    assert!(refused.body.is_empty(), "a 406 must not carry the body");
+    assert_eq!(refused.header("Content-Encoding"), None);
+    assert_eq!(refused.header("Content-Length"), Some("0"));
+    assert!(
+        refused
+            .header("Vary")
+            .is_some_and(|vary| vary.contains("Accept-Encoding")),
+        "the refusal depends on Accept-Encoding and must say so"
+    );
+
+    // The first request asked for `Connection: close`, so this socket is finished; the harness
+    // does not reconnect on its own and a second `send` would land on a closed socket.
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: gzip, identity;q=0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let coded = client.response(true).await;
+    assert_eq!(coded.status, 200);
+    assert_eq!(coded.header("Content-Encoding"), Some("gzip"));
+    assert!(!coded.body.is_empty());
+
     server.stop().await;
 }
 

@@ -526,22 +526,29 @@ impl ServiceCore {
                         })
                         .unwrap_or(false);
 
-                    let mut r = if routable {
-                        Response::status(204, "No Content")
-                    } else {
-                        Response::status(403, "Forbidden")
-                    };
-                    let allowed = routable
-                        && cors_mw.apply_preflight(
-                            &mut r,
-                            origin.as_deref(),
-                            requested_method.as_deref(),
-                            requested_headers.as_deref(),
-                        );
+                    let mut r = Response::status(204, "No Content");
+                    // Run the middleware even when the requested method is not routable:
+                    // the refusal is decided by the same request fields as an approval, and
+                    // only the middleware knows which fields those are.
+                    let allowed = cors_mw.apply_preflight(
+                        &mut r,
+                        origin.as_deref(),
+                        requested_method.as_deref(),
+                        requested_headers.as_deref(),
+                    ) && routable;
                     preflight = Some(if allowed {
                         r
                     } else {
-                        Response::status(403, "Forbidden")
+                        let mut refused = Response::status(403, "Forbidden");
+                        // `Vary` is the one field that survives a refusal: without it a shared
+                        // cache can store this 403 and replay it for a request that would have
+                        // been approved (RFC 9111 §4.1).
+                        for (name, value) in &r.headers {
+                            if name.eq_ignore_ascii_case("vary") {
+                                refused.headers.push((*name, value.clone()));
+                            }
+                        }
+                        refused
                     });
                 }
             }

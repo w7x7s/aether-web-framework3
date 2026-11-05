@@ -716,16 +716,20 @@ until track 118; the twenty-fifth reading below supersedes it.
 
 Re-measured a twenty-fifth time 2026-11-04, same method, on the tree that carries track 118's
 diagnostic corrections: unit **463** over 19 unit runs, integration **410** across 30 targets,
-doc **19** over 14 doc runs, 63 `test result:` lines, total **892 passed / 0 failed / 1 ignored**.
+doc **19** over 14 doc
+runs, 63 `test result:` lines, total **892 passed / 0 failed / 1 ignored**.
 The cross-check agrees: the 63 `running N tests` lines sum to **893**, which is 892 plus the
-single ignored test. Unit grew 450 -> 463 in exactly two crates: `aether-core`'s lib line 8 -> 20
+single ignored
+test. Unit grew 450 -> 463 in exactly two crates: `aether-core`'s lib line 8 -> 20
 (eight `error.rs` tests and four `diagnostic.rs` tests over every variant and every code) and
 `aether`'s lib line 96 -> 97 (the twelve-row status, code, detail and redaction cross-product).
 Integration held at 410 because the only wire change adds assertions inside an existing test,
 and the doc lane held because the change writes no example. Every prior figure was re-derived by
 counting `#[test]` attributes at the committed tree and the same count on this one reproduces the
 log's numbers — `error.rs` 0 -> 8, `diagnostic.rs` 0 -> 4, `app.rs` 21 -> 22, `http_e2e.rs`
-93 -> 93. This reading describes the tree that carries track 118.
+93 -> 93. This described the tree until track 123; the twenty-sixth reading below supersedes it.
+
+Re-measured a twenty-sixth time 2026-11-05, same method, on the tree that carries track 123's content-negotiation and CORS-cache corrections: unit **478** over 19 unit runs, integration **414** across 30 targets, doc **19** over 14 doc runs, 63 `test result:` lines, total **911 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **912**, which is 911 plus the single ignored test. Unit grew 463 -> 478 in exactly one crate: `aether-middleware`'s lib line 76 -> 91 (the content-negotiation cases — identity refused with no coding and with `*;q=0`, a selected coding larger than the original, a body below the size floor, a range, a streamed body, a handler-chosen coding, an empty body and a bodyless status, plus the metadata a refusal strips — and the three CORS refusal variances). Integration grew 410 -> 414 in exactly one target — `tests/http_e2e.rs` 93 -> 97 — the four wire pins this track added: a denied origin still varying on `Origin`, a refused preflight varying on the fields that decided it, an approved preflight for an unroutable method answered without CORS headers, and a refused identity answered `406` on the wire beside the coded answer that replaces a larger-but-acceptable body. No lane entered or left the census, and the doc lane held because no example changed. Every prior figure was re-derived by counting `#[test]` attributes at the committed tree and the same count on this one reproduces the log's numbers — `http_e2e.rs` 93 -> 97, and the fifteen in `middleware/src/compression.rs` and `cors.rs` take the middleware lib line 76 -> 91. This reading describes the tree that carries track 123.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -1106,11 +1110,11 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 93 raw-socket HTTP/1.1 end-to-end tests (recounted
+- `framework/tests/tests/http_e2e.rs` — 97 raw-socket HTTP/1.1 end-to-end tests (recounted
   2026-11-04 from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
   test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880, then 53
   after track 84's receive-budget test that trickles a body past the handler timeout, then 73 across
-  tracks 86–108, 78 after track 110's five declared-length tests, 89 after track 116's `Expect` shapes, and 93 after tracks 117 and 118's receive-budget and diagnostic wire tests);
+  tracks 86–108, 78 after track 110's five declared-length tests, 89 after track 116's `Expect` shapes, 93 after tracks 117 and 118's receive-budget and diagnostic wire tests, and 97 after track 123's four cache and negotiation pins);
   15 of them register a
   WebSocket route *and* install middleware (re-counted mechanically from the file on 2026-10-31 by the
   rule the root README states — a test counts when its own body, or a same-file builder it calls,

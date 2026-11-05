@@ -207,7 +207,7 @@ pub struct ServerLimits {
 - أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
 - الثلاثة تُكتب مع `Connection: close` (`app.rs:2967`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
 - `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
-  `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:943-948`)
+  `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:950-955`)
   ويُلغى عمله المُنشأ (`abort_handle.abort()`).
 
 ---

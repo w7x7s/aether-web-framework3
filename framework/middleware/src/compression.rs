@@ -44,27 +44,16 @@ impl CompressionMiddleware {
         if aether_http::response::status_forbids_body(response.status) {
             return;
         }
-        // A streamed body is not in memory: `body` is empty and the payload arrives after the
-        // head has to declare its coding. Compressing "nothing" would advertise an encoding for
-        // bytes this middleware never saw.
-        if response.is_streaming() {
-            return;
-        }
-        // A 206 carries a slice whose byte offsets are named in `Content-Range`. gzip is
-        // not byte-preserving, so compressing it makes the declared range false: the
-        // client's resumed offsets then point at the wrong place in a body it cannot
-        // align. Ranges are served as stored (RFC 9110 §14.3, tower-http does the same).
-        if response.status == 206
-            || response
-                .headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("content-range"))
-        {
-            return;
-        }
-        if response.body.len() < self.config.min_compression_size {
-            return;
-        }
+        let accept = accept_encoding.unwrap_or("");
+        // RFC 9110 §12.5.1: identity is the representation as stored, and a field that
+        // excludes it (`identity;q=0`, or `*;q=0` with no more specific entry) means an
+        // untouched body is not an acceptable answer. This middleware negotiated codings,
+        // so it must honour that on every path that would otherwise emit one.
+        let identity_ok = accepts_identity(accept);
+
+        // A coding the handler already chose is that handler's answer to `Accept-Encoding`.
+        // This middleware has nothing to add: it will neither overwrite the field nor refuse
+        // a representation it has not compared against the request.
         if response
             .headers
             .iter()
@@ -72,32 +61,64 @@ impl CompressionMiddleware {
         {
             return;
         }
-        if is_precompressed_content_type(response) {
-            return;
-        }
-        // RFC 9111 §5.6.5: a representation carrying `Cache-Control: no-transform` must
-        // not have its body altered, and compression is a transform. Handlers use the
-        // directive deliberately (byte-exact payloads, streaming ranges, signatures), so
-        // it must be honoured before any Vary bookkeeping.
-        if response.headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("cache-control")
-                && v.split(',')
-                    .map(|t| t.trim())
-                    .any(|t| t.eq_ignore_ascii_case("no-transform"))
-        }) {
+
+        // An empty payload is the same bytes under any coding, so there is no representation
+        // to negotiate: a redirect or a framework error must keep its status even for a client
+        // that excluded identity. (A streamed body also keeps `body` empty, but it has bytes
+        // on the way and is handled as untransformable below.)
+        if response.body.is_empty() && !response.is_streaming() {
             return;
         }
 
-        // The response varies on Accept-Encoding whether or not an encoding is ultimately
-        // selected; without Vary a shared cache can hand a gzip body to a client that never
-        // asked for one (RFC 9111 §4.1).
+        // Every remaining path can answer 200 with identity, 200 with a coding, or 406, so
+        // the representation varies on Accept-Encoding however this request resolves: without
+        // Vary a shared cache can hand a gzip body (or a 406) to a client it was never meant
+        // for (RFC 9111 §4.1).
         add_vary(response);
 
-        let Some(encoding) = select_encoding(
-            accept_encoding.unwrap_or(""),
-            self.config.enable_gzip,
-            self.config.enable_brotli,
-        ) else {
+        // The bodies this middleware does not transform, each for its own reason. The
+        // transformation is what makes a coding available, so a client that refused
+        // identity leaves nothing this path can serve.
+        let untransformable = response.is_streaming()
+            // A 206 carries a slice whose byte offsets are named in `Content-Range`. gzip is
+            // not byte-preserving, so compressing it makes the declared range false: the
+            // client's resumed offsets then point at the wrong place in a body it cannot
+            // align. Ranges are served as stored (RFC 9110 §14.3, tower-http does the same).
+            || response.status == 206
+            || response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-range"))
+            // RFC 9111 §5.6.5: a representation carrying `Cache-Control: no-transform` must
+            // not have its body altered, and compression is a transform. Handlers use the
+            // directive deliberately (byte-exact payloads, streaming ranges, signatures).
+            || has_no_transform(response);
+        if untransformable {
+            if !identity_ok {
+                refuse_not_acceptable(response);
+            }
+            return;
+        }
+
+        // Below the floor, and for media types that are already entropy-coded, another pass
+        // buys nothing — unless identity is refused, in which case the coding the client
+        // named is the only body left to send.
+        if identity_ok
+            && (response.body.len() < self.config.min_compression_size
+                || is_precompressed_content_type(response))
+        {
+            return;
+        }
+
+        let Some(encoding) =
+            select_encoding(accept, self.config.enable_gzip, self.config.enable_brotli)
+        else {
+            if identity_ok {
+                return;
+            }
+            // No coding this server speaks is acceptable and identity was refused: there is
+            // no representation left to send.
+            refuse_not_acceptable(response);
             return;
         };
 
@@ -107,14 +128,17 @@ impl CompressionMiddleware {
             _ => self.compress_gzip(&response.body),
         };
 
-        // Incompressible payloads can come out larger than they went in; keep the original
-        // rather than paying bytes for nothing.
-        if let Ok(body) = compressed
-            && body.len() < original_len
-        {
-            response.body = body;
-            response.add_header("Content-Encoding", encoding);
-            self.update_content_length(response);
+        match compressed {
+            // Incompressible payloads can come out larger than they went in; keep the original
+            // rather than paying bytes for nothing — but only when the client accepts it.
+            Ok(body) if body.len() < original_len || !identity_ok => {
+                response.body = body;
+                response.add_header("Content-Encoding", encoding);
+                self.update_content_length(response);
+            }
+            Ok(_) => {}
+            Err(_) if !identity_ok => refuse_not_acceptable(response),
+            Err(_) => {}
         }
     }
 
@@ -150,6 +174,50 @@ impl CompressionMiddleware {
             .retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
         response.add_header("Content-Length", response.body.len().to_string());
     }
+}
+
+/// Replaces a response with `406 Not Acceptable` and drops the fields that described the body
+/// it no longer has.
+///
+/// `Vary` survives: it is what tells a cache that the refusal itself depends on the request
+/// field. Framing fields, the representation metadata and the validators do not: they describe
+/// a body this response no longer carries, and an `ETag` on a 406 would name the very
+/// representation the client just refused.
+fn refuse_not_acceptable(response: &mut Response) {
+    response.status = 406;
+    response.status_text = "Not Acceptable";
+    response.body = Bytes::new();
+    response.stream = None;
+    response.headers.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("content-length")
+            && !k.eq_ignore_ascii_case("content-encoding")
+            && !k.eq_ignore_ascii_case("content-range")
+            && !k.eq_ignore_ascii_case("content-type")
+            && !k.eq_ignore_ascii_case("content-disposition")
+            && !k.eq_ignore_ascii_case("content-language")
+            && !k.eq_ignore_ascii_case("etag")
+            && !k.eq_ignore_ascii_case("last-modified")
+            && !k.eq_ignore_ascii_case("transfer-encoding")
+    });
+}
+
+/// Whether any `Cache-Control` field carries the `no-transform` directive (RFC 9111 §5.6.5).
+///
+/// Directives are case-insensitive and may be comma-separated within one field, and a response
+/// may carry the field more than once.
+fn has_no_transform(response: &Response) -> bool {
+    response
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
+        .flat_map(|(_, v)| v.split(','))
+        .any(|directive| {
+            directive
+                .split_once('=')
+                .map_or(directive, |(name, _)| name)
+                .trim()
+                .eq_ignore_ascii_case("no-transform")
+        })
 }
 
 /// Media types whose payload is already entropy-coded. Recompressing them burns CPU and
@@ -731,6 +799,271 @@ mod tests {
                     .all(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"))
             );
         }
+    }
+
+    fn vary_contains(response: &Response, token: &str) -> bool {
+        response
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, v)| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case(token))
+    }
+
+    fn encoded_with(response: &Response) -> Option<&str> {
+        response
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn gunzip(body: &[u8]) -> Vec<u8> {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let mut decoded = Vec::new();
+        GzDecoder::new(body).read_to_end(&mut decoded).unwrap();
+        decoded
+    }
+
+    /// RFC 9110 §12.5.1: `identity;q=0` refuses the representation as stored, and with no
+    /// other coding offered there is nothing acceptable to send. The middleware used to answer
+    /// 200 with the identity body the client had just excluded — `accepts_identity`'s own doc
+    /// named the 406 as the honest answer, but nothing called it on this path.
+    #[test]
+    fn test_identity_refused_without_a_coding_is_not_acceptable() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        middleware.apply(&mut response, Some("identity;q=0"));
+
+        assert_eq!(
+            response.status, 406,
+            "an excluded identity body was still served"
+        );
+        assert!(response.body.is_empty(), "a 406 must not carry the body");
+        assert!(
+            vary_contains(&response, "Accept-Encoding"),
+            "the refusal depends on Accept-Encoding and must say so"
+        );
+    }
+
+    /// `*;q=0` with no more specific entry covers identity exactly as `identity;q=0` does.
+    #[test]
+    fn test_wildcard_zero_also_refuses_identity() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        middleware.apply(&mut response, Some("*;q=0"));
+
+        assert_eq!(response.status, 406);
+        assert!(response.body.is_empty());
+    }
+
+    /// When the client accepts gzip but refuses identity, a payload the middleware would
+    /// normally leave alone (incompressible, or below the size floor) must still be sent in
+    /// the one coding the client accepts — larger or not, identity is not an option.
+    #[test]
+    fn test_identity_refused_still_sends_the_selected_coding_when_larger() {
+        let middleware = CompressionMiddleware::default();
+        // gzip carries a 10-byte header and an 8-byte trailer, so a 4-byte payload cannot
+        // compress below its own size no matter what the deflate stream does.
+        let noise = b"\x00\x00\x00\x00";
+        let mut response = Response::bytes(Bytes::from_static(noise), "application/octet-stream");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 200);
+        assert_eq!(encoded_with(&response), Some("gzip"));
+        assert!(
+            response.body.len() > noise.len(),
+            "this arm must exercise the larger-than-original branch"
+        );
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let mut decoded = Vec::new();
+        GzDecoder::new(&response.body[..])
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, &noise[..]);
+        let cl: Vec<&String> = response
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(cl.len(), 1);
+        assert_eq!(cl[0].parse::<usize>().unwrap(), response.body.len());
+    }
+
+    #[test]
+    fn test_identity_refused_below_the_size_floor_is_still_coded() {
+        let middleware = CompressionMiddleware::default();
+        let original = "a".repeat(200);
+        let mut response = Response::text_dynamic(original.clone());
+        assert!(response.body.len() < middleware.config.min_compression_size);
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 200);
+        assert_eq!(encoded_with(&response), Some("gzip"));
+        assert_eq!(gunzip(&response.body), original.as_bytes());
+    }
+
+    /// A body the middleware refuses to transform (`no-transform`) cannot satisfy a client
+    /// that excluded identity, so the honest answer is 406, not an identity body.
+    #[test]
+    fn test_identity_refused_on_an_untransformable_body_is_not_acceptable() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        response.add_header("Cache-Control", "no-transform");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 406);
+        assert!(response.body.is_empty());
+    }
+
+    /// A coding the handler already set is the handler's answer; this middleware must not
+    /// second-guess it, overwrite it, or refuse the response on its behalf.
+    #[test]
+    fn test_handler_chosen_coding_is_left_alone() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        response.add_header("Content-Encoding", "gzip");
+
+        middleware.apply(&mut response, Some("identity;q=0"));
+
+        assert_eq!(response.status, 200);
+        assert_eq!(encoded_with(&response), Some("gzip"));
+        assert_eq!(
+            response.body.len(),
+            2000,
+            "the handler's body was rewritten"
+        );
+        assert!(!vary_contains(&response, "Accept-Encoding"));
+    }
+
+    /// The precompressed-media check is an efficiency heuristic, not a constraint: when the
+    /// client refuses identity, the coding it named is the only body left to send.
+    #[test]
+    fn test_precompressed_media_type_is_coded_when_identity_is_refused() {
+        let middleware = CompressionMiddleware::default();
+        let payload = b"not-really-a-png";
+        let mut response = Response::bytes(Bytes::from_static(payload), "image/png");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 200);
+        assert_eq!(encoded_with(&response), Some("gzip"));
+        assert_eq!(gunzip(&response.body), payload);
+    }
+
+    /// A bodyless status has no representation to negotiate; a client excluding identity
+    /// must still get its 204/304, not a 406.
+    #[test]
+    fn test_bodyless_status_is_never_refused_for_identity() {
+        let middleware = CompressionMiddleware::default();
+        for status in [204u16, 304] {
+            let mut response = Response::status(status, "x");
+            middleware.apply(&mut response, Some("identity;q=0"));
+            assert_eq!(response.status, status);
+        }
+    }
+
+    /// A redirect carries no body, so no coding is at stake. Turning its 302 into a 406
+    /// would make the redirect unfollowable for that client.
+    #[test]
+    fn test_empty_body_keeps_its_status_when_identity_is_refused() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::redirect("/login", 302);
+
+        middleware.apply(&mut response, Some("identity;q=0"));
+
+        assert_eq!(response.status, 302);
+        assert_eq!(
+            response
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .count(),
+            1
+        );
+    }
+
+    /// A 206 is a byte range of a representation this middleware will not transform; with
+    /// identity excluded there is no other form of it to send.
+    #[test]
+    fn test_identity_refused_on_a_range_is_not_acceptable() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::status(206, "Partial Content");
+        response.body = Bytes::from("a".repeat(2000));
+        response.add_header("Content-Range", "bytes 0-1999/9999");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 406);
+        assert!(response.body.is_empty());
+        assert!(
+            !response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-range")),
+            "the withheld range must not be advertised on the 406"
+        );
+        assert!(vary_contains(&response, "Accept-Encoding"));
+    }
+
+    /// A streamed body's bytes are not in memory, so it cannot be re-coded either.
+    #[test]
+    fn test_identity_refused_on_a_streamed_body_is_not_acceptable() {
+        use aether_http::response::BodyStream;
+        let middleware = CompressionMiddleware::default();
+        let source = BodyStream::from_chunks([Bytes::from_static(b"streamed")]);
+        let mut response = Response::stream(source, "text/plain");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 406);
+        assert!(
+            !response.is_streaming(),
+            "the refusal cannot carry the stream"
+        );
+        assert!(response.body.is_empty());
+    }
+
+    /// The 406 describes no representation, so the validators and metadata of the withheld
+    /// body must not survive on it.
+    #[test]
+    fn test_the_refusal_strips_the_withheld_representation_metadata() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("a".repeat(2000));
+        response.add_header("Cache-Control", "no-transform");
+        response.add_header("ETag", "\"v1\"");
+        response.add_header("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT");
+        response.add_header("Content-Disposition", "attachment; filename=\"a.bin\"");
+        response.add_header("Content-Language", "en");
+
+        middleware.apply(&mut response, Some("gzip, identity;q=0"));
+
+        assert_eq!(response.status, 406);
+        for name in [
+            "content-type",
+            "content-length",
+            "content-encoding",
+            "content-range",
+            "content-disposition",
+            "content-language",
+            "etag",
+            "last-modified",
+        ] {
+            assert!(
+                !response
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(name)),
+                "{name} survived on a 406"
+            );
+        }
+        assert!(vary_contains(&response, "Accept-Encoding"));
     }
 
     /// Brotli must round-trip when enabled.

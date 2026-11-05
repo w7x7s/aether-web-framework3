@@ -63,7 +63,12 @@ impl CorsMiddleware {
     /// (RFC 9111 §4.1). This is the header whose absence turns origin reflection into a
     /// cache-poisoning vulnerability.
     pub fn apply_for_origin(&self, response: &mut Response, origin: Option<&str>) {
+        // A denial is as request-dependent as an approval: with an allow-list configured, the
+        // presence of CORS headers is decided by `Origin`, so a shared cache must not store
+        // the bare refusal and replay it for an origin this server would have allowed
+        // (RFC 9111 §4.1).
         let Some(effective) = self.resolve_origin(origin) else {
+            add_vary_origin(response);
             return;
         };
 
@@ -104,7 +109,21 @@ impl CorsMiddleware {
         requested_method: Option<&str>,
         requested_headers: Option<&str>,
     ) -> bool {
-        let Some(effective) = self.resolve_origin(origin) else {
+        // A preflight answer is decided by three request fields, not only `Origin`: the
+        // 204/403 outcome also changes with `Access-Control-Request-Method` and
+        // `Access-Control-Request-Headers`. Vary is written before any denial, so a shared
+        // cache can replay neither an approval for a method it would have refused nor the
+        // refusal itself for one it would have approved.
+        let resolved = self.resolve_origin(origin);
+        add_vary(
+            response,
+            &[
+                "Origin",
+                "Access-Control-Request-Method",
+                "Access-Control-Request-Headers",
+            ],
+        );
+        let Some(effective) = resolved else {
             return false;
         };
 
@@ -124,28 +143,6 @@ impl CorsMiddleware {
             "Access-Control-Allow-Origin",
             effective.to_string(),
         );
-        // A preflight answer is decided by three request fields, not only `Origin`: the
-        // 204/403 outcome also changes with `Access-Control-Request-Method` and
-        // `Access-Control-Request-Headers`. Varying on `Origin` alone lets a shared cache
-        // replay an approved preflight for a method or header list that should be denied.
-        if effective != "*" {
-            add_vary(
-                response,
-                &[
-                    "Origin",
-                    "Access-Control-Request-Method",
-                    "Access-Control-Request-Headers",
-                ],
-            );
-        } else {
-            add_vary(
-                response,
-                &[
-                    "Access-Control-Request-Method",
-                    "Access-Control-Request-Headers",
-                ],
-            );
-        }
         if self.credentials_allowed(effective) {
             set_header_once(
                 response,
@@ -531,6 +528,72 @@ mod tests {
         assert_eq!(vary.len(), 1, "Vary duplicated: {:?}", vary);
         assert!(vary[0].contains("Accept-Encoding"));
         assert_eq!(vary[0].to_ascii_lowercase().matches("origin").count(), 1);
+    }
+
+    /// A denial is as request-dependent as an approval: a shared cache must not store the
+    /// bare response and replay it to an origin this server would have allowed.
+    #[test]
+    fn test_denied_origin_still_varies_on_origin() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allowed_origins: &["https://app.example.com"],
+            ..CorsConfig::default()
+        });
+
+        for origin in [Some("https://evil.example.com"), None] {
+            let mut res = Response::ok();
+            mw.apply_for_origin(&mut res, origin);
+            assert!(
+                header(&res, "Access-Control-Allow-Origin").is_empty(),
+                "origin {origin:?} must not be allowed"
+            );
+            assert_eq!(
+                header(&res, "Vary"),
+                vec!["Origin"],
+                "a denial must still vary on Origin (origin {origin:?})"
+            );
+        }
+    }
+
+    /// The refusal of a preflight is decided by the same three request fields as its
+    /// approval, so it must vary on them too — otherwise a cache can replay a 403 to a
+    /// request that would have been answered 204.
+    #[test]
+    fn test_preflight_refusal_still_varies_on_the_deciding_fields() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allow_methods: "GET, POST",
+            ..CorsConfig::default()
+        });
+        let mut res = Response::status(204, "No Content");
+
+        assert!(!mw.apply_preflight(&mut res, Some("https://example.com"), Some("DELETE"), None));
+        assert!(header(&res, "Access-Control-Allow-Origin").is_empty());
+        let vary = header(&res, "Vary").join(",").to_ascii_lowercase();
+        for token in [
+            "origin",
+            "access-control-request-method",
+            "access-control-request-headers",
+        ] {
+            assert!(vary.contains(token), "{token} missing from {vary:?}");
+        }
+    }
+
+    #[test]
+    fn test_preflight_rejection_of_an_unlisted_origin_still_varies() {
+        let mw = CorsMiddleware::new(CorsConfig {
+            allowed_origins: &["https://app.example.com"],
+            ..CorsConfig::default()
+        });
+        let mut res = Response::status(204, "No Content");
+
+        assert!(!mw.apply_preflight(
+            &mut res,
+            Some("https://evil.example.com"),
+            Some("GET"),
+            None
+        ));
+        assert!(header(&res, "Access-Control-Allow-Origin").is_empty());
+        let vary = header(&res, "Vary").join(",").to_ascii_lowercase();
+        assert!(vary.contains("origin"), "{vary:?}");
     }
 
     #[test]
