@@ -89,8 +89,10 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 120 | register heading | `## Track 120`; roadmap §19.7 row 120 - the completeness matrix's *Bounded response memory* cell contradicted its own evidence cell: row flipped to `VERIFIED_IMPLEMENTED`, every printed count re-derived (123 / 3 / 8 = 136), `count_check.py` extended to recount the matrix's own status rows and pin the summary in three documents (52 pins over six documents), 48 tests, 18 document mutants plus three code mutants killed, one SHOULD-FIX review applied |
 | 121 | register heading | `## Track 121`; roadmap §19.7 row 121 - the crate count, the evidence corpus and the running-lines cross-check pinned to their sources: two new pin kinds, five pins (52 -> 57), 60 tests, fourteen mutants killed |
 | 122 | register heading | `## Track 122`; roadmap §19.7 row 122 - the admission double lock and the Date-cache mutex removed, four A/B arms built for the owner, and `gates.sh` now refuses a concurrent run after a spliced log produced 22 false findings |
+| 123 | register heading | `## Track 123`; roadmap §19.7 row 123 - content negotiation answers `406` when identity is refused, every CORS refusal carries `Vary`, and `serve.rs` keeps the preflight middleware's `Vary` on a rebuilt `403` |
+| 124 | register heading | `## Track 124`; roadmap §19.7 row 124 - the stage ladder rebuilt on this tree: every rung re-priced (parser +0.00 after G15, header materialization +18.00 still the largest, route lookup +0.00), the scheduling rung matching the production mirror at +2.00 allocs / +64 B, a runner denominator that had inflated every production arm by 6.67 %, and a decision of no framework change because no stage was named |
 
-| 123 | register heading | `## Track 123`; roadmap §19.7 row 123 - content negotiation answers `406` when identity is refused, every CORS refusal carries `Vary`, and `serve.rs` keeps the preflight middleware's `Vary` on a rebuilt `403` |## Rule from 2026-10-27
+## Rule from 2026-10-27
 
 A track is recorded **once**: a `## Track N` section in the improvement register. The roadmap row is
 the plan, and the index above is the pointer. No new narrative is added to `WORKING_CONTEXT.md`; it

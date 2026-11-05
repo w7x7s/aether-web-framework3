@@ -2001,6 +2001,23 @@ G15 below. Remaining work, priced:
   returned 0 while 200/200 responses mismatched). Do not read any pre-track-45 cross-framework CPU or
   allocation number as a comparison of the same kind of run.
 
+**Denominator note (2026-11-05, track 124).** The 31.00 allocs/req above is still the truth of
+that tree, but the product runner that reported production arms was not. `rlbench` sends
+`warmup = 200` requests per connection inside the invocation the harness counts, and the counted
+window opens before that invocation; `cost_probe` prints a `served` counter and divided by the
+truth, while `aether_server`/`aether_sched_server` print no such field and `layer_ladder.py` fell
+back to the client's `completed` — 24 000 where the server had served 25 600 at 8 connections x
+3000 requests. Every **production-arm** allocation and `us_cpu_per_req` figure that runner printed
+before 2026-11-05 is therefore 1 + 200/3000 = **6.67 % high** at those settings (the inflation is
+`1 + warmup/measured`, so it falls as the request count rises, and the ladder rungs themselves were
+never affected). The discrepancy is exactly how it was found: the G15 tree at `23999a7` prints
+**33.07** under the old denominator and **31.01** under `denom = served if served > 0 else reqs +
+conns * WARMUP_PER_CONN`, reproducing the attested 31.00 to its per-connection intercept rather
+than contradicting it. The same-session series after the fix, one client and one harness, is
+**44.01** (`b70ce7c`, pre-G15) -> **31.01** (`23999a7`) -> **30.01** (989f488 plain) -> **32.01**
+(989f488 scheduled), with spread 0.00. Read the older production figures 6.67 % down before
+comparing them with a post-2026-11-05 run.
+
 ## Track 69 — read the logic, fixed what the logic actually gets wrong (2026-10-26)
 
 Owner's instruction for this track: «اتخذ قرار بنفسك وحل مشاكل لو في شوف منطق الكود» — decide
@@ -8123,3 +8140,118 @@ CORS or compression wire test was added, so the h2 path is not claimed by these 
 shared cache was exercised: the tests pin the headers and the RFC argument is stated, not
 demonstrated against a deploying cache. The two evidence-tool files stay unstaged: their diff is
 line-ending normalisation with no content change.
+
+## Track 124 - the stage ladder rebuilt on this tree, and the harness that had been inflating every production figure (2026-11-05)
+
+**What was open.** The principal directive (2026-11-05) forbids an optimization without the profile
+or measurement that justifies it, and the ranked audit that followed it left one agent-actionable
+measurement item: the stage ladder had not been rebuilt since 2026-10-20, while its source comments
+still cited `app.rs` line numbers the tree has long since moved. This track rebuilds it against
+989f488, re-prices every rung, and - before reading any number - asks whether the instrument still
+measures what it claims.
+
+**Method.** `cost_probe`, `aether_server` and `aether_sched_server` rebuilt from the working tree in
+`aether-bench-compare` (`cargo build --release`), then `layer_ladder.py --reps 3 --conns 8
+--per-conn 3000 --count 1` on that box: 8 connections, 3000 requests each, 24 000 measured per cell,
+cell order rotated every rep, `RL_THREADS=6`, every arm counted (`counting=1`). The request is
+`GET /plaintext` with four field lines (Host, User-Agent, Accept, Connection), the response
+`Hello, World!`, and the client fails a run whose body differs (0 failures in every cell). The
+historical trees were exported with `git archive` and built the same way into `C:/tmp/t124`, which is
+scratch and does not outlive this record; the two commands just given rebuild any of them.
+
+**A harness defect, found before the numbers were read.** The counted window opens before the
+measured client invocation and closes after it, so it covers that invocation's own warmup as well as
+its measured requests, and `rlbench` sends `warmup = 200` per connection inside every run. The probe
+prints a `served` counter and so divided by the truth; the production servers print none, and
+`layer_ladder.py` fell back to the client's `completed` count - 24 000 where the server had served
+25 600. Every production figure it printed was therefore 1 + 200/3000 = **6.67 % high**. It surfaced
+the only way it could: the tree at 23999a7 (G15, the commit that produced the 2026-10-24 allocation
+baseline) read **33.07 allocs/req** under the old denominator while the register attests **31.00**
+for that tree. The denominator was the whole difference: `denom = served if served > 0 else reqs +
+conns * WARMUP_PER_CONN` (with `WARMUP_PER_CONN = 200` beside `rlbench`'s own constant) prints
+**31.01** for the same binary, the 0.01 being its per-connection intercept. `us_cpu_per_req` was
+corrected the same way, so every CPU/req figure this harness printed before 2026-11-05 is 6.67 %
+high - which changes none of the conclusions drawn from it, because the CPU column was already
+recorded as unusable on this box.
+
+**Rung table** (allocs/req and bytes/req, with the per-request delta from the rung below; spread
+0.00 over three reps on every allocation cell):
+
+| rung | adds | allocs/req | delta | bytes/req | delta |
+| --- | --- | --- | --- | --- | --- |
+| L0 | socket + static write (the ceiling) | 0.00 | - | 18.7 | - |
+| L1 | the real parser | 0.00 | +0.00 | 18.7 | +0.0 |
+| L2 | header materialization (`header_stores`) | 18.00 | +18.00 | 1286.7 | +1268.0 |
+| L3 | request identity (`next_request_id` + clones) | 22.00 | +4.00 | 1342.7 | +56.0 |
+| L4 | response writer | 25.01 | +3.00 | 1609.7 | +267.0 |
+| L5 | radix-trie lookup | 25.01 | +0.00 | 1609.7 | +0.0 |
+| L6 | scheduling rung | 27.01 | +2.00 | 1673.7 | +64.0 |
+
+**What the table says.** The scheduling rung is the ladder's own self-check and it still holds:
+L6-L5 is +2.00 allocs/req and +64.0 B/req, and the production `aether_sched_server` arm is +2.00
+allocs/req and +64.1 B/req over the unscheduled one in the same session. A rung that had drifted from
+the tree would show up here as a scheduling delta the production mirror does not have. The parser
+rung is now **+0.00**, where 2026-10-20 recorded +1.00 allocs/+64 B: that allocation was the 100-slot
+`httparse` array and G15 (track 46) removed it. Header materialisation is unchanged at **+18.00
+allocs/+1268 B**, still the largest single site and 60 % of the per-request count, and still
+PROB-0005 - an owner decision, not a task. Route lookup is +0.00, the value the 2026-10-20
+prediction gave.
+
+**The production series, one client and one harness** (allocs/req and bytes/req; spread 0.00):
+
+| tree | arm | allocs/req | bytes/req |
+| --- | --- | --- | --- |
+| b70ce7c (pre-G15) | plain | 44.01 | 6593.3 |
+| 23999a7 (G15, the attested baseline) | plain | 31.01 | 2554.3 |
+| 989f488 (this tree) | plain | 30.01 | 2676.0 |
+| 989f488 (this tree) | scheduling on | 32.01 | 2740.1 |
+
+So since the baseline the framework gives back **one allocation per request** and spends
+**121.8 B/req more**. The byte side is **unattributed**, and this record does not guess: the
+candidates are the boxed handler future growing with the receive and handler deadlines and the peer
+watch (tracks 84, 85, 117) and the per-response `X-Request-ID` push made unconditional by track 89;
+nothing was profiled to separate them. The pre-G15 row was measured before the denominator fix, so
+its figures are that run corrected arithmetically (46.94 and 7032.8 divided by 1.06667); it is not a
+re-run.
+
+**The gap the ladder does not model.** This tree's unscheduled serve path spends **30.01** allocs/req
+where every rung together accounts for **25.01**: **+5.00 allocs/req and +1066.3 B/req** outside the
+ladder - the per-request spawn and its guard, the middleware chain, the response head assembly and
+post-process, and the request-id field. It is a named, reproducible gap, not a defect: the ladder
+prices stages, and the runtime's own per-request plumbing was never one of them. Splitting it needs
+a bench-only variant per shape or a host that can resolve CPU, and neither exists here today.
+
+**Decision: no framework change.** The measurement names no stage as a bottleneck. Allocations fell
+by one per request against the baseline, no rung's price moved, and the CPU column cannot resolve
+anything on this box: today's rung deltas are +0.00, +2.44, +7.32, -1.83 and -0.61 us/req against
+per-rung spreads of 3.05-14.04, and the two production deltas are +5.49 against a 10.38 spread and
++12.21 against 23.80. Under the directive an optimization with no measured cost behind it is not
+made. Track 122's four arms remain the owner's to measure; this harness is not a substitute for that
+protocol.
+
+**Refused alternatives.**
+- Report 33.07 against the recorded 31.00 as a regression - refused: the gap was the harness, and
+  the same binary reproduces 31.01 under the corrected denominator.
+- Correct only the allocation denominator and leave `us_cpu_per_req` on the client's count - refused:
+  both quantities cover the same counted work, and a reading 6.67 % high in one column and exact in
+  the other invites the wrong comparison.
+- Re-measure track 122's arms here and call it the owner's A/B - refused: `pgo_ab.ps1` carries that
+  protocol (arms, rotated order, null arm), and a published before/after is the owner's to run.
+- Add ladder rungs for the unmodelled five - refused: an instrument that splits a gap nobody is
+  acting on is work spent on a number.
+- Reduce the +121.8 B/req now - refused (directive, priority 4): no profile names the site, the
+  allocation count went down, and trading behaviour for an unattributed byte count is exactly the
+  assumption-led optimization the directive forbids.
+- Rewrite the register's 31.00 into today's convention - refused: it is an attested dated
+  measurement. It gains a dated note naming the convention it was taken under instead.
+- Leave the probe's comments citing `app.rs` line numbers - refused: they had already rotted. They
+  name symbols now, and the rung's self-check is stated where the rung is defined.
+
+**What this track does not claim.** No benchmark, no throughput and no latency number; rps is
+quoted nowhere as a result, because the arms were measured minutes apart and the box drifts. No CPU
+claim: the CPU column is recorded as unusable here since 2026-10-20, and today's spreads are wider
+than today's deltas. Allocations are a capacity metric, not a latency one. Everything was measured
+on this Windows laptop with the client on the same box; nothing here is a Linux or macOS reading.
+The harness changes live in the unversioned `aether-bench-compare` crate, so the `denom` line and the
+warmup constant are quoted above in full. The 121.8 B/req increase is stated as unattributed rather
+than explained.
