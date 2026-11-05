@@ -391,16 +391,54 @@ impl ServiceCore {
 
         // 3. Security rejections: host allow-list, rate limit, CSRF. All run before the handler,
         // so a request they refuse never reaches a handler, a static file, or the WebSocket
-        // upgrade path, and never pays for router work either. Host first: it is a pure header
-        // comparison, while the limiter takes a lock, and the cheapest refusal should be the one
-        // an off-list host gets.
-        //
+        // upgrade path. The route match above is the one piece of work a refusal still pays for:
+        // it is a deterministic, side-effect-free lookup whose result the CORS, OPTIONS and
+        // dispatch branches below all reuse. Among the checks themselves the order is by cost:
+        // the host allow-list is a header comparison, the limiter takes a lock, and CSRF is the
+        // only one that does cryptographic work — verifying the cookie's HMAC and, on a safe
+        // request without one, minting a token from OS entropy. A request the two cheaper checks
+        // refuse never reaches it, which leaves a flood to be absorbed by the limiter rather than
+        // by HMAC work.
+
+        // The host value is only needed by the validator, so it is read inside its arm:
+        // an app with no host allow-list should not pay a String per request for a check
+        // it never runs.
+        let rejection: Option<Response> = match &self.host_validation {
+            Some(hv) => {
+                let host_header = header_first(header_multi, "host");
+                if hv.accepts(host_header.as_deref()) {
+                    None
+                } else {
+                    hv.reject(host_header.as_deref())
+                }
+            }
+            None => None,
+        }
+        .or_else(|| match &self.rate_limit {
+            Some(rl) => match rl.check(client_ip, Instant::now()) {
+                RateLimitDecision::Allowed => None,
+                RateLimitDecision::Limited { retry_after } => {
+                    // Never a zero: a client told to wait gets a real interval, so round
+                    // up rather than truncate.
+                    let secs = retry_after
+                        .as_secs()
+                        .saturating_add(u64::from(retry_after.subsec_nanos() != 0))
+                        .max(1);
+                    let mut res = Response::status(429, "Too Many Requests");
+                    res.add_header("Retry-After", secs.to_string());
+                    Some(res)
+                }
+            },
+            None => None,
+        });
+
         // CSRF is decided here in one place: an unsafe request is checked against the token the
         // browser echoes, and a safe one is handed the token its page must render. Computing
         // both from the same cookie means a request can never be checked against a token it was
-        // not itself issued.
+        // not itself issued. It runs only when the two cheaper checks have not already refused:
+        // a refused request has no page to protect and no cookie to refresh.
         let (csrf_refused, csrf_token, csrf_minted) = match &self.csrf {
-            Some(csrf) if !csrf.is_exempt(&path_str) => {
+            Some(csrf) if rejection.is_none() && !csrf.is_exempt(&path_str) => {
                 let cookies = header_multi
                     .get("cookie")
                     .map_or(&[][..], |lines| lines.as_slice());
@@ -444,38 +482,8 @@ impl ServiceCore {
             parts.extensions.insert_sized(CsrfToken::new(token), heap);
         }
 
-        // The host value is only needed by the validator, so it is read inside its arm:
-        // an app with no host allow-list should not pay a String per request for a check
-        // it never runs.
-        let rejection: Option<Response> = match &self.host_validation {
-            Some(hv) => {
-                let host_header = header_first(header_multi, "host");
-                if hv.accepts(host_header.as_deref()) {
-                    None
-                } else {
-                    hv.reject(host_header.as_deref())
-                }
-            }
-            None => None,
-        }
-        .or_else(|| match &self.rate_limit {
-            Some(rl) => match rl.check(client_ip, Instant::now()) {
-                RateLimitDecision::Allowed => None,
-                RateLimitDecision::Limited { retry_after } => {
-                    // Never a zero: a client told to wait gets a real interval, so round
-                    // up rather than truncate.
-                    let secs = retry_after
-                        .as_secs()
-                        .saturating_add(u64::from(retry_after.subsec_nanos() != 0))
-                        .max(1);
-                    let mut res = Response::status(429, "Too Many Requests");
-                    res.add_header("Retry-After", secs.to_string());
-                    Some(res)
-                }
-            },
-            None => None,
-        })
-        .or_else(|| csrf_refused.then(|| Response::status(403, "Forbidden")));
+        let rejection =
+            rejection.or_else(|| csrf_refused.then(|| Response::status(403, "Forbidden")));
 
         // 3b. Server-wide OPTIONS (RFC 9112 §3.2.4, RFC 9110 §9.3.7 — and RFC 9113 §8.3.1 gives
         // HTTP/2 the same target, as a `:path` of just `*`). It names no resource, so the router

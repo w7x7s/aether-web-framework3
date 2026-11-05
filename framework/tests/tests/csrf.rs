@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use aether::prelude::*;
 use aether::security::jwt::encode_base64url;
@@ -147,6 +148,45 @@ async fn the_cookie_attributes_follow_the_configuration() {
     assert!(cookie.contains("SameSite=Strict"), "{cookie:?}");
     assert!(cookie.contains("Max-Age=600"), "{cookie:?}");
     assert!(!cookie.contains("Secure"), "{cookie:?}");
+
+    client.shutdown().await;
+}
+
+/// The cheaper refusals outrank the gate: a request the limiter refuses gets the limiter's
+/// answer, not a `403`, and a safe request it refuses is handed no token.
+#[tokio::test]
+async fn the_rate_limiter_outranks_the_csrf_gate() {
+    let mut app = AetherApp::new();
+    app.enable_csrf(tokens(true));
+    app.enable_rate_limit(RateLimitConfig {
+        burst: 1,
+        per: Duration::from_secs(60),
+        max_clients: 16,
+    });
+    app.get("/form", |_| "form");
+    app.post("/submit", |_| "submitted");
+    let client = TestClient::start(app).await;
+
+    // The one request inside the budget is answered and issued the token its page renders.
+    let first = client.get("/form").send().await;
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        cookies(&first).len(),
+        1,
+        "the admitted request gets a token"
+    );
+
+    // Over budget, an unsafe request is the limiter's `429`, not the gate's `403`.
+    assert_eq!(client.post("/submit").send().await.status, 429);
+
+    // And a safe one refused by the limiter is handed nothing: a refusal has no page to protect.
+    let refused = client.get("/form").send().await;
+    assert_eq!(refused.status, 429);
+    assert!(
+        cookies(&refused).is_empty(),
+        "a refused request must not be issued a token: {:?}",
+        cookies(&refused)
+    );
 
     client.shutdown().await;
 }

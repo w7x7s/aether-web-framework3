@@ -3341,10 +3341,11 @@ async fn a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_cl
     server.stop().await;
 }
 
-/// `enable_host_validation` refuses before routing: the handler must not run, and the
-/// rejection body must not echo the hostile value back to the client.
+/// `enable_host_validation` refuses before the handler: the rule is decided before dispatch, so
+/// the handler must not run, and the rejection body must not echo the hostile value back to the
+/// client.
 #[tokio::test]
-async fn host_validation_refuses_an_off_list_host_before_routing() {
+async fn host_validation_refuses_an_off_list_host_before_the_handler() {
     static HITS: AtomicUsize = AtomicUsize::new(0);
     HITS.store(0, Ordering::Relaxed);
 
