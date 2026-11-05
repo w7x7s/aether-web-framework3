@@ -90,7 +90,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 121 | register heading | `## Track 121`; roadmap §19.7 row 121 - the crate count, the evidence corpus and the running-lines cross-check pinned to their sources: two new pin kinds, five pins (52 -> 57), 60 tests, fourteen mutants killed |
 | 122 | register heading | `## Track 122`; roadmap §19.7 row 122 - the admission double lock and the Date-cache mutex removed, four A/B arms built for the owner, and `gates.sh` now refuses a concurrent run after a spliced log produced 22 false findings |
 
-## Rule from 2026-10-27
+| 123 | register heading | `## Track 123`; roadmap §19.7 row 123 - content negotiation answers `406` when identity is refused, every CORS refusal carries `Vary`, and `serve.rs` keeps the preflight middleware's `Vary` on a rebuilt `403` |## Rule from 2026-10-27
 
 A track is recorded **once**: a `## Track N` section in the improvement register. The roadmap row is
 the plan, and the index above is the pointer. No new narrative is added to `WORKING_CONTEXT.md`; it

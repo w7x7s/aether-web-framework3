@@ -8015,3 +8015,106 @@ in it is scheduled; it is a target of opportunity, not a direction.
 the owner's run decides whether each change is kept. The guard changes no gate's verdict logic.
 The two evidence-tool files stay unstaged: their diff is line-ending normalisation with no content
 change.
+
+## Track 123 - two request-dependent answers that omitted `Vary`, and an identity body sent to a client that refused identity (2026-11-05)
+
+**What was open.** Reading the shared response path (not timing it) named two defects, both of the
+same kind: an answer whose correct form depends on the request was written without telling a shared
+cache that it does. In `CompressionMiddleware::apply`, a handler that refused identity
+(`Accept-Encoding: identity;q=0`, or `*;q=0` with no more specific entry) was answered `200` with
+the stored body on every path that skipped the transform: a body below the size floor, a
+precompressed media type, a streamed body, a `206`/`Content-Range` answer and a
+`Cache-Control: no-transform` answer. RFC 9110 §12.5.1 makes identity acceptable only because it is
+not excluded, and its exclusion with no coding left to send is a `406` (§15.5.7), not an identity
+body. In `CorsMiddleware`, a denied origin returned before any `Vary`, and a refused preflight
+returned before the three fields that decided the refusal were named, so a shared cache could
+replay a denial (or an approval) to a request it was never made for (RFC 9111 §4.1).
+
+**Change commit.** Commit d4c72dd carries both fixes, the fifteen unit tests, the four
+HTTP/1.1 wire pins and the re-derived live documents; this record is the commit that
+follows it.
+
+**Fix 1 - content negotiation (`compression.rs`).** `accepts_identity` decides once whether the
+stored representation is acceptable. A handler-set `Content-Encoding` returns first: that coding is
+the handler's own answer to `Accept-Encoding`, and this middleware neither overwrites nor refuses
+it. An empty body (and a bodyless status, as before) returns before negotiation: a redirect or an
+error has no representation whose coding could be refused. `Vary: Accept-Encoding` is written
+before every decision, so a refusal keeps it too. On the untransformable path (stream, `206`,
+`Content-Range`, `no-transform`) an identity refusal becomes `406`; when identity is acceptable the
+body is served as stored. The size floor and precompressed-MIME skip now apply only when identity
+is acceptable - the coding the client named is the only body left to send otherwise - and a selected
+coding is sent even when it is larger than the original. `refuse_not_acceptable` answers a bodyless
+`406` and strips the metadata that describes the withheld representation (`Content-Type`,
+`Content-Length`, `Content-Encoding`, `Content-Range`, `Content-Disposition`,
+`Content-Language`, `ETag`, `Last-Modified`, `Transfer-Encoding`), keeping `Vary`.
+
+**Fix 2 - CORS refusals (`cors.rs`, `serve.rs`).** A denied origin now adds `Vary: Origin` before
+returning. `apply_preflight` writes `Vary: Origin, Access-Control-Request-Method,
+Access-Control-Request-Headers` before it resolves the origin or validates either requested field,
+so every denial carries the key it depends on; under a wildcard origin the `Origin` token is still
+written, because the `204`/`403` outcome depends on the request fields regardless of the advertised
+origin. In `serve.rs` the preflight answer runs the middleware unconditionally (the previous
+short-circuit skipped it entirely when the requested method was not routable) and an approval
+requires both; a rebuilt `403` keeps the middleware's `Vary` lines and nothing else, so an approval
+header cannot leak onto a refusal.
+
+**Tests.** Fifteen `aether-middleware` unit tests (76 -> 91): identity refused with no coding and
+with `*;q=0`; a selected coding sent even when larger than the original (gzip header/trailer growth,
+round-tripped); below the size floor still coded; precompressed MIME still coded; range, stream and
+`no-transform` refused; handler-chosen coding left alone; bodyless status and empty body kept; the
+`406` strips the withheld metadata; and the three CORS variances (denied origin, refused preflight,
+unlisted origin). Four HTTP/1.1 wire pins in `tests/http_e2e.rs` (93 -> 97): a denied origin still
+varies on `Origin`, a refused preflight varies on the fields that decided it, an approved preflight
+for an unroutable method is answered without CORS headers, and a refused identity is answered
+bodyless `406` with `Content-Length: 0` and `Vary` while the coded sibling gets the gzip body. The
+wire test opens a fresh connection for its second request: the harness does not reconnect after
+`Connection: close`, and a reused socket is the test's defect, not the server's.
+
+**Sensitivity by injection.** Seven mutants, each run against the targeted tests and each restored
+with a byte-identical file checked by sha256: disabling `accepts_identity` killed six identity
+tests; removing the denied-origin `Vary` killed its unit and wire pins; moving the preflight `Vary`
+after the checks killed two; removing the `serve.rs` `Vary` copy killed the refusal wire pin;
+restoring the old floor/precompressed skip killed three; disabling the handler-coded guard and
+disabling the empty-body guard killed one each. A test that only asserted statuses without a gzip
+round-trip was rewritten after the review below; the shape-only version was green on a garbled
+body.
+
+**Independent review.** One limited review (read-only, one verdict) returned SHOULD-FIX and every
+finding was applied: an empty body (redirect, framework error) must not become `406`; the `406`
+must strip `ETag`, `Last-Modified`, `Content-Disposition` and `Content-Language`; two shape-only
+tests needed a round-trip; range, streamed and metadata tests were missing; and the two wire pins
+above were missing. What stayed unverified in that review is restated below.
+
+**Measured values.** The clean run is 911 passed / 0 failed / 1 ignored over 63 `test result:`
+lines, with the `running N tests` lines summing to 912; unit 478 over 19 unit suites
+(`aether-middleware` 91), integration 414 over 30 targets (`http_e2e` 97), doc 19 over 14.
+Citations: 112 over 77 distinct spans in 16 live documents; names: 383 qualified and 1384 bare, 0
+findings. The ladder passes its eight gates; `validate` exits 1 with exactly its four pinned
+findings.
+
+**Refused alternatives.**
+- Keep answering identity on every skip path - refused: RFC 9110 §12.5.1 makes the body
+  unacceptable, and the old answer made the client's explicit refusal silently ineffective.
+- Compress a response whose handler already chose a coding - refused: that field is the handler's
+  answer; silently replacing it would corrupt a signature or a precompressed byte range.
+- Answer `406` for every empty body - refused: there is no representation whose coding is refused,
+  and the first version broke redirects and framework errors until the review caught it.
+- Serve a stream/range as stored even when identity is refused - refused: the client excluded the
+  only coding that path can produce.
+- Keep the `Content-Type`/`ETag`/`Last-Modified` of the withheld representation on the `406` -
+  refused: they describe a body the answer does not carry.
+- Vary on `Origin` only in a preflight - refused: the `204`/`403` outcome changes with both
+  `Access-Control-Request-Method` and `Access-Control-Request-Headers`.
+- Short-circuit `apply_preflight` when the requested method is not routable - refused: the refusal
+  then carries no `Vary`, which is the defect this track closed.
+- Rebuild the `403` in `serve.rs` without copying the middleware's `Vary` - refused: that discards
+  the cache key the middleware had just written.
+- Omit the `Origin` token under a wildcard `*` - refused: the outcome still depends on the request
+  fields, and one rule is easier to verify than a conditional one.
+
+**What this track does not claim.** No performance number was produced; nothing here was timed. The
+wire pins are HTTP/1.1 only - the middleware is frontend-agnostic and unit-tested, but no HTTP/2
+CORS or compression wire test was added, so the h2 path is not claimed by these pins. No real
+shared cache was exercised: the tests pin the headers and the RFC argument is stated, not
+demonstrated against a deploying cache. The two evidence-tool files stay unstaged: their diff is
+line-ending normalisation with no content change.
