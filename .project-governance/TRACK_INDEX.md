@@ -103,6 +103,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 134 | register heading | `## Track 134`; roadmap §19.7 row 134 - the h2 header-list cap truncated a configured budget above 2^32 (4 GiB became 0, so `h2` answered 431 to every request while HTTP/1 accepted the same heads); `header_list_cap` saturates at `u32::MAX`, two unit pins and two mutants, no independent review, and the six count documents re-derived |
 | 135 | register heading | `## Track 135`; roadmap §19.7 row 135 - the h2 graceful-drain test slept instead of synchronizing with the server having received the request, so `GOAWAY`/`NO_ERROR` could fail it; it now waits for the handler to start, no production line changed, and the flake could not be reproduced on demand |
 | 136 | register heading | `## Track 136`; roadmap §19.7 row 136 - the desync audit refused a repeated `Transfer-Encoding` and any coding that is not exactly one `chunked`, though the parser refuses both: the rule set aligned with `body_framing`, six unit pins (three red first), two more facade shapes, five killed mutants |
+| 137 | register heading | `## Track 137`; roadmap §19.7 row 137 - a padded JWT signature segment verified as a second spelling of the same token; a canonical 43-character tag length is enforced before decoding, one unit pin + one facade assertion, three killed variants and two surviving-by-equivalence, and the six count documents plus the moved `jwt.rs` citation re-derived |
 
 ## Rule from 2026-10-27
 
