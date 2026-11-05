@@ -246,9 +246,9 @@ The gate ladder
 (`bash gates.sh`) passes fmt, clippy, tests, cite, evidence, counts and govtests; `validate` exits 1 with
 exactly the four findings it pins — the two recycled PROB ids, REQ-0001 allocated three times, and the
 open-vs-history consequence of that — and the ladder records that as its designed state. The
-behaviour commit of the last track is `c63d911` (the running-line, corpus and workspace pins,
-the 60 tests that hold them and the two sources the gate did not open before, 3 files); this
-record and the ledgers ride in the commit that carries them. The
+behaviour commits of the last track are `24f9805` (the admitting lock), `de67910` (the
+thread-local Date cache) and `f8ee1aa` (the concurrent-run guard); this record rides in the
+commit that carries it, and the native-code policy note in `e2fd36a`. The
 working tree is clean apart from two governance tool files left deliberately unstaged, whose diff is
 line-ending normalisation and no content change.
 

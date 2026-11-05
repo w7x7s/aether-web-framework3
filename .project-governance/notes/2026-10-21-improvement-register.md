@@ -7937,3 +7937,81 @@ true, which is the point of pinning them rather than trusting them.
 **What this track does not claim.** A matching digit is not a true sentence. The pins match a
 sentence shape, so a reworded or deleted claim fails closed rather than being understood. No
 performance number was produced.
+
+## Track 122 - the locks on the request path, and the false red that produced a guard (2026-11-05)
+
+**What was open.** Reading the path, not timing it, named process-wide locks per response: two in
+the scheduler's admission fast path, one in the Date cache, and the scheduler's release. The second
+admission acquisition and the Date cache's lock guarded values that did not need a shared lock at
+all. The owner's rules governed the track: no delta is attributed without a controlled A/B, no
+average that hides a P99 change, and nothing merges on a microbenchmark alone.
+
+**Change 1 - the fast path re-read a state it had just set (`24f9805`).** `admit` took the engine
+lock, enqueued, pumped, released, then re-acquired the lock to ask whether the job had become
+active. That state can only change by release or cancellation, both of which need the id - which
+`admit` has not returned yet - so the second acquisition could not observe anything the first did
+not. The state is now read under the admitting lock, and the wait loop's `pump_now` plus separate
+state check became one `pump_and_state`, removing one acquisition per wake-up as well. The
+scheduler's 11 tests and aether's 97 pass.
+
+**Change 2 - the Date cache serialised every response (`de67910`).** The cache reused one formatted
+IMF-fixdate per second, but behind a process-wide `Mutex`: every response queued for a string that
+was identical for all of them. It is now a thread-local; a miss costs one `format!` per second per
+thread that writes responses, and the existing cached-vs-uncached test still pins byte equality.
+Aether-http's 110 tests (one ignored) and aether's 97 pass.
+
+**The false red, and the guard it produced (`f8ee1aa`).** A `gates.sh` run interrupted from the
+terminal kept writing `target/gates/tests.log` while the next run wrote the same file: the log
+spliced a truncated `inished in 0.00s` line and a second doctest tail into the run, and `counts`
+reported 22 findings (892 printed against 896 measured) against a tree whose figures were
+unchanged; `govtests` failed its repository test for the same reason. Re-running on a clean log was
+green, which proved the corruption rather than a regression. `gates.sh` now takes an atomic `mkdir`
+lock: a live holder is refused with exit 2 and its pid, a dead pid is taken over, and the lock is
+removed on exit and on INT/TERM. All three states were exercised by hand.
+
+**Sensitivity, and what is not testable.** No test observes a lock count; the evidence for changes
+1 and 2 is behaviour equivalence (the suites above and the cached-date byte-equality test) plus the
+code shape, not a timing claim. The guard was exercised with a live holder (refused), a dead pid
+(taken over), and a TERM mid-run (no lock left behind).
+
+**Measured values.** The clean run is unchanged from track 120: 892 passed / 0 failed / 1 ignored
+over 63 result lines, the `running N tests` lines summing to 893; unit 463 over 19 suites,
+integration 410 over 30, doc 19 over 14. The ladder passes its eight gates; validate exits 1 with
+exactly its four pinned findings.
+
+**Measurement handoff, not a result.** Four release binaries were built and their hashes differ:
+`framework/target/ab/t122-base.exe` (`72b27e4`), `t122-admit.exe` (`24f9805`), `t122-dateonly.exe`
+(base plus the Date change alone) and `t122-date.exe` (`de67910`). The owner measures one change per
+pair, arms rotated, at eight workers:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 `
+  -Base framework\target\ab\t122-base.exe -Pgo framework\target\ab\t122-admit.exe `
+  -Workers 8 -Reps 3
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\pgo_ab.ps1 `
+  -Base framework\target\ab\t122-base.exe -Pgo framework\target\ab\t122-dateonly.exe `
+  -Workers 8 -Reps 3
+```
+
+**Refused alternatives.**
+- Keep the second admission lock for clarity - refused: the value is unobservable before the id is
+  public, and a lock that guards nothing is a cost with no invariant behind it.
+- Mirror the job state in an atomic outside the lock - refused: a second source of truth for a
+  value the same lock already holds.
+- Put the Date cache behind `ArcSwap` or an atomic pointer - refused: more machinery (and unsafe)
+  for a string that a thread-local regenerates once per second.
+- Give each run its own log filenames instead of a lock - refused: the FAIL lines, the count gate
+  and the documentation all name `target/gates/*.log`.
+- Use `flock` for the guard - refused: not portable to Git Bash on Windows; `mkdir` is the atomic
+  primitive both platforms have.
+- Commit both lock changes as one diff - refused: the owner asked for each effect separately, and
+  the arms above exist to keep that possible.
+
+**The native-code note.** `e2fd36a` records the owner's instruction to keep C/C++ as a measured,
+narrow kernel behind an FFI boundary, with the four conditions and the candidate classes. Nothing
+in it is scheduled; it is a target of opportunity, not a direction.
+
+**What this track does not claim.** No average, P99, rps, CPU or memory number was produced here;
+the owner's run decides whether each change is kept. The guard changes no gate's verdict logic.
+The two evidence-tool files stay unstaged: their diff is line-ending normalisation with no content
+change.
