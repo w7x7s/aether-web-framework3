@@ -94,6 +94,27 @@ fn the_desync_audit_rejects_conflicting_framing_through_the_facade() {
         ),
         "two Content-Length fields leave the request's end undecidable"
     );
+
+    let non_chunked = headers(&[("transfer-encoding", &b"gzip"[..])]);
+    assert!(
+        matches!(
+            aether::audit_request_desync(&non_chunked),
+            Err(AetherError::MalformedRequest)
+        ),
+        "only a single `chunked` coding frames a body"
+    );
+
+    let dual_te = headers(&[
+        ("transfer-encoding", &b"chunked"[..]),
+        ("transfer-encoding", &b"chunked"[..]),
+    ]);
+    assert!(
+        matches!(
+            aether::audit_request_desync(&dual_te),
+            Err(AetherError::MalformedRequest)
+        ),
+        "two Transfer-Encoding fields are refused, not merged"
+    );
 }
 
 #[test]
