@@ -62,14 +62,18 @@ pub fn percent_decode(input: &str) -> String {
 /// The `+` substitution happens before percent-decoding so that a literal `%2B` still
 /// decodes to `+` rather than being turned into a space.
 pub fn form_decode(input: &str) -> String {
-    let plus_decoded: Cow<'_, str> = if input.as_bytes().contains(&b'+') {
-        Cow::Owned(input.replace('+', " "))
+    form_decode_cow(input).into_owned()
+}
+
+/// As [`form_decode`], borrowing when there is nothing to decode.
+///
+/// Keys need decoding exactly as values do: a browser submits a field named `first name` as
+/// `first+name=...`, so a caller looking that parameter up compares against the same rule.
+pub fn form_decode_cow(input: &str) -> Cow<'_, str> {
+    if input.as_bytes().contains(&b'+') {
+        Cow::Owned(percent_decode(&input.replace('+', " ")))
     } else {
-        Cow::Borrowed(input)
-    };
-    match percent_decode_cow(plus_decoded.as_ref()) {
-        Cow::Borrowed(s) => s.to_string(),
-        Cow::Owned(s) => s,
+        percent_decode_cow(input)
     }
 }
 
@@ -126,6 +130,22 @@ mod tests {
         assert_eq!(form_decode("a%2Bb"), "a+b");
         // Space via percent-escape also works in form data.
         assert_eq!(form_decode("a%20b"), "a b");
+    }
+
+    /// The borrowing form is what a key lookup compares against: it must apply the same rule as
+    /// `form_decode` and allocate only when there is something to decode.
+    #[test]
+    fn test_form_decode_cow_matches_form_decode_and_borrows_when_plain() {
+        assert!(matches!(form_decode_cow("first name"), Cow::Borrowed(_)));
+        assert!(matches!(form_decode_cow("a+b"), Cow::Owned(_)));
+        assert!(matches!(form_decode_cow("a%20b"), Cow::Owned(_)));
+        for raw in ["a+b", "a%2Bb", "a%20b", "%D8%A3", "plain", "a+b%2Bc%20d"] {
+            assert_eq!(form_decode_cow(raw), form_decode(raw), "{raw}");
+        }
+        assert_eq!(form_decode_cow("a%2Bb").as_ref(), "a+b");
+        // Substituting `+` first is what keeps a literal `%2B` a plus; decoding first would
+        // turn both into spaces.
+        assert_eq!(form_decode_cow("a+b%2Bc").as_ref(), "a b+c");
     }
 
     #[test]

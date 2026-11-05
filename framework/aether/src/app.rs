@@ -3,7 +3,7 @@ use aether_core::error::AetherError;
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::response::Response;
-use aether_http::url::{form_decode, percent_decode_cow};
+use aether_http::url::{form_decode, form_decode_cow};
 use aether_middleware::{
     ClientAddr, CorsMiddleware, HostValidation, LoggerMiddleware, RateLimitConfig, RateLimiter,
     SecurityHeadersMiddleware, TrustedProxies,
@@ -594,9 +594,10 @@ impl RequestContext {
 
     /// استخراج معلمة استعلام مع فك تشفير الـ percent-encoding.
     ///
-    /// Decoding follows `application/x-www-form-urlencoded` rules, so `+` is a space and
-    /// `%D9%85` is `م`. Returns `None` when the key is absent; an absent value (`?flag`)
-    /// yields `Some("")`.
+    /// Decoding follows `application/x-www-form-urlencoded` rules for the key and the value
+    /// alike, so `+` is a space and `%D9%85` is `م`: a browser sends a field named `first name`
+    /// as `first+name=...`, and that is the name this lookup must accept. Returns `None` when
+    /// the key is absent; an absent value (`?flag`) yields `Some("")`.
     pub fn query_decoded(&self, key: &str) -> Option<String> {
         let q = self.query_str.as_deref()?;
         for pair in q.split('&') {
@@ -604,7 +605,7 @@ impl RequestContext {
                 Some((k, v)) => (k, v),
                 None => (pair, ""),
             };
-            if percent_decode_cow(k) == key {
+            if form_decode_cow(k) == key {
                 return Some(form_decode(v));
             }
         }

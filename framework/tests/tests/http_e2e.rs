@@ -490,6 +490,62 @@ async fn cookie_lookup_reads_every_cookie_field_line() {
     server.stop().await;
 }
 
+/// A browser submits a GET form as `application/x-www-form-urlencoded`, so a field named
+/// `first name` arrives as `first+name=...`: the `+`-is-space rule covers the key, not only the
+/// value. `query_decoded` applied that rule to the value and plain percent-decoding to the key,
+/// so it answered `None` for a parameter that [`RequestContext::queries_decoded`] and the `Query`
+/// extractor both returned from the same string.
+#[tokio::test]
+async fn decoded_query_lookup_decodes_the_key_by_the_form_rule() {
+    let mut app = AetherApp::new();
+    app.get("/probe", |req| {
+        let map = req.queries_decoded();
+        Response::json(Bytes::from(
+            json!({
+                "plus_key": req.query_decoded("first name"),
+                "escaped_key": req.query_decoded("second name"),
+                "literal_plus_key": req.query_decoded("a+b"),
+                "both_key": req.query_decoded("x y+z"),
+                "map_plus_key": map.get("first name").cloned(),
+                "raw_plus_key": req.query("first+name"),
+            })
+            .to_string(),
+        ))
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /probe?first+name=plus&second%20name=escaped&a%2Bb=literal&x+y%2Bz=both HTTP/1.1\r\nHost: test\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let response = client.response(true).await;
+    assert_eq!(response.status, 200);
+    let json = response.json();
+    assert_eq!(
+        json["plus_key"], "plus",
+        "an encoded space in the key is the space the caller asked for"
+    );
+    assert_eq!(json["escaped_key"], "escaped");
+    assert_eq!(
+        json["literal_plus_key"], "literal",
+        "%2B is a literal plus and must not be decoded into a space"
+    );
+    assert_eq!(
+        json["both_key"], "both",
+        "one key can carry both encodings; `+` is substituted before percent-decoding"
+    );
+    assert_eq!(
+        json["map_plus_key"], "plus",
+        "the singular accessor and the map read the same query string"
+    );
+    assert_eq!(json["raw_plus_key"], "plus", "the raw accessor stays raw");
+
+    server.stop().await;
+}
+
 /// The public `headers` map and `header()` must never disagree, and the map must not hold
 /// two entries for one field name just because the client changed its casing.
 #[tokio::test]

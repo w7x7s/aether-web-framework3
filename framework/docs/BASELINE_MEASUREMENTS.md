@@ -68,8 +68,8 @@
 ### Unit Tests
 
 > Snapshot of 2026-10-18, kept as the record of that run. It is not a current count: the same
-> `cargo test --workspace` command now reports **478 in-crate unit tests** (the per-target table
-> below is the current reading, re-measured 2026-11-05 on the track-125 tree — where it is 478).
+> `cargo test --workspace` command now reports **479 in-crate unit tests** (the per-target table
+> below is the current reading, re-measured 2026-11-05 on the track-127 tree — where it is 479).
 
 - **Total Tests**: 19 tests passed
 - **Failed**: 0
@@ -87,8 +87,8 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-11-05 on the track-126 tree by parsing the `test result:`
-lines of `cargo test --workspace` — 63 result lines, 918 passed / 0 failed / 1 ignored; the chain
+Current, per test target (re-measured 2026-11-05 on the track-127 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 63 result lines, 920 passed / 0 failed / 1 ignored; the chain
 below runs from track 60's 488 to track 86's 540 and is kept as the record of those tracks, not as
 the current total. Tracks 87–113 are recounted in the register and
 `.project-governance/WORKING_CONTEXT.md`; track 126 is the reading this table carries). Track 60's
@@ -127,7 +127,7 @@ current):
 
 | Crate / target | Tests |
 |---|---|
-| `aether-http` (lib) | 110 (+1 ignored) — track 105's five request-target tests, track 110's `test_content_length_surplus_is_left_for_the_next_request`, and the four `parser.rs` cases track 116 added for a field-line ceiling and an unhonourable `Expect` |
+| `aether-http` (lib) | 111 (+1 ignored) — track 105's five request-target tests, track 110's `test_content_length_surplus_is_left_for_the_next_request`, the four `parser.rs` cases track 116 added for a field-line ceiling and an unhonourable `Expect`, and the form-decoder case track 127 added for a browser-encoded key |
 | `aether-middleware` (lib) | 91 — 76 before track 123's fifteen content-negotiation and CORS-cache tests |
 | `aether` (lib) | 97 — recounted from the files: `tls.rs` 26, `app.rs` 22, `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1, `http2.rs` 15 (6 of them the request-head translation, two added by track 105 for which host an h2 request resolves to) |
 | `aether-websocket` (lib) | 35 |
@@ -140,9 +140,9 @@ current):
 | `aether-openapi` (lib) | 7 — `the_document_uses_the_specs_field_names` plus track 108's six derivation tests |
 | `aether-fuzz` (lib) | 4 |
 | doc tests | 19 over 14 doc runs (`aether` 15, `aether-security` 4) — track 111 took the 16 runs to 14, track 114 took 16 tests to 19 |
-| integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 98, `http2_e2e` 86, `nested_routers` 14, `engine` 21, `extractors` 19, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 11, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 9, `streaming_request` 12, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 6, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 4, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1, `signed_cookies` 11 | 421 across 30 targets |
+| integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 99, `http2_e2e` 86, `nested_routers` 14, `engine` 21, `extractors` 19, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 11, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 9, `streaming_request` 12, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 6, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 4, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1, `signed_cookies` 11 | 422 across 30 targets |
 | `aether-runtime`, `aether-validation` | 0 — the two rows this table carried for `aether-serialization` and `aether-observability` left with the crates track 111 deleted |
-| **total** | **918 passed / 0 failed / 1 ignored** (478 unit + 421 integration + 19 doc) |
+| **total** | **920 passed / 0 failed / 1 ignored** (479 unit + 422 integration + 19 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while
