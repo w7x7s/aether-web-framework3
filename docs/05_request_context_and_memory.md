@@ -20,9 +20,9 @@
 
 ## 2. بنية الـ `RequestContext`
 
-الكتلة أدناه هي `framework/aether/src/app.rs:474-508` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
-من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:320`
-و`lines_for` دالة خاصة عند `app.rs:794`):
+الكتلة أدناه هي `framework/aether/src/app.rs:471-505` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
+من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:317`
+و`lines_for` دالة خاصة عند `app.rs:791`):
 
 ```rust
 pub struct RequestContext {
@@ -132,9 +132,9 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
   `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:415-424`
   هو ما تستخدمه الاستجابات العادية، عبر المُصدِّر المشترك `write_http1_response`
-  (`framework/aether/src/app.rs:4104`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
-  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:2878`).
-  أما مخارج الأخطاء والرفض (`app.rs:2420` و`:4333` و`:3079` و`:4382`)
+  (`framework/aether/src/app.rs:4101`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
+  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:2875`).
+  أما مخارج الأخطاء والرفض (`app.rs:2417` و`:4330` و`:3076` و`:4379`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.

@@ -81,7 +81,7 @@
 #### `app.get(path, handler)` و `app.get_async(path, handler)`
 * **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse`، وهي ستة أنواع
   مطبّقة في الشجرة: `Response`، `&'static str`، `String`، `(u16, &'static str)`، `(u16, String)`،
-  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:135-178`: سمة
+  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:132-175`: سمة
   يطلَب منها `error_status` وحدها، و`error_code` و`error_detail` و`redacted_detail` بقيم افتراضية —
   وهي ليست `IntoResponse` حتى لا تصير `Err` إجابة 200). رسالة 5xx المحجوبة لا تُرسَل للعميل، لكنها
   تُسلَّم إلى مراسل الأخطاء إن ثُبِّت، مقترنة بمعرّف `X-Request-ID` نفسه:
@@ -166,7 +166,7 @@ pub trait IntoResponse: Send {
 4. **`(u16, &'static str)`**: تعيين رمز الحالة والنص (مثال: `(201, "Created")` أو `(404, "Not Found")`).
 5. **`(u16, String)`**: تعيين رمز الحالة مع نص ديناميكي.
 6. **`Result<T, E>`**: إذا كانت النتيجة `Ok` يتم تحويل `T` إلى استجابة، وإذا كانت `Err` فالاستجابة
-   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:135-178`): الحالة من
+   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:132-175`): الحالة من
    `error_status` و`code` من صنفها، و`&'static str` و`String` تجيب 400 بصيغة JSON تحتوي رسالة
    الخطأ، و`AetherError` تجيب 400/404/405/413/417/431/500/504 بحسب الحالة مع إخفاء الرسالة على 5xx
    (والرسالة المخفية تُسلَّم إلى `aether::set_error_reporter` إن ثُبِّت، بمعرّف `X-Request-ID`).
@@ -525,7 +525,7 @@ app = app.get("/form", |ctx: RequestContext| {
 app = app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1207`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1204`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا

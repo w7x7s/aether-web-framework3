@@ -70,7 +70,7 @@
 
 ### الحل الهندسي المعتمد:
 - **المسار السريع (Fast-Path Stack Buffer):** قراءة سريعة في مصفوفة 8KB على الـ Stack.
-- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2716` لموضع النداء، و`app.rs:3115-3136` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
+- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2713` لموضع النداء، و`app.rs:3112-3133` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
 - **الاقتطاع الذري (`split_to`):** عند اكتمال طلب بحجم $N$ بايت، يتم اقتطاع الحجم بدقة $O(1)$ دون نسخ، وإعادة فحص الباقي فوراً للطلبات التالية في وضع Keep-Alive.
 
 ---
@@ -200,12 +200,12 @@ pub struct ServerLimits {
 `MethodNotAllowed` و`ValidationFailed(String)` و`DependencyCycleDetected(String)` و`Timeout` و`Io`
 و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-19`)، ولا وجود لصنف
 `PayloadTooLarge`. أما ما تفعله حلقة التحليل بها فهو مطابق بثلاثة فروع في
-`framework/aether/src/app.rs:3068-3076`:
+`framework/aether/src/app.rs:3065-3073`:
 
 - `AetherError::HeaderTooLarge` -> ينتج `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> ينتج `413 Content Too Large`.
 - أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
-- الثلاثة تُكتب مع `Connection: close` (`app.rs:3077`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
+- الثلاثة تُكتب مع `Connection: close` (`app.rs:3074`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
 - `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
   `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:972-977`)
   ويُلغى عمله المُنشأ (`abort_handle.abort()`).

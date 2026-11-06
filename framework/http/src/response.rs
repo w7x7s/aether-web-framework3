@@ -82,6 +82,9 @@ pub enum BodyFraming {
 pub struct Response {
     pub status: u16,
     pub status_text: &'static str,
+    /// A `Content-Length` here is read only as the declared length of an attached stream; a
+    /// complete body's length is measured from `body` by the writers and never taken from a
+    /// stored copy, so the body constructors do not store one.
     pub headers: Vec<(&'static str, String)>,
     pub body: Bytes,
     /// When set, the writers ignore `body` and drain this source instead. The constructors keep
@@ -151,7 +154,6 @@ impl Response {
             "Content-Type",
             "application/json; charset=utf-8".to_string(),
         ));
-        r.headers.push(("Content-Length", body.len().to_string()));
         r.body = body;
         r
     }
@@ -164,7 +166,6 @@ impl Response {
             "Content-Type",
             "application/json; charset=utf-8".to_string(),
         ));
-        r.headers.push(("Content-Length", b.len().to_string()));
         r.body = b;
         r
     }
@@ -173,7 +174,6 @@ impl Response {
         let mut r = Self::ok();
         r.headers
             .push(("Content-Type", "text/plain; charset=utf-8".to_string()));
-        r.headers.push(("Content-Length", body.len().to_string()));
         r.body = Bytes::from_static(body.as_bytes());
         r
     }
@@ -182,7 +182,6 @@ impl Response {
         let mut r = Self::ok();
         r.headers
             .push(("Content-Type", "text/html; charset=utf-8".to_string()));
-        r.headers.push(("Content-Length", body.len().to_string()));
         r.body = Bytes::from_static(body.as_bytes());
         r
     }
@@ -216,7 +215,6 @@ impl Response {
     pub fn bytes(body: Bytes, content_type: &'static str) -> Self {
         let mut r = Self::ok();
         r.headers.push(("Content-Type", content_type.to_string()));
-        r.headers.push(("Content-Length", body.len().to_string()));
         r.body = body;
         r
     }
@@ -254,8 +252,10 @@ impl Response {
     /// A streamed body whose length is known in advance.
     ///
     /// `Content-Length` framing keeps the connection persistent and lets a client show progress.
-    /// A source that ends early or runs long cannot be repaired mid-body, so the writer closes the
-    /// connection rather than let the next response be read against the wrong boundary.
+    /// This is the only constructor that stores a `Content-Length`: it is the declared length of
+    /// the stream, which no writer can measure until the source is drained. A source that ends
+    /// early or runs long cannot be repaired mid-body, so the writer closes the connection rather
+    /// than let the next response be read against the wrong boundary.
     pub fn stream_with_length(
         source: impl BodySource,
         content_type: &'static str,
@@ -1002,6 +1002,86 @@ mod tests {
         assert_eq!(count, 1, "got: {}", text);
         assert!(text.contains("Content-Length: 7"), "got: {}", text);
         assert!(text.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    }
+
+    /// Every body constructor reports its length through the writer, never through a stored
+    /// header: both frontends recompute `Content-Length` from `body`, so a stored copy would be
+    /// an allocation per response that nothing reads.
+    #[test]
+    fn body_constructors_store_no_content_length() {
+        let responses = [
+            Response::text("hi"),
+            Response::html("<p>x</p>"),
+            Response::bytes(Bytes::from_static(b"raw"), "application/octet-stream"),
+            Response::json(Bytes::from_static(b"{}")),
+            Response::json_status(404, "Not Found", Bytes::from_static(b"{}")),
+        ];
+        for res in responses {
+            assert!(
+                !res.headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+                "constructor stored a Content-Length: {:?}",
+                res.headers
+            );
+
+            // The wire still carries one, measured from the body.
+            let mut out = BytesMut::new();
+            res.write_http1_to(&mut out);
+            let text = std::str::from_utf8(&out).unwrap();
+            assert!(
+                text.contains(&format!("Content-Length: {}\r\n", res.body.len())),
+                "derived Content-Length missing from: {text}"
+            );
+        }
+    }
+
+    /// A `HEAD` answer keeps the GET's `Content-Length` even though the constructors no longer
+    /// store one: the writer derives it from the body the GET would have sent (RFC 9110 §9.3.2).
+    #[test]
+    fn head_keeps_the_derived_content_length() {
+        let mut out = BytesMut::new();
+        Response::text("hello").write_http1_to_with_body(&mut out, false);
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.contains("Content-Length: 5\r\n"), "{text}");
+        assert!(text.ends_with("\r\n\r\n"), "{text}");
+    }
+
+    /// Attaching a stream after a body constructor must not inherit that body's length. The
+    /// constructor stores none, so the stream is framed by what it declares — nothing — instead
+    /// of by a stale byte count of the body it replaced.
+    #[test]
+    fn a_stream_replacing_a_body_is_not_framed_by_the_old_body_length() {
+        let mut res = Response::text("hi");
+        assert_eq!(res.body.len(), 2, "the replaced body's length must be 2");
+        res.stream = Some(BodyStream::from_chunks([Bytes::from_static(b"abc")]));
+
+        assert_eq!(res.body_framing(1), BodyFraming::Chunked);
+        assert_eq!(res.body_framing(0), BodyFraming::UntilClose);
+
+        let mut out = BytesMut::new();
+        res.write_http1_to(&mut out);
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.contains("Transfer-Encoding: chunked\r\n"), "{text}");
+        assert!(!text.contains("Content-Length"), "{text}");
+    }
+
+    /// A stream that knows its length is the one case where a stored `Content-Length` is the
+    /// only way to publish it: no writer can measure a source before draining it.
+    #[test]
+    fn a_length_declaring_stream_keeps_its_content_length() {
+        let res = Response::stream_with_length(
+            BodyStream::from_chunks([Bytes::from_static(b"abc")]),
+            "text/plain; charset=utf-8",
+            3,
+        );
+        assert_eq!(res.body_framing(1), BodyFraming::ContentLength(3));
+
+        let mut out = BytesMut::new();
+        res.write_http1_to(&mut out);
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.contains("Content-Length: 3\r\n"), "{text}");
+        assert!(!text.contains("Transfer-Encoding"), "{text}");
     }
 
     /// A caller- or client-derived header value must not be able to inject extra headers.

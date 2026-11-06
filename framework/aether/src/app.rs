@@ -106,12 +106,9 @@ impl IntoResponse for (u16, &'static str) {
 
 impl IntoResponse for (u16, String) {
     fn into_response(self) -> Response {
-        let mut res = Response::status(self.0, aether_http::response::canonical_reason(self.0));
-        res.headers
-            .push(("Content-Type", "text/plain; charset=utf-8".to_string()));
-        res.headers
-            .push(("Content-Length", self.1.len().to_string()));
-        res.body = Bytes::from(self.1);
+        let mut res = Response::bytes(Bytes::from(self.1), "text/plain; charset=utf-8");
+        res.status = self.0;
+        res.status_text = aether_http::response::canonical_reason(self.0);
         res
     }
 }
