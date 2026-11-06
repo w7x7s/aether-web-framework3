@@ -525,7 +525,7 @@ app = app.get("/form", |ctx: RequestContext| {
 app = app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1204`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1332`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
@@ -534,7 +534,7 @@ app = app.post("/submit", |_| "accepted");
   واحد `x-csrf-token`. الفحص يقبل كوكي واحداً وُقّع بمفتاحك وترويسة واحدة تطابقه تماماً
   (`framework/security/src/csrf.rs:312-320`)، والمقارنة ثابتة التوقيت.
 * كل رفض — غياب الكوكي أو الترويسة، قيمة ناقصة، توقيع غريب، كوكي مكرر، ترويستان — هو `403` واحد
-  بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:425-462`).
+  بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:425-467`).
 * الطرق الآمنة تُسلَّم التوكن في امتداد `CsrfToken` لترسمه الصفحة، والتوكن الصالح يُعاد استخدامه ولا
   يُدوَّر، فصفحتان مفتوحتان أو نموذج رُسم للتوّ يبقى صالحاً. الكوكي المزروع (بلا توقيع صالح) يُستبدل
   بتوكن موقَّع في أول استجابة آمنة، ولا يُصدر توكن على preflight ولا على استجابة `>= 400`.

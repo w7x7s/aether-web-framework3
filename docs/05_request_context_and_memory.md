@@ -20,9 +20,9 @@
 
 ## 2. بنية الـ `RequestContext`
 
-الكتلة أدناه هي `framework/aether/src/app.rs:471-505` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
-من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderLines` هو `pub(crate) type` عند `app.rs:317`
-و`lines_for` دالة خاصة عند `app.rs:791`):
+الكتلة أدناه هي `framework/aether/src/app.rs:601-635` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
+من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderStore` و`HeaderLines` كلاهما `pub(crate) struct` — المخزن عند `app.rs:347` وعرضُ السطور عند `app.rs:428`
+و`lines_for` دالة خاصة عند `app.rs:919`):
 
 ```rust
 pub struct RequestContext {
@@ -32,7 +32,7 @@ pub struct RequestContext {
     pub method: Method,
     pub params: HashMap<String, String>,
     /// اسم الحقل بعد التحويل إلى أحرف صغيرة → كل سطوره بترتيب الشبكة؛ المخزن الوحيد.
-    header_multi: HashMap<String, HeaderLines>,
+    header_multi: HeaderStore,
     pub body: Bytes,
     /// جسمٌ متدفّق على مسار `route_stream`: المصدر يُقرأ أثناء تنفيذ المعالج، ويبقى `body` فارغاً.
     body_stream: Option<crate::request_body::RequestBody>,
@@ -64,7 +64,7 @@ impl RequestContext {
 
     /// قراءة ترويسة بشكل مستقل عن حالة الأحرف (RFC 9110 §4.2)، تعيد أول سطر (RFC 9110 §5.2)
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.lines_for(name).and_then(|values| values.first()).map(String::as_str)
+        self.lines_for(name).and_then(|values| values.first())
     }
 }
 ```
@@ -132,9 +132,9 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
   `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:415-424`
   هو ما تستخدمه الاستجابات العادية، عبر المُصدِّر المشترك `write_http1_response`
-  (`framework/aether/src/app.rs:4109`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
-  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:2881`).
-  أما مخارج الأخطاء والرفض (`app.rs:2417` و`:4338` و`:3084` و`:4387`)
+  (`framework/aether/src/app.rs:4228`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
+  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:3009`).
+  أما مخارج الأخطاء والرفض (`app.rs:2545` و`:4457` و`:3212` و`:4506`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.

@@ -68,8 +68,8 @@
 ### Unit Tests
 
 > Snapshot of 2026-10-18, kept as the record of that run. It is not a current count: the same
-> `cargo test --workspace` command now reports **507 in-crate unit tests** (the per-target table
-> below is the current reading, re-measured 2026-11-06 on the track-156 tree — where it is 507).
+> `cargo test --workspace` command now reports **508 in-crate unit tests** (the per-target table
+> below is the current reading, re-measured 2026-11-06 on the track-158 tree — where it is 508).
 
 - **Total Tests**: 19 tests passed
 - **Failed**: 0
@@ -87,11 +87,11 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-11-06 on the track-156 tree by parsing the `test result:`
-lines of `cargo test --workspace` — 64 result lines, 959 passed / 0 failed / 1 ignored; the chain
+Current, per test target (re-measured 2026-11-06 on the track-158 tree by parsing the `test result:`
+lines of `cargo test --workspace` — 64 result lines, 960 passed / 0 failed / 1 ignored; the chain
 below runs from track 60's 488 to track 86's 540 and is kept as the record of those tracks, not as
-the current total. Tracks 87–156 are recounted in the register and
-`.project-governance/WORKING_CONTEXT.md`; track 156 is the reading this table carries). Track 60's
+the current total. Tracks 87–158 are recounted in the register and
+`.project-governance/WORKING_CONTEXT.md`; track 158 is the reading this table carries). Track 60's
 read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
@@ -129,7 +129,7 @@ current):
 |---|---|
 | `aether-http` (lib) | 117 (+1 ignored) — track 105's five request-target tests, track 110's `test_content_length_surplus_is_left_for_the_next_request`, the four `parser.rs` cases track 116 added for a field-line ceiling and an unhonourable `Expect`, the form-decoder case track 127 added for a browser-encoded key, track 130's adjacent-delimiter refusal case, track 142's declared-length ceiling case, and track 153's four `response.rs` constructor tests (no stored `Content-Length` on the body constructors, HEAD keeps the derived one, an attached stream is not framed by the replaced body's length, a length-declaring stream keeps its own) |
 | `aether-middleware` (lib) | 94 — 76 before track 123's fifteen content-negotiation and CORS-cache tests, plus track 131's two compressed-metadata unit tests, plus track 154's compressed-body length test |
-| `aether` (lib) | 106 — recounted from the files: `tls.rs` 26, `app.rs` 28, `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1, `http2.rs` 17 (6 of them the request-head translation, two added by track 105 for which host an h2 request resolves to, two added by track 134 for the header-budget clamp), six in `app.rs` added by track 151 for the interned field-name table and the request-id capacity, and one in `serve.rs` added by track 155 for the path copy that only the access log needs |
+| `aether` (lib) | 107 — recounted from the files: `tls.rs` 26, `app.rs` 29, `extensions.rs` 17, `request_body.rs` 5, `transport.rs` 3, `static_dir.rs` 8, `auth.rs` 1, `http2.rs` 17 (6 of them the request-head translation, two added by track 105 for which host an h2 request resolves to, two added by track 134 for the header-budget clamp), six in `app.rs` added by track 151 for the interned field-name table and the request-id capacity, one in `serve.rs` added by track 155 for the path copy that only the access log needs, and one in `app.rs` added by track 158 for a head past the store's inline field capacity |
 | `aether-websocket` (lib) | 35 |
 | `aether-router` (lib) | 30 — all 30 live in `trie.rs`, including track 105's `for_each_route` test and track 108's four `route_listing` tests |
 | `aether-tests` (lib) | 12 |
@@ -142,7 +142,7 @@ current):
 | doc tests | 21 over 15 doc runs (`aether` 17, `aether-security` 4) — track 111 took the 16 runs to 14, track 114 took 16 tests to 19, track 143 took 19 to 21: a `no_run` example on `tls_from_files` and the `compile_fail` pin that `RequestContext` has no `headers` field, while the crate's `compile_fail` example runs as a second doctest binary and took its runs from 14 to 15 |
 | integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 103, `http2_e2e` 86, `nested_routers` 14, `engine` 21, `extractors` 21, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 12, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 10, `streaming_request` 13, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 6, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 4, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1, `signed_cookies` 11 | 431 across 30 targets |
 | `aether-runtime`, `aether-validation` | 0 lib tests — the runtime crate's four tests are the `connection` integration target counted above; the two rows this table carried for `aether-serialization` and `aether-observability` left with the crates track 111 deleted |
-| **total** | **959 passed / 0 failed / 1 ignored** (507 unit + 431 integration + 21 doc) |
+| **total** | **960 passed / 0 failed / 1 ignored** (508 unit + 431 integration + 21 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while

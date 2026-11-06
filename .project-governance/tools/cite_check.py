@@ -275,10 +275,10 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/00 - the incremental parser's entry point.
     ("framework/http/src/parser.rs", 748, 748): r"pub fn parse_request_incremental",
     # docs/00 - where the connection loop calls that parser.
-    ("framework/aether/src/app.rs", 2713, 2713): r"let parse_result = match aether_http::parser::parse_request_incremental\(",
+    ("framework/aether/src/app.rs", 2841, 2841): r"let parse_result = match aether_http::parser::parse_request_incremental\(",
     # docs/00, docs/07 - the receive read: the shorter of the idle bound and what is left of the
     # receive budget, racing shutdown. The end is a bare `};`; the coordinate is what names it.
-    ("framework/aether/src/app.rs", 3120, 3141): (
+    ("framework/aether/src/app.rs", 3248, 3261): (
         r"^ {20}let half_received = recv_started\.is_some\(\);$",
         r"^ {20}\};$",
     ),
@@ -292,26 +292,26 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/00, docs/04 - the error enum the status mapping is exhaustive over.
     ("framework/core/src/error.rs", 5, 19): (r"pub enum AetherError \{", r"Custom\(String\),$"),
     # docs/00 - the 431/413/400 arm of the parse-error response.
-    ("framework/aether/src/app.rs", 3073, 3081): (
+    ("framework/aether/src/app.rs", 3201, 3209): (
         r"let mut err_res = match err \{",
         r"^ {32}\};$",
     ),
     # docs/00 - the close decision that follows it.
-    ("framework/aether/src/app.rs", 3082, 3082): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
+    ("framework/aether/src/app.rs", 3210, 3210): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
     # docs/00 - the handler-timeout arm: drop the handler future, answer 504, close.
-    ("framework/aether/src/serve.rs", 977, 981): (
+    ("framework/aether/src/serve.rs", 982, 986): (
         r"^ {12}None => \{$",
         r"^ {12}\}$",
     ),
     # docs/00, docs/03 - route-segment classification in the trie.
     ("framework/router/src/trie.rs", 126, 126): r"seg\.starts_with\('\{'\) && seg\.ends_with\('\}'\)",
     # docs/02 - the buffer that shrinks back after an oversized request.
-    ("framework/aether/src/app.rs", 3002, 3006): (
+    ("framework/aether/src/app.rs", 3130, 3134): (
         r"^ {32}if conn_buf\.is_empty\(\)$",
         r"^ {32}\}$",
     ),
     # docs/02 - the charge a connection's buffer carries.
-    ("framework/aether/src/app.rs", 3973, 3975): (
+    ("framework/aether/src/app.rs", 4092, 4094): (
         r"fn conn_buffer_charge\(buf: &BytesMut\) -> u64 \{",
         r"^\}$",
     ),
@@ -324,19 +324,19 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     ),
     # docs/02 - the parse loop's head and its call into the incremental parser, which the §3
     # excerpt reproduces with the request body and the error reasons deleted.
-    ("framework/aether/src/app.rs", 2506, 2718): (
+    ("framework/aether/src/app.rs", 2634, 2846): (
         r"^ {20}loop \{$",
         r"Ok\(Some\(\(req, owned_body, consumed\)\)\) => \{$",
     ),
     # docs/02 - where that loop hands its buffer forward by exactly the consumed bytes. The
     # indentation is part of the pin: the file holds a second, nested `split_to(consumed)`, and a
     # generic pin silently followed the wrong one when an insertion above shifted both.
-    ("framework/aether/src/app.rs", 2993, 2993): r"^ {32}let _ = conn_buf\.split_to\(consumed\);$",
+    ("framework/aether/src/app.rs", 3121, 3121): r"^ {32}let _ = conn_buf\.split_to\(consumed\);$",
     # docs/02 - the `Ok(None)` arm the excerpt shows as the partial-request break.
-    ("framework/aether/src/app.rs", 3033, 3033): r"^ {28}Ok\(None\) => \{$",
+    ("framework/aether/src/app.rs", 3161, 3161): r"^ {28}Ok\(None\) => \{$",
     # docs/02 - the `Err` arm the excerpt shows as 431 / 413 / 400 then close.
-    ("framework/aether/src/app.rs", 3072, 3072): r"^ {28}Err\(err\) => \{$",
-    ("framework/aether/src/app.rs", 3079, 3079): r"^ {36}AetherError::UnsupportedExpectation => Response::status\(417, aether_http::response::canonical_reason\(417\)\),",
+    ("framework/aether/src/app.rs", 3200, 3200): r"^ {28}Err\(err\) => \{$",
+    ("framework/aether/src/app.rs", 3207, 3207): r"^ {36}AetherError::UnsupportedExpectation => Response::status\(417, aether_http::response::canonical_reason\(417\)\),",
     # docs/02 - the non-incremental `parse` signature; the anchor only separates it from the
     # incremental function above, the pinned line is what makes it unambiguous.
     ("framework/http/src/parser.rs", 59, 59): r"^\s*pub fn parse\($",
@@ -357,11 +357,13 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/04, docs/10 - the project's own constant-time comparison helper.
     ("framework/security/src/constant_time.rs", 6, 6): r"pub fn constant_time_eq\(a: &\[u8\], b: &\[u8\]\) -> bool \{",
     # docs/05 - the request context the accessors are the API for.
-    ("framework/aether/src/app.rs", 471, 505): (r"pub struct RequestContext \{", r"^\}$"),
-    # docs/05 - the small-vector type behind repeated field lines.
-    ("framework/aether/src/app.rs", 317, 317): r"pub\(crate\) type HeaderLines",
+    ("framework/aether/src/app.rs", 601, 635): (r"pub struct RequestContext \{", r"^\}$"),
+    # docs/05 - the store itself: the inline entry array and the one value buffer.
+    ("framework/aether/src/app.rs", 347, 347): r"pub\(crate\) struct HeaderStore \{",
+    # docs/05 - the borrowed view over one field's lines inside the store.
+    ("framework/aether/src/app.rs", 428, 428): r"pub\(crate\) struct HeaderLines<'a> \{",
     # docs/05 - the private accessor that hands them out.
-    ("framework/aether/src/app.rs", 791, 791): r"fn lines_for\(&self, name: &str\)",
+    ("framework/aether/src/app.rs", 919, 919): r"fn lines_for\(&self, name: &str\)",
     # docs/05 - the three public writers, all delegating to one framing function.
     ("framework/http/src/response.rs", 394, 424): (
         r"pub fn write_http1_to\(&self, out: &mut BytesMut\) \{",
@@ -375,22 +377,22 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"^ {4}\}$",
     ),
     # docs/05 - its two call sites in the connection loop.
-    ("framework/aether/src/app.rs", 4109, 4109): r"response\.write_http1_to_for_request_version\(",
-    ("framework/aether/src/app.rs", 2881, 2881): r"r\.write_http1_to_for_request_version\(",
+    ("framework/aether/src/app.rs", 4228, 4228): r"response\.write_http1_to_for_request_version\(",
+    ("framework/aether/src/app.rs", 3009, 3009): r"r\.write_http1_to_for_request_version\(",
     # docs/05 - the pre-acceptance rejection path's plain writer.
-    ("framework/aether/src/app.rs", 2417, 2417): r"r\.write_http1_to\(&mut rej_buf\);",
+    ("framework/aether/src/app.rs", 2545, 2545): r"r\.write_http1_to\(&mut rej_buf\);",
     # docs/05 - the other three plain-writer exits: the 408 receive-timeout answer (now the
     # `answer_receive_timeout` helper), the parse-error response, and the 413 cap refusal. The
     # first and third lines are textually identical, so the pin's coordinate separates them.
-    ("framework/aether/src/app.rs", 4338, 4338): r"err_res\.write_http1_to\(write_buf\);",
-    ("framework/aether/src/app.rs", 3084, 3084): r"err_res\.write_http1_to\(&mut write_buf\);",
-    ("framework/aether/src/app.rs", 4387, 4387): r"err_res\.write_http1_to\(write_buf\);",
+    ("framework/aether/src/app.rs", 4457, 4457): r"err_res\.write_http1_to\(write_buf\);",
+    ("framework/aether/src/app.rs", 3212, 3212): r"err_res\.write_http1_to\(&mut write_buf\);",
+    ("framework/aether/src/app.rs", 4506, 4506): r"err_res\.write_http1_to\(write_buf\);",
     # docs/05 - the sanitiser every header value passes through.
     ("framework/http/src/response.rs", 490, 490): r"fn write_sanitized_field_value",
     # docs/07, docs/00 - the buffer budget check before a read is charged.
-    ("framework/aether/src/app.rs", 3166, 3166): r"conn_buf\.len\(\) \+ n > limits_clone\.max_header_bytes \+ limits_clone\.max_body_bytes",
+    ("framework/aether/src/app.rs", 3294, 3294): r"conn_buf\.len\(\) \+ n > limits_clone\.max_header_bytes \+ limits_clone\.max_body_bytes",
     # docs/07 - connection admission racing shutdown.
-    ("framework/aether/src/app.rs", 2348, 2355): (
+    ("framework/aether/src/app.rs", 2476, 2483): (
         r"let permit = tokio::select! \{",
         r"^ {12}\};$",
     ),
@@ -466,13 +468,13 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"^ {4}\}$",
     ),
     # FEATURE_COMPLETENESS_MATRIX - the request serial scoping the handler run as a task-local.
-    ("framework/aether/src/serve.rs", 906, 917): (
+    ("framework/aether/src/serve.rs", 911, 922): (
         r"let request_serial = ctx\.request_serial\(\);",
         r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
     ),
     # FEATURE_COMPLETENESS_MATRIX - the h2 response block charge, and the trickle floor's constant.
-    ("framework/aether/src/http2.rs", 1095, 1095): r"price_response_body\(out\.body, charge\.as_deref_mut\(\)\)",
-    ("framework/aether/src/http2.rs", 977, 977): r"const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;",
+    ("framework/aether/src/http2.rs", 1094, 1094): r"price_response_body\(out\.body, charge\.as_deref_mut\(\)\)",
+    ("framework/aether/src/http2.rs", 976, 976): r"const MIN_PROGRESS_FOR_RENEWAL: usize = 1024;",
     # FULL_FRAMEWORK_DOCUMENTATION_AR - the 64-byte arena alignment it names.
     ("framework/core/src/arena.rs", 15, 15): r"const ARENA_ALIGN: usize = 64;",
     # GETTING_STARTED_AR - the literal log line it quotes.
@@ -492,12 +494,12 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"fn mac_verifies\(&self, token: &str\) -> bool \{",
         r"^ {4}\}$",
     ),
-    ("framework/aether/src/serve.rs", 425, 462): (
+    ("framework/aether/src/serve.rs", 425, 467): (
         r"let \(csrf_refused, csrf_token, csrf_minted\) = match &self\.csrf \{",
         r"let csrf_cookie = csrf_minted\.then\(\|\| csrf_token\.clone\(\)\)\.flatten\(\);",
     ),
     # docs/09 - the facade method that installs the layer app-wide.
-    ("framework/aether/src/app.rs", 1204, 1204): (
+    ("framework/aether/src/app.rs", 1332, 1332): (
         r"pub fn enable_csrf\(mut self, csrf: CsrfTokens\) -> Self \{"
     ),
     # docs/09 section 7.6 - the signer that issues and verifies a cookie value, and the tag
