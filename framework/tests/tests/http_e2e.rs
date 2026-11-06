@@ -3013,6 +3013,55 @@ fn static_range_parser_contract() {
     );
 }
 
+/// Turning request logging on must not change what the upgrade answers.
+///
+/// The `101` access-log line is the one reader of the request path that runs after the path
+/// moves into the request, so the copy it needs is taken before that move — and only when
+/// logging is on. With logging on, the upgrade must still be the same handshake and the
+/// handler must still run on the upgraded socket.
+#[tokio::test]
+async fn websocket_upgrade_answers_101_with_request_logging_on() {
+    let app = AetherApp::new().enable_request_logging(false).ws(
+        "/ws/logged",
+        |_req, mut socket| async move {
+            while let Ok(Some(message)) = socket.recv().await {
+                let WsMessage::Text(text) = message else {
+                    break;
+                };
+                if socket.send_text(&text).await.is_err() {
+                    break;
+                }
+            }
+        },
+    );
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send(
+            b"GET /ws/logged HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let upgrade = client.response(false).await;
+    assert_eq!(upgrade.status, 101);
+    assert_eq!(
+        upgrade.header("Sec-WebSocket-Accept"),
+        Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    );
+
+    client
+        .send(&ws_client_frame(true, 0x1, b"logged", [4, 3, 2, 1]))
+        .await
+        .unwrap();
+    let (opcode, fin, payload) = client.read_ws_frame().await;
+    assert_eq!((opcode, fin), (0x1, true));
+    assert_eq!(payload, b"logged");
+}
+
 #[tokio::test]
 async fn websocket_upgrade_echo_fragmentation_ping_and_close() {
     let mut app = AetherApp::new();

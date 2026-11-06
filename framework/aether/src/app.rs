@@ -2755,9 +2755,15 @@ impl AetherServer {
                                 consumed,
                             ))) => {
                                 let (request_serial, req_id_str) = crate::app::next_request_id();
+                                // The path moves into the parts the router and the handler read.
+                                // The WebSocket upgrade's access-log line is the one reader after
+                                // that move, so its copy is taken only when logging is on; a
+                                // logged server pays the same one copy it always did.
+                                let log_path =
+                                    crate::serve::log_path_copy(logger_clone.enabled, &path_str);
                                 let parts = RequestParts {
                                     raw_uri,
-                                    path: path_str.clone(),
+                                    path: path_str,
                                     query_str,
                                     method: method_enum,
                                     param_map: HashMap::new(),
@@ -2935,7 +2941,9 @@ impl AetherServer {
                                             core.websocket_limits,
                                             conn_shutdown.clone(),
                                         );
-                                        logger_clone.log("GET", &path_str, 101, Instant::now());
+                                        if let Some(path) = &log_path {
+                                            logger_clone.log("GET", path, 101, Instant::now());
+                                        }
 
                                         let mut session = tokio::spawn(handler(ctx, socket));
                                         tokio::select! {

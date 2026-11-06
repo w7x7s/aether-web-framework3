@@ -1142,12 +1142,13 @@ fn is_safe_method(method: Method) -> bool {
     )
 }
 
-/// The path copy a request carries into post-processing.
+/// The path copy a request carries past the move into the dispatch.
 ///
-/// Only the access-log line reads the path after the parts move into the dispatch, so a core
-/// with request logging off copies nothing; a logged core pays one `String` per request for
-/// the line it is going to print.
-fn log_path_copy(enabled: bool, path: &str) -> Option<String> {
+/// Only the access-log lines read the path after the parts move, so a core with request
+/// logging off copies nothing; a logged core pays one `String` per request for the line it
+/// is going to print. Both log sites — this core's post-process and the HTTP/1 loop's
+/// WebSocket upgrade — take their copy through here, so the rule has one definition.
+pub(crate) fn log_path_copy(enabled: bool, path: &str) -> Option<String> {
     enabled.then(|| path.to_owned())
 }
 
