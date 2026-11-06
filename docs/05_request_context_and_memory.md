@@ -31,16 +31,15 @@ pub struct RequestContext {
     pub query_str: Option<String>,
     pub method: Method,
     pub params: HashMap<String, String>,
-    /// كل حقل يظهر مرة واحدة بمفتاحه كما وصل على السلك، وقيمته أول سطر منه.
-    /// القراءة من هذه الخريطة حساسة لحالة الأحرف، لذا تفضّل `header()` / `header_values()`.
-    pub headers: HashMap<String, String>,
-    /// المخزن الخاص: اسم الحقل بعد التحويل إلى أحرف صغيرة → كل أسطره بترتيب الشبكة.
+    /// اسم الحقل بعد التحويل إلى أحرف صغيرة → كل سطوره بترتيب الشبكة؛ المخزن الوحيد.
     header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     /// جسمٌ متدفّق على مسار `route_stream`: المصدر يُقرأ أثناء تنفيذ المعالج، ويبقى `body` فارغاً.
     body_stream: Option<crate::request_body::RequestBody>,
     pub request_id: String,
+    request_serial: u64,
     state: Arc<AppStateContainer>,
+    scoped_state: Option<Arc<AppStateContainer>>,
     /// مقبس TCP الذي فتح الاتصال — خاص حتى لا تُكسر بنائية الحرف الواحد عند إضافة حقل.
     peer_addr: Option<SocketAddr>,
     /// قيم خاصة بهذا الطلب فقط (`Extensions`) تملؤها الطبقات الوسيطة.
@@ -70,9 +69,11 @@ impl RequestContext {
 }
 ```
 
-> `header_multi` هو مصدر الحقيقة الوحيد لكل من `header()` و`header_values()`، وهو أيضاً ما
-> تقرأه طبقات الإطار (CORS، ضغط المحتوى، قرار `Connection: close`). خريطة `headers` العامة
-> تُبنى من نفس الحلقة ولكن بحقل واحد لكل اسم، ولا يقرأ منها أي منطق داخلي.
+> `header_multi` هو مصدر الحقيقة الوحيد: `header()` تعيد أول سطر، و`header_values()` كل
+> الأسطر بترتيب الشبكة، و`headers()` تعداد `(اسم صغير، أول سطر)` بلا ترتيب. وهو أيضاً ما
+> تقرأه طبقات الإطار (CORS، ضغط المحتوى، قرار `Connection: close`). لا حقل عام قابل
+> للكتابة: طبقة وسيطة تريد تمرير قرار إلى المعالج تستخدم `extensions_mut()`، وهي لكل طلب
+> ولا يقرأها أي فحص داخلي في الإطار.
 > الحقول `peer_addr` و`extensions` أُضيفا بعد كتابة هذه الصفحة أول مرة؛ ترك القائمة عليهما كان
 > يجعلها تصف بنيةً لم تعد موجودة.
 > و`peer_addr` يبقى عنوان المقبس أبداً؛ الهوية التي عُزي إليها الطلب تُقرأ من `ctx.client_addr()`،

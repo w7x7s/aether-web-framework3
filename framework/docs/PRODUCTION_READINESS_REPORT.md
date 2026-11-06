@@ -375,10 +375,11 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 
 ### 4.11 Duplicate headers and checked-in end-to-end tests
 
-- `RequestContext` retains all values of repeated field lines in wire order
-  (`header_values()`), while `header()` returns the first line. The public `headers` map
-  holds one entry per field, compared case-insensitively, keyed by the casing the field
-  first arrived with and valued by its first line — so it can never contradict `header()`.
+- `RequestContext` keeps one private store: every field line of the request, keyed by the
+  ASCII-lowercase field name and held in wire order. `header_values()` returns every line of
+  a name, `header()` returns the first, and `headers()` enumerates one `(lowercase name,
+  first line)` pair per field. No public map remains, so there is nothing a middleware can
+  rewrite into a second view of the request.
 - `Accept-Encoding` is negotiated across repeated field lines per RFC 9110 §5.3.
 - Added `framework/tests/tests/http_e2e.rs`: 13 raw-TCP tests that bind port 0, read the real
   address, and exercise the wire protocol, including multipart, ranges, CORS, limits, 408,
