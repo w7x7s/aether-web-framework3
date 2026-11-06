@@ -442,8 +442,6 @@ pub fn serve_static_with_range(
         RangeDecision::Ignore => {
             let mut res = Response::ok();
             res.headers.push(("Content-Type", mime.to_string()));
-            res.headers
-                .push(("Content-Length", content.len().to_string()));
             res.headers.push(("ETag", etag));
             res.headers.push(("Cache-Control", cache_control));
             res.headers.push(("Accept-Ranges", "bytes".to_string()));
@@ -576,6 +574,11 @@ mod tests {
         assert_eq!(header("Content-Range"), Some("bytes 2-5/10"));
         assert_eq!(header("Accept-Ranges"), Some("bytes"));
         assert_eq!(header("Content-Type"), Some("text/plain; charset=utf-8"));
+        assert_eq!(header("Content-Length"), None);
+        assert_eq!(
+            res.body_framing(1),
+            crate::response::BodyFraming::ContentLength(4)
+        );
     }
 
     #[test]
@@ -608,6 +611,18 @@ mod tests {
         );
         assert_eq!(full.status, 200);
         assert_eq!(full.body.len(), 10);
+        assert!(
+            !full
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "a complete static body must not store its length: {:?}",
+            full.headers
+        );
+        assert_eq!(
+            full.body_framing(1),
+            crate::response::BodyFraming::ContentLength(10)
+        );
 
         let partial = serve_static_with_range(
             "a.txt",

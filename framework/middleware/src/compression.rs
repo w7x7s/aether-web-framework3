@@ -134,7 +134,7 @@ impl CompressionMiddleware {
             Ok(body) if body.len() < original_len || !identity_ok => {
                 response.body = body;
                 response.add_header("Content-Encoding", encoding);
-                self.update_content_length(response);
+                drop_stored_content_length(response);
                 // The body is now a different representation: anything that asserted what the
                 // old bytes were, or promised them as a range, no longer describes this one.
                 strip_stale_representation_metadata(response);
@@ -169,14 +169,15 @@ impl CompressionMiddleware {
         writer.write_all(data)?;
         Ok(Bytes::from(writer.into_inner()))
     }
+}
 
-    fn update_content_length(&self, response: &mut Response) {
-        // Remove old Content-Length and add new one
-        response
-            .headers
-            .retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
-        response.add_header("Content-Length", response.body.len().to_string());
-    }
+/// A stored `Content-Length` described the identity bytes this middleware replaced; the writer
+/// measures the coded body when it frames the response, so the old claim is dropped rather than
+/// rewritten.
+fn drop_stored_content_length(response: &mut Response) {
+    response
+        .headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case("content-length"));
 }
 
 /// Replaces a response with `406 Not Acceptable` and drops the fields that described the body
@@ -923,14 +924,21 @@ mod tests {
             .read_to_end(&mut decoded)
             .unwrap();
         assert_eq!(decoded, &noise[..]);
-        let cl: Vec<&String> = response
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-            .map(|(_, v)| v)
-            .collect();
-        assert_eq!(cl.len(), 1);
-        assert_eq!(cl[0].parse::<usize>().unwrap(), response.body.len());
+        assert!(
+            !response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "the middleware stored a Content-Length: {:?}",
+            response.headers
+        );
+        let mut out = bytes::BytesMut::new();
+        response.write_http1_to(&mut out);
+        let head = String::from_utf8_lossy(&out);
+        assert!(
+            head.contains(&format!("Content-Length: {}\r\n", response.body.len())),
+            "derived Content-Length missing from: {head}"
+        );
     }
 
     #[test]
@@ -1247,9 +1255,10 @@ mod tests {
         assert_eq!(decoded, body.as_bytes());
     }
 
-    /// Gzip must round-trip, and Content-Length must match the compressed body.
+    /// Gzip must round-trip, and the wire must carry the coded body's length without the
+    /// middleware storing one: the writer measures the body when it frames the response.
     #[test]
-    fn test_gzip_round_trip_and_content_length() {
+    fn test_gzip_round_trip_and_derived_content_length() {
         use flate2::read::GzDecoder;
         use std::io::Read;
 
@@ -1264,13 +1273,54 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, body);
 
-        let cl = response
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-            .map(|(_, v)| v.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(cl.len(), 1, "Content-Length duplicated: {:?}", cl);
-        assert_eq!(cl[0].parse::<usize>().unwrap(), response.body.len());
+        assert!(
+            !response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "the middleware stored a Content-Length: {:?}",
+            response.headers
+        );
+
+        let mut out = bytes::BytesMut::new();
+        response.write_http1_to(&mut out);
+        let head = String::from_utf8_lossy(&out);
+        assert!(
+            head.contains(&format!("Content-Length: {}\r\n", response.body.len())),
+            "derived Content-Length missing from: {head}"
+        );
+    }
+
+    /// A handler that stored its own length must not leave that claim on a re-coded body: the
+    /// stored copy described the identity bytes, and the wire must carry the coded length.
+    #[test]
+    fn test_compression_drops_a_length_stored_by_the_handler() {
+        let middleware = CompressionMiddleware::default();
+        let mut response = Response::text_dynamic("hello aether ".repeat(400));
+        let identity_len = response.body.len();
+        response.add_header("Content-Length", identity_len.to_string());
+        middleware.apply(&mut response, Some("gzip"));
+
+        assert!(response.body.len() < identity_len);
+        assert!(
+            !response
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-length")),
+            "a stale stored Content-Length survived compression: {:?}",
+            response.headers
+        );
+
+        let mut out = bytes::BytesMut::new();
+        response.write_http1_to(&mut out);
+        let head = String::from_utf8_lossy(&out);
+        assert!(
+            head.contains(&format!("Content-Length: {}\r\n", response.body.len())),
+            "derived Content-Length missing from: {head}"
+        );
+        assert!(
+            !head.contains(&format!("Content-Length: {identity_len}\r\n")),
+            "the identity length was published for a coded body: {head}"
+        );
     }
 }
