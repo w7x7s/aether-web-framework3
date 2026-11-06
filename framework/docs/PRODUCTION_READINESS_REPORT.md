@@ -249,7 +249,9 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 - Added `static_dir` and `static_dir_with_cache`: async file I/O, MIME detection, strong ETag,
   `Cache-Control`, conditional GET, no directory listing, traversal protection. (Both behaviours
   named as absent there stay the default; `static_dir_with_options` opts into a listing and into
-  pre-compressed `.br`/`.gz` selection — track 97.)
+  pre-compressed `.br`/`.gz` selection — track 97.) A directory that holds an `index.html` answers
+  with that page in either mode since track 141; before it the lookup sat inside the listing
+  branch, so only a listing-enabled tree could serve a site's home page.
 - Retained earlier fixes: HEAD→GET fallback with body suppression, CORS preflight only when no
   user OPTIONS route exists, preflight requires a routable requested method, percent-decoded
   path parameters, IPv6-aware config, JSON-escaped error bodies, graceful Ctrl+C drain with
@@ -753,7 +755,9 @@ Re-measured a thirty-seventh time 2026-11-06, same method, on the tree that carr
 
 Re-measured a thirty-eighth time 2026-11-06, same method, on the tree that carries track 137's padded-signature refusal: unit **494** over 19 unit runs, integration **427** across 30 targets, doc **19** over 14 doc runs in that lane, 63 `test result:` lines, total **940 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **941**, which is 940 plus the one ignored test. Unit grew 493 -> 494 in exactly one crate — `aether-security` 66 -> 67 passed — the one unit pin this track added: a signature segment that names the canonical tag plus trailing base64 padding is refused rather than trimmed into the same credential. Integration and the doc lane held, because the one wire assertion rides inside the existing facade test and no example changed. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-137 tree, and the thirty-ninth reading below supersedes it.
 
-Re-measured a thirty-ninth time 2026-11-06, same method, on the tree that carries track 139's work ordering at the front of the request path: unit **494** over 19 unit runs, integration **428** across 30 targets, doc **19** over 14 doc runs, 63 `test result:` lines, total **941 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **942**, which is 941 plus the single ignored test. Integration grew 427 -> 428 in exactly one target — `tests/csrf.rs` 9 -> 10 — the one wire pin this track added: the rate limiter's refusal outranks the CSRF gate, so a request over budget is answered `429` rather than `403`, and a safe request the limiter refuses is handed no token. Unit held at 494 and the doc lane held at 19 over 14 runs, because this track changed no in-crate test and no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-139 tree.
+Re-measured a thirty-ninth time 2026-11-06, same method, on the tree that carries track 139's work ordering at the front of the request path: unit **494** over 19 unit runs, integration **428** across 30 targets, doc **19** over 14 doc runs in that lane, 63 `test result:` lines, total **941 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **942**, which is 941 plus the one ignored test. Integration grew 427 -> 428 in exactly one target — `tests/csrf.rs` 9 -> 10 — the one wire pin this track added: the rate limiter's refusal outranks the CSRF gate, so a request over budget is answered `429` rather than `403`, and a safe request the limiter refuses is handed no token. Unit held at 494 and the doc lane held at 19 over 14 runs, because this track changed no in-crate test and no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-139 tree, and the fortieth reading below supersedes it.
+
+Re-measured a fortieth time 2026-11-06, same method, on the tree that carries track 141's index page served with listings off: unit **494** over 19 unit runs, integration **429** across 30 targets, doc **19** over 14 doc runs, 63 `test result:` lines, total **942 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **943**, which is 942 plus the single ignored test. Integration grew 428 -> 429 in exactly one target — `tests/http_e2e.rs` 101 -> 102 — the one wire pin this track added: a directory that holds an `index.html` answers with that page whether listings are on or off, and the tree root answers there too when it ships one. Unit held at 494 and the doc lane held at 19 over 14 runs, because this track changed no in-crate test and no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-141 tree.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -1137,7 +1141,7 @@ lockfile. No dependency was removed.
 **What is checked in is the evidence.** Everything below is in the repository and survives any
 cleanup of scratch files:
 
-- `framework/tests/tests/http_e2e.rs` — 101 raw-socket HTTP/1.1 end-to-end tests (recounted
+- `framework/tests/tests/http_e2e.rs` — 102 raw-socket HTTP/1.1 end-to-end tests (recounted
   2026-11-05 on the track-132 tree from the target's `test result:` line; 52 after track 75 added the wire-budget boundary
   test that serves a 1-byte-chunk upload at 350,879 payload bytes and refuses it at 350,880, then 53
   after track 84's receive-budget test that trickles a body past the handler timeout, then 73 across
