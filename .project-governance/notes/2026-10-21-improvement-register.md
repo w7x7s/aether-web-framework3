@@ -9129,3 +9129,41 @@ The reading is flat, and that is the expected result: the counted `GET /plaintex
 - Make the writer skip a stored length instead of dropping it at the producer - refused: that leaves the allocation in place and keeps two authorities; the producer knows the body is complete, the writer only knows what it is given.
 
 **What this track does not claim.** No throughput, latency, CPU or memory number: the figures above are allocation counts from the harness's own global allocator counter, agent-run on this Windows box, and requests-per-second is not used. No claim that the counted route got cheaper - it did not, and the flat reading is the evidence. No claim about `FilePlan`'s stored lengths beyond naming them as the stream declaration. No cross-platform claim; PROB-0012 still blocks the Linux run.
+
+## Track 155 - copy the request path only when request logging is on
+
+**What was open.** `serve` built every request from a `parts` value, routed it, and let the router's answer borrow the path: `MatchResult::Found` carries `PathParams<'a>`, a `SmallVec` of `Param<'a>` whose values point into `parts.path`. That borrow lives until the end of the serving scope, which is past the point where `parts` moves into the dispatch, so the compiler forced a `String` copy of the path on every request (`let path_str = parts.path.clone();`) purely to end the borrow. The path has six pre-dispatch readers - routing, the CSRF exemption, the `OPTIONS *` check, the preflight routable check, the OPTIONS fallback's `Allow` header and the 405 `Allow` header - and one post-move reader: the access-log line. The copy was paid by every response, including the benchmark's `GET /plaintext`, for a line that is off by default (`LoggerMiddleware::enabled` derives `false`; the benchmark never enables it).
+
+**The fix.** The path is now read by borrow everywhere before the dispatch: the eight former `&path_str` uses became `&parts.path`. The borrow is ended at the router's answer instead, by `OwnedRoute::from_match`, which copies the captures out of the borrowed path into the same `HashMap` the dispatch arm always built - the param map's allocation is moved to where the borrow ends, not added. With the borrow over, `parts` moves into `parts.with_params(params)` on both arms. The one reader that runs after the move, the access-log line, gets a copy only when logging is on: `log_path_copy(enabled, path) -> Option<String>`, stored as `PostFix.path: Option<&str>` and consumed by the post-processing log block (which also checks `self.logger.enabled`). The request id is still copied, because the same value has to reach both the `RequestContext` and the response's `X-Request-ID`; that copy is track 151's step 5, not this one.
+
+**Measurement after.** Same instrument, command and denominator as tracks 151, 153 and 154 (8 connections x 3000 requests, `rlbench`'s 200-per-connection warmup inside the counted window, `denom = 25600`, `counting=1`, 0 failures), three runs on the harness rebuilt against this tree:
+
+| arm | allocations/request | bytes/request |
+| --- | --- | --- |
+| Aether, before (track 154 tree) | 15.0072 - 15.0082 | 2117.87 |
+| Aether, this tree, run 1 / 2 / 3 | 14.008164 / 14.007227 / 14.008086 | 2107.885 / 2107.8675 / 2107.8825 |
+| Actix, same session | 10.0375 | 681.5475 |
+
+One allocation and ten bytes per request left the counted route - the `String` for the ten-byte `/plaintext` path and its capacity - and the three runs span 0.001 alloc/req, the instrument's own noise. The gap to Actix is now 3.97 allocs/req (was 4.97). The bytes reading is the allocation's own capacity, so it is the same removal seen from the allocator's side, not a second win.
+
+**Test.** One new unit test, `the_request_path_is_copied_only_for_the_access_log` in `serve.rs`: `log_path_copy(false, "/plaintext")` is `None` and `log_path_copy(true, "/plaintext")` is `Some("/plaintext")`. Behaviour that the borrow rewrite could have changed is already pinned: `OwnedRoute::from_match` percent-decodes each captured value (the extractor tests read a decoded `path_string`), it carries the 405 bitmask into the `Allow` header (`a_405_allow_header_names_the_methods_the_server_answers`), and the `OPTIONS *`, preflight and HEAD paths are covered by their existing wire tests. All of them stayed green through the rewrite.
+
+**Sensitivity: mutant runs.** Three injections, each killed by exactly the intended test and each restored before the next, with the restored file compared byte-for-byte against a saved copy:
+- Skipping `percent_decode` in `OwnedRoute::from_match` was killed by the extractor tests that read a decoded `path_string`.
+- Returning a zero bitmask from the `MethodNotAllowed` arm was killed by `a_405_allow_header_names_the_methods_the_server_answers`.
+- Making `log_path_copy` copy unconditionally (dropping the `enabled` check) was killed by the new `the_request_path_is_copied_only_for_the_access_log`.
+
+No negative survived.
+
+**Census.** 958 passed / 0 failed / 1 ignored over 64 `test result:` lines - unit 507 over 19 unit runs (`aether` 106, one more than its 105 for the new test; `aether-http` 117 including 1 ignored), integration 430 across 30 targets, doc 21 over 15 doc runs - cite 112 citations in 16 live documents over 77 distinct spans and 0 findings, name pass 390 qualified / 1455 bare (36 sheltered by 30 reasons, 10 attributed, 1 exempted), evidence 36 documents, counts 6 documents, govtests 173.
+
+**Coordinates.** Five pinned spans moved with the edit and every one was re-derived, not guessed: `docs/00_framework_specification_ar.md` and `_en.md` cite the handler-timeout arm at `serve.rs:972-977`, now `973-978`; `docs/04_security_and_rfc9112.md` and `docs/09_api_reference.md` cite the CSRF block at `serve.rs:422-459`, now `425-462`; `FEATURE_COMPLETENESS_MATRIX.md` cites the request serial crossing `tokio::spawn` at `aether/src/serve.rs:905-912`, now `906-913`. The three `PINS` tuples in `cite_check.py` were moved with them. The six count documents and both READMEs were re-derived for 958 / 507 / `aether` 106 / running 959, and the readiness report's forty-sixth reading records the new lane split; the forty-fifth is kept, reworded only enough that the gate reads one live sentence.
+
+**Refused alternatives.**
+- Keep the always-on path clone - refused: it allocates on every request, the benchmark's included, for a line that is off by default and whose only post-move reader is that line.
+- Make the router return owned params - refused: that changes the public `MatchResult` contract and moves an allocation into every caller of the router, including callers that never read a capture; the conversion belongs at the point where this core's borrow has to end.
+- Clone the path again just to keep the dispatch code unchanged - refused: that is the defect, not a neutral refactor.
+- Gate the request-id copy the same way - refused here: the id reaches two owners (the context and the response header), so it is copied rather than moved; removing it needs the interned id, which is track 151's step 5.
+- Share one `Arc<str>` path between the parts and the log line - refused: it replaces a `String` with a refcounted handle, still one allocation, and adds a pointer chase to the log path.
+
+**What this track does not claim.** No throughput, latency, CPU or memory number: the figures above are allocation counts from the harness's own global allocator counter, agent-run on this Windows box, with Actix measured in the same session; requests-per-second is not used. No claim that the access-log path is cheaper when logging is on - it pays the same one `String` it always did. No claim that every remaining allocation on the counted route is now removed; the gap to Actix is 3.97 allocs/req and the next step, track 151's zero-copy header store, is still open. No cross-platform claim; PROB-0012 still blocks the Linux run.
