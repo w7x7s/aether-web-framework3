@@ -1419,7 +1419,8 @@ impl Drop for StreamCharge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{AppStateContainer, AsyncHandlerFn};
+    use crate::app::AppStateContainer;
+    use crate::handler::HandlerEntry;
     use crate::scheduling::{CONN_BASE_MEMORY, SchedulingLayer};
 
     use aether_middleware::LoggerMiddleware;
@@ -1653,28 +1654,28 @@ mod tests {
         let mut router = RadixRouter::new();
         router.add_route(Method::Get, "/stall-body", 0);
         router.add_route(Method::Get, "/progress-body", 1);
-        let mut handlers: HashMap<u32, AsyncHandlerFn> = HashMap::new();
+        let mut handlers: HashMap<u32, HandlerEntry> = HashMap::new();
         handlers.insert(
             0,
-            Arc::new(|_ctx: crate::app::RequestContext| {
+            HandlerEntry::Async(Arc::new(|_ctx: crate::app::RequestContext| {
                 Box::pin(async {
                     AetherResponse::bytes(
                         Bytes::from(vec![b'x'; STALLED_BODY]),
                         "application/octet-stream",
                     )
                 })
-            }),
+            })),
         );
         handlers.insert(
             1,
-            Arc::new(|_ctx: crate::app::RequestContext| {
+            HandlerEntry::Async(Arc::new(|_ctx: crate::app::RequestContext| {
                 Box::pin(async {
                     AetherResponse::bytes(
                         Bytes::from(vec![b'y'; PROGRESSING_BODY]),
                         "application/octet-stream",
                     )
                 })
-            }),
+            })),
         );
         let server_allow = allow_for(&router);
         let core = Arc::new(ServiceCore {
@@ -1858,19 +1859,19 @@ mod tests {
     /// A route that answers with `body` bytes held in a `body + spare` allocation. The spare
     /// capacity is what separates a length-based charge from a block-based one: only the block
     /// is what the allocator reserves.
-    fn body_router(body: usize, spare: usize) -> (RadixRouter, HashMap<u32, AsyncHandlerFn>) {
+    fn body_router(body: usize, spare: usize) -> (RadixRouter, HashMap<u32, HandlerEntry>) {
         let mut router = RadixRouter::new();
         router.add_route(Method::Get, "/body", 0);
-        let mut handlers: HashMap<u32, AsyncHandlerFn> = HashMap::new();
+        let mut handlers: HashMap<u32, HandlerEntry> = HashMap::new();
         handlers.insert(
             0,
-            Arc::new(move |_ctx: crate::app::RequestContext| {
+            HandlerEntry::Async(Arc::new(move |_ctx: crate::app::RequestContext| {
                 Box::pin(async move {
                     let mut block = Vec::with_capacity(body + spare);
                     block.resize(body, b'x');
                     AetherResponse::bytes(Bytes::from(block), "application/octet-stream")
                 })
-            }),
+            })),
         );
         (router, handlers)
     }
@@ -1880,7 +1881,7 @@ mod tests {
     fn scheduled_core(
         layer: &Arc<SchedulingLayer>,
         router: RadixRouter,
-        handlers: HashMap<u32, AsyncHandlerFn>,
+        handlers: HashMap<u32, HandlerEntry>,
         write_timeout: Duration,
     ) -> Arc<ServiceCore> {
         let server_allow = allow_for(&router);

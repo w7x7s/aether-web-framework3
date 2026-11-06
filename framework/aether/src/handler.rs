@@ -12,8 +12,52 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use crate::app::{BoxFutureResponse, IntoResponse, RequestContext};
+use aether_http::response::Response;
+
+use crate::app::{AsyncHandlerFn, BoxFutureResponse, IntoResponse, RequestContext};
 use crate::extract::{FromRequest, FromRequestParts};
+
+/// A route body registered from a synchronous closure: it answers in one call, with no await.
+pub(crate) type SyncHandlerFn = Arc<dyn Fn(RequestContext) -> Response + Send + Sync + 'static>;
+
+/// A registered route body, kept in the shape it was registered in.
+///
+/// A synchronous route is not erased into a boxed future at registration. The box would carry
+/// the whole request context, and it buys nothing on the dispatch path: [`Self::run`] invokes
+/// the closure on the first poll — the same point at which the erased shape's boxed future
+/// calls it. Both arms therefore run inside the request scope and the panic guard, which exist
+/// around the poll and around nothing else. A route whose chain has middleware is erased once
+/// by [`Self::into_async`], because the continuation a middleware receives is a boxed future.
+#[derive(Clone)]
+pub(crate) enum HandlerEntry {
+    Sync(SyncHandlerFn),
+    Async(AsyncHandlerFn),
+}
+
+impl HandlerEntry {
+    /// Answer one request.
+    ///
+    /// The sync arm calls its closure here, on the poll rather than when the future is built:
+    /// a panic in a sync handler is the dispatch guard's to catch exactly like one in an async
+    /// handler, and the handler deadline covers the call.
+    pub(crate) async fn run(self, ctx: RequestContext) -> Response {
+        match self {
+            HandlerEntry::Sync(handler) => handler(ctx),
+            HandlerEntry::Async(handler) => handler(ctx).await,
+        }
+    }
+
+    /// The erased shape, for a route whose chain has middleware: the chain's continuation is
+    /// typed as a boxed future, so its terminal has to be one too.
+    pub(crate) fn into_async(self) -> AsyncHandlerFn {
+        match self {
+            HandlerEntry::Async(handler) => handler,
+            HandlerEntry::Sync(handler) => {
+                Arc::new(move |ctx| Box::pin(std::future::ready(handler(ctx))))
+            }
+        }
+    }
+}
 
 /// An async handler callable with an extracted argument tuple `Args`.
 pub trait Handler<Args>: Send + Sync + 'static {

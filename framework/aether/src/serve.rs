@@ -35,16 +35,16 @@ use aether_security::{CspNonce, CsrfToken, CsrfTokens};
 use aether_websocket::{HandshakeError, WebSocketLimits};
 
 use crate::app::{
-    AppStateContainer, AsyncHandlerFn, HandlerGuard, MiddlewareEntry, RequestContext, RequestParts,
-    WsHandlerFn, connection_has_token, header_first, header_joined, header_value_multi,
-    wrap_with_middleware,
+    AppStateContainer, HandlerGuard, MiddlewareEntry, RequestContext, RequestParts, WsHandlerFn,
+    connection_has_token, header_first, header_joined, header_value_multi, wrap_with_middleware,
 };
+use crate::handler::HandlerEntry;
 use crate::transport::Stream;
 
 /// Everything a protocol frontend needs to serve a request, shared across connections.
 pub(crate) struct ServiceCore {
     pub router: RadixRouter,
-    pub handlers: HashMap<u32, AsyncHandlerFn>,
+    pub handlers: HashMap<u32, HandlerEntry>,
     /// The routes registered to consume their request body as it arrives. Empty for an app that
     /// never calls `route_stream`, and the HTTP/1 loop reads that emptiness first: a route that is
     /// not streaming keeps the buffered path byte for byte, including its cost.
@@ -641,12 +641,12 @@ impl ServiceCore {
                             // The terminal cannot answer — the `101` is synthesized by the
                             // frontend — so it takes the request out of the response path and
                             // returns the one status that means "the chain let me through".
-                            let terminal: AsyncHandlerFn = {
+                            let terminal: HandlerEntry = {
                                 let handed_off = Arc::clone(&handed_off);
-                                Arc::new(move |ctx| {
+                                HandlerEntry::Async(Arc::new(move |ctx| {
                                     *handed_off.lock().unwrap() = Some(ctx);
                                     Box::pin(async { Response::status(101, "Switching Protocols") })
-                                })
+                                }))
                             };
                             let middleware = self
                                 .ws_middleware
@@ -874,13 +874,13 @@ impl ServiceCore {
     /// write, which the caller turns into [`ServeOutcome::ClientGone`].
     async fn dispatch(
         &self,
-        handler: &AsyncHandlerFn,
+        handler: &HandlerEntry,
         parts: RequestParts,
         state: &Arc<AppStateContainer>,
         watch: &mut dyn PeerWatch,
         nonce: Option<&CspNonce>,
     ) -> Option<Response> {
-        let handler = Arc::clone(handler);
+        let handler = handler.clone();
         // Handler execution admission (opt-in scheduling): bounded concurrent handlers,
         // 503 on overflow. Handlers are indivisible — never preempted.
         let body_mem = parts.body.len() as u64 + 16_384;
@@ -919,7 +919,7 @@ impl ServiceCore {
         let mut handler_run = std::pin::pin!(async move {
             // Success must count as completed so handler runs feed the adaptive baselines;
             // on panic or cancellation the guard still releases via Drop.
-            let result = crate::diagnostics::within_request(request_serial, handler(ctx)).await;
+            let result = crate::diagnostics::within_request(request_serial, handler.run(ctx)).await;
             if let Some(g) = guard {
                 g.complete();
             }

@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use tokio::signal;
 
 use crate::config::AetherConfig;
-use crate::handler::Handler;
+use crate::handler::{Handler, HandlerEntry, SyncHandlerFn};
 use crate::static_dir::{StaticDirOptions, StaticRequest};
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1091,18 +1091,18 @@ fn attach_state_entry(overlay: Arc<AppStateContainer>) -> MiddlewareEntry {
 /// Build the dispatch chain for one route: wrap `handler` with `middleware` so that the
 /// first middleware in the list runs first on the request path.
 pub(crate) fn wrap_with_middleware(
-    handler: AsyncHandlerFn,
+    handler: HandlerEntry,
     middleware: &[MiddlewareEntry],
-) -> AsyncHandlerFn {
+) -> HandlerEntry {
     let mut next = handler;
     for mw in middleware.iter().rev() {
         let mw = Arc::clone(mw);
-        let inner = next;
-        next = Arc::new(move |ctx| {
+        let inner = next.into_async();
+        next = HandlerEntry::Async(Arc::new(move |ctx| {
             let mw = Arc::clone(&mw);
             let inner = Arc::clone(&inner);
             mw(ctx, inner)
-        });
+        }));
     }
     next
 }
@@ -1110,7 +1110,7 @@ pub(crate) fn wrap_with_middleware(
 /// كائن تطبيق Aether الأساسي والمسؤول عن إدارة المسارات، البرمجيات الوسيطة، وحلقة تشغيل الخادم.
 pub struct AetherApp {
     router: RadixRouter,
-    handlers: HashMap<u32, AsyncHandlerFn>,
+    handlers: HashMap<u32, HandlerEntry>,
     ws_handlers: HashMap<u32, WsHandlerFn>,
     /// The middleware chain a WebSocket route must clear before its handshake is validated.
     /// Stored per route and unfolded at serve time, because the chain's terminal here hands the
@@ -1498,11 +1498,11 @@ impl AetherApp {
         let id = self.next_id;
         self.next_id += 1;
         self.router.add_route(method, path, id);
-        let handler = Arc::new(handler);
-        let handler: AsyncHandlerFn = Arc::new(move |ctx| {
-            let h = Arc::clone(&handler);
-            Box::pin(async move { h(ctx).into_response() })
-        });
+        let handler: SyncHandlerFn = Arc::new(move |ctx| handler(ctx).into_response());
+        // A middleware-free sync route keeps this closure instead of erasing it into a future:
+        // the erased shape captures the whole request context into a heap block, and the call
+        // lands on the first poll either way, so the block buys nothing.
+        let handler = HandlerEntry::Sync(handler);
         let mut chain = Vec::with_capacity(self.user_middleware.len() + scoped.len());
         chain.extend(self.user_middleware.iter().map(Arc::clone));
         chain.extend(scoped.iter().map(Arc::clone));
@@ -1596,7 +1596,7 @@ impl AetherApp {
         chain.extend(scoped.iter().map(Arc::clone));
         self.handlers.insert(
             id,
-            wrap_with_middleware(crate::handler::erase(handler), &chain),
+            wrap_with_middleware(HandlerEntry::Async(crate::handler::erase(handler)), &chain),
         );
         if streamed {
             self.streaming_routes.insert(id);
@@ -5386,7 +5386,7 @@ mod tests {
         });
 
         let chain = app.handlers.get(&scoped_id).expect("the scoped route");
-        chain(bare_ctx(&app_container())).await;
+        chain.clone().run(bare_ctx(&app_container())).await;
         assert_eq!(
             seen.lock().unwrap().clone(),
             vec!["app", "scoped", "scoped"],
@@ -5506,5 +5506,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A middleware-free sync route keeps its closure instead of erasing it into a boxed future.
+    /// The erased shape carries the whole request context in the box, so the registration shape
+    /// is what makes the route body cost no heap block; a route with middleware still needs the
+    /// erased form, because the chain's continuation is typed as a boxed future.
+    #[test]
+    fn a_sync_route_keeps_its_body_only_without_middleware() {
+        let plain = AetherApp::new().get("/plain", |_ctx: RequestContext| Response::text("ok"));
+        assert_eq!(plain.handlers.len(), 1, "one route, one entry");
+        assert!(
+            matches!(plain.handlers.values().next(), Some(HandlerEntry::Sync(_))),
+            "a route with no middleware must keep the sync body"
+        );
+
+        let guarded = AetherApp::new().route_sync_with(
+            Method::Get,
+            "/guarded",
+            |req: RequestContext, next: Next| async move { next(req).await },
+            |_ctx: RequestContext| Response::text("ok"),
+        );
+        assert!(
+            matches!(
+                guarded.handlers.values().next(),
+                Some(HandlerEntry::Async(_))
+            ),
+            "a route with middleware hands its body to the chain as an erased future"
+        );
+    }
+
+    /// The sync body runs on the first poll of its future, not when the future is built.
+    /// Dispatch relies on this: it builds the future where no request scope or panic guard is
+    /// active and polls it inside both, so a call that ran before the poll would leave the
+    /// scope and escape the guard.
+    #[test]
+    fn a_sync_route_answers_on_the_first_poll_not_when_its_future_is_built() {
+        static RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let app = AetherApp::new().get("/sync", |_ctx: RequestContext| {
+            RAN.store(true, Ordering::SeqCst);
+            Response::text("ok")
+        });
+        let entry = app
+            .handlers
+            .values()
+            .next()
+            .expect("the registered route")
+            .clone();
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut run = std::pin::pin!(entry.run(bare_ctx(&app_container())));
+        assert!(
+            !RAN.load(Ordering::SeqCst),
+            "building the dispatch future must not run the handler"
+        );
+        let response = match run.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(response) => response,
+            std::task::Poll::Pending => panic!("a sync route has nothing to await"),
+        };
+        assert!(
+            RAN.load(Ordering::SeqCst),
+            "the first poll must run the handler"
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(&response.body[..], b"ok");
     }
 }
