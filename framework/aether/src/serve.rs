@@ -904,19 +904,22 @@ impl ServiceCore {
             ctx.extensions_mut().insert(nonce.clone());
         }
         let request_serial = ctx.request_serial();
-        let mut task_handle = tokio::spawn(async move {
+        // The handler runs on this task rather than on a spawned one: a task box is a
+        // per-request allocation and a scheduling hop, and nothing the spawn bought is lost
+        // here. `poll_catching_unwind` catches a panic instead of letting it unwind through the
+        // connection loop, the deadline and the peer's departure end the future where `abort`
+        // used to, and the guard still completes on success and releases through `Drop` on every
+        // other exit. The task-local scope fits exactly as it did inside the spawned task: it
+        // follows this task, and the handler's error conversion runs inside it.
+        let mut handler_run = std::pin::pin!(async move {
             // Success must count as completed so handler runs feed the adaptive baselines;
-            // on panic or abort the guard still releases via Drop.
-            //
-            // The scope has to live inside the spawned task: a task-local does not cross
-            // `tokio::spawn`, and the handler's error conversion runs in here.
+            // on panic or cancellation the guard still releases via Drop.
             let result = crate::diagnostics::within_request(request_serial, handler(ctx)).await;
             if let Some(g) = guard {
                 g.complete();
             }
             result
         });
-        let abort_handle = task_handle.abort_handle();
         // The handler deadline is built once and reused: a body that streams in must not restart
         // the handler's budget on every pump step.
         let handler_deadline = tokio::time::sleep(self.limits.request_timeout);
@@ -957,13 +960,14 @@ impl ServiceCore {
                 biased;
                 wake = connection => {
                     if wake == ConnectionWake::Gone {
-                        abort_handle.abort();
                         return None;
                     }
                     // The body reached its terminal state (or its deadline fired) and the handler
                     // is still running: keep waiting for it under the handler deadline.
                 }
-                result = &mut task_handle => break Some(result),
+                result = std::future::poll_fn(|cx| poll_catching_unwind(handler_run.as_mut(), cx)) => {
+                    break Some(result);
+                }
                 _ = &mut handler_deadline => break None,
             }
         };
@@ -971,7 +975,6 @@ impl ServiceCore {
             Some(Ok(r)) => Some(r),
             Some(Err(_)) => Some(Response::status(500, "Internal Server Error")),
             None => {
-                abort_handle.abort();
                 let mut r = Response::status(504, "Gateway Timeout");
                 r.headers.push(("Connection", "close".to_string()));
                 Some(r)
@@ -1067,6 +1070,22 @@ impl ServiceCore {
                 fix.logger_start,
             );
         }
+    }
+}
+
+/// Poll a handler future one step, turning an unwind into `Err` so a handler panic costs one
+/// response instead of the connection task.
+///
+/// The caller drops the future as soon as this returns `Err`: a future that panicked is never
+/// polled again, and its `Drop` is what releases the handler guard and the request's state.
+fn poll_catching_unwind<F: std::future::Future>(
+    fut: Pin<&mut F>,
+    cx: &mut Context<'_>,
+) -> Poll<Result<F::Output, Box<dyn std::any::Any + Send>>> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fut.poll(cx))) {
+        Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
+        Ok(Poll::Pending) => Poll::Pending,
+        Err(payload) => Poll::Ready(Err(payload)),
     }
 }
 

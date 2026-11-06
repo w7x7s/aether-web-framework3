@@ -276,7 +276,7 @@ async fn handler_timeout_releases_its_slot() {
         &resp[..resp.len().min(60)]
     );
 
-    // The aborted handler task drops its guard asynchronously; wait briefly.
+    // The handler future is dropped on the timeout path; allow the guard's release to settle.
     for _ in 0..50 {
         if server.layer.resources().active_handlers == 0 {
             break;

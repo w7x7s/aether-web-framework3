@@ -1738,7 +1738,7 @@ mod tests {
             .uri(format!("http://{addr}/stall-body"))
             .body(())
             .expect("request");
-        // The client never releases this stream's receive capacity, so its handler task parks on
+        // The client never releases this stream's receive capacity, so the handler parks on
         // `poll_capacity` from the first window on.
         let (stalled_response, stalled_hold) =
             sender.send_request(request, true).expect("send request");

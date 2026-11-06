@@ -8,7 +8,7 @@ For maximum throughput and minimal tail latency:
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-# Not "abort": a handler runs in a spawned task and `serve.rs` maps its JoinError to a 500 for
+# Not "abort": `serve.rs` catches a panicking handler with `catch_unwind` and answers 500 for
 # that one request. With panic="abort" the whole process dies instead, and the tested guarantee
 # `handler_panics_are_isolated_to_one_response` cannot hold. This is the same value the
 # workspace's own `[profile.release]` selects.

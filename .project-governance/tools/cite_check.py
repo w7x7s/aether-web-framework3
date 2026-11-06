@@ -298,8 +298,8 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     ),
     # docs/00 - the close decision that follows it.
     ("framework/aether/src/app.rs", 3082, 3082): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
-    # docs/00 - the handler-timeout arm: abort the task, answer 504, close.
-    ("framework/aether/src/serve.rs", 973, 978): (
+    # docs/00 - the handler-timeout arm: drop the handler future, answer 504, close.
+    ("framework/aether/src/serve.rs", 977, 981): (
         r"^ {12}None => \{$",
         r"^ {12}\}$",
     ),
@@ -465,8 +465,8 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"fn error_detail\(&self\) -> Option<String> \{",
         r"^ {4}\}$",
     ),
-    # FEATURE_COMPLETENESS_MATRIX - the request serial crossing `tokio::spawn` as a task-local.
-    ("framework/aether/src/serve.rs", 906, 913): (
+    # FEATURE_COMPLETENESS_MATRIX - the request serial scoping the handler run as a task-local.
+    ("framework/aether/src/serve.rs", 906, 917): (
         r"let request_serial = ctx\.request_serial\(\);",
         r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
     ),

@@ -6,8 +6,8 @@
 //! 1. **Connection admission** — bounded queue + rejection (503) instead of the
 //!    default unbounded blocking wait on the connection semaphore.
 //! 2. **Handler execution admission** — a per-handler permit taken *before* the
-//!    handler task is spawned. Handlers are indivisible: the scheduler never
-//!    pretends to preempt one; it only bounds how many run at once.
+//!    handler runs. Handlers are indivisible: the scheduler never pretends to
+//!    preempt one; it only bounds how many run at once.
 //! 3. **Divisible work driver** ([`SchedulingLayer::run_slices`]) — for caller
 //!    code with explicit safe yield points; the only place where the adaptive
 //!    tree's per-round work quotas actually slice execution.

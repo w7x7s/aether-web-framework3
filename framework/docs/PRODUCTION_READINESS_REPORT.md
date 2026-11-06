@@ -296,9 +296,10 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
 ### 4.5 Panic isolation (`framework/Cargo.toml`)
 
 - Release profile changed from `panic = "abort"` to `"unwind"`, with a comment explaining why:
-  the spawned handler's `JoinError` becomes a 500 for that request; abort would kill every
-  connection in the process. Verified on the release probe: `/panic` returns 500 and the
-  server keeps serving.
+  a panicking handler must cost one response (500), not the whole process. Verified on the release
+  probe: `/panic` returns 500 and the server keeps serving. Track 157 moved the mechanism from a
+  spawned task's `JoinError` to a `catch_unwind` around the inline handler run; `unwind` is
+  load-bearing either way.
 
 ### 4.6 WebSocket (`websocket/src/{lib,handshake,connection}.rs`, `aether/src/app.rs`)
 
@@ -871,8 +872,9 @@ for optimization.
 ### 6.3 Interpretation and rejected optimizations
 
 - **The server is CPU-bound before the client at c=8.** ~0.13 ms of server CPU per hello-world
-  request is high; per-request `tokio::spawn` + timeout, request-id formatting, header
-  `HashMap` allocation, param map, and body copy are the structural costs. They were
+  request is high; the per-request handler task box (removed in track 157, measured at one
+  allocation and 640 bytes per request), request-id formatting, header `HashMap` allocation,
+  param map, and body copy are the structural costs. The remaining items were
   identified but **not** optimized further because no isolated before/after measurement was
   available and a late restructuring would risk correctness.
 - **`panic = "abort"` was rejected** despite saving 266–333 KB: it sacrifices per-request
@@ -1150,7 +1152,8 @@ lockfile. No dependency was removed.
    proves it covers this chain, is current and is signed; both offline, refreshed by reload). (Host
    validation and rate limiting landed on 2026-10-20 too.)
 9. Performance work driven by isolated before/after measurements: request-id formatting,
-   header map allocation, handler spawn/timeout structure, and wire-size reduction.
+   header map allocation, handler spawn/timeout structure (the per-request spawn was removed in
+   track 157), and wire-size reduction.
 10. ~~Run the fuzz target for a sustained period.~~ **Closed 2026-10-30 (track 102b):** the
     in-repo runner (12 seeds, seeded mutation, outcome buckets, crash artifacts) completed
     15 843 328 executions in 120.011 s at seed 20261030 with 0 crashes, and caught a

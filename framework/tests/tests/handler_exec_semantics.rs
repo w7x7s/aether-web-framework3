@@ -1,14 +1,15 @@
 //! Stage 0: wire-level contract tests for handler EXECUTION semantics.
 //!
-//! These tests pin how the serve path runs handlers today — spawn + timeout,
+//! These tests pin how the serve path runs handlers today — inline + deadline,
 //! abort-vs-completion, panic isolation, disconnect behaviour, and drain
 //! behaviour — as observable HTTP/wire facts. They are the behavioural
-//! contract any execution-path change (e.g. an inline fast path) must keep
+//! contract any execution-path change (e.g. a spawned fast path) must keep
 //! passing. Where the current behaviour is itself a documented compromise
 //! (blocking sync handlers are never preempted; a disconnect cancels an
 //! async handler at its next await point but cannot preempt a blocking one;
-//! drain aborts the connection but its spawned handler task finishes as an
-//! orphan), the test records that compromise explicitly.
+//! drain aborts the connection and the handler with it, so no work outlives a
+//! response that can never be delivered), the test records that compromise
+//! explicitly.
 
 use aether::prelude::*;
 use std::net::SocketAddr;
@@ -279,18 +280,15 @@ async fn async_handler_over_timeout_is_aborted_with_504_and_close() {
     server.stop().await;
 }
 
-/// CONTRACT: a SYNC handler that blocks the worker past `max_request_time`
-/// is NEVER preempted, and the wire stays coherent either way. Which answer
-/// the client gets is race-dependent in the current build — verified, not
-/// assumed: the handler task is spawned into the connection task's own
-/// worker slot, and while that worker blocks inside the handler poll it
-/// cannot process ITS timer shard, so the 504 may only arm after the handler
-/// already returned (late 200). When another worker owns the armed sleep,
-/// the client sees 504 + `Connection: close`. Both are legal; neither may
-/// desync or hang the connection, and the blocking handler always runs to
-/// completion (an abort cannot interrupt an in-flight poll).
+/// CONTRACT: a SYNC handler that blocks inside its own poll past `max_request_time`
+/// is NEVER preempted, and the wire stays coherent. The handler runs inline in the
+/// connection's dispatch, so its deadline is only observed between polls: a blocking
+/// handler always runs to completion, and the response it produced is the one served —
+/// a late 200, with the keep-alive connection still sound. The async counterpart, where
+/// the deadline does interleave at an await point, is
+/// `async_handler_over_timeout_is_aborted_with_504_and_close`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
+async fn blocking_sync_handler_over_the_deadline_completes_and_is_never_preempted() {
     let config = AetherConfig {
         max_request_time: Duration::from_millis(150),
         ..AetherConfig::default()
@@ -317,38 +315,18 @@ async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
         "the wire must reach a terminal response; took {:?}",
         started.elapsed()
     );
-    match response.status {
-        504 => {
-            assert_eq!(
-                response.header("Connection"),
-                Some("close"),
-                "a 504 must instruct the client to abandon the socket"
-            );
-            client.expect_closed().await;
-        }
-        200 => {
-            // Late-but-complete: the blocked worker could not arm its timer
-            // shard in time. The keep-alive connection must still be sound.
-            client.get("/ok").await;
-            assert_eq!(client.response().await.status, 200);
-        }
-        other => panic!("blocking handler must produce 200 or 504, got {other}"),
-    }
+    assert_eq!(
+        response.status, 200,
+        "the overrun deadline is only observed between polls, so the handler's own answer wins"
+    );
+    // Overrun or not, the connection is sound: the next request is served on the same socket.
+    client.get("/ok").await;
+    assert_eq!(client.response().await.status, 200);
 
-    // The handler is not cancelled by the timeout or by the closed socket, so its side
-    // effect lands — but on a loaded machine that can be later than the 504 we already
-    // answered. Poll for it instead of assuming the response and the sleep coincide.
-    let mut finished = false;
-    for _ in 0..100 {
-        if completed.load(Ordering::SeqCst) {
-            finished = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The handler ran inline to completion before dispatch could observe the deadline.
     assert!(
-        finished,
-        "documented current behaviour: the blocking handler is NOT cancelled; it always runs to completion"
+        completed.load(Ordering::SeqCst),
+        "the blocking handler is NOT preempted; it always runs to completion"
     );
 
     server.stop().await;
@@ -493,10 +471,11 @@ async fn a_client_that_stays_connected_is_not_cancelled() {
 
 /// CONTRACT: graceful shutdown with a handler still running past the drain
 /// budget aborts the CONNECTION task (client sees the socket close, no
-/// response), while the spawned handler task keeps running as an orphan and
-/// completes after `serve_with_shutdown` has already returned.
+/// response), and the handler is cancelled with it: work whose response can
+/// never be delivered does not outlive the connection, so the side effect
+/// never lands.
 #[tokio::test]
-async fn drain_timeout_aborts_connection_but_handler_finishes_orphaned() {
+async fn drain_timeout_aborts_connection_and_cancels_the_handler() {
     // Drain budget is keep_alive_timeout.min(30s); shrink it so the abort fires
     // while the handler is still mid-flight.
     let config = AetherConfig {
@@ -542,8 +521,8 @@ async fn drain_timeout_aborts_connection_but_handler_finishes_orphaned() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(
         hits.load(Ordering::SeqCst),
-        1,
-        "documented current behaviour: the handler task survives the drain as an orphan"
+        0,
+        "the handler is cancelled with its connection; the side effect must not land"
     );
 }
 

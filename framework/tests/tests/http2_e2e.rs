@@ -525,7 +525,7 @@ fn build_app(config: Option<AetherConfig>) -> AetherApp {
         response
     });
     // A handler that dies. Only the panic test asks for it, and what it proves is that the panic
-    // is contained by the task boundary the dispatch already runs every handler on.
+    // is caught by the dispatch's unwind guard instead of reaching the connection driver.
     app = app.get("/boom", |_| -> Response {
         panic!("deliberate: a panicking handler must cost one response only")
     });
