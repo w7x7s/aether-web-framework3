@@ -767,7 +767,9 @@ Re-measured a fortieth time 2026-11-06, same method, on the tree that carries tr
 
 Re-measured a forty-first time 2026-11-06, same method, on the tree that carries track 142's declared-length ceiling left to the route: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **19** over 14 doc runs in that lane, 63 `test result:` lines, total **944 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **945**, which is 944 plus the one ignored test. Unit grew 494 -> 495 in exactly one crate - `aether-http` 112 -> 113 passed - and integration grew 429 -> 430 in exactly one target - `tests/streaming_request.rs` 12 -> 13 - the two pins this track added: the streaming head applies no declared-length ceiling of its own, so a `Content-Length` over the buffered `max_body_bytes` parses at the head and streams to a route whose `max_stream_body_bytes` allows it, while the buffered entry points still refuse the same bytes against their own ceiling. The doc lane held at 19 over 14 runs, because this track changed no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-142 tree, and the forty-second reading below supersedes it.
 
-Re-measured a forty-second time 2026-11-06, same method, on the tree that carries the 0.2 API pass — PROB-0011's by-value builders and PROB-0005's one header store: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **21** over 15 doc runs, 64 `test result:` lines, total **946 passed / 0 failed / 1 ignored**. The cross-check agrees: the 64 `running N tests` lines sum to **947**, which is 946 plus the single ignored test. The doc lane grew 19 -> 21 in one crate — `aether` 15 -> 17 — the two doctests this slice added: a `no_run` example on `tls_from_files` and the `compile_fail` pin that `RequestContext` has no `headers` field. Its run count went 14 -> 15 because the crate's `compile_fail` example is compiled as a second doctest binary. Unit and integration held: the tests this slice rewrote replaced existing entries — `header_keys_are_lowercased_and_the_first_line_wins` became `repeated_lines_share_one_lowercase_key`, and the header-map upgrade test became `a_middleware_cannot_grant_or_revoke_a_websocket_upgrade` — so no test count moved outside the doc lane. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-143 tree.
+Re-measured a forty-second time 2026-11-06, same method, on the tree that carries the 0.2 API pass — PROB-0011's by-value builders and PROB-0005's one header store: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **21** over 15 doc runs, and 64 `test result:` lines, total **946 passed / 0 failed / 1 ignored**. The cross-check agrees: the 64 `running N tests` lines sum to **947**, the 946 total above plus the single ignored test. The doc lane grew 19 -> 21 in one crate — `aether` 15 -> 17 — the two doctests this slice added: a `no_run` example on `tls_from_files` and the `compile_fail` pin that `RequestContext` has no `headers` field. Its run count went 14 -> 15 because the crate's `compile_fail` example is compiled as a second doctest binary. Unit and integration held: the tests this slice rewrote replaced existing entries — `header_keys_are_lowercased_and_the_first_line_wins` became `repeated_lines_share_one_lowercase_key`, and the header-map upgrade test became `a_middleware_cannot_grant_or_revoke_a_websocket_upgrade` — so no test count moved outside the doc lane. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-143 tree, and the forty-third reading below supersedes it.
+
+Re-measured a forty-third time 2026-11-06, same method, on the tree that carries track 151's header-name interning and single-allocation request id: unit **501** over 19 unit runs, integration **430** across 30 targets, doc **21** over 15 doc runs, 64 `test result:` lines, total **952 passed / 0 failed / 1 ignored**. The cross-check agrees: the 64 `running N tests` lines sum to **953**, which is 952 plus the single ignored test. Unit grew 495 -> 501 in one crate — `aether` 99 -> 105 — the six unit tests this track added in `app.rs`: four pin the interned field-name table (lowercase unique tokens, a known name borrowed whatever its wire casing, an unknown name owned lowercase, near misses not interned), one pins two spellings of a name to one store key, and one pins the request-id buffer capacity against the longest id the format can produce. Integration and the doc lane held, because this track added no wire test and no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-151 tree.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -796,7 +798,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:981`; PROB-0022, closed).
+`framework/aether/src/http2.rs:977`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -1064,14 +1066,14 @@ lockfile. No dependency was removed.
 
 1. ~~Typed error mapping (`IntoResponse for AetherError`, 500 for internal errors).~~
    **Delivered 2026-10-24 (D9), in the framework's own shape.** The bound is a local trait,
-   `E: IntoResponseError` (`framework/aether/src/app.rs:123-166`), not `IntoResponse for
+   `E: IntoResponseError` (`framework/aether/src/app.rs:135-178`), not `IntoResponse for
    AetherError`:
    re-bounding the blanket to `E: IntoResponse` was measured to answer an `Err` with **200**,
    because the same blanket serves `&'static str`, whose response is a successful plain-text one.
    The error type declares its status — `&'static str`/`String` at
-   `framework/aether/src/app.rs:168-186`, `AetherError` at `framework/aether/src/app.rs:188-222`
+   `framework/aether/src/app.rs:180-198`, `AetherError` at `framework/aether/src/app.rs:200-234`
    (`Io`/`DependencyCycleDetected` 500, `Timeout` 504) — the blanket impl at
-   `framework/aether/src/app.rs:224-265` builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
+   `framework/aether/src/app.rs:236-277` builds the JSON body with its `code` derived from the status class, and a 5xx redacts its
    message while handing it to the reporter (PROB-0009). Pinned by
    `a_handler_error_answers_400_and_says_so_in_the_body` and
    `typed_handler_errors_answer_their_own_class`.

@@ -48,10 +48,22 @@ const WS_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 /// an HTTP/2 request that consumed a number would otherwise make the HTTP/1 log look like it
 /// skipped ids. The number travels with the request so a redacted error can name the same id
 /// without formatting a string on the success path.
+///
+/// The capacity is the longest id this format can produce — four characters of `req_` plus the
+/// sixteen hex digits of a `u64` — so the write never grows the buffer. `format!` starts from an
+/// empty `String` and grows twice for this shape (8 then 16 bytes), which cost a second
+/// allocation on every request; measured on the shipped 0.2 tree as one allocation per request
+/// (`aether-bench-compare`, `layer_ladder.py` L3, 2026-11-06).
 pub(crate) fn next_request_id() -> (u64, String) {
+    use std::fmt::Write;
     let serial = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    (serial, format!("req_{serial:012x}"))
+    let mut id = String::with_capacity(REQUEST_ID_CAPACITY);
+    let _ = write!(id, "req_{serial:012x}");
+    (serial, id)
 }
+
+/// Four characters of prefix plus the sixteen hex digits of a `u64`.
+pub(crate) const REQUEST_ID_CAPACITY: usize = 20;
 
 /// Trait converting various types into a unified HTTP Response.
 ///
@@ -307,6 +319,73 @@ impl AppStateContainer {
 /// same data structure.
 pub(crate) type HeaderLines = smallvec::SmallVec<[String; 2]>;
 
+/// The field-name key of the request header store.
+///
+/// A name the framework compares against — or one essentially every client sends — is interned
+/// as a `&'static str`, so a common request head allocates a value per field line and nothing for
+/// the name. A name outside the table is lowercased into an owned key, which is the behaviour
+/// every request had before the table existed. Measured on the shipped 0.2 tree at 8 connections
+/// x 3000 requests, interned names are worth one allocation per field line on the benchmark
+/// request's four fields (`aether-bench-compare`, `layer_ladder.py`, 2026-11-06).
+///
+/// The key is always ASCII-lowercase, because the table and `to_ascii_lowercase` agree and every
+/// lookup in the framework is by lowercase literal; RFC 9110 §4.2 makes the name
+/// case-insensitive on the wire, so two spellings must resolve to one key.
+pub(crate) type HeaderName = std::borrow::Cow<'static, str>;
+
+/// Every field line of a request, keyed by lowercase name, in wire order.
+pub(crate) type HeaderStore = HashMap<HeaderName, HeaderLines>;
+
+/// Field names this server reads, plus the ones essentially every client sends.
+///
+/// Interning removes one heap allocation per field line for the names a real request carries; a
+/// name outside the table still costs a `String`. Every entry is lowercase: it is both the
+/// canonical key and what a wire spelling is matched against case-insensitively. Adding a name
+/// here is a measurement decision, not a completeness one — an entry that never appears on a
+/// request only lengthens the scan.
+const INTERNED_FIELD_NAMES: &[&str] = &[
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "authorization",
+    "connection",
+    "content-length",
+    "content-type",
+    "cookie",
+    "expect",
+    "forwarded",
+    "host",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "origin",
+    "range",
+    "referer",
+    "sec-websocket-key",
+    "sec-websocket-protocol",
+    "sec-websocket-version",
+    "transfer-encoding",
+    "upgrade",
+    "user-agent",
+    "x-forwarded-for",
+    "x-request-id",
+];
+
+/// The lowercase key for a wire field name, borrowed when [`INTERNED_FIELD_NAMES`] holds it.
+///
+/// The length is compared before the bytes, so a miss costs one integer compare per entry; on the
+/// benchmark request's four fields the whole scan is shorter than the allocation it avoids.
+pub(crate) fn intern_field_name(name: &str) -> HeaderName {
+    for known in INTERNED_FIELD_NAMES {
+        if known.len() == name.len() && known.as_bytes().eq_ignore_ascii_case(name.as_bytes()) {
+            return HeaderName::Borrowed(known);
+        }
+    }
+    HeaderName::Owned(name.to_ascii_lowercase())
+}
+
 /// The protocol-independent request fields, exactly the shape [`RequestContext`] owns.
 ///
 /// A protocol frontend builds one from its own framing (HTTP/1.1 bytes, HTTP/2 headers)
@@ -323,7 +402,7 @@ pub(crate) struct RequestParts {
     /// Captured path parameters, already percent-decoded. The core fills this from the
     /// router match, which is why [`Self::with_params`] replaces rather than merges.
     pub param_map: HashMap<String, String>,
-    pub header_multi: HashMap<String, HeaderLines>,
+    pub header_multi: HeaderStore,
     pub body: Bytes,
     /// The lane a streaming route reads its body from; `None` on every buffered request.
     ///
@@ -408,7 +487,7 @@ pub struct RequestContext {
     /// on two representations instead of one. Middleware that wants to pass a decision to the
     /// handler uses [`Self::extensions_mut`], which is per-request and is not consulted by any
     /// framework check.
-    header_multi: HashMap<String, HeaderLines>,
+    header_multi: HeaderStore,
     pub body: Bytes,
     body_stream: Option<crate::request_body::RequestBody>,
     pub request_id: String,
@@ -692,12 +771,9 @@ impl RequestContext {
     /// # }
     /// ```
     pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.header_multi.iter().map(|(name, lines)| {
-            (
-                name.as_str(),
-                lines.first().map(String::as_str).unwrap_or(""),
-            )
-        })
+        self.header_multi
+            .iter()
+            .map(|(name, lines)| (&**name, lines.first().map(String::as_str).unwrap_or("")))
     }
 
     /// Every field line received for `name`, in wire order.
@@ -719,7 +795,7 @@ impl RequestContext {
         if name.bytes().all(|b| !b.is_ascii_uppercase()) {
             self.header_multi.get(name)
         } else {
-            self.header_multi.get(&name.to_ascii_lowercase())
+            self.header_multi.get(name.to_ascii_lowercase().as_str())
         }
     }
 
@@ -3804,12 +3880,12 @@ impl Router {
 /// `cookie` are correctly merged and `header()` resolves a duplicated field to its first line
 /// (RFC 9110 §5.2). The name is normalised rather than kept in wire casing: a store keyed by two
 /// spellings would let `X-Dup` and `x-dup` answer differently depending on which accessor asked.
-fn header_store(headers: &[aether_http::header::HeaderView<'_>]) -> HashMap<String, HeaderLines> {
-    let mut multi: HashMap<String, HeaderLines> = HashMap::with_capacity(headers.len());
+fn header_store(headers: &[aether_http::header::HeaderView<'_>]) -> HeaderStore {
+    let mut multi: HeaderStore = HashMap::with_capacity(headers.len());
     for h in headers {
         let owned = String::from_utf8_lossy(h.value).into_owned();
         multi
-            .entry(h.name.to_ascii_lowercase())
+            .entry(intern_field_name(h.name))
             .or_default()
             .push(owned);
     }
@@ -3850,7 +3926,7 @@ fn parts_from_view(
 
 /// First field-line value for `name`, in wire order. Keys of the multi map are stored
 /// ASCII-lowercase, so `name` must be given lowercase.
-pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
+pub(crate) fn header_first(headers: &HeaderStore, name: &str) -> Option<String> {
     headers.get(name).and_then(|values| values.first().cloned())
 }
 
@@ -3861,7 +3937,7 @@ pub(crate) fn header_first(headers: &HashMap<String, HeaderLines>, name: &str) -
 /// element of the joined value is the hop nearest this server. Reading only the first line
 /// instead would let a client that plants its own `X-Forwarded-For` line decide the answer
 /// before the proxy's appended line is ever looked at.
-pub(crate) fn header_joined(headers: &HashMap<String, HeaderLines>, name: &str) -> Option<String> {
+pub(crate) fn header_joined(headers: &HeaderStore, name: &str) -> Option<String> {
     let lines = headers.get(name)?;
     let mut iter = lines.iter();
     let mut joined = iter.next()?.clone();
@@ -4360,14 +4436,14 @@ pub(crate) fn reprice_conn_memory(
 
 /// Combine repeated field lines for a list-valued header (RFC 9110 §5.3).
 pub(crate) fn header_value_multi<'a>(
-    headers: &'a HashMap<String, HeaderLines>,
+    headers: &'a HeaderStore,
     name: &str,
 ) -> Option<std::borrow::Cow<'a, str>> {
     // `header_multi` is keyed by the lowercased field name, so a caller that already passes a
     // lowercase literal - every framework caller does - needs no temporary to look it up.
     let hit = match headers.get(name) {
         Some(values) => values,
-        None => headers.get(&name.to_ascii_lowercase())?,
+        None => headers.get(name.to_ascii_lowercase().as_str())?,
     };
     // One field line is the common case and is already a contiguous string in the store;
     // joining it would copy it for nothing.
@@ -4383,10 +4459,7 @@ pub(crate) fn header_value_multi<'a>(
 /// silently miss the `close` directive, wrongly keeping the socket alive. The token match is
 /// case-insensitive with surrounding OWS trimmed, exactly as the ABNF `connection = #token`
 /// grammar requires.
-pub(crate) fn connection_has_token(
-    headers_multi: &HashMap<String, HeaderLines>,
-    token: &str,
-) -> bool {
+pub(crate) fn connection_has_token(headers_multi: &HeaderStore, token: &str) -> bool {
     let Some(values) = headers_multi.get("connection") else {
         return false;
     };
@@ -4726,15 +4799,129 @@ mod tests {
         );
     }
 
-    fn multi(pairs: &[(&str, &[&str])]) -> HashMap<String, HeaderLines> {
-        let mut map: HashMap<String, HeaderLines> = HashMap::new();
+    fn multi(pairs: &[(&str, &[&str])]) -> HeaderStore {
+        let mut map: HeaderStore = HashMap::new();
         for (name, values) in pairs {
             map.insert(
-                (*name).to_string(),
+                intern_field_name(name),
                 values.iter().map(|v| (*v).to_string()).collect(),
             );
         }
         map
+    }
+
+    /// The table is the matching side of a case-insensitive lookup, so every entry must be the
+    /// canonical lowercase spelling, a non-empty token, and listed once: a duplicate lengthens the
+    /// scan, and an uppercase entry would be unreachable by the comparisons it is meant to win.
+    #[test]
+    fn interned_field_names_are_lowercase_unique_tokens() {
+        let mut seen: Vec<&str> = Vec::new();
+        for name in INTERNED_FIELD_NAMES {
+            assert!(!name.is_empty(), "empty entry");
+            assert!(
+                name.bytes().all(|b| !b.is_ascii_uppercase()),
+                "{name:?} is not lowercase"
+            );
+            assert!(
+                name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                "{name:?} is not an RFC 9110 token"
+            );
+            assert!(!seen.contains(name), "{name:?} listed twice");
+            seen.push(name);
+        }
+    }
+
+    /// The allocation this table exists to remove is the per-line name `String`. A known name must
+    /// therefore come back borrowed whatever casing the wire used; an owned answer here is the
+    /// allocation the change was supposed to remove.
+    #[test]
+    fn a_known_name_is_interned_whatever_its_wire_casing() {
+        for name in [
+            "host",
+            "Host",
+            "HOST",
+            "user-agent",
+            "User-Agent",
+            "CONTENT-LENGTH",
+        ] {
+            match intern_field_name(name) {
+                HeaderName::Borrowed(interned) => {
+                    assert_eq!(interned, name.to_ascii_lowercase(), "{name}");
+                }
+                HeaderName::Owned(owned) => panic!("{name} interned as an owned {owned:?}"),
+            }
+        }
+    }
+
+    /// An unknown name keeps the pre-table behaviour, and the key it produces is still the
+    /// lowercase spelling every lookup uses.
+    #[test]
+    fn an_unknown_name_is_owned_lowercase() {
+        for name in ["x-custom-thing", "X-Custom-Thing"] {
+            match intern_field_name(name) {
+                HeaderName::Owned(owned) => assert_eq!(owned, "x-custom-thing", "{name}"),
+                HeaderName::Borrowed(interned) => {
+                    panic!("{name} was interned as {interned:?}")
+                }
+            }
+        }
+    }
+
+    /// Interning compares whole names, not substrings: a field that merely contains a known name
+    /// must not be filed under it, or `X-Host-Chain` would answer a `host` lookup.
+    #[test]
+    fn near_misses_are_not_interned() {
+        for name in [
+            "hostile",
+            "xhost",
+            "hosts",
+            "x-origin",
+            "orientation",
+            "accepts",
+        ] {
+            match intern_field_name(name) {
+                HeaderName::Owned(owned) => assert_eq!(owned, name),
+                HeaderName::Borrowed(interned) => {
+                    panic!("{name} must not match the entry {interned:?}")
+                }
+            }
+        }
+    }
+
+    /// Two spellings of one field must land on one key with both lines in wire order: that is what
+    /// `header()` resolving to the first line and `header_values()` returning both depend on.
+    #[test]
+    fn two_spellings_of_one_name_share_one_store_key() {
+        let mut store: HeaderStore = HashMap::new();
+        store
+            .entry(intern_field_name("Host"))
+            .or_default()
+            .push("a.example".into());
+        store
+            .entry(intern_field_name("HOST"))
+            .or_default()
+            .push("b.example".into());
+        assert_eq!(store.len(), 1);
+        assert_eq!(header_first(&store, "host").as_deref(), Some("a.example"));
+        assert_eq!(
+            store.get("host").map(|lines| lines.len()),
+            Some(2),
+            "both wire lines must survive under the one key"
+        );
+    }
+
+    /// The request-id buffer is sized for the longest id the format can produce, so the write
+    /// cannot grow it and charge a second allocation to the request.
+    #[test]
+    fn the_request_id_buffer_fits_the_longest_id() {
+        let longest = format!("req_{:012x}", u64::MAX);
+        assert!(
+            REQUEST_ID_CAPACITY >= longest.len(),
+            "capacity {REQUEST_ID_CAPACITY} cannot hold {}/{longest:?}",
+            longest.len()
+        );
+        let (serial, id) = next_request_id();
+        assert_eq!(id, format!("req_{serial:012x}"));
     }
 
     #[test]

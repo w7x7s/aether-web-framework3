@@ -231,9 +231,9 @@ run, not copied from another document.
    half of this vision (steps 6–8, and the F-19/F-20 rows of roadmap §19.4) is paused rather than unsolved: what
    is missing is a measurement, not an idea.
 
-**What the tree measures at, today.** The suite is **946 passed / 0 failed / 1 ignored** over 64
-`test result:` lines, re-measured on the track-144 tree and cross-checked by a second rule (the
-`running N tests` lines sum to 947, which is 946 plus the one ignored test). The completeness matrix
+**What the tree measures at, today.** The suite is **952 passed / 0 failed / 1 ignored** over 64
+`test result:` lines, re-measured on the track-151 tree and cross-checked by a second rule (the
+`running N tests` lines sum to 953, which is 952 plus the one ignored test). The completeness matrix
 is **123 / 3 / 8 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
 findings, and its name pass resolves 390 qualified and 1455 bare names. These figures are no

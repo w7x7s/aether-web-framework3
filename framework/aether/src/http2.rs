@@ -43,7 +43,7 @@ use aether_http::response::{
 };
 use aether_scheduler::JobId;
 
-use crate::app::{HeaderLines, RequestParts};
+use crate::app::{HeaderLines, HeaderStore, RequestParts};
 use crate::request_body::{BodyError, BodyWriter};
 use crate::serve::{Head, PeerWatch, ServeOutcome, ServiceCore, Version};
 use crate::transport::Stream;
@@ -932,12 +932,8 @@ async fn read_body_buffer(
 /// authority. One request must not resolve two hosts depending on which protocol carried it.
 ///
 /// `None` means more field lines than `max_headers_count`.
-fn header_store(
-    parts: &http::request::Parts,
-    limits: &ServerLimits,
-) -> Option<HashMap<String, HeaderLines>> {
-    let mut header_multi: HashMap<String, HeaderLines> =
-        HashMap::with_capacity(parts.headers.len());
+fn header_store(parts: &http::request::Parts, limits: &ServerLimits) -> Option<HeaderStore> {
+    let mut header_multi: HeaderStore = HashMap::with_capacity(parts.headers.len());
 
     let mut lines = 0usize;
     // `HeaderMap::iter` yields one item per value, so repeated lines are counted individually —
@@ -947,7 +943,7 @@ fn header_store(
         if lines > limits.max_headers_count {
             return None;
         }
-        let key = name.as_str().to_ascii_lowercase();
+        let key = crate::app::intern_field_name(name.as_str());
         let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
         header_multi.entry(key).or_default().push(value);
     }
@@ -957,7 +953,7 @@ fn header_store(
         // client sent, including duplicates, so exactly one host survives and it is the routed one.
         let mut lines: HeaderLines = Default::default();
         lines.push(authority.as_str().to_string());
-        header_multi.insert("host".to_string(), lines);
+        header_multi.insert(crate::app::intern_field_name("host"), lines);
     }
 
     Some(header_multi)
