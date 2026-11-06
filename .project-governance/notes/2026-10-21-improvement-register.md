@@ -8939,3 +8939,28 @@ The version is `0.2.0` in `framework/Cargo.toml:24` (`[workspace.package]`), and
 - Write "4 tests" without the split - refused: the crate genuinely has 0 library tests, and the four are the `connection` integration target; collapsing them is how the baseline document came to say two different things.
 
 **What this track does not claim.** No code, test, performance or cross-platform claim, and no problem closed: PROB-0004 stays paused, PROB-0012 stays environment-blocked, permessage-deflate stays owner-deferred, and D6, D7 and D8 stay owner decisions. The register's D2c logging half still holds; only the serving half is marked closed.
+
+## Track 149 - a directory's index page was served at the slashless URL too, so every relative reference in it resolved beside the directory (2026-11-06)
+
+**What was open.** `static_dir` resolves a directory to its `index.html` (track 141) and served that page for both `/assets/app` and `/assets/app/`. The listing branch has always `301`-ed the slashless form to the slash form, because a relative link in a listing resolves against the final segment: at `/assets/app` the base is `/assets/`, so `app.js` means `/assets/app.js`. A page follows exactly the same rule and did not, so a site reached at `/assets/app` loaded its own HTML and then asked for every relative asset and link beside the directory instead of inside it. The wire test `an_index_page_is_served_when_listings_are_off` asserted that both forms answered `200` with the page, which pinned the defect as intended behaviour; `a_directory_with_an_index_page_is_still_that_page` did the same for a listing-enabled tree.
+
+**The fix.** `serve_from_dir` answers the page only when `request.path` ends in `/`; the slashless form goes through the same `redirect_to_directory` the listing uses (`framework/aether/src/static_dir.rs:99-107`). The redirect sits inside the index branch, after `contained_child` has confirmed the page exists, so a directory with nothing to answer still gets a `404` in both forms instead of a `301` into a `404`. `Location` is rebuilt from the route prefix and percent-encoded segments exactly as the listing's is, and no header ever carries the raw request target.
+
+**Test.** The two wire tests now pin the behaviour on both trees. `an_index_page_is_served_when_listings_are_off` asks `/assets/app/` and `/assets/` for the page and `/assets/app` and `/assets` for a `301` with the exact `Location` (`/assets/app/`, `/assets/`), and keeps the guard that a file beside the page is still that file; a new empty directory makes the no-page case ask both `/assets/empty/` and `/assets/empty` and expects `404` for each. `a_directory_with_an_index_page_is_still_that_page` asks the slash form for the page (status, body and `text/html`) and the slashless form for the redirect. No test was added or removed.
+
+**Sensitivity: three mutants, each killed.**
+- Delete the redirect and serve the page at the slashless form again -> both tests fail (`/assets/app` answered `200` where `301` was asserted).
+- Move the redirect above the `contained_child` check, so any existing directory reached without a slash redirects -> `an_index_page_is_served_when_listings_are_off` fails on `/assets/empty` (`301` against the asserted `404`), which is what the new fixture is for.
+- Drop the route prefix from `Location` -> both tests fail with `Location: /app/` against `/assets/app/`.
+
+**Census.** The suite total is unchanged, because the edits live inside two existing `http_e2e` tests; no unit test, example or target entered or left the run. No performance number was measured or claimed.
+
+**Documents corrected.** The matrix's directory-listing row now says the page is answered at the slash form and that the slashless form is `301`-ed to it, that the rule covers a page exactly as it covers a listing, and that a directory with no answer stays `404`. The readiness report's static-dir bullet records the same change and why the slash is the page's own URL.
+
+**Refused alternatives.**
+- Serve the page at both URLs and rewrite its relative references - refused: the framework cannot know which references are relative, and a rewrite is a second, lossy HTML parser on the request path.
+- Redirect before the index lookup, so every directory has one canonical URL - refused: a directory with no page and no listing has nothing at the slash form, and `301`ing to a `404` is worse than answering `404` directly; the empty-directory assertion pins that.
+- Answer `308` to preserve the method - refused: a directory is a `GET` resource here (both routes are registered for `GET`), the listing already answers `301`, and two codes for one rule would be a surface without a reason.
+- Keep `200` at the slashless URL for compatibility - refused: that `200` is the defect, every browser follows the `301`, and the page then loads the assets it names.
+
+**What this track does not claim.** No performance or cross-platform claim; the run is Windows-only and PROB-0012 still blocks the other platforms. Query strings are not carried through the redirect, matching the listing's existing redirect. A directory reached by an alternate spelling gets a `Location` rebuilt from segments rather than the raw target, which is the rule already applied to listings.
