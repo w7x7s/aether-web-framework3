@@ -299,7 +299,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/00 - the close decision that follows it.
     ("framework/aether/src/app.rs", 3074, 3074): r"err_res\.headers\.push\(\(\"Connection\", \"close\"",
     # docs/00 - the handler-timeout arm: abort the task, answer 504, close.
-    ("framework/aether/src/serve.rs", 972, 977): (
+    ("framework/aether/src/serve.rs", 973, 978): (
         r"^ {12}None => \{$",
         r"^ {12}\}$",
     ),
@@ -466,7 +466,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"^ {4}\}$",
     ),
     # FEATURE_COMPLETENESS_MATRIX - the request serial crossing `tokio::spawn` as a task-local.
-    ("framework/aether/src/serve.rs", 905, 912): (
+    ("framework/aether/src/serve.rs", 906, 913): (
         r"let request_serial = ctx\.request_serial\(\);",
         r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
     ),
@@ -492,7 +492,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"fn mac_verifies\(&self, token: &str\) -> bool \{",
         r"^ {4}\}$",
     ),
-    ("framework/aether/src/serve.rs", 422, 459): (
+    ("framework/aether/src/serve.rs", 425, 462): (
         r"let \(csrf_refused, csrf_token, csrf_minted\) = match &self\.csrf \{",
         r"let csrf_cookie = csrf_minted\.then\(\|\| csrf_token\.clone\(\)\)\.flatten\(\);",
     ),

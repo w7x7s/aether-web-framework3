@@ -209,7 +209,7 @@ The variants are `HeaderTooLarge`, `BodyLimitExceeded`, `MalformedRequest`, `Rou
   reused after a framing error.
 - `AetherError::Timeout` is not answered by that match: a handler that overruns
   `request_timeout` gets `504 Gateway Timeout` plus `Connection: close` from the serve layer
-  (`framework/aether/src/serve.rs:972-977`), and its task is aborted.
+  (`framework/aether/src/serve.rs:973-978`), and its task is aborted.
 
 ---
 

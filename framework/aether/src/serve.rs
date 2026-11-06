@@ -29,6 +29,7 @@ use aether_middleware::{
     ClientAddr, CompressionMiddleware, CorsMiddleware, HostValidation, LoggerMiddleware,
     RateLimitDecision, RateLimiter, SecurityHeadersMiddleware, TrustedProxies,
 };
+use aether_router::HandlerId;
 use aether_router::trie::{MatchResult, RadixRouter};
 use aether_security::{CspNonce, CsrfToken, CsrfTokens};
 use aether_websocket::{HandshakeError, WebSocketLimits};
@@ -291,12 +292,14 @@ impl ServiceCore {
             allows_upgrade,
         } = head;
 
-        // Both are clones, not moves, because the same value has to reach the handler: `parts`
-        // carries the original into the `RequestContext` and the error reporter, and the core
-        // keeps the copy that becomes the response's `X-Request-ID`.
-        let path_str = parts.path.clone();
+        // The request id is copied, not moved, because the same value has to reach the handler:
+        // `parts` carries the original into the `RequestContext` and the core keeps the copy
+        // that becomes the response's `X-Request-ID`. The path is read by borrow everywhere
+        // that runs before the dispatch, and copied only when request logging is on, because
+        // the access-log line is the one reader that runs after `parts` moves.
         let method_enum = parts.method;
         let req_id_str = parts.request_id.clone();
+        let log_path = log_path_copy(self.logger.enabled, &parts.path);
         // Read from the store `parts` owns instead of a deep clone: every use below happens
         // before `parts` moves into the dispatch, and the values that have to outlive that
         // move are already owned Strings. Cloning the header map costs the table plus one
@@ -342,13 +345,13 @@ impl ServiceCore {
         };
 
         // 2. Route match against the radix trie.
-        let mut match_result = self.router.find(method_enum, &path_str);
+        let mut match_result = self.router.find(method_enum, &parts.path);
 
         // RFC 9110 §9.3.2 requires every general-purpose server to support HEAD. When no
         // HEAD route is registered, serve the GET handler and let the frontend drop the
         // payload, preserving its headers.
         if method_enum == Method::Head && !matches!(match_result, MatchResult::Found { .. }) {
-            let get_result = self.router.find(Method::Get, &path_str);
+            let get_result = self.router.find(Method::Get, &parts.path);
             if matches!(get_result, MatchResult::Found { .. }) {
                 match_result = get_result;
             }
@@ -420,7 +423,7 @@ impl ServiceCore {
         // not itself issued. It runs only when the two cheaper checks have not already refused:
         // a refused request has no page to protect and no cookie to refresh.
         let (csrf_refused, csrf_token, csrf_minted) = match &self.csrf {
-            Some(csrf) if rejection.is_none() && !csrf.is_exempt(&path_str) => {
+            Some(csrf) if rejection.is_none() && !csrf.is_exempt(&parts.path) => {
                 let cookies = header_multi
                     .get("cookie")
                     .map_or(&[][..], |lines| lines.as_slice());
@@ -472,7 +475,7 @@ impl ServiceCore {
         // has nothing to match and the generic per-path responder below would answer 404. Its
         // capabilities are the union of what any route dispatches to, computed when the server was
         // built: the same 204 + `Allow` a routable path gets, widened to the whole server.
-        let asterisk_options = match (method_enum, path_str.as_str()) {
+        let asterisk_options = match (method_enum, parts.path.as_str()) {
             (Method::Options, "*") => {
                 let mut res = Response::status(204, "No Content");
                 res.add_header("Allow", self.server_allow.clone());
@@ -497,7 +500,7 @@ impl ServiceCore {
         // would make the CORS preflight decision harder to read in review.
         #[expect(clippy::collapsible_if, reason = "nesting kept for a commented block")]
         if method_enum == Method::Options
-            && path_str != "*"
+            && parts.path != "*"
             && !matches!(match_result, MatchResult::Found { .. })
         {
             if let Some(ref cors_mw) = self.cors {
@@ -512,7 +515,7 @@ impl ServiceCore {
                         .as_deref()
                         .and_then(|m| Method::from_bytes(m.as_bytes()))
                         .map(|m| {
-                            matches!(self.router.find(m, &path_str), MatchResult::Found { .. })
+                            matches!(self.router.find(m, &parts.path), MatchResult::Found { .. })
                         })
                         .unwrap_or(false);
 
@@ -553,7 +556,7 @@ impl ServiceCore {
         let options_fallback = match (method_enum, &match_result) {
             (Method::Options, MatchResult::MethodNotAllowed { allowed_bitmask }) => {
                 let mut res = Response::status(204, "No Content");
-                res.add_header("Allow", self.allow_header(&path_str, *allowed_bitmask));
+                res.add_header("Allow", self.allow_header(&parts.path, *allowed_bitmask));
                 Some(res)
             }
             _ => None,
@@ -576,8 +579,12 @@ impl ServiceCore {
         {
             r
         } else {
-            match match_result {
-                MatchResult::Found { handler_id, params } => {
+            // The router's captures borrow the request path. Taking them over into an owned
+            // map here ends that borrow, which is what lets `parts` - the path included - move
+            // into the dispatch below. The map was always built on this arm, so this is the
+            // same allocation moved to where the borrow ends, not an added one.
+            match OwnedRoute::from_match(match_result) {
+                OwnedRoute::Found { handler_id, params } => {
                     // Only two answers this branch writes are not dispatched: a WebSocket route's
                     // 405, and an upgrade the frontend forbids (the h2 400). Neither has a chain
                     // or a handler that could render a nonce. On HTTP/1.1 a GET without upgrade
@@ -601,12 +608,6 @@ impl ServiceCore {
                                 };
                             }
                         };
-                    }
-                    let mut param_map = HashMap::with_capacity(params.len());
-                    for p in params {
-                        // Routing stays on the raw path so `%2F` cannot change segment
-                        // boundaries; only the captured value is decoded.
-                        param_map.insert(p.key.to_string(), percent_decode(p.value));
                     }
                     if let Some(ws_handler_ref) = self.ws_handlers.get(&handler_id) {
                         // Two layers with two responsibilities, deliberately not merged:
@@ -655,7 +656,7 @@ impl ServiceCore {
                             let Some(chain_response) = self
                                 .dispatch(
                                     &guard,
-                                    parts.with_params(param_map),
+                                    parts.with_params(params),
                                     &self.state,
                                     watch,
                                     csp_nonce.as_ref(),
@@ -795,7 +796,7 @@ impl ServiceCore {
                         let Some(response) = self
                             .dispatch(
                                 handler_ref,
-                                parts.with_params(param_map),
+                                parts.with_params(params),
                                 &self.state,
                                 watch,
                                 csp_nonce.as_ref(),
@@ -809,13 +810,13 @@ impl ServiceCore {
                         Response::status(500, "Internal Server Error")
                     }
                 }
-                MatchResult::MethodNotAllowed { allowed_bitmask } => {
-                    let allow_header = self.allow_header(&path_str, allowed_bitmask);
+                OwnedRoute::MethodNotAllowed { allowed_bitmask } => {
+                    let allow_header = self.allow_header(&parts.path, allowed_bitmask);
                     let mut res = Response::status(405, "Method Not Allowed");
                     res.add_header("Allow", allow_header);
                     res
                 }
-                MatchResult::NotFound => Response::status(404, "Not Found"),
+                OwnedRoute::NotFound => Response::status(404, "Not Found"),
             }
         };
 
@@ -844,7 +845,7 @@ impl ServiceCore {
                 accept_encoding: accept_encoding.as_deref(),
                 is_preflight,
                 method: method_enum,
-                path: &path_str,
+                path: log_path.as_deref(),
                 logger_start: start_time,
                 response_can_close: version != Version::Http2,
                 // The bare token, never the quoted source expression: the middleware owns the
@@ -1056,13 +1057,55 @@ impl ServiceCore {
             *close_after_response = true;
         }
 
-        if self.logger.enabled {
+        if self.logger.enabled
+            && let Some(path) = fix.path
+        {
             self.logger.log(
                 &format!("{:?}", fix.method),
-                fix.path,
+                path,
                 response.status,
                 fix.logger_start,
             );
+        }
+    }
+}
+
+/// A router answer whose captures have been copied out of the request path.
+///
+/// [`MatchResult`] borrows the path it matched, and that borrow would otherwise stay live until
+/// the end of the serving scope - through the point where the request parts move into the
+/// dispatch. Building this map here ends the borrow before the move, so the path does not need
+/// a second copy.
+enum OwnedRoute {
+    Found {
+        handler_id: HandlerId,
+        params: HashMap<String, String>,
+    },
+    MethodNotAllowed {
+        allowed_bitmask: u64,
+    },
+    NotFound,
+}
+
+impl OwnedRoute {
+    fn from_match(result: MatchResult<'_>) -> Self {
+        match result {
+            MatchResult::Found { handler_id, params } => {
+                let mut param_map = HashMap::with_capacity(params.len());
+                for p in params {
+                    // Routing stays on the raw path so `%2F` cannot change segment
+                    // boundaries; only the captured value is decoded.
+                    param_map.insert(p.key.to_string(), percent_decode(p.value));
+                }
+                OwnedRoute::Found {
+                    handler_id,
+                    params: param_map,
+                }
+            }
+            MatchResult::MethodNotAllowed { allowed_bitmask } => {
+                OwnedRoute::MethodNotAllowed { allowed_bitmask }
+            }
+            MatchResult::NotFound => OwnedRoute::NotFound,
         }
     }
 }
@@ -1076,7 +1119,10 @@ struct PostFix<'a> {
     accept_encoding: Option<&'a str>,
     is_preflight: bool,
     method: Method,
-    path: &'a str,
+    /// The path for the access-log line. `None` whenever request logging is off: that line is
+    /// the only reader that needs the path after `parts` moves into the dispatch, so `serve`
+    /// copies it only when this field is `Some`.
+    path: Option<&'a str>,
     logger_start: Instant,
     /// `false` on HTTP/2, where a `Connection` field in a response is invalid and a
     /// response can never decide to close a multiplexed connection.
@@ -1094,4 +1140,27 @@ fn is_safe_method(method: Method) -> bool {
         method,
         Method::Get | Method::Head | Method::Options | Method::Trace
     )
+}
+
+/// The path copy a request carries into post-processing.
+///
+/// Only the access-log line reads the path after the parts move into the dispatch, so a core
+/// with request logging off copies nothing; a logged core pays one `String` per request for
+/// the line it is going to print.
+fn log_path_copy(enabled: bool, path: &str) -> Option<String> {
+    enabled.then(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_path_copy;
+
+    #[test]
+    fn the_request_path_is_copied_only_for_the_access_log() {
+        assert_eq!(log_path_copy(false, "/plaintext"), None);
+        assert_eq!(
+            log_path_copy(true, "/plaintext").as_deref(),
+            Some("/plaintext")
+        );
+    }
 }
