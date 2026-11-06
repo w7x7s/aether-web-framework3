@@ -26,8 +26,7 @@ use std::time::{Duration, Instant};
 
 use aether_http::limits::ServerLimits;
 use aether_http::parser::{
-    BodyFraming, ChunkedBodyDecoder, RequestView, awaits_100_continue, parse_request,
-    parse_request_head,
+    ChunkedBodyDecoder, RequestView, awaits_100_continue, parse_request, parse_request_head,
 };
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -107,9 +106,10 @@ pub fn exercise(data: &[u8]) -> u64 {
         Ok(Some(head)) => {
             assert!(head.header_len <= data.len());
             assert!(head.view.body.is_empty());
-            if let BodyFraming::ContentLength(len) = head.framing {
-                assert!(len <= limits.max_body_bytes);
-            }
+            // No declared-length ceiling is asserted here on purpose: this entry point applies
+            // none, because which ceiling a `Content-Length` must fit is the receiving route's
+            // decision and is taken after the head parses. The buffered entry point below still
+            // applies `max_body_bytes` to the same bytes.
             mix(&mut hash, 10);
             mix(&mut hash, scale(head.header_len));
         }

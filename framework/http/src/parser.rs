@@ -60,7 +60,8 @@ impl<'req> RequestView<'req> {
         buf: &'req [u8],
         limits: &ServerLimits,
     ) -> Result<Option<(Self, usize)>, AetherError> {
-        let Some((head, header_len)) = Self::parse_head(buf, limits, false)? else {
+        let Some((head, header_len)) = Self::parse_head(buf, limits, false, limits.max_body_bytes)?
+        else {
             return Ok(None);
         };
         let cl = head.content_length.unwrap_or(0);
@@ -91,11 +92,15 @@ impl<'req> RequestView<'req> {
 
     /// Parses and validates the request head, applying the framing rules that protect
     /// against request smuggling. `allow_transfer_encoding` is false for the legacy
-    /// `Content-Length`-only entry point.
+    /// `Content-Length`-only entry point. `declared_body_ceiling` is the ceiling a declared
+    /// `Content-Length` is refused over: the buffered entry points pass `max_body_bytes`, and the
+    /// streaming one passes none, because which ceiling applies is the route's decision and the
+    /// route is resolved after the head.
     fn parse_head(
         buf: &'req [u8],
         limits: &ServerLimits,
         allow_transfer_encoding: bool,
+        declared_body_ceiling: usize,
     ) -> Result<Option<(RequestHead<'req>, usize)>, AetherError> {
         let header_budget = limits.max_headers_count.max(1);
 
@@ -124,7 +129,13 @@ impl<'req> RequestView<'req> {
                 heap_headers.resize(size, httparse::EMPTY_HEADER);
                 &mut heap_headers
             };
-            match parse_head_into(slots, buf, limits, allow_transfer_encoding)? {
+            match parse_head_into(
+                slots,
+                buf,
+                limits,
+                allow_transfer_encoding,
+                declared_body_ceiling,
+            )? {
                 Attempt::Head(head) => return Ok(head),
                 Attempt::SlotsRanOut => {}
             }
@@ -330,6 +341,7 @@ fn parse_head_into<'req>(
     buf: &'req [u8],
     limits: &ServerLimits,
     allow_transfer_encoding: bool,
+    declared_body_ceiling: usize,
 ) -> Result<Attempt<'req>, AetherError> {
     let mut req = httparse::Request::new(slots);
 
@@ -445,8 +457,12 @@ fn parse_head_into<'req>(
     if expectation_of(&headers) == Expectation::Unsupported {
         return Err(AetherError::UnsupportedExpectation);
     }
+    // A declared length is refused against the ceiling the *caller* names: the buffered path's
+    // `max_body_bytes`, or none for the streaming entry point, whose route applies
+    // `max_stream_body_bytes` once it is known. Refusing here against the buffered ceiling would
+    // make a streaming route reject the uploads it exists to carry.
     if let Some(cl) = content_length
-        && cl > limits.max_body_bytes
+        && cl > declared_body_ceiling
     {
         return Err(AetherError::BodyLimitExceeded);
     }
@@ -578,7 +594,9 @@ fn expectation_of(headers: &HeaderMap<'_>) -> Expectation {
 /// refuses it with `AetherError::UnsupportedExpectation` before any body is read, and that
 /// refusal is the answer the client needs, not an interim one.
 pub fn awaits_100_continue(buf: &[u8], limits: &ServerLimits) -> bool {
-    match RequestView::parse_head(buf, limits, true) {
+    // No declared-length ceiling: the interim answer is owed to a client that paused, and on a
+    // streaming route the length it promises is the route's ceiling's decision, not this one's.
+    match RequestView::parse_head(buf, limits, true, usize::MAX) {
         Ok(Some((head, _))) => {
             expectation_of(&head.headers) == Expectation::Continue
                 && head.version == 1
@@ -697,14 +715,19 @@ fn validate_framed_head(head: &RequestHead<'_>) -> Result<BodyFraming, AetherErr
 /// This is the streaming entry point: the head carries everything routing and the security gates
 /// need, and [`StreamingHead::framing`] says how the body that follows is delimited. The same
 /// validation runs as in [`parse_request_incremental`], so a head accepted here is a head that
-/// path would also have accepted.
+/// path would also have accepted, with one deliberate difference: this function applies no
+/// declared-length ceiling. Which ceiling a `Content-Length` must respect — the buffered
+/// `max_body_bytes` or the route's `max_stream_body_bytes` — is the *route's* question, and the
+/// route is resolved after the head parses. A caller that does not route the head to a streaming
+/// route parses it again through [`parse_request_incremental`], which applies the buffered
+/// ceiling; a streaming caller applies `max_stream_body_bytes` itself before dispatch.
 ///
 /// `Ok(None)` means the head itself is not complete yet.
 pub fn parse_request_head<'req>(
     buf: &'req [u8],
     limits: &ServerLimits,
 ) -> Result<Option<StreamingHead<'req>>, AetherError> {
-    let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
+    let Some((head, header_len)) = RequestView::parse_head(buf, limits, true, usize::MAX)? else {
         return Ok(None);
     };
     let framing = validate_framed_head(&head)?;
@@ -727,7 +750,9 @@ pub fn parse_request_incremental<'req>(
     limits: &ServerLimits,
     decoder: &mut ChunkedBodyDecoder,
 ) -> Result<Option<ParsedRequest<'req>>, AetherError> {
-    let Some((head, header_len)) = RequestView::parse_head(buf, limits, true)? else {
+    let Some((head, header_len)) =
+        RequestView::parse_head(buf, limits, true, limits.max_body_bytes)?
+    else {
         return Ok(None);
     };
     let framing = validate_framed_head(&head)?;
@@ -1292,14 +1317,14 @@ mod tests {
 
         let mut too_few = [httparse::EMPTY_HEADER; 2];
         assert!(matches!(
-            parse_head_into(&mut too_few, raw, &limits, false),
+            parse_head_into(&mut too_few, raw, &limits, false, limits.max_body_bytes),
             Ok(Attempt::SlotsRanOut)
         ));
 
         // The same bytes, same rule, enough slots: parsed, with the framing metadata intact.
         let mut enough = [httparse::EMPTY_HEADER; STACK_HEADER_SLOTS];
         let Ok(Attempt::Head(Some((head, header_len)))) =
-            parse_head_into(&mut enough, raw, &limits, false)
+            parse_head_into(&mut enough, raw, &limits, false, limits.max_body_bytes)
         else {
             panic!("an array that holds the head must parse it");
         };
@@ -1397,6 +1422,41 @@ mod tests {
         let (req, consumed) = RequestView::parse(ok, &limits).unwrap().unwrap();
         assert_eq!(req.body, b"0123456789");
         assert_eq!(consumed, ok.len());
+    }
+
+    /// The streaming head applies no declared-length ceiling; the buffered paths apply
+    /// `max_body_bytes`. Which ceiling a `Content-Length` must fit is the receiving route's
+    /// decision, and a streaming route's ceiling is deliberately larger — so the head parse
+    /// cannot be the place that refuses the length, or a streamed route could carry past the
+    /// buffered ceiling only with chunked framing.
+    #[test]
+    fn test_streaming_head_leaves_the_declared_length_ceiling_to_the_route() {
+        let limits = ServerLimits {
+            max_body_bytes: 10,
+            max_stream_body_bytes: 4096,
+            ..ServerLimits::default()
+        };
+        let raw = b"POST / HTTP/1.1\r\nHost: t\r\nContent-Length: 100\r\n\r\n";
+
+        let head = parse_request_head(raw, &limits)
+            .expect("the head is well formed")
+            .expect("the head is complete");
+        assert_eq!(head.framing, BodyFraming::ContentLength(100));
+
+        // The buffered paths still refuse the same bytes against their own ceiling.
+        assert!(matches!(
+            parse_request(raw, &limits),
+            Err(AetherError::BodyLimitExceeded)
+        ));
+        assert!(matches!(
+            RequestView::parse(raw, &limits),
+            Err(AetherError::BodyLimitExceeded)
+        ));
+        // The interim answer is owed to a paused client whose length the route may allow.
+        assert!(!awaits_100_continue(raw, &limits));
+        let expect =
+            b"POST / HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 100\r\n\r\n";
+        assert!(awaits_100_continue(expect, &limits));
     }
 
     /// Partial requests must report "need more data" rather than an error.

@@ -25,7 +25,8 @@ pub struct AetherConfig {
     /// it arrives. It is a transfer bound, not a memory one: the memory a streamed body occupies is
     /// the connection's registration, re-priced per chunk. Leave it well above
     /// [`AetherConfig::max_body_bytes`] — a streaming route exists to carry the uploads the buffered
-    /// path cannot hold.
+    /// path cannot hold, and a declared `Content-Length` above the buffered ceiling is not a reason
+    /// to refuse one; this field is the only declared-length bound a streamed request meets.
     ///
     /// [`AetherApp::route_stream`]: crate::AetherApp::route_stream
     pub max_stream_body_bytes: usize,

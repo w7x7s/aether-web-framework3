@@ -366,6 +366,46 @@ async fn a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch() {
     server.stop().await;
 }
 
+/// The streaming ceiling is the only length a streaming route refuses by declaring it. A
+/// declared length above `max_body_bytes` is the upload a streaming route exists for — the config
+/// says to leave `max_stream_body_bytes` well above the buffered ceiling for exactly this reason —
+/// so the buffered parser's ceiling must not decide it. Before this test, the head parse refused
+/// the request with `413` before the route was consulted, and a streamed route could carry past
+/// the buffered ceiling only with chunked framing.
+#[tokio::test]
+async fn a_declared_length_over_the_buffered_ceiling_streams_to_its_route() {
+    let mut app = AetherApp::with_config(AetherConfig {
+        max_body_bytes: 64,
+        max_stream_body_bytes: 4096,
+        ..AetherConfig::default()
+    });
+    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+        match req.read_body(usize::MAX).await {
+            Ok(body) => Response::text_dynamic(format!("{} {}", body.len(), checksum(&body))),
+            Err(error) => refuse(400, "Bad Request", error),
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+    let body: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+    client.send_request("POST", "/up", &body).await;
+
+    let response = client.response().await;
+    let expected = format!("1000 {}", checksum(&body));
+    assert_eq!(
+        (response.status, response.body.as_slice()),
+        (200, expected.as_bytes()),
+        "the streaming ceiling allows this length; the buffered ceiling is not the route's"
+    );
+    assert!(
+        response.header("Connection").is_none(),
+        "a consumed body keeps the connection"
+    );
+
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn a_body_past_the_ceiling_mid_stream_fails_the_read_and_closes() {
     let mut app = AetherApp::with_config(AetherConfig {

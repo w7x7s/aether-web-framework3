@@ -10,8 +10,10 @@ pub struct ServerLimits {
     pub max_header_bytes: usize,
     /// The body ceiling, enforced twice and on two different quantities, both deliberately.
     ///
-    /// The parser bounds the **decoded** body by this number, on both frontends. On HTTP/1.1 an
-    /// earlier bound applies first: one connection may not buffer more than
+    /// The buffered parser bounds the **decoded** body by this number, on both frontends. A
+    /// streamed body is never buffered: it meets
+    /// [`ServerLimits::max_stream_body_bytes`] instead. On HTTP/1.1 an earlier bound applies
+    /// first: one connection may not buffer more than
     /// `max_header_bytes + max_body_bytes` bytes of **wire** for a request, because while the body
     /// is incomplete every wire byte is resident next to the decoder's copy — which is what makes
     /// that a memory price rather than a stricter body limit.
@@ -38,7 +40,9 @@ pub struct ServerLimits {
     ///
     /// Enforced on cumulative payload, so a chunked body meets it on its decoded bytes rather than
     /// on its framing. A declared `Content-Length` over it is refused with `413` before dispatch,
-    /// without reading the body.
+    /// without reading the body — and, just as importantly, a declared length *under* it is not
+    /// refused on the way by the buffered ceiling: the head parse leaves the declared-length
+    /// decision to the route, so a streaming route receives the uploads this number exists for.
     pub max_stream_body_bytes: usize,
     pub max_headers_count: usize,
     /// How many streams one HTTP/2 connection may have open at once, sent as
