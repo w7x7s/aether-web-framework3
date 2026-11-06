@@ -250,8 +250,10 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   `Cache-Control`, conditional GET, no directory listing, traversal protection. (Both behaviours
   named as absent there stay the default; `static_dir_with_options` opts into a listing and into
   pre-compressed `.br`/`.gz` selection — track 97.) A directory that holds an `index.html` answers
-  with that page in either mode since track 141; before it the lookup sat inside the listing
-  branch, so only a listing-enabled tree could serve a site's home page.
+  with that page in either mode since track 141, at the directory's slash form only since track
+  149: the slashless form `301`s to it, because a relative reference resolves against the final
+  segment, which is empty only after `/`. Before track 141 only a listing-enabled tree could
+  serve a site's home page.
 - Retained earlier fixes: HEAD→GET fallback with body suppression, CORS preflight only when no
   user OPTIONS route exists, preflight requires a routable requested method, percent-decoded
   path parameters, IPv6-aware config, JSON-escaped error bodies, graceful Ctrl+C drain with

@@ -1186,12 +1186,27 @@ async fn a_directory_with_an_index_page_is_still_that_page() {
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
-    for path in ["/assets/app/", "/assets/app"] {
-        client.send_request("GET", path, &[], b"").await.unwrap();
-        let page = client.response(true).await;
-        assert_eq!(page.status, 200, "{path}");
-        assert_eq!(page.body, b"<h1>app</h1>", "{path}");
-    }
+    client
+        .send_request("GET", "/assets/app/", &[], b"")
+        .await
+        .unwrap();
+    let page = client.response(true).await;
+    assert_eq!(page.status, 200);
+    assert_eq!(page.body, b"<h1>app</h1>");
+    assert_eq!(
+        page.header("Content-Type"),
+        Some("text/html; charset=utf-8")
+    );
+
+    // The page is answered only in its slash form, exactly as a listing is: a relative reference
+    // in `/app/` resolves inside the directory, and one in `/app` resolves beside it.
+    client
+        .send_request("GET", "/assets/app", &[], b"")
+        .await
+        .unwrap();
+    let redirect = client.response(true).await;
+    assert_eq!(redirect.status, 301);
+    assert_eq!(redirect.header("Location"), Some("/assets/app/"));
 
     server.stop().await;
     let _ = std::fs::remove_dir_all(&base);
@@ -1200,7 +1215,8 @@ async fn a_directory_with_an_index_page_is_still_that_page() {
 /// `index.html` is the directory's own page whether or not a listing is on: the flag opts into
 /// publishing the names a directory holds, not into serving the page it already holds. The
 /// listing-off branch is the one that used to answer `404` before looking, and the tree's own
-/// root had no route at all, so both forms of both directories are asked for here.
+/// root had no route at all, so both directories are asked for here — each in its slash form,
+/// which is the form that answers, and in its slashless form, which redirects to it.
 #[tokio::test]
 async fn an_index_page_is_served_when_listings_are_off() {
     let base = temp_dir("index_off");
@@ -1210,6 +1226,7 @@ async fn an_index_page_is_served_when_listings_are_off() {
     std::fs::write(public.join("index.html"), b"<h1>home</h1>").unwrap();
     std::fs::write(public.join("other.txt"), b"other").unwrap();
     std::fs::write(page_dir.join("index.html"), b"<h1>app</h1>").unwrap();
+    std::fs::create_dir(public.join("empty")).unwrap();
 
     let mut app = AetherApp::new();
     app = app.static_dir("/assets", public.clone());
@@ -1218,9 +1235,7 @@ async fn an_index_page_is_served_when_listings_are_off() {
 
     for (path, expected) in [
         ("/assets/app/", "<h1>app</h1>"),
-        ("/assets/app", "<h1>app</h1>"),
         ("/assets/", "<h1>home</h1>"),
-        ("/assets", "<h1>home</h1>"),
     ] {
         client.send_request("GET", path, &[], b"").await.unwrap();
         let page = client.response(true).await;
@@ -1233,13 +1248,23 @@ async fn an_index_page_is_served_when_listings_are_off() {
         );
     }
 
+    // A page is answered at its directory's slash form and nowhere else, the same rule the
+    // listing follows: `app.js` in `/assets/app/index.html` means `/assets/app/app.js`, but at
+    // `/assets/app` the browser would ask for `/assets/app.js`.
+    for (path, location) in [("/assets/app", "/assets/app/"), ("/assets", "/assets/")] {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        let redirect = client.response(true).await;
+        assert_eq!(redirect.status, 301, "{path}");
+        assert_eq!(redirect.header("Location"), Some(location), "{path}");
+    }
+
     // Opting out of a listing still means a directory with no page is a `404`, and a file
-    // beside a page is still that file.
-    client
-        .send_request("GET", "/assets/missing/", &[], b"")
-        .await
-        .unwrap();
-    assert_eq!(client.response(true).await.status, 404);
+    // beside a page is still that file. The slashless form too: a redirect is a promise that
+    // the slash form answers, and a directory with no page has nothing to promise.
+    for path in ["/assets/missing/", "/assets/empty/", "/assets/empty"] {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        assert_eq!(client.response(true).await.status, 404, "{path}");
+    }
     client
         .send_request("GET", "/assets/other.txt", &[], b"")
         .await

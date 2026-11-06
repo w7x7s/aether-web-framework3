@@ -97,6 +97,13 @@ pub(crate) async fn serve_from_dir(
         // Checking here rather than inside `serve_directory` is what makes the page reachable
         // without the listing.
         if let Some(index) = contained_child(root, &path.join("index.html")).await {
+            // The slash form is the page's own URL, so the relative references a page carries
+            // resolve against the directory. Answering the page at `/app` would resolve them
+            // against the parent instead, where every one of them is a different (and usually
+            // missing) resource. This is the same rule a listing follows, applied to the page.
+            if !request.path.ends_with('/') {
+                return redirect_to_directory(prefix, request.relative);
+            }
             return serve_file(root, request, &index, options).await;
         }
         return if options.directory_listing {
