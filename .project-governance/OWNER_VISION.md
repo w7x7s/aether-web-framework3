@@ -236,7 +236,7 @@ run, not copied from another document.
 `running N tests` lines sum to 942, which is 941 plus the one ignored test). The completeness matrix
 is **123 / 3 / 8 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 112 citations in 16 live documents, 77 distinct spans, 0
-findings, and its name pass resolves 394 qualified and 1390 bare names. These figures are no
+findings, and its name pass resolves 394 qualified and 1391 bare names. These figures are no
 longer copied: the `counts` gate (tracks 119-121) reads every pinned suite, citation and status
 count in six live documents against this run's `tests.log`, this run's `cite.log`, the evidence
 log's document census, the manifest's own member list and a recount of the matrix's own

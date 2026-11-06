@@ -963,10 +963,13 @@ build took 44.26 s.
    belongs in server state behind an opaque id.
 8. **~~CSP is an opt-in static header, with no nonce/hash support~~ — closed 2026-10-29
    (track 96).** `SecurityHeadersMiddleware` substitutes `CSP_NONCE_PLACEHOLDER` (the `{nonce}`
-   source expression) with a fresh `aether_security::CspNonce` on every response and puts the same
-   token in the request extensions, so an inline `<script nonce="…">` and the header cannot
+   source expression) with a fresh `aether_security::CspNonce` on every dispatched response and puts
+   the same token in the request extensions, so an inline `<script nonce="…">` and the header cannot
    disagree, and `csp_hash_sha256` produces the `'sha256-…'` form. Track 96's register record lists
-   its unit and wire tests. What survives of this row is the first clause: the whole thing is
+   its unit and wire tests. Track 140 narrowed the draw to requests that will reach a handler: an
+   answer the framework writes itself — a security refusal, a 404/405, a preflight, the generic
+   `OPTIONS`, the h2 upgrade refusal — carries the policy with the nonce expression removed and
+   pays no entropy draw. What survives of this row is the first clause: the whole thing is
    opt-in, and an app that configures no policy sends no `Content-Security-Policy` header.
 9. **The receive deadline covers body upload** — by design, and it is its own setting. A body that
    has not finished arriving inside `ServerLimits::receive_timeout` is refused: on a buffered
