@@ -1010,9 +1010,12 @@ build took 44.26 s.
 
 ### Public API compatibility
 
-No existing public function signatures were removed or changed. Preserved:
+No public function signature was removed in the 0.1 line. 0.2 changed two surfaces on purpose, both
+tabulated in `docs/11_migration_0_1_to_0_2.md`: the 38 `AetherApp` registration methods take `self`
+and return `Self` so calls chain, and `RequestContext`'s public `headers` map was removed in favour
+of one private store read through `header`, `header_values` and `headers`. Preserved:
 `RequestView::parse`, `WsFrameView` layout, `JwtValidator::verify_signature`,
-`ServerLimits`, `AetherConfig`, `RequestContext`, `AetherApp` registration methods.
+`ServerLimits`, `AetherConfig`, and every `RequestContext` accessor.
 
 Additions: `http::parse_request`; `aether::AetherApp::{static_dir, static_dir_with_cache,
 ws}`; `aether::{AetherServer, bind, bind_with_config}`, `AetherServer::{local_addr, serve,
@@ -1037,9 +1040,10 @@ Behavioral changes (not signature breaks) that embedders must know:
   while `listen`/`bind`/`serve` still run on the caller's runtime and the banner prints that
   runtime's active worker count with a note when it differs from the configured one.
 - Response `Connection: close` is emitted once, not twice.
-- `RequestContext::header()` returns the first field line; the legacy `headers` map is keyed
-  by the wire casing and resolves a duplicated field to that same first line. Use
-  `header_values()` when repeats matter.
+- `RequestContext::header()` returns the first field line; `header_values()` returns every line
+  of a name in wire order, and `headers()` enumerates one lowercase `(name, first line)` pair per
+  field. The 0.1 public map keyed by wire casing is gone; a middleware that must hand a decision
+  to the handler uses `extensions_mut()`, which no framework check reads.
 - Static handlers now answer satisfiable `Range` requests with 206 and unsatisfiable ones with
   416 instead of always returning 200.
 - `framework/middleware/src/timeout.rs` (unreferenced, uncompilable dead file) was deleted

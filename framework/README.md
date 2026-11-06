@@ -28,8 +28,8 @@ audit against Axum and Actix Web, including everything that is missing.
   (release profile uses `panic = "unwind"`).
 - CORS (allow-list, credentials, preflight, `Vary: Origin`), security headers, and
   gzip/Brotli compression with q-value negotiation.
-- Duplicate request header fields are preserved (`header_values`) without changing the legacy
-  `header()`/`headers` behavior.
+- Duplicate request header fields are preserved (`header_values`); `header()` still answers with
+  the first line, and `headers()` enumerates one lowercase `(name, first line)` pair per field.
 - Multipart/form-data parsing (RFC 7578) with borrowed parts and strict size/boundary limits.
 - Dynamic static-file serving (`static_dir`) with strong ETags, conditional GET, byte ranges
   (`206`/`416`, strong `If-Range`), Cache-Control, async disk I/O, and traversal/Windows
