@@ -234,7 +234,7 @@ Verification: `cargo test -p aether-scheduler` — re-run 2026-10-23, **57 tests
 (11 lib + 21 engine + 9 sim + 8 pump_head_of_line + 4 memory_reprice + 2 policy_extension + 2 stress,
 0 doc-tests). The sentence this replaces said "31 tests (21 engine incl. 3 new, 8 sim, 2 stress)" and
 "full workspace = 43 suites green": both were true when this round closed and both drifted — the
-workspace is **50 `test result:` lines / 474 tests** today (2026-10-23, response-block pricing). Re-derive either figure instead of
+workspace read **50 `test result:` lines / 474 tests** on 2026-10-23 (response-block pricing) and reads **64 lines / 946 tests** on 2026-11-06. Re-derive either figure instead of
 quoting this one: `cargo test -p aether-scheduler 2>&1 | grep -E "Running|test result"` and
 `cargo test --workspace 2>&1 | grep -c "test result:"`. The comparison above is the verbatim
 output of `cargo run -p aether-benchmarks --bin sched_compare --release`, which was **not** re-run for
