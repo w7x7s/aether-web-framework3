@@ -3193,9 +3193,9 @@ async fn a_panicking_handler_costs_one_stream_and_not_the_connection() {
     let server = TestServer::start(tls_app(&pki)).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
-    // The handler runs on its own task, and its `JoinError` becomes a 500. Over HTTP/1 a panic
-    // could only ever cost a request; here it must not cost the socket, which is what the other
-    // streams on it are living on.
+    // The handler runs inline inside this stream's task and `catch_unwind` turns its panic into
+    // a 500. Over HTTP/1 a panic could only ever cost a request; here it must not cost the socket,
+    // which is what the other streams on it are living on.
     let panicked = client.request("GET", "/boom", None, &[]).await;
     assert_eq!(
         panicked.status, 500,

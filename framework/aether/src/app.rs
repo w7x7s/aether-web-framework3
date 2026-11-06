@@ -3084,11 +3084,11 @@ impl AetherServer {
                                                 // the job is tallied as a cancellation,
                                                 // skewing the adaptive baselines.
                                                 // A panicking session is NOT a clean
-                                                // completion (mirrors the HTTP JoinError
-                                                // mapping on the request path): the guard is
-                                                // left so Drop records the cancellation
-                                                // instead of feeding a crashed handler to the
-                                                // baseline.
+                                                // completion (the HTTP request path reaches
+                                                // the same decision by catching its panic
+                                                // inline): the guard is left so Drop records
+                                                // the cancellation instead of feeding a
+                                                // crashed handler to the baseline.
                                                 if outcome.is_ok() && let Some(g) = conn_guard.take() {
                                                     g.complete();
                                                 }

@@ -815,8 +815,8 @@ async fn a_websocket_peer_that_stops_reading_loses_its_buffer_registration() {
 
 /// A panicking WS handler used to be tallied as a clean completion: the select arm threw
 /// away the JoinHandle result and called `complete()` either way, which both hides crashes
-/// and feeds a crashed session into the adaptive baselines. The HTTP path already maps
-/// JoinError to a 500.
+/// and feeds a crashed session into the adaptive baselines. The HTTP path already answers
+/// a panicking handler with a 500.
 ///
 /// The upgrade request itself is now a dispatched unit of work (its middleware chain runs
 /// before the handshake is validated), so exactly one completion is expected — and it belongs

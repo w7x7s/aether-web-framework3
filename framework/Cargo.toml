@@ -47,8 +47,8 @@ proptest = "1.12"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-# Handlers run in spawned tasks; unwinding lets `JoinError` turn a handler panic into a
-# 500 for that request instead of aborting every connection in the process.
+# A handler panic must answer 500 for that request instead of killing the process: the request
+# path catches it with `catch_unwind`, and a spawned WebSocket session reports it as `JoinError`.
 panic = "unwind"
 strip = true
 overflow-checks = false
