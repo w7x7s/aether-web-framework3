@@ -470,7 +470,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # FEATURE_COMPLETENESS_MATRIX - the request serial scoping the handler run as a task-local.
     ("framework/aether/src/serve.rs", 911, 922): (
         r"let request_serial = ctx\.request_serial\(\);",
-        r"let result = crate::diagnostics::within_request\(request_serial, handler\(ctx\)\)\.await;",
+        r"let result = crate::diagnostics::within_request\(request_serial, handler\.run\(ctx\)\)\.await;",
     ),
     # FEATURE_COMPLETENESS_MATRIX - the h2 response block charge, and the trickle floor's constant.
     ("framework/aether/src/http2.rs", 1094, 1094): r"price_response_body\(out\.body, charge\.as_deref_mut\(\)\)",
