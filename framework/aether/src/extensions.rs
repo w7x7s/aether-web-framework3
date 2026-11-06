@@ -62,18 +62,19 @@ struct Ticket {
 /// /// What the auth middleware decided about the caller of *this* request.
 /// struct Principal(String);
 ///
-/// let mut app = AetherApp::new();
-/// app.use_middleware(|mut req: RequestContext, next: Next| async move {
+/// let app = AetherApp::new();
+/// let app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
 ///     let name = req.header("authorization").unwrap_or("anonymous").to_string();
 ///     req.insert_extension(Principal(name));
 ///     next(req).await
 /// });
-/// app.get_async("/whoami", |req: RequestContext| async move {
+/// let app = app.get_async("/whoami", |req: RequestContext| async move {
 ///     match req.extension::<Principal>() {
 ///         Some(principal) => Response::text_dynamic(principal.0.clone()),
 ///         None => Response::text_dynamic("anonymous".to_string()),
 ///     }
 /// });
+/// # let _ = app;
 /// ```
 ///
 /// The same map reached as a typed handler argument. `Extension<T>` clones the value out of a map
@@ -87,14 +88,14 @@ struct Ticket {
 /// #[derive(Clone)]
 /// struct Tenant(u32);
 ///
-/// # fn example(app: &mut AetherApp) {
-/// app.use_middleware(|mut req: RequestContext, next: Next| async move {
+/// # fn example(app: AetherApp) -> AetherApp {
+/// let app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
 ///     req.insert_extension(Tenant(7));
 ///     next(req).await
 /// });
 /// app.get_async("/plan", |Extension(tenant): Extension<Tenant>| async move {
 ///     format!("tenant {}", tenant.0)
-/// });
+/// })
 /// # }
 /// ```
 #[derive(Default)]

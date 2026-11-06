@@ -57,16 +57,19 @@
       let mut config = AetherConfig::default();
       config.workers = 1; // قياس على نواة منطقية واحدة
       let mut app = AetherApp::with_config(config);
-      app.get("/health", |_req| Response::json(bytes::Bytes::from("{}")));
+      app = app.get("/health", |_req| Response::json(bytes::Bytes::from("{}")));
       app.run("0.0.0.0:3000")
   }
   ```
 
-#### `app.manage<T: Send + Sync + 'static>(state: T) -> &mut Self`
+#### `app.manage<T: Send + Sync + 'static>(mut self, state: T) -> Self`
 * **الوصف:** تسجيل كائن حالة أو خدمة مشتركة داخل حاوية حقن التبعيات المتوافقة مع تعدد الخيوط ($O(1)$ TypeId DI).
+  كل دوال التسجيل والإعداد تأخذ `self` وتعيد `Self`، فتُسلسَل في تعبير واحد أو تُستدعى على الشكل
+  `app = app.manage(...)`؛ استدعاؤها كجملة وحدها ينقل `app` ويُسقط الناتج فيرفضه المترجم عند أول
+  استخدام لاحق (خطأ نقل، لا مسار مفقود صامت).
 * **مثال:**
   ```rust
-  app.manage(DatabasePool::connect().await);
+  app = app.manage(DatabasePool::connect().await);
   ```
 
 ---
@@ -90,11 +93,11 @@
 * **مثال:**
   ```rust
   // متزامن (Zero-overhead Synchronous)
-  app.get("/health", |_req| "OK");
+  app = app.get("/health", |_req| "OK");
 
   // غير متزامن (Async Handler with .await)
   // المعالج الذي يستقبل السياق مباشرة يجب أن يعلّم وسيطه: |req: RequestContext|
-  app.get_async("/users/{id}", |req: RequestContext| async move {
+  app = app.get_async("/users/{id}", |req: RequestContext| async move {
       let id = req.param("id").unwrap_or("0");
       format!(r#"{{"id":"{}"}}"#, id)
   });
@@ -104,7 +107,7 @@
 * **الوصف:** تسجيل مسار لطلبات `POST`.
 * **مثال:**
   ```rust
-  app.post_async("/api/v1/items", |req: RequestContext| async move {
+  app = app.post_async("/api/v1/items", |req: RequestContext| async move {
       match req.json::<CreateItemDto>() {
           Ok(dto) => (201, "Item Created"),
           Err(_e) => (400, "Invalid JSON Payload"),
@@ -181,7 +184,11 @@ pub trait IntoResponse: Send {
 * `ctx.method: Method` - نوع أسلوب الطلب (`Method::Get`, `Method::Post`, إلخ).
 * `ctx.body: Bytes` - بايتات جسم الطلب كـ Zero-Copy slice.
 * `ctx.request_id: String` - معرّف فريد لكل طلب لتتبعه (مثل `req_000000000001`).
-* `ctx.headers: HashMap<String, String>` - ترويسات الطلب، حقل واحد لكل اسم (بمقارنة غير حساسة لحالة الأحرف) محتفظاً بشكل الاسم كما وصل أول مرة، وقيمته هي **أول** سطر للحقل. الفهرسة هنا حساسة لحالة الأحرف، لذا استخدم `ctx.header()` / `ctx.header_values()` للقراءة. كل أسطر الحقل المكرر موجودة عبر `ctx.header_values()`.
+* `ctx.headers()` - مكرِّر على كل حقول الطلب بصيغة `(اسم بحروف صغيرة، أول سطر)`; المخزن نفسه خاص
+  ولا يوجد أي طريق للكتابة عليه. الحقول المتكررة كاملة عبر `ctx.header_values(name)`، و`ctx.header(name)`
+  يعيد **أول** سطر بمقارنة غير حساسة لحالة الأحرف. الأسماء تُطبَّع إلى أحرف صغيرة، فلا يُحفظ شكل
+  الاسم كما وصل. هذه الواجهة للقراءة فقط عمداً: وسيط لا يستطيع منح ترقية WebSocket ولا سحبها بتعديل
+  ترويسة، والرفض يكون بجواب مُعاد. البيانات الخاصة بالطلب تُمرَّر عبر `ctx.extensions_mut()`.
 * `ctx.params: HashMap<String, String>` - معلمات المسار الديناميكية المستخرجة.
 
 ---
@@ -303,7 +310,7 @@ pub trait IntoResponse: Send {
 تتيح دالة `app.group` تنظيم مسارات التطبيق في مجموعات منطقية ببادئة مسار موحدة:
 
 ```rust
-app.group("/api/v1", |v1| {
+app = app.group("/api/v1", |v1| {
     v1.get("/health", |_| "v1 healthy");
     v1.get_async("/users/{id}", |req: RequestContext| async move {
         format!("User: {}", req.param("id").unwrap_or("0"))
@@ -317,7 +324,7 @@ app.group("/api/v1", |v1| {
 لا تسجّله يستمر يُجاب من التطبيق، فلا تركيب إخفاء خدمات الخادم:
 
 ```rust
-app.group("/admin", |admin| {
+app = app.group("/admin", |admin| {
     admin.manage(Realm("admin"));
     admin.get("/who", |req: RequestContext| {
         let realm = req.state::<Realm>().map(|r| r.0.clone()).unwrap_or_default();
@@ -338,7 +345,7 @@ api.use_middleware(|ctx, next| async move { next(ctx).await });
 api.get_async("/health", |ctx: RequestContext| async move {
     format!("pool={}", ctx.state::<Db>().map(|d| d.0).unwrap_or(0))
 });
-app.mount("/api", api);
+app = app.mount("/api", api);
 ```
 
 قواعد التركيب:
@@ -366,7 +373,7 @@ app.mount("/api", api);
 خدمة ملفات CSS, JS, الأيقونات المضمنة في الباينري بكفاءة قصوى:
 
 ```rust
-app.static_asset(
+app = app.static_asset(
     "/static/style.css",
     "text/css",
     b"body { background: #f0f0f0; }",
@@ -435,7 +442,7 @@ deny-by-default). انتبه: إذا كانت `allowed_origins` غير فارغ�
 `allow_origin`، و`allow_credentials: true` مع `*` غير صالح حسب Fetch standard.
 
 ```rust
-app.enable_cors(CorsMiddleware::new(CorsConfig {
+app = app.enable_cors(CorsMiddleware::new(CorsConfig {
     allow_origin: "*",
     allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
     allow_headers: "Content-Type, Authorization",
@@ -446,7 +453,7 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
 
 ### 2. تفعيل ترويسات الأمان (HSTS, CSP, X-Frame-Options):
 ```rust
-app.enable_security_headers();
+app = app.enable_security_headers();
 ```
 
 ### 3. خلف وسيط عكسي (Trusted proxies):
@@ -454,7 +461,7 @@ app.enable_security_headers();
 الخادم ولا تُغيّر هوية الطلب. لتثق بها، سمِّ الشُّبكات التي يصل منها الوسيط، بصيغة CIDR:
 
 ```rust
-app.enable_trusted_proxies(["10.0.0.0/8", "192.0.2.10/32", "2001:db8::/32"]);
+app = app.enable_trusted_proxies(["10.0.0.0/8", "192.0.2.10/32", "2001:db8::/32"]);
 ```
 
 * القائمة فارغة أو تحوي `0.0.0.0/0` أو `::/0` ← ذعر عند التسجيل (`panic!`) بدل قائمة تقبل الجميع بصمت.
@@ -478,8 +485,8 @@ use bytes::Bytes;
 
 let auth = BearerAuth::new(b"المفتاح المشترك مع المصدر", JwtValidationOptions::default());
 let mut app = AetherApp::new();
-app.get("/public", |_| "open");
-app.route_sync_with(Method::Get, "/me", require_bearer(&auth), |ctx: RequestContext| {
+app = app.get("/public", |_| "open");
+app = app.route_sync_with(Method::Get, "/me", require_bearer(&auth), |ctx: RequestContext| {
     match ctx.extension::<Principal>() {
         Some(principal) => Response::json(Bytes::from(
             serde_json::json!({ "sub": principal.subject }).to_string(),
@@ -510,15 +517,15 @@ use aether::prelude::*;
 
 let secret = std::env::var("CSRF_SECRET").expect("CSRF_SECRET must be set");
 let mut app = AetherApp::new();
-app.enable_csrf(CsrfTokens::new(secret, CsrfConfig::default()));
-app.get("/form", |ctx: RequestContext| {
+app = app.enable_csrf(CsrfTokens::new(secret, CsrfConfig::default()));
+app = app.get("/form", |ctx: RequestContext| {
     let token = ctx.extension::<CsrfToken>().map(CsrfToken::as_str).unwrap_or("");
     format!("<form method=\"post\"><input type=\"hidden\" name=\"_csrf\" value=\"{token}\"></form>")
 });
-app.post("/submit", |_| "accepted");
+app = app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1120`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1130`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
@@ -596,12 +603,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // تسجيل الخدمة
-    app.manage(DbConnection {
+    app = app.manage(DbConnection {
         url: "postgres://localhost/aether_db".to_string(),
     });
 
     // استهلاك الخدمة داخل المسار
-    app.get_async("/db-info", |req: RequestContext| async move {
+    app = app.get_async("/db-info", |req: RequestContext| async move {
         if let Some(db) = req.state::<DbConnection>() {
             format!("Database URL: {}", db.url)
         } else {

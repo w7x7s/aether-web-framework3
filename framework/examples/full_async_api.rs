@@ -32,14 +32,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. تسجيل State عامة للمشروع (Thread-safe Shared State)
-    app.manage(AppState {
+    app = app.manage(AppState {
         app_name: "Aether Next-Gen Cloud API".to_string(),
         request_counter: AtomicU64::new(0),
     });
 
     // 2. تفعيل الترويسات الأمنية و CORS
-    app.enable_security_headers();
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_security_headers();
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allow_origin: "*",
         allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
         allow_headers: "Content-Type, Authorization",
@@ -48,19 +48,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }));
 
     // 3. خدمة ملفات ثابتة (Static File Serving)
-    app.static_asset(
+    app = app.static_asset(
         "/static/style.css",
         "text/css; charset=utf-8",
         b"body { font-family: sans-serif; background: #fafafa; }",
     );
 
     // 4. مسار GET متزامن
-    app.get("/", |_req| {
+    app = app.get("/", |_req| {
         Response::html("<h1>⚡ مرحبا بك في Aether مع جميع القدرات المتقدمة!</h1>")
     });
 
     // 5. مسار GET مع قراءة معاملات الاستعلام والـ Cookies
-    app.get("/search", |req| {
+    app = app.get("/search", |req| {
         let q = req
             .query_decoded("q")
             .unwrap_or_else(|| "default".to_string());
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // 6. مسار GET غير متزامن مع .await و State
-    app.get_async("/api/async-stat", |req: RequestContext| async move {
+    app = app.get_async("/api/async-stat", |req: RequestContext| async move {
         sleep(Duration::from_millis(10)).await;
 
         if let Some(state) = req.state::<AppState>() {
@@ -93,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // 7. مسار POST مع استخراج JSON التلقائي
-    app.post_async("/api/users", |req: RequestContext| async move {
+    app = app.post_async("/api/users", |req: RequestContext| async move {
         match req.json::<CreateUserDto>() {
             Ok(user) => {
                 sleep(Duration::from_millis(5)).await;
@@ -113,7 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // 8. تجميع المسارات في مجموعات (Route Grouping)
-    app.group("/api/v1", |v1| {
+    app = app.group("/api/v1", |v1| {
         v1.get("/health", |_req| r#"{"status":"healthy","v1":true}"#);
 
         v1.get_async("/users/{id}", |req: RequestContext| async move {

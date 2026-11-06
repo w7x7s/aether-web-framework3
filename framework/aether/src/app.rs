@@ -323,7 +323,6 @@ pub(crate) struct RequestParts {
     /// Captured path parameters, already percent-decoded. The core fills this from the
     /// router match, which is why [`Self::with_params`] replaces rather than merges.
     pub param_map: HashMap<String, String>,
-    pub headers: HashMap<String, String>,
     pub header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     /// The lane a streaming route reads its body from; `None` on every buffered request.
@@ -398,26 +397,16 @@ pub struct RequestContext {
     pub query_str: Option<String>,
     pub method: Method,
     pub params: HashMap<String, String>,
-    /// Header lookup keyed by the exact case the client sent, holding the **first** field
-    /// line of each field.
+    /// Every field line of the request, keyed by ASCII-lowercase field name.
     ///
-    /// A field name is case-insensitive on the wire (RFC 9110 §4.2), so this map keeps one
-    /// entry per field — compared case-insensitively — under the casing it first arrived
-    /// with. That makes it impossible for this map and [`Self::header`] to disagree about a
-    /// duplicated `Origin` as the request arrives. Prefer [`Self::header`] /
-    /// [`Self::header_values`] for lookups: indexing this map by a name whose case differs
-    /// from the client's is a miss, not a match. Every repeated line is retained in the
-    /// private multi store used by [`Self::header_values`].
-    ///
-    /// **Writes are handler-visible, not framework-visible.** A middleware mutating this map
-    /// changes what a later handler reads *here*, but not what the framework decides:
-    /// [`Self::header`], [`Self::header_values`], the WebSocket handshake validator and the
-    /// CORS / `Host` / rate-limit checks all resolve against that parsed store. So a guard
-    /// cannot grant or revoke an upgrade, or redirect an origin decision, by editing this map
-    /// — refusal has to be a returned response
-    /// (`editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`).
-    /// Merging the two stores into one write-through surface is `PROB-0005`.
-    pub headers: HashMap<String, String>,
+    /// A field name is case-insensitive on the wire (RFC 9110 §4.2), so the store normalises the
+    /// name and keeps the lines in wire order; [`Self::header`] and [`Self::header_values`] are
+    /// the whole read surface, and there is no write surface. One store is the point: a second,
+    /// handler-visible map would let a middleware rewrite what the next handler reads while the
+    /// framework kept deciding on the parsed lines, and the two frontends would then have to agree
+    /// on two representations instead of one. Middleware that wants to pass a decision to the
+    /// handler uses [`Self::extensions_mut`], which is per-request and is not consulted by any
+    /// framework check.
     header_multi: HashMap<String, HeaderLines>,
     pub body: Bytes,
     body_stream: Option<crate::request_body::RequestBody>,
@@ -450,7 +439,6 @@ impl RequestContext {
             query_str: parts.query_str,
             method: parts.method,
             params: parts.param_map,
-            headers: parts.headers,
             header_multi: parts.header_multi,
             body: parts.body,
             body_stream: parts.body_stream,
@@ -678,12 +666,37 @@ impl RequestContext {
     /// Retrieve an HTTP header case-insensitively, returning the first field line.
     ///
     /// RFC 9110 §5.2 keeps the wire order of repeated lines, so the first one is the value
-    /// every layer of the server must agree on: middleware, handler, and the public
-    /// [`Self::headers`] map all resolve a duplicated field to this line.
+    /// every layer of the server must agree on: middleware, handler and the framework's own
+    /// checks all resolve a duplicated field to this line.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.lines_for(name)
             .and_then(|values| values.first())
             .map(String::as_str)
+    }
+
+    /// Every field the request carried, as `(lowercase name, first line)`, in no particular
+    /// order. Repeated lines are reachable through [`Self::header_values`].
+    ///
+    /// Names are normalised because RFC 9110 §4.2 makes field names case-insensitive; the wire
+    /// casing is not retained, so a proxy that must reproduce it byte-for-byte should read the
+    /// connection instead. This is the only enumeration surface — the store itself is private,
+    /// and there is deliberately no mutable counterpart:
+    ///
+    /// ```compile_fail,E0609
+    /// # use aether::prelude::*;
+    /// # fn middleware(mut ctx: RequestContext) {
+    /// // No public field to rewrite, so a guard cannot grant or revoke an upgrade by editing
+    /// // the request; it has to answer with a response.
+    /// ctx.headers.insert("upgrade".to_string(), "websocket".to_string());
+    /// # }
+    /// ```
+    pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.header_multi.iter().map(|(name, lines)| {
+            (
+                name.as_str(),
+                lines.first().map(String::as_str).unwrap_or(""),
+            )
+        })
     }
 
     /// Every field line received for `name`, in wire order.
@@ -983,15 +996,15 @@ impl AetherApp {
     ///
     /// ```rust,no_run
     /// # use aether::prelude::*;
-    /// # fn example(app: &mut AetherApp) {
+    /// # fn example(app: AetherApp) -> AetherApp {
     /// app.use_middleware(|req: RequestContext, next: Next| async move {
     ///     let mut res = next(req).await;
     ///     res.headers.push(("X-Processed", "true".to_string()));
     ///     res
-    /// });
+    /// })
     /// # }
     /// ```
-    pub fn use_middleware<F, Fut, R>(&mut self, middleware: F) -> &mut Self
+    pub fn use_middleware<F, Fut, R>(mut self, middleware: F) -> Self
     where
         F: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = R> + Send + 'static,
@@ -1002,19 +1015,19 @@ impl AetherApp {
     }
 
     /// Register managed application state
-    pub fn manage<T: Send + Sync + 'static>(&mut self, state: T) -> &mut Self {
+    pub fn manage<T: Send + Sync + 'static>(mut self, state: T) -> Self {
         self.state.insert(state);
         self
     }
 
     /// Enable CORS middleware
-    pub fn enable_cors(&mut self, cors: CorsMiddleware) -> &mut Self {
+    pub fn enable_cors(mut self, cors: CorsMiddleware) -> Self {
         self.cors = Some(cors);
         self
     }
 
     /// Enable Security Headers middleware
-    pub fn enable_security_headers(&mut self) -> &mut Self {
+    pub fn enable_security_headers(mut self) -> Self {
         self.security = Some(SecurityHeadersMiddleware::new());
         self
     }
@@ -1029,26 +1042,23 @@ impl AetherApp {
     ///
     /// ```rust,no_run
     /// # use aether::prelude::*;
-    /// # fn example(app: &mut AetherApp) {
-    /// app.enable_security_headers_with(SecurityHeadersMiddleware {
+    /// # fn example(app: AetherApp) -> AetherApp {
+    /// let app = app.enable_security_headers_with(SecurityHeadersMiddleware {
     ///     content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
     ///     ..SecurityHeadersMiddleware::default()
     /// });
     /// app.get("/page", |req: RequestContext| {
     ///     let nonce = req.extension::<CspNonce>().map(CspNonce::as_str).unwrap_or("");
     ///     format!("<script nonce=\"{nonce}\">go()</script>")
-    /// });
+    /// })
     /// # }
     /// ```
-    pub fn enable_security_headers_with(
-        &mut self,
-        middleware: SecurityHeadersMiddleware,
-    ) -> &mut Self {
+    pub fn enable_security_headers_with(mut self, middleware: SecurityHeadersMiddleware) -> Self {
         self.security = Some(middleware);
         self
     }
 
-    pub fn enable_compression(&mut self) -> &mut Self {
+    pub fn enable_compression(mut self) -> Self {
         self.compression = Some(aether_middleware::CompressionMiddleware::default());
         self
     }
@@ -1062,7 +1072,7 @@ impl AetherApp {
     /// "protects less than you meant". `*.example.com` matches a sub-domain at any depth and
     /// never the apex; ports and a trailing root dot are ignored. Behind a proxy the `Host`
     /// still comes from the client, so this works regardless of where TLS terminated.
-    pub fn enable_host_validation<I, S>(&mut self, allowed: I) -> &mut Self
+    pub fn enable_host_validation<I, S>(mut self, allowed: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -1082,7 +1092,7 @@ impl AetherApp {
     /// connection stays open; the limiter fails *open* (counted on the handle from
     /// [`Self::rate_limiter`]) when it hits its tracked-client ceiling, because rejecting
     /// everyone is worse than not mitigating.
-    pub fn enable_rate_limit(&mut self, config: RateLimitConfig) -> &mut Self {
+    pub fn enable_rate_limit(mut self, config: RateLimitConfig) -> Self {
         self.rate_limit = Some(Arc::new(RateLimiter::new(config)));
         self
     }
@@ -1106,18 +1116,18 @@ impl AetherApp {
     ///
     /// ```rust,no_run
     /// # use aether::prelude::*;
-    /// # fn example(app: &mut AetherApp) {
-    /// app.enable_csrf(CsrfTokens::new(
+    /// # fn example(app: AetherApp) -> AetherApp {
+    /// let app = app.enable_csrf(CsrfTokens::new(
     ///     std::env::var("CSRF_SECRET").expect("a shared secret"),
     ///     CsrfConfig::default(),
     /// ));
     /// app.get("/form", |req: RequestContext| {
     ///     let token = req.extension::<CsrfToken>().map(CsrfToken::as_str).unwrap_or("");
     ///     format!("<form method=\"post\"><input name=\"_csrf\" value=\"{token}\"></form>")
-    /// });
+    /// })
     /// # }
     /// ```
-    pub fn enable_csrf(&mut self, csrf: CsrfTokens) -> &mut Self {
+    pub fn enable_csrf(mut self, csrf: CsrfTokens) -> Self {
         self.csrf = Some(Arc::new(csrf));
         self
     }
@@ -1135,7 +1145,7 @@ impl AetherApp {
     ///
     /// Panics on a malformed entry, an empty list, or a `/0` block: the last two describe "trust
     /// everyone", which makes a forwarded identity nothing but the client's own claim.
-    pub fn enable_trusted_proxies<I, S>(&mut self, proxies: I) -> &mut Self
+    pub fn enable_trusted_proxies<I, S>(mut self, proxies: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -1159,7 +1169,7 @@ impl AetherApp {
 
     /// Enable per-request access logging to stdout (disabled by default so benchmarks
     /// and hot paths stay silent). `show_timing` appends the handler latency in µs.
-    pub fn enable_request_logging(&mut self, show_timing: bool) -> &mut Self {
+    pub fn enable_request_logging(mut self, show_timing: bool) -> Self {
         self.logger = LoggerMiddleware {
             enabled: true,
             show_timing,
@@ -1168,7 +1178,7 @@ impl AetherApp {
     }
 
     /// Register a synchronous or asynchronous GET route
-    pub fn get<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn get<F, R>(self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1182,7 +1192,7 @@ impl AetherApp {
     /// the last must implement `FromRequestParts` (`Path`, `Query`, `State`); the last one
     /// implements `FromRequest` (`Json`, `Form`, `RequestContext`). A handler that takes the
     /// context directly must annotate it: `|req: RequestContext| async { .. }`.
-    pub fn get_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn get_async<F, Args>(self, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1191,7 +1201,7 @@ impl AetherApp {
     }
 
     /// Register a synchronous POST route
-    pub fn post<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn post<F, R>(self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1200,7 +1210,7 @@ impl AetherApp {
     }
 
     /// Register an asynchronous POST route. See [`Self::get_async`] for extractor syntax.
-    pub fn post_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn post_async<F, Args>(self, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1209,7 +1219,7 @@ impl AetherApp {
     }
 
     /// Register a synchronous PUT route
-    pub fn put<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn put<F, R>(self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1218,7 +1228,7 @@ impl AetherApp {
     }
 
     /// Register an asynchronous PUT route. See [`Self::get_async`] for extractor syntax.
-    pub fn put_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn put_async<F, Args>(self, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1227,7 +1237,7 @@ impl AetherApp {
     }
 
     /// Register a synchronous DELETE route
-    pub fn delete<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn delete<F, R>(self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1236,7 +1246,7 @@ impl AetherApp {
     }
 
     /// Register an asynchronous DELETE route. See [`Self::get_async`] for extractor syntax.
-    pub fn delete_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn delete_async<F, Args>(self, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1245,7 +1255,7 @@ impl AetherApp {
     }
 
     /// Register a synchronous PATCH route
-    pub fn patch<F, R>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn patch<F, R>(self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1254,7 +1264,7 @@ impl AetherApp {
     }
 
     /// Register an asynchronous PATCH route. See [`Self::get_async`] for extractor syntax.
-    pub fn patch_async<F, Args>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn patch_async<F, Args>(self, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1263,12 +1273,13 @@ impl AetherApp {
     }
 
     /// Register synchronous handler
-    pub fn route_sync<F, R>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    pub fn route_sync<F, R>(mut self, method: Method, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
     {
-        self.route_sync_scoped(method, path, handler, &[])
+        self.route_sync_scoped(method, path, handler, &[]);
+        self
     }
 
     fn route_sync_scoped<F, R>(
@@ -1304,12 +1315,13 @@ impl AetherApp {
     /// `|Path(id): Path<u32>| async`, `|Query(q): Query<T>, Json(b): Json<U>| async`, and so
     /// on. Extraction failures return the extractor's rejection response (400/415/500) and the
     /// handler does not run.
-    pub fn route_async<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    pub fn route_async<F, Args>(mut self, method: Method, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
     {
-        self.route_async_scoped(method, path, handler, &[], false)
+        self.route_async_scoped(method, path, handler, &[], false);
+        self
     }
 
     fn route_async_scoped<F, Args>(
@@ -1354,12 +1366,13 @@ impl AetherApp {
     ///
     /// An app that registers no streaming route keeps the buffered path byte for byte: the loop
     /// checks whether this set is empty before it looks at any head twice.
-    pub fn route_stream<F, Args>(&mut self, method: Method, path: &str, handler: F) -> &mut Self
+    pub fn route_stream<F, Args>(mut self, method: Method, path: &str, handler: F) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
     {
-        self.route_async_scoped(method, path, handler, &[], true)
+        self.route_async_scoped(method, path, handler, &[], true);
+        self
     }
 
     fn register_async<F, Args>(
@@ -1402,7 +1415,7 @@ impl AetherApp {
     ///
     /// ```rust,no_run
     /// # use aether::prelude::*;
-    /// # fn example(app: &mut AetherApp) {
+    /// # fn example(app: AetherApp) -> AetherApp {
     /// app.route_sync_with(
     ///     Method::Get,
     ///     "/admin/stats",
@@ -1414,16 +1427,16 @@ impl AetherApp {
     ///         }
     ///     },
     ///     |_| "stats",
-    /// );
+    /// )
     /// # }
     /// ```
     pub fn route_sync_with<F, R, M, Fut, O>(
-        &mut self,
+        mut self,
         method: Method,
         path: &str,
         middleware: M,
         handler: F,
-    ) -> &mut Self
+    ) -> Self
     where
         F: Fn(RequestContext) -> R + Send + Sync + 'static,
         R: IntoResponse + 'static,
@@ -1431,18 +1444,19 @@ impl AetherApp {
         Fut: Future<Output = O> + Send + 'static,
         O: IntoResponse + Send + 'static,
     {
-        self.route_sync_scoped(method, path, handler, &[middleware_entry(middleware)])
+        self.route_sync_scoped(method, path, handler, &[middleware_entry(middleware)]);
+        self
     }
 
     /// Async counterpart of [`route_sync_with`](Self::route_sync_with): `handler` may be any
     /// [`Handler`], extractors included, and the per-route chain is composed the same way.
     pub fn route_async_with<F, Args, M, Fut, O>(
-        &mut self,
+        mut self,
         method: Method,
         path: &str,
         middleware: M,
         handler: F,
-    ) -> &mut Self
+    ) -> Self
     where
         F: Handler<Args>,
         Args: 'static,
@@ -1456,7 +1470,8 @@ impl AetherApp {
             handler,
             &[middleware_entry(middleware)],
             false,
-        )
+        );
+        self
     }
 
     /// Register a WebSocket endpoint at `path` (RFC 6455).
@@ -1537,12 +1552,13 @@ impl AetherApp {
     /// Note for existing apps: WebSocket routes used to run no middleware at all, so an
     /// auth chain that guarded HTTP routes left every `app.ws` route open. Registering the
     /// guard now genuinely guards those routes as well.
-    pub fn ws<F, Fut>(&mut self, path: &str, handler: F) -> &mut Self
+    pub fn ws<F, Fut>(mut self, path: &str, handler: F) -> Self
     where
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.ws_scoped(path, handler, &[], &[])
+        self.ws_scoped(path, handler, &[], &[]);
+        self
     }
 
     /// [`ws`](Self::ws) that negotiates a subprotocol with the client.
@@ -1562,29 +1578,20 @@ impl AetherApp {
     /// The session is not told which subprotocol was selected: the handler already knows the
     /// route it serves, and the client's choice is in the request headers the guard chain sees
     /// ([`RequestContext::header`]) if it needs the raw offer.
-    pub fn ws_subprotocols<F, Fut>(
-        &mut self,
-        path: &str,
-        protocols: &[&str],
-        handler: F,
-    ) -> &mut Self
+    pub fn ws_subprotocols<F, Fut>(mut self, path: &str, protocols: &[&str], handler: F) -> Self
     where
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.ws_scoped(path, handler, &[], protocols)
+        self.ws_scoped(path, handler, &[], protocols);
+        self
     }
 
     /// [`ws`](Self::ws) whose chain is the app-wide middleware followed by `middleware` for this
     /// registration only — the same per-route contract as
     /// [`route_sync_with`](Self::route_sync_with), applied to the upgrade request. A guard that
     /// answers instead of calling `next` gets that answer sent and no socket is handed over.
-    pub fn ws_with<F, Fut, M, MFut, O>(
-        &mut self,
-        path: &str,
-        middleware: M,
-        handler: F,
-    ) -> &mut Self
+    pub fn ws_with<F, Fut, M, MFut, O>(mut self, path: &str, middleware: M, handler: F) -> Self
     where
         F: Fn(RequestContext, WebSocket<crate::transport::Stream>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -1592,7 +1599,8 @@ impl AetherApp {
         MFut: Future<Output = O> + Send + 'static,
         O: IntoResponse + Send + 'static,
     {
-        self.ws_scoped(path, handler, &[middleware_entry(middleware)], &[])
+        self.ws_scoped(path, handler, &[middleware_entry(middleware)], &[]);
+        self
     }
 
     /// `ws` with the extra middleware a [`RouteGroup`] contributes, in the same order as
@@ -1635,17 +1643,19 @@ impl AetherApp {
     }
 
     /// Route Grouping with common prefix
-    pub fn group<F>(&mut self, prefix: &str, configure: F) -> &mut Self
+    pub fn group<F>(mut self, prefix: &str, configure: F) -> Self
     where
         F: FnOnce(&mut RouteGroup),
     {
-        let mut group = RouteGroup {
-            app: self,
-            prefix: prefix.to_string(),
-            middleware: Vec::new(),
-            state: Arc::new(AppStateContainer::new()),
-        };
-        configure(&mut group);
+        {
+            let mut group = RouteGroup {
+                app: &mut self,
+                prefix: prefix.to_string(),
+                middleware: Vec::new(),
+                state: Arc::new(AppStateContainer::new()),
+            };
+            configure(&mut group);
+        }
         self
     }
 
@@ -1655,15 +1665,17 @@ impl AetherApp {
     /// managed values answer for its own routes before the container registered with
     /// [`manage`](Self::manage). A router mounted at `""` or `"/"` is the whole application, which
     /// is how a sub-app written in another crate is served on its own.
-    pub fn mount(&mut self, prefix: &str, router: Router) -> &mut Self {
-        let mut group = RouteGroup {
-            app: self,
-            prefix: prefix.to_string(),
-            middleware: Vec::new(),
-            state: Arc::new(AppStateContainer::new()),
-        };
-        for action in router.actions {
-            action(&mut group);
+    pub fn mount(mut self, prefix: &str, router: Router) -> Self {
+        {
+            let mut group = RouteGroup {
+                app: &mut self,
+                prefix: prefix.to_string(),
+                middleware: Vec::new(),
+                state: Arc::new(AppStateContainer::new()),
+            };
+            for action in router.actions {
+                action(&mut group);
+            }
         }
         self
     }
@@ -1700,11 +1712,11 @@ impl AetherApp {
 
     /// Register a static byte asset route directly (e.g. css, js, images, icons)
     pub fn static_asset(
-        &mut self,
+        self,
         path: &str,
         content_type: &'static str,
         bytes: &'static [u8],
-    ) -> &mut Self {
+    ) -> Self {
         self.get(path, move |_| {
             Response::bytes(Bytes::from_static(bytes), content_type)
         })
@@ -1714,7 +1726,7 @@ impl AetherApp {
     ///
     /// The file is read with `tokio::fs` on every request so disk latency never blocks a
     /// runtime worker. A missing or unreadable file returns 404.
-    pub fn static_file(&mut self, path: &str, file_path: &'static str) -> &mut Self {
+    pub fn static_file(self, path: &str, file_path: &'static str) -> Self {
         self.get_async(path, move |req: RequestContext| async move {
             let _ = &req;
             let ext = std::path::Path::new(file_path)
@@ -1739,21 +1751,17 @@ impl AetherApp {
     /// Windows device names, and alternate data streams cannot escape `root_dir`.
     /// Directory listings are disabled, pre-compressed variants are ignored, and unknown
     /// paths return 404; [`Self::static_dir_with_options`] turns either on.
-    pub fn static_dir(
-        &mut self,
-        route_prefix: &str,
-        root_dir: impl Into<std::path::PathBuf>,
-    ) -> &mut Self {
+    pub fn static_dir(self, route_prefix: &str, root_dir: impl Into<std::path::PathBuf>) -> Self {
         self.static_dir_with_cache(route_prefix, root_dir, 3600)
     }
 
     /// Same as [`Self::static_dir`] with an explicit `max-age` for `Cache-Control`.
     pub fn static_dir_with_cache(
-        &mut self,
+        self,
         route_prefix: &str,
         root_dir: impl Into<std::path::PathBuf>,
         max_age_secs: u32,
-    ) -> &mut Self {
+    ) -> Self {
         self.static_dir_with_options(
             route_prefix,
             root_dir,
@@ -1765,21 +1773,22 @@ impl AetherApp {
     ///
     /// ```rust,no_run
     /// # use aether::prelude::*;
-    /// # fn example(app: &mut AetherApp) {
+    /// # fn example(app: AetherApp) -> AetherApp {
     /// app.static_dir_with_options(
     ///     "/assets",
     ///     "./public",
     ///     StaticDirOptions { directory_listing: true, precompressed: true, ..Default::default() },
-    /// );
+    /// )
     /// # }
     /// ```
     pub fn static_dir_with_options(
-        &mut self,
+        mut self,
         route_prefix: &str,
         root_dir: impl Into<std::path::PathBuf>,
         options: StaticDirOptions,
-    ) -> &mut Self {
-        self.static_dir_scoped(route_prefix, root_dir, options, &[])
+    ) -> Self {
+        self.static_dir_scoped(route_prefix, root_dir, options, &[]);
+        self
     }
 
     /// `static_dir_with_options` with the chain a [`RouteGroup`] contributes, so a tree mounted
@@ -1866,6 +1875,20 @@ impl AetherApp {
     }
 
     /// Serve TLS from a certificate bundle and key on disk (PEM, leaf first).
+    ///
+    /// Every builder step consumes the app and hands it back, so registration and startup are one
+    /// expression — the shape a caller reaches for when the app exists only to be served.
+    ///
+    /// ```rust,no_run
+    /// # use aether::prelude::*;
+    /// # fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// AetherApp::new()
+    ///     .get("/", |_| "hello")
+    ///     .enable_security_headers()
+    ///     .tls_from_files("cert.pem", "key.pem")?
+    ///     .run("0.0.0.0:443")
+    /// # }
+    /// ```
     pub fn tls_from_files(
         mut self,
         cert_path: &str,
@@ -2069,17 +2092,17 @@ impl AetherApp {
     /// Opt-in: without this call the serve path is byte-for-byte the default
     /// engine behavior. The connection ceiling is kept in sync with
     /// `ServerLimits::max_connections` regardless of what the resource config says.
-    pub fn with_scheduling(&mut self, cfg: aether_scheduler::SchedulingConfig) -> &mut Self {
+    pub fn with_scheduling(self, cfg: aether_scheduler::SchedulingConfig) -> Self {
         self.with_scheduling_resources(cfg, aether_scheduler::ResourceConfig::default())
     }
 
     /// Enable adaptive scheduling with explicit resource ceilings. See
     /// [`Self::with_scheduling`].
     pub fn with_scheduling_resources(
-        &mut self,
+        mut self,
         cfg: aether_scheduler::SchedulingConfig,
         rcfg: aether_scheduler::ResourceConfig,
-    ) -> &mut Self {
+    ) -> Self {
         let rcfg = aether_scheduler::ResourceConfig {
             max_connections: self.limits.max_connections,
             ..rcfg
@@ -2624,7 +2647,7 @@ impl AetherServer {
                                 let query_str = req.query_str.map(|s| s.to_string());
                                 let method = req.method;
                                 let version_minor = req.version_minor;
-                                let (header_map, header_multi) = header_stores(&req.headers);
+                                let header_multi = header_store(&req.headers);
                                 // Chunked bodies are decoded into an owned buffer; framed
                                 // bodies are copied out of the reused connection buffer.
                                 let body = match owned_body {
@@ -2637,7 +2660,6 @@ impl AetherServer {
                                     query_str,
                                     method,
                                     version_minor,
-                                    header_map,
                                     header_multi,
                                     body,
                                     consumed,
@@ -2654,7 +2676,6 @@ impl AetherServer {
                                 query_str,
                                 method_enum,
                                 version_minor,
-                                header_map,
                                 header_multi,
                                 body_bytes,
                                 consumed,
@@ -2666,7 +2687,6 @@ impl AetherServer {
                                     query_str,
                                     method: method_enum,
                                     param_map: HashMap::new(),
-                                    headers: header_map,
                                     header_multi,
                                     body: body_bytes,
                                     body_stream: None,
@@ -3462,14 +3482,14 @@ type MountAction = Box<dyn FnOnce(&mut RouteGroup<'_>) + Send>;
 /// ```rust
 /// # use aether::prelude::*;
 /// # struct Db(usize);
-/// # fn example(app: &mut AetherApp) {
+/// # fn example(app: AetherApp) -> AetherApp {
 /// let mut api = Router::new();
 /// api.manage(Db(7));
 /// api.use_middleware(|ctx, next| async move { next(ctx).await });
 /// api.get_async("/health", |ctx: RequestContext| async move {
 ///     format!("pool={}", ctx.state::<Db>().map(|d| d.0).unwrap_or(0))
 /// });
-/// app.mount("/api", api);
+/// app.mount("/api", api)
 /// # }
 /// ```
 ///
@@ -3771,7 +3791,7 @@ impl Router {
     }
 }
 
-/// The two header stores the core reads, built once for both request paths.
+/// The one header store the core reads, built once for both request paths.
 ///
 /// A field value holding a non-UTF-8 byte must stay visible: `httparse` accepts it, and discarding
 /// the whole line would also discard a `close` directive or the `Origin` the CORS decision is made
@@ -3779,26 +3799,20 @@ impl Router {
 /// a `Cow` starts from a zero-capacity `String` and grows, charging one or two extra allocations
 /// per line for the same bytes.
 ///
-/// Repeated field lines share one lowercase key in the multi store, so `Cookie` and `cookie` are
-/// correctly merged; the single store keeps the first line under its wire casing, matching
-/// `RequestContext::header` and RFC 9110 §5.2's order-preserving combination, so middleware and
-/// handler never disagree about a duplicated single-value field such as `Origin`. The vacancy is
-/// decided on the lowercased key, not the wire casing, otherwise `X-Dup` and `x-dup` would both
-/// appear in the single store with different values while `header()` reports only the first.
-fn header_stores(
-    headers: &[aether_http::header::HeaderView<'_>],
-) -> (HashMap<String, String>, HashMap<String, HeaderLines>) {
-    let mut single: HashMap<String, String> = HashMap::with_capacity(headers.len());
+/// Repeated field lines share one lowercase key and keep wire order inside it, so `Cookie` and
+/// `cookie` are correctly merged and `header()` resolves a duplicated field to its first line
+/// (RFC 9110 §5.2). The name is normalised rather than kept in wire casing: a store keyed by two
+/// spellings would let `X-Dup` and `x-dup` answer differently depending on which accessor asked.
+fn header_store(headers: &[aether_http::header::HeaderView<'_>]) -> HashMap<String, HeaderLines> {
     let mut multi: HashMap<String, HeaderLines> = HashMap::with_capacity(headers.len());
     for h in headers {
         let owned = String::from_utf8_lossy(h.value).into_owned();
-        let entry = multi.entry(h.name.to_ascii_lowercase()).or_default();
-        if entry.is_empty() {
-            single.insert(h.name.to_string(), owned.clone());
-        }
-        entry.push(owned);
+        multi
+            .entry(h.name.to_ascii_lowercase())
+            .or_default()
+            .push(owned);
     }
-    (single, multi)
+    multi
 }
 
 /// Own everything a parsed head borrows from the connection buffer.
@@ -3812,7 +3826,7 @@ fn parts_from_view(
     body_stream: Option<crate::request_body::RequestBody>,
     peer: std::net::SocketAddr,
 ) -> (RequestParts, u8) {
-    let (headers, header_multi) = header_stores(&view.headers);
+    let header_multi = header_store(&view.headers);
     let (request_serial, request_id) = crate::app::next_request_id();
     (
         RequestParts {
@@ -3821,7 +3835,6 @@ fn parts_from_view(
             query_str: view.query_str.map(str::to_string),
             method: view.method,
             param_map: HashMap::new(),
-            headers,
             header_multi,
             body,
             body_stream,
@@ -4914,7 +4927,6 @@ mod tests {
                 query_str: None,
                 method: Method::Get,
                 param_map: HashMap::new(),
-                headers: HashMap::new(),
                 header_multi: HashMap::new(),
                 body: Bytes::new(),
                 body_stream: None,
@@ -4968,13 +4980,13 @@ mod tests {
     #[test]
     fn a_scope_contributes_one_entry_for_state_and_none_for_nothing() {
         let mut app = AetherApp::new();
-        app.group("/bare", |g| {
+        app = app.group("/bare", |g| {
             assert!(
                 g.scope().is_empty(),
                 "an empty group must not add a layer to its routes"
             );
         });
-        app.group("/state", |g| {
+        app = app.group("/state", |g| {
             g.manage(Shadowed("scoped"));
             assert_eq!(g.scope().len(), 1, "state alone costs one entry");
         });
@@ -4992,8 +5004,8 @@ mod tests {
     async fn the_overlay_reaches_the_scope_middleware_and_not_the_app_stack() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
         let mut app = AetherApp::new();
-        app.manage(Shadowed("app"));
-        app.use_middleware({
+        app = app.manage(Shadowed("app"));
+        app = app.use_middleware({
             let seen = Arc::clone(&seen);
             move |ctx: RequestContext, next: Next| {
                 let seen = Arc::clone(&seen);
@@ -5006,7 +5018,7 @@ mod tests {
             }
         });
         let scoped_id = app.next_id;
-        app.group("/g", |g| {
+        app = app.group("/g", |g| {
             g.manage(Shadowed("scoped"));
             g.use_middleware({
                 let seen = Arc::clone(&seen);
@@ -5049,7 +5061,7 @@ mod tests {
     /// wire test of the inner route can see.
     #[test]
     fn a_child_group_copies_the_container_out_on_its_first_value() {
-        let mut app = AetherApp::new();
+        let app = AetherApp::new();
         app.group("/outer", |outer| {
             outer.manage(Shadowed("outer"));
             let outer_state = Arc::as_ptr(&outer.state);

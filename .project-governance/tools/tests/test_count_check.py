@@ -120,6 +120,20 @@ class CensusTest(unittest.TestCase):
         census = count_check.census_from_log("test result: ok. 2 passed; 0 failed; 0 ignored\n")
         self.assertEqual((census.passed, census.result_lines, census.unplaced), (2, 1, 1))
 
+    def test_the_compile_fail_binary_joins_its_doc_lane(self):
+        # Cargo compiles `compile_fail` doctests as a second binary under the same `Doc-tests`
+        # marker: its summary has a `running N tests` header but no new marker, and it belongs
+        # to the doc lane rather than making the log unreadable.
+        log = LOG_TEXT + (
+            "running 1 test\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; "
+            "finished in 0.01s\n"
+        )
+        census = count_check.census_from_log(log)
+        self.assertEqual((census.doc, census.doc_runs), (4, 2))
+        self.assertEqual(census.unplaced, 0)
+        self.assertEqual((census.result_lines, census.running), (6, 22))
+
     def test_a_linux_binary_name_still_maps_to_its_crate(self):
         # The `aether_core` runner line in the fixture has no `.exe`; the crate row still checks.
         census = count_check.census_from_log(LOG_TEXT)

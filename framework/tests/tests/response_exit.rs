@@ -60,13 +60,13 @@ async fn read_head(addr: SocketAddr, request: &str) -> String {
 #[tokio::test]
 async fn an_error_status_outside_the_error_range_answers_500() {
     let mut app = AetherApp::new();
-    app.get_async("/declared-success", |_req: RequestContext| async move {
+    app = app.get_async("/declared-success", |_req: RequestContext| async move {
         Err::<&'static str, DeclaredStatus>(DeclaredStatus(200))
     });
-    app.get_async("/declared-invalid", |_req: RequestContext| async move {
+    app = app.get_async("/declared-invalid", |_req: RequestContext| async move {
         Err::<&'static str, DeclaredStatus>(DeclaredStatus(700))
     });
-    app.get_async("/declared-teapot", |_req: RequestContext| async move {
+    app = app.get_async("/declared-teapot", |_req: RequestContext| async move {
         Err::<&'static str, DeclaredStatus>(DeclaredStatus(418))
     });
 
@@ -115,7 +115,7 @@ async fn an_error_status_outside_the_error_range_answers_500() {
 #[tokio::test]
 async fn a_declared_expectation_refusal_inherits_the_code_of_its_status() {
     let mut app = AetherApp::new();
-    app.get_async("/declared-417", |_req: RequestContext| async move {
+    app = app.get_async("/declared-417", |_req: RequestContext| async move {
         Err::<&'static str, DeclaredStatus>(DeclaredStatus(417))
     });
 
@@ -137,7 +137,7 @@ async fn a_declared_expectation_refusal_inherits_the_code_of_its_status() {
 #[tokio::test]
 async fn a_handler_cannot_publish_a_second_x_request_id() {
     let mut app = AetherApp::new();
-    app.get("/claims-id", |_req: RequestContext| {
+    app = app.get("/claims-id", |_req: RequestContext| {
         Response::status(200, "OK")
             .header("x-request-id", "forged-by-handler")
             .header("X-Kept", "yes")
@@ -170,10 +170,10 @@ async fn a_handler_cannot_publish_a_second_x_request_id() {
 #[tokio::test]
 async fn every_1xx_from_a_handler_is_refused_not_only_101() {
     let mut app = AetherApp::new();
-    app.get("/early-hints", |_req: RequestContext| {
+    app = app.get("/early-hints", |_req: RequestContext| {
         Response::status(103, "Early Hints")
     });
-    app.get("/unknown-informational", |_req: RequestContext| {
+    app = app.get("/unknown-informational", |_req: RequestContext| {
         Response::status(199, "Whatever")
     });
 
@@ -199,7 +199,7 @@ async fn the_request_id_header_follows_the_config_flag() {
         x_request_id: false,
         ..AetherConfig::default()
     });
-    app.get("/plain", |_req: RequestContext| "ok".to_string());
+    app = app.get("/plain", |_req: RequestContext| "ok".to_string());
 
     let client = TestClient::start(app).await;
     let res = client.get("/plain").send().await;
@@ -216,7 +216,7 @@ async fn the_request_id_header_follows_the_config_flag() {
 #[tokio::test]
 async fn a_body_limit_refusal_names_the_canonical_413_phrase() {
     let mut app = AetherApp::new();
-    app.get_async("/declared-413", |_req: RequestContext| async move {
+    app = app.get_async("/declared-413", |_req: RequestContext| async move {
         Err::<&'static str, AetherError>(AetherError::BodyLimitExceeded)
     });
 

@@ -45,8 +45,8 @@ async fn a_mounted_router_serves_under_its_prefix_and_not_without_it() {
     api.get_async("/health", |_: RequestContext| async move { "healthy" });
 
     let mut app = AetherApp::new();
-    app.mount("/api", api);
-    app.get("/other", |_| "other");
+    app = app.mount("/api", api);
+    app = app.get("/other", |_| "other");
 
     let client = TestClient::start(app).await;
     let mounted = client.get("/api/health").send().await;
@@ -82,10 +82,10 @@ async fn a_mounted_router_state_answers_before_the_app_state() {
     });
 
     let mut app = AetherApp::new();
-    app.manage(Tenant("app"));
-    app.manage(Unshadowed("app"));
-    app.mount("/api", api);
-    app.get_async("/tenant", |ctx: RequestContext| async move {
+    app = app.manage(Tenant("app"));
+    app = app.manage(Unshadowed("app"));
+    app = app.mount("/api", api);
+    app = app.get_async("/tenant", |ctx: RequestContext| async move {
         ctx.state::<Tenant>()
             .map(|t| t.0)
             .unwrap_or("none")
@@ -117,8 +117,8 @@ async fn a_scope_that_does_not_register_a_type_keeps_the_app_value() {
     });
 
     let mut app = AetherApp::new();
-    app.manage(Pool(7));
-    app.mount("/api", api);
+    app = app.manage(Pool(7));
+    app = app.mount("/api", api);
 
     let client = TestClient::start(app).await;
     assert_eq!(
@@ -141,16 +141,16 @@ async fn two_groups_can_register_the_same_type_and_answer_for_their_own_routes()
     };
 
     let mut app = AetherApp::new();
-    app.manage(Tenant("app"));
-    app.group("/red", |g| {
+    app = app.manage(Tenant("app"));
+    app = app.group("/red", |g| {
         g.manage(Tenant("red"));
         g.get_async("/who", whoami);
     });
-    app.group("/blue", |g| {
+    app = app.group("/blue", |g| {
         g.manage(Tenant("blue"));
         g.get_async("/who", whoami);
     });
-    app.get_async("/who", whoami);
+    app = app.get_async("/who", whoami);
 
     let client = TestClient::start(app).await;
     assert_eq!(client.get("/red/who").send().await.text(), "red");
@@ -172,7 +172,7 @@ async fn two_groups_can_register_the_same_type_and_answer_for_their_own_routes()
 #[tokio::test]
 async fn a_nested_group_shadows_its_parent_and_keeps_its_other_types() {
     let mut app = AetherApp::new();
-    app.group("/outer", |outer| {
+    app = app.group("/outer", |outer| {
         outer.manage(Tenant("outer"));
         outer.manage(Unshadowed("outer"));
         outer.get_async("/who", |ctx: RequestContext| async move {
@@ -227,12 +227,12 @@ async fn a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state()
     });
 
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-App", "1".to_string()));
         res
     });
-    app.group("/v1", |group| {
+    app = app.group("/v1", |group| {
         group.manage(Tenant("group"));
         group.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
@@ -293,7 +293,7 @@ async fn the_chain_order_is_app_then_group_then_router_then_handler() {
     });
 
     let mut app = AetherApp::new();
-    app.use_middleware({
+    app = app.use_middleware({
         let log = Arc::clone(&log);
         move |req: RequestContext, next: Next| {
             let log = Arc::clone(&log);
@@ -303,7 +303,7 @@ async fn the_chain_order_is_app_then_group_then_router_then_handler() {
             }
         }
     });
-    app.group("/g", |group| {
+    app = app.group("/g", |group| {
         group.use_middleware({
             let log = Arc::clone(&log);
             move |req: RequestContext, next: Next| {
@@ -345,7 +345,7 @@ async fn a_router_value_reaches_only_the_routes_collected_after_it() {
     api.get_async("/after", whoami);
 
     let mut app = AetherApp::new();
-    app.mount("/api", api);
+    app = app.mount("/api", api);
 
     let client = TestClient::start(app).await;
     assert_eq!(
@@ -369,9 +369,9 @@ async fn the_state_extractor_resolves_the_scoped_value() {
     });
 
     let mut app = AetherApp::new();
-    app.manage(Pool(9));
-    app.mount("/api", api);
-    app.get_async("/size", |State(pool): State<Pool>| async move {
+    app = app.manage(Pool(9));
+    app = app.mount("/api", api);
+    app = app.get_async("/size", |State(pool): State<Pool>| async move {
         format!("pool={}", pool.0)
     });
 
@@ -386,8 +386,8 @@ async fn the_state_extractor_resolves_the_scoped_value() {
 #[tokio::test]
 async fn a_group_without_state_resolves_the_app_container_unchanged() {
     let mut app = AetherApp::new();
-    app.manage(Pool(5));
-    app.group("/plain", |g| {
+    app = app.manage(Pool(5));
+    app = app.group("/plain", |g| {
         g.get_async("/size", |ctx: RequestContext| async move {
             format!("pool={}", ctx.state::<Pool>().map(|p| p.0).unwrap_or(0))
         });
@@ -413,8 +413,8 @@ async fn an_empty_prefix_mount_serves_the_router_absolute() {
     });
 
     let mut app = AetherApp::new();
-    app.mount("", api);
-    app.get("/app", |_| "app-route");
+    app = app.mount("", api);
+    app = app.get("/app", |_| "app-route");
 
     let client = TestClient::start(app).await;
     assert_eq!(client.get("/root").send().await.text(), "sub:root");
@@ -438,7 +438,7 @@ async fn a_router_static_dir_serves_files_under_the_mount_prefix() {
     api.static_dir("/assets", base.clone());
 
     let mut app = AetherApp::new();
-    app.mount("/files", api);
+    app = app.mount("/files", api);
 
     let client = TestClient::start(app).await;
     let served = client.get("/files/assets/a.txt").send().await;
@@ -488,7 +488,7 @@ async fn a_route_stream_in_a_mounted_router_streams_and_sees_its_state() {
     );
 
     let mut app = AetherApp::new();
-    app.mount("/api", api);
+    app = app.mount("/api", api);
 
     let client = TestClient::start(app).await;
     let res = client
@@ -526,7 +526,7 @@ async fn a_router_websocket_route_upgrades_under_the_prefix_with_its_state() {
     });
 
     let mut app = AetherApp::new();
-    app.mount("/api", api);
+    app = app.mount("/api", api);
 
     let server = RawServer::start(app).await;
     let mut tcp = TcpStream::connect(server.addr).await.unwrap();

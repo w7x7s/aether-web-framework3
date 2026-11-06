@@ -9,8 +9,8 @@
 //! use aether::prelude::*;
 //!
 //! # async fn example() {
-//! let mut app = AetherApp::new();
-//! app.get("/hello", |_| "hello");
+//! let app = AetherApp::new();
+//! let app = app.get("/hello", |_| "hello");
 //!
 //! let client = TestClient::start(app).await;
 //! let res = client.get("/hello").send().await;

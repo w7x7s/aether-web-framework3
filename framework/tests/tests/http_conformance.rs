@@ -122,8 +122,8 @@ fn close_request(request_line: &str, host: &str) -> Vec<u8> {
 #[tokio::test]
 async fn absolute_form_routes_on_the_same_path_and_query_as_origin_form() {
     let mut app = AetherApp::new();
-    app.get("/", |_| "root");
-    app.get("/hello", |req| {
+    app = app.get("/", |_| "root");
+    app = app.get("/hello", |req| {
         format!("path={}|x={}", req.path, req.query("x").unwrap_or("<none>"))
     });
     let server = TestServer::start(app).await;
@@ -171,7 +171,7 @@ async fn absolute_form_routes_on_the_same_path_and_query_as_origin_form() {
 #[tokio::test]
 async fn absolute_form_authority_replaces_the_host_field() {
     let mut app = AetherApp::new();
-    app.get("/hello", |req| {
+    app = app.get("/hello", |req| {
         format!("host={}", req.header("host").unwrap_or("<none>"))
     });
     let server = TestServer::start(app).await;
@@ -206,8 +206,8 @@ async fn absolute_form_authority_replaces_the_host_field() {
 #[tokio::test]
 async fn host_validation_reads_the_absolute_form_authority() {
     let mut app = AetherApp::new();
-    app.enable_host_validation(["good.test"]);
-    app.get("/hello", |_| "ok");
+    app = app.enable_host_validation(["good.test"]);
+    app = app.get("/hello", |_| "ok");
     let server = TestServer::start(app).await;
 
     // Authority on the list, Host off it: the target is what was addressed, so this is served.
@@ -245,9 +245,9 @@ async fn host_validation_reads_the_absolute_form_authority() {
 #[tokio::test]
 async fn options_asterisk_answers_for_the_whole_server() {
     let mut app = AetherApp::new();
-    app.get("/a", |_| "a");
-    app.post("/a", |_| "posted");
-    app.put("/b", |_| "b");
+    app = app.get("/a", |_| "a");
+    app = app.post("/a", |_| "posted");
+    app = app.put("/b", |_| "b");
     let server = TestServer::start(app).await;
 
     let reply = ask(server.addr, &close_request("OPTIONS * HTTP/1.1", "test")).await;
@@ -276,7 +276,7 @@ async fn options_asterisk_answers_for_the_whole_server() {
 #[tokio::test]
 async fn targets_outside_the_four_forms_are_refused() {
     let mut app = AetherApp::new();
-    app.get("/hello", |_| "hi");
+    app = app.get("/hello", |_| "hi");
     let server = TestServer::start(app).await;
 
     for raw in [
@@ -317,7 +317,7 @@ async fn targets_outside_the_four_forms_are_refused() {
 #[tokio::test]
 async fn connect_authority_form_is_answered_not_implemented() {
     let mut app = AetherApp::new();
-    app.get("/hello", |_| "hi");
+    app = app.get("/hello", |_| "hi");
     let server = TestServer::start(app).await;
 
     let reply = ask(
@@ -339,8 +339,8 @@ async fn connect_authority_form_is_answered_not_implemented() {
 #[tokio::test]
 async fn host_validation_outranks_the_connect_refusal() {
     let mut app = AetherApp::new();
-    app.enable_host_validation(["good.test"]);
-    app.get("/hello", |_| "hi");
+    app = app.enable_host_validation(["good.test"]);
+    app = app.get("/hello", |_| "hi");
     let server = TestServer::start(app).await;
 
     let refused = ask(

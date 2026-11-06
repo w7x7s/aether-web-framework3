@@ -33,11 +33,11 @@ fn classify(req: &RequestContext, signer: &CookieSigner) -> Response {
 fn app(signer: Arc<CookieSigner>) -> AetherApp {
     let mut app = AetherApp::new();
     let set_side = Arc::clone(&signer);
-    app.get("/login", move |_: RequestContext| {
+    app = app.get("/login", move |_: RequestContext| {
         let value = set_side.value("session", "user-42").expect("a token name");
         Response::ok().set_cookie("session", &value, true, true, "Lax", Some(3600))
     });
-    app.get("/whoami", move |req: RequestContext| {
+    app = app.get("/whoami", move |req: RequestContext| {
         classify(&req, &signer)
     });
     app
@@ -125,13 +125,13 @@ async fn a_payload_with_cookie_delimiters_still_round_trips() {
     let signer = Arc::new(CookieSigner::new(SECRET));
     let mut app = AetherApp::new();
     let set_side = Arc::clone(&signer);
-    app.get("/login", move |_: RequestContext| {
+    app = app.get("/login", move |_: RequestContext| {
         let value = set_side
             .value("session", "user 42; role=admin, \"x\"")
             .expect("a token name");
         Response::ok().set_cookie("session", &value, false, false, "Lax", None)
     });
-    app.get("/whoami", move |req: RequestContext| {
+    app = app.get("/whoami", move |req: RequestContext| {
         match req.signed_cookie(&signer, "session") {
             SignedCookie::Present(payload) => Response::text_dynamic(payload),
             SignedCookie::Absent => Response::status(401, "Unauthorized"),
@@ -300,7 +300,7 @@ async fn a_signed_value_for_one_name_is_readable_under_that_name_only() {
     let theme = signer.value("theme", "dark").expect("a token name");
     let mut app = AetherApp::new();
     let reader = Arc::clone(&signer);
-    app.get("/theme", move |req: RequestContext| {
+    app = app.get("/theme", move |req: RequestContext| {
         match req.signed_cookie(&reader, "theme") {
             SignedCookie::Present(payload) => Response::text_dynamic(payload),
             SignedCookie::Absent => Response::status(401, "Unauthorized"),

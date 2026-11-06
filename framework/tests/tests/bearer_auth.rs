@@ -45,7 +45,7 @@ async fn every_invalid_credential_gets_the_same_401_and_the_route_never_runs() {
 
     let mut app = AetherApp::new();
     let counter = Arc::clone(&ran);
-    app.route_sync_with(Method::Get, "/private", require_bearer(&auth), move |_| {
+    app = app.route_sync_with(Method::Get, "/private", require_bearer(&auth), move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         "secret"
     });
@@ -149,7 +149,7 @@ async fn every_invalid_credential_gets_the_same_401_and_the_route_never_runs() {
 async fn a_valid_token_reaches_the_handler_as_a_principal() {
     let auth = BearerAuth::new(SECRET, JwtValidationOptions::default());
     let mut app = AetherApp::new();
-    app.route_sync_with(
+    app = app.route_sync_with(
         Method::Get,
         "/me",
         require_bearer(&auth),
@@ -186,10 +186,10 @@ async fn a_valid_token_reaches_the_handler_as_a_principal() {
 async fn a_per_route_layer_leaves_public_routes_alone() {
     let auth = BearerAuth::new(SECRET, JwtValidationOptions::default());
     let mut app = AetherApp::new();
-    app.get("/public", |_| "open");
-    app.route_sync_with(Method::Get, "/private", require_bearer(&auth), |_| "closed");
+    app = app.get("/public", |_| "open");
+    app = app.route_sync_with(Method::Get, "/private", require_bearer(&auth), |_| "closed");
     // Registered after the layer, and still public: the chain is bound to the registration.
-    app.get("/also-public", |_| "open");
+    app = app.get("/also-public", |_| "open");
     let client = TestClient::start(app).await;
 
     for path in ["/public", "/also-public"] {

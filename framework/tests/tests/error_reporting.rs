@@ -74,16 +74,16 @@ async fn a_redacted_5xx_detail_reaches_the_reporter_under_the_response_request_i
     let sink = seen();
 
     let mut app = AetherApp::new();
-    app.get_async("/io", |_req: RequestContext| async move {
+    app = app.get_async("/io", |_req: RequestContext| async move {
         Err::<&'static str, AetherError>(AetherError::Io(std::io::Error::other("disk says no")))
     });
-    app.get_async("/string", |_req: RequestContext| async move {
+    app = app.get_async("/string", |_req: RequestContext| async move {
         Err::<&'static str, &'static str>("tell the client this")
     });
-    app.get_async("/secret", |_req: RequestContext| async move {
+    app = app.get_async("/secret", |_req: RequestContext| async move {
         Err::<&'static str, SecretFailure>(SecretFailure)
     });
-    app.get_async("/open", |_req: RequestContext| async move {
+    app = app.get_async("/open", |_req: RequestContext| async move {
         Err::<&'static str, OpenFailure>(OpenFailure)
     });
 

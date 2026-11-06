@@ -22,14 +22,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         min_slots: 2,
         ..SchedulingResourceConfig::default()
     };
-    app.with_scheduling_resources(scfg, rcfg);
+    app = app.with_scheduling_resources(scfg, rcfg);
     let layer = app.scheduling().expect("scheduling enabled");
 
-    app.get("/ping", |_req| "pong");
+    app = app.get("/ping", |_req| "pong");
 
     {
         let layer = Arc::clone(&layer);
-        app.get_async("/sched-stats", move |_req: RequestContext| {
+        app = app.get_async("/sched-stats", move |_req: RequestContext| {
             let layer = Arc::clone(&layer);
             async move {
                 let m = layer.metrics();

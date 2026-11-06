@@ -330,7 +330,7 @@ async fn serve_request(
     // `Expect: foo=bar` answers 431 over HTTP/1, and an ordering that reached 417 first would make
     // one request mean two things depending on which frontend it arrived on. It must also not make
     // the client send a body just to learn the answer, so this sits above the body read below.
-    let Some((headers, header_multi)) = header_maps(&parts, &limits) else {
+    let Some(header_multi) = header_store(&parts, &limits) else {
         // More field lines than `max_headers_count`. HTTP/1 answers this with 431, not 400.
         send(
             &mut response,
@@ -449,7 +449,6 @@ async fn serve_request(
                     query_str,
                     method,
                     param_map: HashMap::new(),
-                    headers,
                     header_multi,
                     body: body_bytes,
                     body_stream: None,
@@ -526,7 +525,7 @@ async fn serve_streamed(
     charge: &mut Charge,
     limits: &ServerLimits,
 ) {
-    let Some((headers, header_multi)) = header_maps(&parts, limits) else {
+    let Some(header_multi) = header_store(&parts, limits) else {
         send(
             response,
             method,
@@ -586,7 +585,6 @@ async fn serve_streamed(
                     query_str,
                     method,
                     param_map: HashMap::new(),
-                    headers,
                     header_multi,
                     // A streamed route reads the lane; the buffered copy is empty by contract.
                     body: Bytes::new(),
@@ -934,11 +932,10 @@ async fn read_body_buffer(
 /// authority. One request must not resolve two hosts depending on which protocol carried it.
 ///
 /// `None` means more field lines than `max_headers_count`.
-fn header_maps(
+fn header_store(
     parts: &http::request::Parts,
     limits: &ServerLimits,
-) -> Option<(HashMap<String, String>, HashMap<String, HeaderLines>)> {
-    let mut headers: HashMap<String, String> = HashMap::with_capacity(parts.headers.len());
+) -> Option<HashMap<String, HeaderLines>> {
     let mut header_multi: HashMap<String, HeaderLines> =
         HashMap::with_capacity(parts.headers.len());
 
@@ -952,27 +949,18 @@ fn header_maps(
         }
         let key = name.as_str().to_ascii_lowercase();
         let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        let first = !header_multi.contains_key(&key);
-        header_multi
-            .entry(key.clone())
-            .or_default()
-            .push(value.clone());
-        if first {
-            headers.insert(key, value);
-        }
+        header_multi.entry(key).or_default().push(value);
     }
 
     if let Some(authority) = parts.uri.authority().filter(|a| !a.as_str().is_empty()) {
         // `insert` rather than "only when absent": the authority replaces whatever `Host` lines the
         // client sent, including duplicates, so exactly one host survives and it is the routed one.
-        let authority = authority.as_str().to_string();
-        headers.insert("host".to_string(), authority.clone());
         let mut lines: HeaderLines = Default::default();
-        lines.push(authority);
+        lines.push(authority.as_str().to_string());
         header_multi.insert("host".to_string(), lines);
     }
 
-    Some((headers, header_multi))
+    Some(header_multi)
 }
 
 /// Most `h2` is asked to reserve per capacity wait, and the most handed to one `send_data` call.
@@ -1478,12 +1466,13 @@ mod tests {
         RadixRouter::allow_header_for_target(methods, true)
     }
 
-    /// Every repeated line is retained, and the single store keeps the first — the same rule the
-    /// HTTP/1 parser applies, which is what stops a handler and a security decision from seeing
-    /// different header sets depending on the protocol.
+    /// Every repeated line is retained under one lowercase key, so the first line (which
+    /// `RequestContext::header` reports) and the full list come from the same store — the same
+    /// rule the HTTP/1 parser applies, which is what stops a handler and a security decision from
+    /// seeing different header sets depending on the protocol.
     #[test]
-    fn header_keys_are_lowercased_and_the_first_line_wins() {
-        let (single, multi) = header_maps(
+    fn repeated_lines_share_one_lowercase_key() {
+        let multi = header_store(
             &parts(
                 &[
                     ("X-Marker", "first"),
@@ -1496,7 +1485,6 @@ mod tests {
         )
         .expect("inside the line budget");
 
-        assert_eq!(single.get("x-marker").map(String::as_str), Some("first"));
         assert_eq!(
             multi["x-marker"]
                 .iter()
@@ -1513,7 +1501,7 @@ mod tests {
             vec!["text/html"]
         );
         assert!(
-            !single.contains_key("X-Marker"),
+            !multi.contains_key("X-Marker"),
             "keys are stored lowercase, so a handler cannot miss on case"
         );
     }
@@ -1523,16 +1511,12 @@ mod tests {
     /// perfectly valid h2 request.
     #[test]
     fn authority_becomes_the_host_the_policy_reads() {
-        let (single, multi) = header_maps(
+        let multi = header_store(
             &parts(&[], "https://aether-h2.test:8443/p"),
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
 
-        assert_eq!(
-            single.get("host").map(String::as_str),
-            Some("aether-h2.test:8443")
-        );
         assert_eq!(
             multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
             vec!["aether-h2.test:8443"]
@@ -1544,7 +1528,7 @@ mod tests {
     /// The `Host` lines, including a duplicate of them, collapse into that one value.
     #[test]
     fn the_authority_beats_an_explicit_host() {
-        let (single, multi) = header_maps(
+        let multi = header_store(
             &parts(
                 &[("host", "explicit.test"), ("host", "other.test")],
                 "https://aether-h2.test/p",
@@ -1553,10 +1537,6 @@ mod tests {
         )
         .expect("inside the line budget");
 
-        assert_eq!(
-            single.get("host").map(String::as_str),
-            Some("aether-h2.test")
-        );
         assert_eq!(
             multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
             vec!["aether-h2.test"],
@@ -1568,16 +1548,12 @@ mod tests {
     /// stands as sent.
     #[test]
     fn a_host_without_an_authority_stands() {
-        let (single, multi) = header_maps(
+        let multi = header_store(
             &parts(&[("host", "explicit.test")], "/relative-only"),
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
 
-        assert_eq!(
-            single.get("host").map(String::as_str),
-            Some("explicit.test")
-        );
         assert_eq!(
             multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
             vec!["explicit.test"]
@@ -1591,7 +1567,7 @@ mod tests {
             ..ServerLimits::default()
         };
         assert!(
-            header_maps(
+            header_store(
                 &parts(
                     &[("a", "1"), ("b", "2"), ("c", "3")],
                     "https://aether-h2.test/p"
@@ -1607,12 +1583,12 @@ mod tests {
     /// policy pass a request that names no server at all.
     #[test]
     fn a_head_with_no_host_and_no_authority_invents_neither() {
-        let (single, _) = header_maps(
+        let multi = header_store(
             &parts(&[("x", "1")], "/relative-only"),
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
-        assert!(!single.contains_key("host"), "got {:?}", single.get("host"));
+        assert!(!multi.contains_key("host"), "got {:?}", multi.get("host"));
     }
 
     /// The e2e drain test goes through `TestServer`, where the listener's watchdog is armed with

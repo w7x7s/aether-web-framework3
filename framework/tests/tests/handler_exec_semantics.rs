@@ -189,8 +189,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[tokio::test]
 async fn sync_handler_panic_returns_500_and_keepalive_survives() {
     let mut app = AetherApp::new();
-    app.get("/ok", |_| "ok");
-    app.get("/panic", |_| -> &'static str {
+    app = app.get("/ok", |_| "ok");
+    app = app.get("/panic", |_| -> &'static str {
         panic!("intentional contract panic")
     });
 
@@ -212,8 +212,8 @@ async fn sync_handler_panic_returns_500_and_keepalive_survives() {
 #[tokio::test]
 async fn async_handler_panic_returns_500_and_keepalive_survives() {
     let mut app = AetherApp::new();
-    app.get("/ok", |_| "ok");
-    app.get_async("/boom", |_: RequestContext| async {
+    app = app.get("/ok", |_| "ok");
+    app = app.get_async("/boom", |_: RequestContext| async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         panic!("intentional async contract panic");
         #[allow(unreachable_code)]
@@ -246,7 +246,7 @@ async fn async_handler_over_timeout_is_aborted_with_504_and_close() {
 
     let finished = Arc::new(AtomicBool::new(false));
     let finished_probe = Arc::clone(&finished);
-    app.get_async("/hang", move |_: RequestContext| {
+    app = app.get_async("/hang", move |_: RequestContext| {
         let finished_probe = Arc::clone(&finished_probe);
         async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -299,12 +299,12 @@ async fn blocking_sync_handler_timeout_is_best_effort_and_never_preempted() {
 
     let completed = Arc::new(AtomicBool::new(false));
     let completed_handler = Arc::clone(&completed);
-    app.get("/block", move |_| {
+    app = app.get("/block", move |_| {
         std::thread::sleep(Duration::from_millis(450));
         completed_handler.store(true, Ordering::SeqCst);
         "blocked"
     });
-    app.get("/ok", |_| "ok");
+    app = app.get("/ok", |_| "ok");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -376,7 +376,7 @@ async fn client_disconnect_cancels_the_running_handler() {
     let started_handler = Arc::clone(&started);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -386,8 +386,8 @@ async fn client_disconnect_cancels_the_running_handler() {
             Response::text("late")
         }
     });
-    app.get("/unread", |_| "nobody will read this");
-    app.get("/ok", |_| "ok");
+    app = app.get("/unread", |_| "nobody will read this");
+    app = app.get("/ok", |_| "ok");
 
     let server = TestServer::start(app).await;
 
@@ -436,7 +436,7 @@ async fn a_pipelined_request_does_not_look_like_a_disconnect() {
     let started_handler = Arc::clone(&started);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -446,7 +446,7 @@ async fn a_pipelined_request_does_not_look_like_a_disconnect() {
             Response::text("slow")
         }
     });
-    app.get("/second", |_| "second");
+    app = app.get("/second", |_| "second");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -478,7 +478,7 @@ async fn a_pipelined_request_does_not_look_like_a_disconnect() {
 #[tokio::test]
 async fn a_client_that_stays_connected_is_not_cancelled() {
     let mut app = AetherApp::new();
-    app.get_async("/slow", |_: RequestContext| async {
+    app = app.get_async("/slow", |_: RequestContext| async {
         tokio::time::sleep(Duration::from_millis(250)).await;
         Response::text("done")
     });
@@ -507,7 +507,7 @@ async fn drain_timeout_aborts_connection_but_handler_finishes_orphaned() {
 
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_handler = Arc::clone(&hits);
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let hits = Arc::clone(&hits_handler);
         async move {
             tokio::time::sleep(Duration::from_millis(700)).await;
@@ -557,11 +557,11 @@ async fn drain_timeout_aborts_connection_but_handler_finishes_orphaned() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocking_sync_handler_blast_radius_is_measured() {
     let mut app = AetherApp::new();
-    app.get("/block", |_| {
+    app = app.get("/block", |_| {
         std::thread::sleep(Duration::from_millis(450));
         "blocked"
     });
-    app.get("/quick", |_| "quick");
+    app = app.get("/quick", |_| "quick");
 
     let server = TestServer::start(app).await;
 

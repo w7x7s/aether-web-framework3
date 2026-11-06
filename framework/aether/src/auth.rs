@@ -11,8 +11,8 @@
 //! use aether::prelude::*;
 //!
 //! let auth = BearerAuth::new(b"a shared secret", JwtValidationOptions::default());
-//! let mut app = AetherApp::new();
-//! app.route_sync_with(Method::Get, "/me", require_bearer(&auth), |ctx: RequestContext| {
+//! let app = AetherApp::new();
+//! let app = app.route_sync_with(Method::Get, "/me", require_bearer(&auth), |ctx: RequestContext| {
 //!     match ctx.extension::<Principal>() {
 //!         Some(principal) => Response::text_dynamic(
 //!             principal.subject.clone().unwrap_or_else(|| "unnamed".into()),
@@ -20,6 +20,7 @@
 //!         None => Response::status(500, "authenticated request carried no principal"),
 //!     }
 //! });
+//! # let _ = app;
 //! ```
 //!
 //! It composes like any other middleware: `route_sync_with`, `route_async_with`, `ws_with` and
@@ -50,9 +51,9 @@ use crate::app::{BoxFutureResponse, Next, RequestContext};
 /// use aether::prelude::*;
 ///
 /// let auth = BearerAuth::new(b"secret", JwtValidationOptions::default());
-/// let mut app = AetherApp::new();
-/// app.get("/public", |_| "open");
-/// app.route_sync_with(Method::Get, "/private", require_bearer(&auth), |_| "closed");
+/// let app = AetherApp::new();
+/// let app = app.get("/public", |_| "open");
+/// let app = app.route_sync_with(Method::Get, "/private", require_bearer(&auth), |_| "closed");
 /// # let _ = app;
 /// ```
 pub fn require_bearer(

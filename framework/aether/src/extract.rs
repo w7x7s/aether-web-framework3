@@ -12,10 +12,10 @@
 //!     name: String,
 //! }
 //!
-//! # async fn example(app: &mut AetherApp) {
+//! # fn example(app: AetherApp) -> AetherApp {
 //! app.post_async("/users/{id}", |Path(id): Path<u32>, Json(body): Json<CreateUser>| async move {
 //!     format!("created user {id} named {}", body.name)
-//! });
+//! })
 //! # }
 //! ```
 //!

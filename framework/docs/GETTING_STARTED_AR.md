@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // مسار ترحيبي بسيط
-    app.get("/", |_req| {
+    app = app.get("/", |_req| {
         Response::html("<h1>⚡ مرحباً بك في خادم Aether السريع!</h1>")
     });
 
@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 ### أ) المعالجة المتزامنة (Synchronous):
 ```rust
-app.get("/sync-fast", |_req| {
+app = app.get("/sync-fast", |_req| {
     "استجابة فورية بدون أي تأخير"
 });
 ```
@@ -77,14 +77,14 @@ app.get("/sync-fast", |_req| {
 ```rust
 use tokio::time::{sleep, Duration};
 
-app.get_async("/async-db", |req: RequestContext| async move {
+app = app.get_async("/async-db", |req: RequestContext| async move {
     // محاكاة استعلام قاعدة بيانات يستغرق 15ms
     sleep(Duration::from_millis(15)).await;
     
     Response::json(bytes::Bytes::from(r#"{"status":"db_data_loaded"}"#))
 });
 
-app.post_async("/async-send", |req: RequestContext| async move {
+app = app.post_async("/async-send", |req: RequestContext| async move {
     // إرسال إشعار أو حفظ سجل
     "تمت المعالجة غير المتزامنة"
 });
@@ -106,7 +106,7 @@ struct CreateProductDto {
     in_stock: bool,
 }
 
-app.post_async("/api/products", |req: RequestContext| async move {
+app = app.post_async("/api/products", |req: RequestContext| async move {
     // تحويل JSON تلقائياً مع معالجة الأخطاء
     let product: CreateProductDto = match req.json() {
         Ok(p) => p,
@@ -148,13 +148,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. تسجيل الحالة في التطبيق
-    app.manage(AppDatabase {
+    app = app.manage(AppDatabase {
         connection_url: "postgres://user:pass@localhost/db".to_string(),
         query_count: AtomicU64::new(0),
     });
 
     // 2. الوصول للحالة في أي مسار
-    app.get("/stats", |req| {
+    app = app.get("/stats", |req| {
         if let Some(db) = req.state::<AppDatabase>() {
             let count = db.query_count.fetch_add(1, Ordering::SeqCst) + 1;
             format!(r#"{{"database":"{}","queries":{}}}"#, db.connection_url, count)
@@ -178,12 +178,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 ### أ) تفعيل ترويسات الأمان (Security Headers Middleware):
 تفعيل تلقائي لترويسات HSTS, X-Content-Type-Options: nosniff, X-Frame-Options: DENY, X-XSS-Protection:
 ```rust
-app.enable_security_headers();
+app = app.enable_security_headers();
 ```
 
 ### ب) تفعيل سياسة تبادل الموارد (CORS Middleware):
 ```rust
-app.enable_cors(CorsMiddleware::new(CorsConfig {
+app = app.enable_cors(CorsMiddleware::new(CorsConfig {
     allow_origin: "*",
     allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
     allow_headers: "Content-Type, Authorization, X-Requested-With",
@@ -198,7 +198,7 @@ app.enable_cors(CorsMiddleware::new(CorsConfig {
 ```rust
 let mut app = AetherApp::new();
 // الوسيطة `true` تضيف زمن المعالج بالميكروثانية إلى سطر السجل
-app.enable_request_logging(true);
+app = app.enable_request_logging(true);
 ```
 
 عندها يطبع الخادم زمن كل طلب بدقة الميكروثانية (`µs`) بهذه الصيغة الحرفية
@@ -211,7 +211,7 @@ app.enable_request_logging(true);
 بايتاته (`0x16 0x03` = سجل TLS)، فلا حاجة لمستمع منفذ أو proxy لفك التشفير:
 ```rust
 let mut app = AetherApp::new();
-app.get("/ping", |_| "pong");
+app = app.get("/ping", |_| "pong");
 let app = app.tls_from_files("leaf.pem", "leaf.key")?  // السلسلة أولاً ثم المفتاح
              .require_tls(false);                       // true = ارفض النص بدل أن يجيبه
 ```
@@ -234,7 +234,7 @@ let app = app.tls_from_files("leaf.pem", "leaf.key")?  // السلسلة أول�
 وعلى نفس المنفذ. أما فوق النص الصريح فترقية صريحة مطلوبة، لأن الترميز النصّي لا مفاوضة فيه:
 ```rust
 let mut app = AetherApp::new();
-app.get("/ping", |_| Response::text("pong"));
+app = app.get("/ping", |_| Response::text("pong"));
 // معرفة قَبْلية (RFC 9113 §3.3): بادئة HTTP/2 تُخدَم HTTP/2، وأي شيء آخر يبقى HTTP/1.1.
 let server = app.enable_h2c().bind("127.0.0.1:8443").await?;
 ```
@@ -267,7 +267,7 @@ let server = app.enable_h2c().bind("127.0.0.1:8443").await?;
 #[derive(Clone)]
 struct Principal(String);
 
-app.use_middleware(|mut req: RequestContext, next: Next| async move {
+app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
     if let Some(token) = req.header("authorization") {
         req.insert_extension(Principal(token.to_string()));
     }
@@ -275,12 +275,12 @@ app.use_middleware(|mut req: RequestContext, next: Next| async move {
 });
 
 // كوسيط بالنوع (يتطلب `Clone` مثل `Extension<T>` في Axum)…
-app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
+app = app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
     format!("hello {}", p.0)
 });
 
 // … أو بالاقتراض من السياق، وهذا يعمل حتى للقيم التي لا تُنسخ
-app.get_async("/whoami2", |req: RequestContext| async move {
+app = app.get_async("/whoami2", |req: RequestContext| async move {
     match req.extension::<Principal>() {
         Some(p) => Response::text_dynamic(p.0.clone()),
         None => Response::text_dynamic("anonymous".to_string()),
@@ -326,9 +326,10 @@ app.get_async("/whoami2", |req: RequestContext| async move {
   علماً. ولا يستطيع أي وسيط استدعاء
   `next` مرتين: `RequestContext` لا يُنسخ ولا يُبنى من خارج الحزمة، فالتكرار خطأ ترجمة لا سلوك
   غير مُختبَر.
-- تعديل `req.headers` العام لا يمنح ترقية ولا يسحبها: المتحقق يقرأ مخزن الترويسات المُحالّ الخاص
-  (`PROB-0005`)، والكتابة على الخريطة مرئية للمعالج فقط
-  (`editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade`).
+- لا يوجد مخزن ترويسات قابل للكتابة على `RequestContext`: مخزن واحد يُقرأ عبر `header`
+  و`header_values` و`headers`، فلا وسيط يمنح ترقية بإضافة حقول ولا يسحبها بحذفها — رفض الترقية
+  بردٍّ مُعاد (`a_middleware_cannot_grant_or_revoke_a_websocket_upgrade`؛ أغلق هذا `PROB-0005`
+  في 0.2).
 - الحجم المخزَّن داخلها لا يدخل في ميزانية ذاكرة الجدولة — انظر `FEATURE_COMPLETENESS_MATRIX.md`
   البند 17.
 
@@ -341,7 +342,7 @@ app.get_async("/whoami2", |req: RequestContext| async move {
 
 ```rust
 // مسارات الإصدار الأول V1
-app.group("/api/v1", |v1| {
+app = app.group("/api/v1", |v1| {
     v1.get("/health", |_req| r#"{"version":"v1","status":"healthy"}"#);
     
     v1.get_async("/users", |req: RequestContext| async move {
@@ -350,7 +351,7 @@ app.group("/api/v1", |v1| {
 });
 
 // مسارات لوحة التحكم
-app.group("/admin", |admin| {
+app = app.group("/admin", |admin| {
     admin.get("/dashboard", |_req| Response::html("<h1>Admin Panel</h1>"));
 });
 ```
@@ -372,7 +373,7 @@ app.group("/admin", |admin| {
 | `Result<T, MyError>` | إذا كان `Ok` يعيد الرد، وإذا كان `Err` فالحالة تختارها سمة `IntoResponseError`: `&'static str` و`String` تجيب 400 برسالتها، و`AetherError` تجيب 400/404/405/413/417/431/500/504 حسب حالتها، و5xx تُخفي رسالة الخطأ |
 
 ```rust
-app.get("/check-balance", |_req| -> Result<&'static str, &'static str> {
+app = app.get("/check-balance", |_req| -> Result<&'static str, &'static str> {
     let has_funds = true;
     if has_funds {
         Ok("الرصيد كافي للعملية")
@@ -390,7 +391,7 @@ app.get("/check-balance", |_req| -> Result<&'static str, &'static str> {
 قراءة المتغيرات من الرابط (مثل `/users/{id}` أو `/orgs/{org_id}/teams/{team_id}`):
 
 ```rust
-app.get("/users/{user_id}", |req| {
+app = app.get("/users/{user_id}", |req| {
     let user_id = req.param("user_id").unwrap_or("0");
     format!(r#"{{"user_id":{}}}"#, user_id)
 });
@@ -443,14 +444,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // تفعيل الحالة المشتركة
-    app.manage(ProductionState {
+    app = app.manage(ProductionState {
         app_version: "2.4.0-release",
         total_requests: AtomicU64::new(0),
     });
 
     // تفعيل البرمجيات الوسيطة
-    app.enable_security_headers();
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_security_headers();
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allow_origin: "*",
         allow_methods: "GET, POST, PUT, DELETE, OPTIONS",
         allow_headers: "Content-Type, Authorization",
@@ -459,12 +460,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }));
 
     // الصفحة الرئيسية
-    app.get("/", |_req| {
+    app = app.get("/", |_req| {
         Response::html("<h1>🚀 مرحباً بك في خادم Aether للإنتاج!</h1>")
     });
 
     // مسارات الـ API
-    app.group("/api/v1", |v1| {
+    app = app.group("/api/v1", |v1| {
         // فحص الصحة
         v1.get("/health", |req| {
             let state = req.state::<ProductionState>().unwrap();

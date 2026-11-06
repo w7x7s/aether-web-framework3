@@ -293,13 +293,13 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[tokio::test]
 async fn routing_params_405_allow_head_and_404() {
     let mut app = AetherApp::new();
-    app.get("/text", |_| "hello world");
-    app.get("/users/{id}", |req| {
+    app = app.get("/text", |_| "hello world");
+    app = app.get("/users/{id}", |req| {
         let id = req.param("id").unwrap_or_default().to_string();
         Response::json(Bytes::from(json!({ "id": id }).to_string()))
     });
-    app.put("/users/{id}", |_| Response::status(204, "No Content"));
-    app.get("/static-only", |_| "static");
+    app = app.put("/users/{id}", |_| Response::status(204, "No Content"));
+    app = app.get("/static-only", |_| "static");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -362,9 +362,9 @@ async fn routing_params_405_allow_head_and_404() {
 #[tokio::test]
 async fn keep_alive_pipelining_and_chunked_bodies() {
     let mut app = AetherApp::new();
-    app.get("/a", |_| "A");
-    app.get("/b", |_| "B");
-    app.post("/echo", |req| {
+    app = app.get("/a", |_| "A");
+    app = app.get("/b", |_| "B");
+    app = app.post("/echo", |req| {
         let body = String::from_utf8_lossy(&req.body).into_owned();
         Response::json(Bytes::from(
             json!({ "body": body, "len": req.body.len() }).to_string(),
@@ -413,7 +413,7 @@ async fn keep_alive_pipelining_and_chunked_bodies() {
 #[tokio::test]
 async fn duplicate_request_header_fields_are_preserved() {
     let mut app = AetherApp::new();
-    app.get("/headers", |req| {
+    app = app.get("/headers", |req| {
         Response::json(Bytes::from(
             json!({
                 "cookies": req.header_values("cookie"),
@@ -447,7 +447,7 @@ async fn duplicate_request_header_fields_are_preserved() {
 #[tokio::test]
 async fn cookie_lookup_reads_every_cookie_field_line() {
     let mut app = AetherApp::new();
-    app.get("/probe", |req| {
+    app = app.get("/probe", |req| {
         Response::json(Bytes::from(
             json!({
                 "first_line": req.cookie("a"),
@@ -498,7 +498,7 @@ async fn cookie_lookup_reads_every_cookie_field_line() {
 #[tokio::test]
 async fn decoded_query_lookup_decodes_the_key_by_the_form_rule() {
     let mut app = AetherApp::new();
-    app.get("/probe", |req| {
+    app = app.get("/probe", |req| {
         let map = req.queries_decoded();
         Response::json(Bytes::from(
             json!({
@@ -546,15 +546,19 @@ async fn decoded_query_lookup_decodes_the_key_by_the_form_rule() {
     server.stop().await;
 }
 
-/// The public `headers` map and `header()` must never disagree, and the map must not hold
-/// two entries for one field name just because the client changed its casing.
+/// The read accessors resolve one store, so `header()`, `header_values()` and `headers()` cannot
+/// disagree, and a field name is matched case-insensitively whatever casing the client used.
 #[tokio::test]
-async fn public_headers_map_deduplicates_case_insensitively() {
+async fn header_accessors_read_one_store() {
     let mut app = AetherApp::new();
-    app.get("/probe", |req| {
+    app = app.get("/probe", |req| {
+        let enumerated: serde_json::Map<String, Value> = req
+            .headers()
+            .map(|(name, value)| (name.to_string(), Value::String(value.to_string())))
+            .collect();
         Response::json(Bytes::from(
             json!({
-                "map": req.headers,
+                "map": enumerated,
                 "header_upper": req.header("X-DUP"),
                 "header_lower": req.header("x-dup"),
                 "values": req.header_values("X-Dup"),
@@ -578,10 +582,10 @@ async fn public_headers_map_deduplicates_case_insensitively() {
     let response = client.response(true).await;
     assert_eq!(response.status, 200);
     let json = response.json();
-    // One entry per field, keyed by the casing it first arrived with, valued by the first line.
+    // One entry per field, keyed by the normalised (lowercase) name, valued by the first line.
     assert_eq!(
         json["map"],
-        json!({ "Host": "test", "X-Dup": "one", "content-type": "text/plain" })
+        json!({ "host": "test", "x-dup": "one", "content-type": "text/plain" })
     );
     assert_eq!(json["header_upper"], "one");
     assert_eq!(json["header_lower"], "one");
@@ -599,7 +603,7 @@ async fn public_headers_map_deduplicates_case_insensitively() {
 #[tokio::test]
 async fn repeated_connection_lines_still_signal_close() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -622,8 +626,8 @@ async fn repeated_connection_lines_still_signal_close() {
 #[tokio::test]
 async fn cors_preflight_reads_the_first_request_method_line() {
     let mut app = AetherApp::new();
-    app.enable_cors(CorsMiddleware::new(CorsConfig::default()));
-    app.post("/submit", |_| "submitted");
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig::default()));
+    app = app.post("/submit", |_| "submitted");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -654,7 +658,7 @@ async fn cors_preflight_reads_the_first_request_method_line() {
 #[tokio::test]
 async fn multipart_form_data_is_parsed_end_to_end() {
     let mut app = AetherApp::new();
-    app.post("/upload", |req| {
+    app = app.post("/upload", |req| {
         let form = match req.multipart() {
             Ok(form) => form,
             Err(error) => {
@@ -785,7 +789,7 @@ async fn static_files_support_conditional_and_range_requests() {
     std::fs::write(base.join("secret.txt"), b"secret").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", public.clone());
+    app = app.static_dir("/assets", public.clone());
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -907,7 +911,7 @@ async fn static_dir_does_not_follow_a_link_out_of_its_root() {
         .expect("create a directory link inside the static root");
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", public.clone());
+    app = app.static_dir("/assets", public.clone());
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -994,8 +998,8 @@ async fn static_file_serves_disk_content_over_async_route() {
     );
 
     let mut app = AetherApp::new();
-    app.static_file("/report.css", served);
-    app.static_file("/gone.css", missing);
+    app = app.static_file("/report.css", served);
+    app = app.static_file("/gone.css", missing);
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1033,7 +1037,7 @@ async fn directory_listing_is_opt_in_and_never_widens_the_resolver() {
     std::fs::write(base.join("secret.txt"), b"secret").unwrap();
 
     let mut closed = AetherApp::new();
-    closed.static_dir("/assets", public.clone());
+    closed = closed.static_dir("/assets", public.clone());
     let server = TestServer::start(closed).await;
     let mut client = Client::connect(server.addr).await;
     client
@@ -1057,7 +1061,7 @@ async fn directory_listing_is_opt_in_and_never_widens_the_resolver() {
     server.stop().await;
 
     let mut open = AetherApp::new();
-    open.static_dir_with_options(
+    open = open.static_dir_with_options(
         "/assets",
         public.clone(),
         StaticDirOptions {
@@ -1171,7 +1175,7 @@ async fn a_directory_with_an_index_page_is_still_that_page() {
     std::fs::write(sub.join("other.txt"), b"other").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir_with_options(
+    app = app.static_dir_with_options(
         "/assets",
         public.clone(),
         StaticDirOptions {
@@ -1208,7 +1212,7 @@ async fn an_index_page_is_served_when_listings_are_off() {
     std::fs::write(page_dir.join("index.html"), b"<h1>app</h1>").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", public.clone());
+    app = app.static_dir("/assets", public.clone());
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1261,7 +1265,7 @@ async fn precompressed_variants_are_selected_by_accept_encoding() {
     std::fs::write(public.join("plain.txt"), b"plain-body").unwrap();
 
     let mut off = AetherApp::new();
-    off.static_dir("/assets", public.clone());
+    off = off.static_dir("/assets", public.clone());
     let server = TestServer::start(off).await;
     let mut client = Client::connect(server.addr).await;
     client
@@ -1285,7 +1289,7 @@ async fn precompressed_variants_are_selected_by_accept_encoding() {
     server.stop().await;
 
     let mut app = AetherApp::new();
-    app.static_dir_with_options(
+    app = app.static_dir_with_options(
         "/assets",
         public.clone(),
         StaticDirOptions {
@@ -1398,7 +1402,7 @@ async fn precompressed_variants_are_selected_by_accept_encoding() {
 #[tokio::test]
 async fn http10_requests_close_after_one_response_by_default() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1428,7 +1432,7 @@ async fn http10_requests_close_after_one_response_by_default() {
 #[tokio::test]
 async fn http10_head_echoes_the_version_and_sends_no_body() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1454,7 +1458,7 @@ async fn http10_head_echoes_the_version_and_sends_no_body() {
 #[tokio::test]
 async fn http10_explicit_keepalive_persists_and_is_advertised() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1481,7 +1485,7 @@ async fn http10_explicit_keepalive_persists_and_is_advertised() {
 #[tokio::test]
 async fn http11_default_persistence_is_unchanged() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1505,7 +1509,7 @@ async fn idle_keepalive_connection_closes_after_keep_alive_timeout() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1520,7 +1524,7 @@ async fn idle_keepalive_connection_closes_after_keep_alive_timeout() {
 #[tokio::test]
 async fn http10_chunked_request_is_rejected() {
     let mut app = AetherApp::new();
-    app.post("/ping", |_| "pong");
+    app = app.post("/ping", |_| "pong");
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -1538,9 +1542,9 @@ async fn http10_chunked_request_is_rejected() {
 #[tokio::test]
 async fn cors_preflight_is_scoped_to_real_routes() {
     let mut app = AetherApp::new();
-    app.enable_cors(CorsMiddleware::new(CorsConfig::default()));
-    app.post("/submit", |_| "submitted");
-    app.route_sync(Method::Options, "/custom", |_| "custom-options");
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig::default()));
+    app = app.post("/submit", |_| "submitted");
+    app = app.route_sync(Method::Options, "/custom", |_| "custom-options");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1617,11 +1621,11 @@ async fn cors_preflight_is_scoped_to_real_routes() {
 #[tokio::test]
 async fn a_denied_origin_response_still_varies_on_origin() {
     let mut app = AetherApp::new();
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allowed_origins: &["https://app.example.com"],
         ..CorsConfig::default()
     }));
-    app.get("/data", |_| "payload");
+    app = app.get("/data", |_| "payload");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1671,12 +1675,12 @@ async fn a_denied_origin_response_still_varies_on_origin() {
 #[tokio::test]
 async fn an_approved_preflight_for_an_unroutable_method_is_answered_without_cors_headers() {
     let mut app = AetherApp::new();
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allowed_origins: &["https://app.example.com"],
         allow_methods: "GET, POST, PATCH",
         ..CorsConfig::default()
     }));
-    app.post("/submit", |_| "submitted");
+    app = app.post("/submit", |_| "submitted");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1720,12 +1724,12 @@ async fn an_approved_preflight_for_an_unroutable_method_is_answered_without_cors
 #[tokio::test]
 async fn a_refused_preflight_still_varies_on_the_fields_that_decided_it() {
     let mut app = AetherApp::new();
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allowed_origins: &["https://app.example.com"],
         allow_methods: "GET, POST",
         ..CorsConfig::default()
     }));
-    app.post("/submit", |_| "submitted");
+    app = app.post("/submit", |_| "submitted");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1768,18 +1772,18 @@ async fn a_refused_preflight_still_varies_on_the_fields_that_decided_it() {
 #[tokio::test]
 async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
     let mut app = AetherApp::new();
-    app.enable_security_headers_with(SecurityHeadersMiddleware {
+    app = app.enable_security_headers_with(SecurityHeadersMiddleware {
         content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
         ..SecurityHeadersMiddleware::default()
     });
     // Three requests are let through; the fourth is the limiter's refusal. Both framework answers
     // below exercise the path that runs before a handler.
-    app.enable_rate_limit(RateLimitConfig {
+    app = app.enable_rate_limit(RateLimitConfig {
         burst: 3,
         per: Duration::from_secs(60),
         max_clients: 16,
     });
-    app.get("/page", |req: RequestContext| {
+    app = app.get("/page", |req: RequestContext| {
         let nonce = req
             .extension::<CspNonce>()
             .map(|nonce| nonce.as_str().to_string())
@@ -1864,11 +1868,11 @@ async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
 #[tokio::test]
 async fn a_policy_without_the_nonce_placeholder_draws_nothing() {
     let mut app = AetherApp::new();
-    app.enable_security_headers_with(SecurityHeadersMiddleware {
+    app = app.enable_security_headers_with(SecurityHeadersMiddleware {
         content_security_policy: Some("default-src 'self'"),
         ..SecurityHeadersMiddleware::default()
     });
-    app.get("/plain", |req: RequestContext| {
+    app = app.get("/plain", |req: RequestContext| {
         match req.extension::<CspNonce>() {
             Some(_) => "attached".to_string(),
             None => "none".to_string(),
@@ -1904,8 +1908,8 @@ async fn a_policy_without_the_nonce_placeholder_draws_nothing() {
 #[tokio::test]
 async fn an_options_request_answers_the_methods_a_path_serves() {
     let mut app = AetherApp::new();
-    app.get("/thing", |_| "thing");
-    app.post("/submit", |_| "submitted");
+    app = app.get("/thing", |_| "thing");
+    app = app.post("/submit", |_| "submitted");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1949,8 +1953,8 @@ async fn an_options_request_answers_the_methods_a_path_serves() {
 #[tokio::test]
 async fn a_405_allow_header_names_the_methods_the_server_answers() {
     let mut app = AetherApp::new();
-    app.get("/thing", |_| "thing");
-    app.post("/submit", |_| "submitted");
+    app = app.get("/thing", |_| "thing");
+    app = app.post("/submit", |_| "submitted");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -1981,7 +1985,7 @@ async fn a_405_allow_header_names_the_methods_the_server_answers() {
 #[tokio::test]
 async fn options_on_a_websocket_route_lists_get_without_head() {
     let mut app = AetherApp::new();
-    app.ws("/live", |_req, _socket| async move {});
+    app = app.ws("/live", |_req, _socket| async move {});
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2014,8 +2018,8 @@ async fn options_on_a_websocket_route_lists_get_without_head() {
 #[tokio::test]
 async fn a_registered_options_route_wins_over_the_generic_answer() {
     let mut app = AetherApp::new();
-    app.get("/thing", |_| "thing");
-    app.route_sync(Method::Options, "/custom", |_| "custom-options");
+    app = app.get("/thing", |_| "thing");
+    app = app.route_sync(Method::Options, "/custom", |_| "custom-options");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2040,7 +2044,7 @@ async fn body_and_header_limits_are_enforced_with_413_and_431() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(body_config);
-    app.post("/echo", |req| format!("{}", req.body.len()));
+    app = app.post("/echo", |req| format!("{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2059,7 +2063,7 @@ async fn body_and_header_limits_are_enforced_with_413_and_431() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(header_config);
-    app.get("/echo", |_| "ok");
+    app = app.get("/echo", |_| "ok");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2076,8 +2080,8 @@ async fn body_and_header_limits_are_enforced_with_413_and_431() {
 #[tokio::test]
 async fn handler_panics_are_isolated_to_one_response() {
     let mut app = AetherApp::new();
-    app.get("/ok", |_| "ok");
-    app.get("/panic", |_| -> &'static str {
+    app = app.get("/ok", |_| "ok");
+    app = app.get("/panic", |_| -> &'static str {
         panic!("intentional test panic")
     });
 
@@ -2106,7 +2110,7 @@ async fn slow_trickle_receives_408_within_the_total_receive_deadline() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.get("/slow", |_| "slow");
+    app = app.get("/slow", |_| "slow");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2143,7 +2147,7 @@ async fn a_slow_upload_is_not_bounded_by_the_handler_timeout() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.post("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.post("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2183,7 +2187,7 @@ async fn a_request_that_stops_arriving_is_answered_408_by_the_receive_budget() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.post("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.post("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let head = b"POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\n";
@@ -2247,7 +2251,7 @@ async fn a_stopped_body_waits_no_longer_than_the_budget_it_started_with() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.post("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.post("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2285,7 +2289,7 @@ async fn a_stopped_body_waits_no_longer_than_the_budget_it_started_with() {
 #[tokio::test]
 async fn a_body_that_stops_arriving_is_answered_408_by_the_idle_timeout() {
     let mut app = AetherApp::new();
-    app.post("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.post("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2328,7 +2332,7 @@ async fn an_idle_keep_alive_connection_is_closed_without_an_answer() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.get("/ok", |_| "ok");
+    app = app.get("/ok", |_| "ok");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2362,7 +2366,7 @@ async fn an_idle_keep_alive_connection_is_closed_without_an_answer() {
 #[tokio::test]
 async fn expect_100_continue_is_answered_before_the_body_arrives() {
     let mut app = AetherApp::new();
-    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.put("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2427,7 +2431,7 @@ async fn expect_100_continue_is_answered_before_the_body_arrives() {
 #[tokio::test]
 async fn a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece() {
     let mut app = AetherApp::new();
-    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.put("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -2469,7 +2473,7 @@ async fn a_body_that_arrives_in_pieces_earns_one_interim_not_one_per_piece() {
 #[tokio::test]
 async fn expect_100_continue_is_not_sent_for_10_or_a_complete_request() {
     let mut app = AetherApp::new();
-    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.put("/upload", |req| format!("got:{}", req.body.len()));
 
     let server = TestServer::start(app).await;
 
@@ -2519,7 +2523,7 @@ fn upload_counting_entries_with(config: AetherConfig) -> (AetherApp, Arc<AtomicU
     let ran = Arc::new(AtomicUsize::new(0));
     let mut app = AetherApp::with_config(config);
     let counter = Arc::clone(&ran);
-    app.put("/upload", move |req| {
+    app = app.put("/upload", move |req| {
         counter.fetch_add(1, Ordering::SeqCst);
         format!("got:{}", req.body.len())
     });
@@ -2703,7 +2707,7 @@ async fn repeated_expectation_fields_are_one_list() {
 #[tokio::test]
 async fn an_empty_expectation_list_owes_neither_an_interim_nor_a_refusal() {
     let mut app = AetherApp::new();
-    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.put("/upload", |req| format!("got:{}", req.body.len()));
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
     client
@@ -2799,7 +2803,7 @@ async fn an_unmet_expectation_outranks_the_body_budget_it_would_have_breached() 
 #[tokio::test]
 async fn a_websocket_upgrade_cannot_be_built_on_an_unmet_expectation() {
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, mut socket| async move {
+    app = app.ws("/ws", |_req, mut socket| async move {
         while let Ok(Some(message)) = socket.recv().await {
             match message {
                 WsMessage::Text(text) => {
@@ -2843,7 +2847,7 @@ async fn a_websocket_upgrade_cannot_be_built_on_an_unmet_expectation() {
 #[tokio::test]
 async fn a_supported_expectation_is_answered_even_on_a_path_with_no_route() {
     let mut app = AetherApp::new();
-    app.put("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.put("/upload", |req| format!("got:{}", req.body.len()));
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
     client
@@ -2867,7 +2871,7 @@ async fn a_supported_expectation_is_answered_even_on_a_path_with_no_route() {
 #[tokio::test]
 async fn chunked_body_split_across_reads_is_decoded_once_per_connection() {
     let mut app = AetherApp::new();
-    app.post("/upload", |req| {
+    app = app.post("/upload", |req| {
         String::from_utf8_lossy(&req.body).into_owned()
     });
 
@@ -2927,7 +2931,7 @@ async fn chunked_body_split_across_reads_is_decoded_once_per_connection() {
 #[tokio::test]
 async fn graceful_shutdown_stops_accepting_and_drains_keep_alive() {
     let mut app = AetherApp::new();
-    app.get("/", |_| "alive");
+    app = app.get("/", |_| "alive");
 
     let server = TestServer::start(app).await;
     let addr = server.addr;
@@ -2970,7 +2974,7 @@ fn static_range_parser_contract() {
 #[tokio::test]
 async fn websocket_upgrade_echo_fragmentation_ping_and_close() {
     let mut app = AetherApp::new();
-    app.ws("/ws/echo", |_req, mut socket| async move {
+    app = app.ws("/ws/echo", |_req, mut socket| async move {
         while let Ok(Some(message)) = socket.recv().await {
             let sent = match message {
                 WsMessage::Text(text) => socket.send_text(&text).await,
@@ -3065,7 +3069,7 @@ async fn websocket_upgrade_echo_fragmentation_ping_and_close() {
 #[tokio::test]
 async fn websocket_handshake_failures_and_unmasked_frames_are_rejected() {
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, mut socket| async move {
+    app = app.ws("/ws", |_req, mut socket| async move {
         while let Ok(Some(WsMessage::Text(text))) = socket.recv().await {
             if socket.send_text(&text).await.is_err() {
                 break;
@@ -3139,7 +3143,7 @@ async fn an_http10_upgrade_request_is_refused_instead_of_switching_protocols() {
     SESSIONS.store(0, Ordering::Relaxed);
 
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, mut socket| async move {
+    app = app.ws("/ws", |_req, mut socket| async move {
         SESSIONS.fetch_add(1, Ordering::SeqCst);
         let _ = socket.recv().await;
     });
@@ -3208,7 +3212,7 @@ async fn error_responses_survive_unread_pipelined_bytes() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(header_config);
-    app.get("/echo", |_| "ok");
+    app = app.get("/echo", |_| "ok");
 
     let server = TestServer::start(app).await;
     let mut stream = TcpStream::connect(server.addr).await.expect("connect");
@@ -3251,7 +3255,7 @@ async fn an_over_budget_chunked_upload_is_still_answered_with_413() {
     HITS.store(0, Ordering::Relaxed);
 
     let mut app = AetherApp::new();
-    app.post("/ingest", |_| {
+    app = app.post("/ingest", |_| {
         HITS.fetch_add(1, Ordering::Relaxed);
         "stored"
     });
@@ -3342,7 +3346,7 @@ async fn a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes() {
     }
 
     let mut app = AetherApp::new();
-    app.post("/ingest", |req| req.body.len().to_string());
+    app = app.post("/ingest", |req| req.body.len().to_string());
     let server = TestServer::start(app).await;
 
     // Inside by three wire bytes: served, with the whole decoded body in the handler's hands.
@@ -3386,7 +3390,7 @@ async fn a_chunked_upload_crosses_the_connection_budget_on_its_wire_bytes() {
 #[tokio::test]
 async fn a_buffer_limit_refusal_finishes_the_exchange_without_waiting_for_the_client() {
     let mut app = AetherApp::new();
-    app.post("/ingest", |req| req.body.len().to_string());
+    app = app.post("/ingest", |req| req.body.len().to_string());
 
     let server = TestServer::start(app).await;
     let (mut reader, mut writer) = TcpStream::connect(server.addr)
@@ -3438,8 +3442,8 @@ async fn host_validation_refuses_an_off_list_host_before_the_handler() {
     HITS.store(0, Ordering::Relaxed);
 
     let mut app = AetherApp::new();
-    app.enable_host_validation(["good.com"]);
-    app.get("/ping", |_| {
+    app = app.enable_host_validation(["good.com"]);
+    app = app.get("/ping", |_| {
         HITS.fetch_add(1, Ordering::Relaxed);
         "pong"
     });
@@ -3482,13 +3486,13 @@ async fn host_validation_refuses_an_off_list_host_before_the_handler() {
 #[tokio::test]
 async fn a_trusted_proxy_gives_each_forwarded_client_its_own_budget() {
     let mut app = AetherApp::new();
-    app.enable_rate_limit(RateLimitConfig {
+    app = app.enable_rate_limit(RateLimitConfig {
         burst: 1,
         per: Duration::from_secs(60),
         max_clients: 16,
     });
-    app.enable_trusted_proxies(["127.0.0.1/32"]);
-    app.get("/ping", |_| "pong");
+    app = app.enable_trusted_proxies(["127.0.0.1/32"]);
+    app = app.get("/ping", |_| "pong");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -3527,15 +3531,15 @@ async fn an_untrusted_peer_cannot_name_its_own_bucket() {
     ];
     for (case, proxies) in cases {
         let mut app = AetherApp::new();
-        app.enable_rate_limit(RateLimitConfig {
+        app = app.enable_rate_limit(RateLimitConfig {
             burst: 1,
             per: Duration::from_secs(60),
             max_clients: 16,
         });
         if let Some(proxies) = proxies {
-            app.enable_trusted_proxies(proxies);
+            app = app.enable_trusted_proxies(proxies);
         }
-        app.get("/ping", |_| "pong");
+        app = app.get("/ping", |_| "pong");
 
         let server = TestServer::start(app).await;
         let mut client = Client::connect(server.addr).await;
@@ -3563,8 +3567,8 @@ async fn an_untrusted_peer_cannot_name_its_own_bucket() {
 #[tokio::test]
 async fn the_forwarding_chain_resolves_to_what_the_handler_sees() {
     let mut app = AetherApp::new();
-    app.enable_trusted_proxies(["127.0.0.1/32"]);
-    app.get("/who", |req: RequestContext| {
+    app = app.enable_trusted_proxies(["127.0.0.1/32"]);
+    app = app.get("/who", |req: RequestContext| {
         Response::json(Bytes::from(
             json!({
                 "client": req.client_addr().map(|addr| addr.to_string()),
@@ -3673,12 +3677,12 @@ async fn the_forwarding_chain_resolves_to_what_the_handler_sees() {
 #[tokio::test]
 async fn rate_limit_answers_429_with_retry_after_and_keeps_the_connection() {
     let mut app = AetherApp::new();
-    app.enable_rate_limit(RateLimitConfig {
+    app = app.enable_rate_limit(RateLimitConfig {
         burst: 2,
         per: Duration::from_secs(60),
         max_clients: 16,
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -3711,12 +3715,12 @@ async fn rate_limit_answers_429_with_retry_after_and_keeps_the_connection() {
 #[tokio::test]
 async fn rate_limit_counters_track_every_refusal() {
     let mut app = AetherApp::new();
-    app.enable_rate_limit(RateLimitConfig {
+    app = app.enable_rate_limit(RateLimitConfig {
         burst: 1,
         per: Duration::from_secs(60),
         max_clients: 16,
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let limiter = app
         .rate_limiter()
         .expect("the limiter handle is taken before serve");
@@ -3742,7 +3746,7 @@ async fn rate_limit_counters_track_every_refusal() {
 #[tokio::test]
 async fn request_context_exposes_the_tcp_peer_addr() {
     let mut app = AetherApp::new();
-    app.get("/who", |req| {
+    app = app.get("/who", |req| {
         req.peer_addr()
             .map(|addr| addr.ip().to_string())
             .unwrap_or_else(|| "none".to_string())
@@ -3777,17 +3781,17 @@ struct WsMarker(String);
 #[tokio::test]
 async fn a_websocket_upgrade_runs_the_app_middleware_chain() {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         req.insert_extension(WsMarker("stamped".to_string()));
         next(req).await
     });
-    app.get("/who", |req: RequestContext| {
+    app = app.get("/who", |req: RequestContext| {
         req.extension::<WsMarker>()
             .map(|marker| marker.0.as_str())
             .unwrap_or("absent")
             .to_string()
     });
-    app.ws("/ws/who", |req, mut socket| async move {
+    app = app.ws("/ws/who", |req, mut socket| async move {
         let seen = req
             .extension::<WsMarker>()
             .map(|marker| marker.0.clone())
@@ -3835,15 +3839,15 @@ async fn a_middleware_can_refuse_a_websocket_upgrade() {
     let started = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&started);
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("authorization").is_some() {
             next(req).await
         } else {
             Response::status(401, "Unauthorized")
         }
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws/who", move |_req, mut socket| {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws/who", move |_req, mut socket| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -3912,15 +3916,15 @@ async fn a_middleware_that_answers_after_next_refuses_the_upgrade() {
     let started = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&started);
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("x-late-check").is_some() {
             let _upgrade = next(req).await;
             return Response::status(403, "Forbidden");
         }
         next(req).await
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws/who", move |_req, mut socket| {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws/who", move |_req, mut socket| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -3985,14 +3989,14 @@ async fn a_middleware_hanging_after_next_times_the_upgrade_request_out() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let response = next(req).await;
         if response.status == 101 {
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
         response
     });
-    app.ws("/ws/who", |_req, mut socket| async move {
+    app = app.ws("/ws/who", |_req, mut socket| async move {
         let _ = socket.send_text("handler-ran").await;
     });
 
@@ -4028,7 +4032,7 @@ async fn a_middleware_that_forks_the_chain_still_answers_the_upgrade_request() {
     let forked_status = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&forked_status);
     let mut app = AetherApp::new();
-    app.use_middleware(move |req: RequestContext, next: Next| {
+    app = app.use_middleware(move |req: RequestContext, next: Next| {
         let observed = Arc::clone(&observed);
         async move {
             if req.header("x-fork").is_some() {
@@ -4044,8 +4048,8 @@ async fn a_middleware_that_forks_the_chain_still_answers_the_upgrade_request() {
             next(req).await
         }
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws/who", move |_req, mut socket| {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws/who", move |_req, mut socket| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -4098,7 +4102,7 @@ async fn a_middleware_that_abandons_the_chain_future_refuses_the_upgrade() {
     let started = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&started);
     let mut app = AetherApp::new();
-    app.use_middleware(move |req: RequestContext, next: Next| async move {
+    app = app.use_middleware(move |req: RequestContext, next: Next| async move {
         if req.header("x-abandon").is_some() {
             let never_polled = next(req);
             drop(never_polled);
@@ -4106,7 +4110,7 @@ async fn a_middleware_that_abandons_the_chain_future_refuses_the_upgrade() {
         }
         next(req).await
     });
-    app.ws("/ws/who", move |_req, mut socket| {
+    app = app.ws("/ws/who", move |_req, mut socket| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -4135,77 +4139,68 @@ async fn a_middleware_that_abandons_the_chain_future_refuses_the_upgrade() {
     server.stop().await;
 }
 
-/// The public `RequestContext::headers` map is the handler-visible projection; the framework's
-/// own reads — including the handshake validator — go to the parsed multi store. So editing the
-/// map cannot grant or revoke an upgrade: refusal has to be a returned response. Pinned as a
-/// contract (and as the concrete face of PROB-0005) rather than left as an accident.
+/// A middleware has no way to edit the request's field lines: `RequestContext` exposes
+/// `header`, `header_values` and `headers()` and nothing that writes. The handshake validator
+/// therefore always sees what the client sent, so a guard cannot grant or revoke an upgrade by
+/// rewriting headers — refusal has to be a returned response, which the `x-deny` branch below
+/// demonstrates against the same route.
 ///
-/// The inject half also pins where the pre-handshake check actually sits: `allows_upgrade` is a
+/// The `x-observe` branch also pins where the pre-handshake check sits: `allows_upgrade` is a
 /// *transport* capability (HTTP/2 has no `Upgrade`, RFC 7540 §8.1), not a scan of these headers,
 /// so a plain `GET` on a WS route does run the chain, and the handshake failure is decided by the
 /// validator afterwards.
 #[tokio::test]
-async fn editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade() {
+async fn a_middleware_cannot_grant_or_revoke_a_websocket_upgrade() {
+    let observed = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&observed);
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
-        if req.header("x-strip").is_some() {
-            // A guard trying to revoke by editing what it thinks are the request headers.
-            req.headers.remove("Upgrade");
-            req.headers.remove("Connection");
-            req.headers
-                .insert("upgrade".to_string(), "webrtc".to_string());
-            req.headers
-                .insert("sec-websocket-version".to_string(), "8".to_string());
+    app = app.use_middleware(move |req: RequestContext, next: Next| {
+        let counter = Arc::clone(&counter);
+        async move {
+            if req.header("x-deny").is_some() {
+                // The only power a guard has over an upgrade: answer instead of calling the chain.
+                return Response::status(403, "denied");
+            }
+            if req.header("x-observe").is_some() {
+                // Read-only: the middleware can see the lines and cannot rewrite them. Count them
+                // so the assertion below knows the chain actually ran.
+                let fields = req.headers().count();
+                counter.fetch_add(fields, Ordering::SeqCst);
+            }
+            next(req).await
         }
-        if req.header("x-inject").is_some() {
-            // The same power pointed the other way: writing the handshake headers in.
-            req.headers
-                .insert("upgrade".to_string(), "websocket".to_string());
-            req.headers
-                .insert("connection".to_string(), "Upgrade".to_string());
-            req.headers
-                .insert("sec-websocket-version".to_string(), "13".to_string());
-            req.headers.insert(
-                "sec-websocket-key".to_string(),
-                "dGhlIHNhbXBsZSBub25jZQ==".to_string(),
-            );
-        }
-        next(req).await
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws/who", |_req, mut socket| async move {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws/who", |_req, mut socket| async move {
         let _ = socket.send_text("handler-ran").await;
     });
 
     let server = TestServer::start(app).await;
 
-    // Strip: the parsed store still says websocket, so the upgrade proceeds. A guard that wants
-    // to refuse must answer, not edit.
-    let mut stripped = Client::connect(server.addr).await;
-    stripped
+    // A handshake the client sent is not affected by the middleware observing it.
+    let mut upgraded = Client::connect(server.addr).await;
+    upgraded
         .send(
             b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
-              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-strip: 1\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-observe: 1\r\n\
               Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
         )
         .await
         .unwrap();
-    assert_eq!(
-        stripped.response(false).await.status,
-        101,
-        "mutating the public map must not revoke a handshake the parsed store still supports"
-    );
-    let (opcode, _, payload) = stripped.read_ws_frame().await;
+    assert_eq!(upgraded.response(false).await.status, 101);
+    let (opcode, _, payload) = upgraded.read_ws_frame().await;
     assert_eq!((opcode, payload.as_slice()), (0x1u8, &b"handler-ran"[..]));
+    assert!(
+        observed.load(Ordering::SeqCst) > 0,
+        "the chain must have run for the upgraded request"
+    );
 
-    // The mirror image: a request with no handshake headers at all cannot be turned into an
-    // upgrade by writing them into the public map. The chain does run for it (the pre-handshake
-    // check is about the *transport* being able to hand a stream over, not about these headers),
-    // the terminal records the handoff, and validation against the parsed store still fails — so
-    // the client gets 400 and the socket stays an ordinary HTTP/1.1 connection.
+    // A request with no handshake headers at all cannot become an upgrade: the chain does run (the
+    // pre-handshake check is about the *transport* handing a stream over, not about these headers),
+    // and the validator then finds no `Upgrade` in the store it alone reads.
     let mut injected = Client::connect(server.addr).await;
     injected
-        .send(b"GET /ws/who HTTP/1.1\r\nHost: test\r\nx-inject: 1\r\n\r\n")
+        .send(b"GET /ws/who HTTP/1.1\r\nHost: test\r\nx-observe: 1\r\n\r\n")
         .await
         .unwrap();
     let refused = injected.response(true).await;
@@ -4224,6 +4219,20 @@ async fn editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgr
         "a refused upgrade must leave the connection in HTTP mode, not half-upgraded"
     );
 
+    // The contrast: the same middleware *can* refuse, by answering. A guard that wants the
+    // handshake not to happen has to return a response; there is no header edit that would do it.
+    let mut denied = Client::connect(server.addr).await;
+    denied
+        .send(
+            b"GET /ws/who HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nx-deny: 1\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let denial = denied.response(true).await;
+    assert_eq!(denial.status, 403);
+
     server.stop().await;
 }
 
@@ -4234,7 +4243,7 @@ async fn editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgr
 #[tokio::test]
 async fn a_panicking_middleware_answers_the_upgrade_request_with_500() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("x-boom").is_some() {
             panic!("middleware exploded");
         }
@@ -4244,7 +4253,7 @@ async fn a_panicking_middleware_answers_the_upgrade_request_with_500() {
         }
         next(req).await
     });
-    app.ws("/ws/who", |_req, mut socket| async move {
+    app = app.ws("/ws/who", |_req, mut socket| async move {
         let _ = socket.send_text("handler-ran").await;
     });
 
@@ -4291,14 +4300,14 @@ async fn a_panicking_middleware_answers_the_upgrade_request_with_500() {
 #[tokio::test]
 async fn middleware_registered_after_a_websocket_route_does_not_wrap_it() {
     let mut app = AetherApp::new();
-    app.ws("/ws/who", |req, mut socket| async move {
+    app = app.ws("/ws/who", |req, mut socket| async move {
         let seen = req
             .extension::<WsMarker>()
             .map(|marker| marker.0.clone())
             .unwrap_or_else(|| "absent".to_string());
         let _ = socket.send_text(&seen).await;
     });
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         req.insert_extension(WsMarker("too-late".to_string()));
         next(req).await
     });
@@ -4331,7 +4340,7 @@ async fn middleware_registered_after_a_websocket_route_does_not_wrap_it() {
 #[tokio::test]
 async fn per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route() {
     let mut app = AetherApp::new();
-    app.ws_with(
+    app = app.ws_with(
         "/live/feed",
         |mut req: RequestContext, next: Next| async move {
             let room = req
@@ -4349,7 +4358,7 @@ async fn per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route()
             let _ = socket.send_text(&seen).await;
         },
     );
-    app.ws("/open", |_req, mut socket| async move {
+    app = app.ws("/open", |_req, mut socket| async move {
         let _ = socket.send_text("no-route-chain").await;
     });
 
@@ -4400,7 +4409,7 @@ async fn per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route()
 async fn a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover() {
     let started = Arc::new(AtomicUsize::new(0));
     let mut app = AetherApp::new();
-    app.ws_with(
+    app = app.ws_with(
         "/live/feed",
         |req: RequestContext, next: Next| async move {
             if req.header("x-api-key") == Some("secret") {
@@ -4463,7 +4472,7 @@ async fn a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover() {
 #[tokio::test]
 async fn group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route() {
     let mut app = AetherApp::new();
-    app.group("/live", |group| {
+    app = app.group("/live", |group| {
         group.use_middleware(|mut req: RequestContext, next: Next| async move {
             let room = req
                 .header("x-room")
@@ -4508,7 +4517,7 @@ async fn group_middleware_wraps_the_upgrade_request_of_a_group_websocket_route()
 #[tokio::test]
 async fn an_offered_subprotocol_is_echoed_from_the_route_declaration() {
     let mut app = AetherApp::new();
-    app.ws_subprotocols(
+    app = app.ws_subprotocols(
         "/chat",
         &["chat.v2", "chat.v1"],
         |_req, mut socket| async move {
@@ -4564,7 +4573,7 @@ async fn an_offered_subprotocol_is_echoed_from_the_route_declaration() {
 #[tokio::test]
 async fn a_route_without_a_protocol_declaration_ignores_the_offer() {
     let mut app = AetherApp::new();
-    app.ws("/plain", |_req, mut socket| async move {
+    app = app.ws("/plain", |_req, mut socket| async move {
         let _ = socket.send_text("plain").await;
     });
 
@@ -4601,8 +4610,8 @@ async fn an_offer_that_matches_no_declared_protocol_is_refused() {
     let sessions = Arc::new(AtomicUsize::new(0));
     let started = Arc::clone(&sessions);
     let mut app = AetherApp::new();
-    app.get("/health", |_req: RequestContext| "ok");
-    app.ws_subprotocols("/chat", &["chat.v2"], move |_req, _socket| {
+    app = app.get("/health", |_req: RequestContext| "ok");
+    app = app.ws_subprotocols("/chat", &["chat.v2"], move |_req, _socket| {
         let started = Arc::clone(&started);
         async move {
             started.fetch_add(1, Ordering::SeqCst);
@@ -4646,7 +4655,7 @@ async fn an_offer_that_matches_no_declared_protocol_is_refused() {
 #[tokio::test]
 async fn a_client_that_offers_no_subprotocol_still_gets_the_route() {
     let mut app = AetherApp::new();
-    app.ws_subprotocols("/chat", &["chat.v2"], |_req, mut socket| async move {
+    app = app.ws_subprotocols("/chat", &["chat.v2"], |_req, mut socket| async move {
         let _ = socket.send_text("no-offer").await;
     });
 
@@ -4674,7 +4683,7 @@ async fn a_client_that_offers_no_subprotocol_still_gets_the_route() {
 #[tokio::test]
 async fn a_group_websocket_route_negotiates_its_subprotocol() {
     let mut app = AetherApp::new();
-    app.group("/live", |group| {
+    app = app.group("/live", |group| {
         group.ws_subprotocols("/feed", &["feed.v1"], |_req, mut socket| async move {
             let _ = socket.send_text("feed").await;
         });
@@ -4714,15 +4723,15 @@ async fn a_non_get_on_a_websocket_route_is_refused_before_the_middleware_chain()
     let counted = Arc::clone(&chain_runs);
     let started = Arc::clone(&sessions);
     let mut app = AetherApp::new();
-    app.use_middleware(move |req: RequestContext, next: Next| {
+    app = app.use_middleware(move |req: RequestContext, next: Next| {
         let counted = Arc::clone(&counted);
         async move {
             counted.fetch_add(1, Ordering::SeqCst);
             next(req).await
         }
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws", move |_req, _socket| {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws", move |_req, _socket| {
         let started = Arc::clone(&started);
         async move {
             started.fetch_add(1, Ordering::SeqCst);
@@ -4797,7 +4806,7 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
     let sessions = Arc::new(AtomicUsize::new(0));
     let started = Arc::clone(&sessions);
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let fake = req.header("x-fake-upgrade").is_some();
         if fake {
             // Deliberately not calling `next`: nothing records a request context, so the core has
@@ -4814,8 +4823,8 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
         }
         next(req).await
     });
-    app.get("/ping", |_req: RequestContext| "pong".to_string());
-    app.ws("/ws", move |_req, mut socket| {
+    app = app.get("/ping", |_req: RequestContext| "pong".to_string());
+    app = app.ws("/ws", move |_req, mut socket| {
         let started = Arc::clone(&started);
         async move {
             started.fetch_add(1, Ordering::SeqCst);
@@ -4920,7 +4929,7 @@ async fn a_hand_built_101_from_a_middleware_is_refused_with_500() {
 #[tokio::test]
 async fn a_101_without_a_handoff_is_never_served() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("x-fake-upgrade").is_some() {
             return Response::status(101, "Switching Protocols");
         }
@@ -4932,13 +4941,13 @@ async fn a_101_without_a_handoff_is_never_served() {
         }
         next(req).await
     });
-    app.get("/plain", |_req: RequestContext| "plain".to_string());
+    app = app.get("/plain", |_req: RequestContext| "plain".to_string());
     // The same claim from the handler rather than the chain: the rule is about the status, not
     // about who wrote it.
-    app.get("/handler-101", |_req: RequestContext| {
+    app = app.get("/handler-101", |_req: RequestContext| {
         Response::status(101, "Switching Protocols")
     });
-    app.ws("/real", |_req, mut socket| async move {
+    app = app.ws("/real", |_req, mut socket| async move {
         let _ = socket.send_text("handler-ran").await;
     });
 
@@ -5032,7 +5041,7 @@ async fn shutdown_sends_a_going_away_close_frame_and_ends_the_session() {
     let returned = Arc::new(AtomicUsize::new(0));
     let finished = Arc::clone(&returned);
     let mut app = AetherApp::new();
-    app.ws("/ws", move |_req, mut socket| {
+    app = app.ws("/ws", move |_req, mut socket| {
         let finished = Arc::clone(&finished);
         async move {
             while let Ok(Some(_)) = socket.recv().await {
@@ -5112,7 +5121,7 @@ async fn a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown() {
     let entered_handler = Arc::clone(&entered);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.ws("/sleepy", move |_req, _socket| {
+    app = app.ws("/sleepy", move |_req, _socket| {
         let entered = Arc::clone(&entered_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -5173,7 +5182,7 @@ async fn a_session_that_never_returns_to_recv_is_still_aborted_at_shutdown() {
 #[tokio::test]
 async fn a_handler_error_answers_400_and_says_so_in_the_body() {
     let mut app = AetherApp::new();
-    app.get_async("/db-lookup", || async {
+    app = app.get_async("/db-lookup", || async {
         Err::<&'static str, &'static str>("database is unreachable")
     });
 
@@ -5209,23 +5218,23 @@ async fn a_handler_error_answers_400_and_says_so_in_the_body() {
 #[tokio::test]
 async fn typed_handler_errors_answer_their_own_class() {
     let mut app = AetherApp::new();
-    app.get_async("/client-mistake", || async {
+    app = app.get_async("/client-mistake", || async {
         Err::<&'static str, AetherError>(AetherError::ValidationFailed("name is required".into()))
     });
-    app.get_async("/too-large", || async {
+    app = app.get_async("/too-large", || async {
         Err::<&'static str, AetherError>(AetherError::BodyLimitExceeded)
     });
-    app.get_async("/internal", || async {
+    app = app.get_async("/internal", || async {
         Err::<&'static str, AetherError>(AetherError::Io(std::io::Error::other(
             "replica db.internal:6379 refused",
         )))
     });
-    app.get_async("/deadline", || async {
+    app = app.get_async("/deadline", || async {
         Err::<&'static str, AetherError>(AetherError::Timeout)
     });
     // The same variant the parser raises for an unmet `Expect`, reached here as a handler's own
     // answer: the status, the code and the message are three separate arms that must agree.
-    app.get_async("/unmet-expectation", || async {
+    app = app.get_async("/unmet-expectation", || async {
         Err::<&'static str, AetherError>(AetherError::UnsupportedExpectation)
     });
 
@@ -5297,8 +5306,8 @@ async fn typed_handler_errors_answer_their_own_class() {
 #[tokio::test]
 async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
     let mut app = AetherApp::new();
-    app.enable_compression();
-    app.get("/big", |_| "a".repeat(8_000));
+    app = app.enable_compression();
+    app = app.get("/big", |_| "a".repeat(8_000));
     let server = TestServer::start(app).await;
 
     let mut client = Client::connect(server.addr).await;
@@ -5326,7 +5335,7 @@ async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
     server.stop().await;
 
     let mut plain = AetherApp::new();
-    plain.get("/big", |_| "a".repeat(8_000));
+    plain = plain.get("/big", |_| "a".repeat(8_000));
     let server = TestServer::start(plain).await;
     let mut client = Client::connect(server.addr).await;
     client
@@ -5350,8 +5359,8 @@ async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
 #[tokio::test]
 async fn a_refused_identity_is_answered_on_the_wire() {
     let mut app = AetherApp::new();
-    app.enable_compression();
-    app.get("/big", |_| "a".repeat(8_000));
+    app = app.enable_compression();
+    app = app.get("/big", |_| "a".repeat(8_000));
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -5400,9 +5409,9 @@ async fn a_refused_identity_is_answered_on_the_wire() {
 async fn a_compressed_static_answer_drops_the_validator_the_identity_answer_keeps() {
     let payload = Bytes::from("const answer = 42;\n".repeat(400));
     let mut app = AetherApp::new();
-    app.enable_compression();
+    app = app.enable_compression();
     let asset = payload.clone();
-    app.get("/asset.js", move |_| {
+    app = app.get("/asset.js", move |_| {
         serve_static("asset.js", asset.clone(), None, 60)
     });
     let server = TestServer::start(app).await;
@@ -5497,10 +5506,10 @@ async fn a_compressed_static_answer_drops_the_validator_the_identity_answer_keep
 /// visible in the answer rather than inferred from a status code.
 fn declared_length_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.post("/echo", |req| {
+    app = app.post("/echo", |req| {
         format!("{}|{}", req.body.len(), String::from_utf8_lossy(&req.body))
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     app
 }
 

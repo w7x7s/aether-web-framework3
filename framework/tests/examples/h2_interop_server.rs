@@ -88,17 +88,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let strict = mode == "strict";
 
     let mut app = AetherApp::new();
-    app.get("/ping", |_| Response::text("pong"));
-    app.get_async("/slow", |_req: RequestContext| async {
+    app = app.get("/ping", |_| Response::text("pong"));
+    app = app.get_async("/slow", |_req: RequestContext| async {
         tokio::time::sleep(Duration::from_millis(300)).await;
         Response::text("slow")
     });
     // Large enough to be split across many DATA frames and to exercise flow control in both
     // directions: 5 MiB is far past any window size.
-    app.get("/big", |_| {
+    app = app.get("/big", |_| {
         Response::text_dynamic("a".repeat(5 * 1024 * 1024))
     });
-    app.post_async("/echo", |req: RequestContext| async move {
+    app = app.post_async("/echo", |req: RequestContext| async move {
         Response::text_dynamic(format!(
             "method={}|path={}|query={}|x-marker={}|body={}",
             req.method,
@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
     // Echoes the three fields an independent client can be made to send and the library under test
     // may or may not forward, so the interop check can tell "refused" from "stripped" from "seen".
-    app.get("/hdr", |req: RequestContext| {
+    app = app.get("/hdr", |req: RequestContext| {
         Response::text_dynamic(format!(
             "connection={}|te={}|transfer-encoding={}|upgrade={}",
             req.header("connection").unwrap_or("<none>"),
@@ -121,8 +121,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
     // A WebSocket route, so an independent client can check what HTTP/2 does with one: the answer
     // is a 400, because HTTP/2 has no Upgrade mechanism (RFC 9113 §8.1).
-    app.ws("/live", |_ctx, _socket| async move {});
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.ws("/live", |_ctx, _socket| async move {});
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let mut ca_pem: Option<Vec<u8>> = None;
     let (server, scheme) = if cleartext {

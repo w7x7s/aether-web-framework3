@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex};
 #[tokio::test]
 async fn middleware_modifies_response() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-Processed", "yes".to_string()));
         res
     });
-    app.get("/", |_| "ok");
+    app = app.get("/", |_| "ok");
 
     let client = TestClient::start(app).await;
     let res = client.get("/").send().await;
@@ -25,7 +25,7 @@ async fn middleware_modifies_response() {
 async fn middleware_runs_in_registration_order() {
     let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let mut app = AetherApp::new();
-    app.use_middleware({
+    app = app.use_middleware({
         let log = Arc::clone(&log);
         move |req: RequestContext, next: Next| {
             let log = Arc::clone(&log);
@@ -37,7 +37,7 @@ async fn middleware_runs_in_registration_order() {
             }
         }
     });
-    app.use_middleware({
+    app = app.use_middleware({
         let log = Arc::clone(&log);
         move |req: RequestContext, next: Next| {
             let log = Arc::clone(&log);
@@ -49,7 +49,7 @@ async fn middleware_runs_in_registration_order() {
             }
         }
     });
-    app.get("/", |_| "ok");
+    app = app.get("/", |_| "ok");
 
     let client = TestClient::start(app).await;
     client.get("/").send().await;
@@ -63,13 +63,13 @@ async fn middleware_runs_in_registration_order() {
 async fn middleware_can_short_circuit() {
     static HANDLER_HITS: AtomicUsize = AtomicUsize::new(0);
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.header("x-block").is_some() {
             return Response::status(403, "Forbidden");
         }
         next(req).await
     });
-    app.get("/", |_| {
+    app = app.get("/", |_| {
         HANDLER_HITS.fetch_add(1, Ordering::SeqCst);
         "ok"
     });
@@ -86,13 +86,13 @@ async fn middleware_can_short_circuit() {
 #[tokio::test]
 async fn middleware_applies_only_to_routes_registered_after() {
     let mut app = AetherApp::new();
-    app.get("/before", |_| "untouched");
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.get("/before", |_| "untouched");
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-Mw", "1".to_string()));
         res
     });
-    app.get("/after", |_| "touched");
+    app = app.get("/after", |_| "touched");
 
     let client = TestClient::start(app).await;
     let before = client.get("/before").send().await;
@@ -105,12 +105,12 @@ async fn middleware_applies_only_to_routes_registered_after() {
 #[tokio::test]
 async fn group_middleware_scopes_to_group() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-App", "1".to_string()));
         res
     });
-    app.group("/admin", |g| {
+    app = app.group("/admin", |g| {
         g.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
             res.headers.push(("X-Admin", "1".to_string()));
@@ -122,7 +122,7 @@ async fn group_middleware_scopes_to_group() {
             "stats"
         });
     });
-    app.get("/public", |_| "public");
+    app = app.get("/public", |_| "public");
 
     let client = TestClient::start(app).await;
     let admin = client.get("/admin/panel").send().await;
@@ -141,12 +141,12 @@ async fn group_middleware_scopes_to_group() {
 #[tokio::test]
 async fn middleware_observes_and_can_modify_request() {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         req.request_id.clear();
         req.request_id.push_str("injected");
         next(req).await
     });
-    app.get("/", |req: RequestContext| req.request_id().to_string());
+    app = app.get("/", |req: RequestContext| req.request_id().to_string());
 
     let client = TestClient::start(app).await;
     let res = client.get("/").send().await;
@@ -157,14 +157,14 @@ async fn middleware_observes_and_can_modify_request() {
 #[tokio::test]
 async fn middleware_error_does_not_break_server() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         if req.path == "/fail" {
             panic!("middleware exploded");
         }
         next(req).await
     });
-    app.get("/fail", |_| "never reached");
-    app.get("/ok", |_| "still alive");
+    app = app.get("/fail", |_| "never reached");
+    app = app.get("/ok", |_| "still alive");
 
     let client = TestClient::start(app).await;
     let failed = client.get("/fail").send().await;
@@ -178,12 +178,12 @@ async fn middleware_error_does_not_break_server() {
 #[tokio::test]
 async fn middleware_composes_with_extractors() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-Mw", "on".to_string()));
         res
     });
-    app.get_async("/users/{id}", |Path(id): Path<u32>| async move {
+    app = app.get_async("/users/{id}", |Path(id): Path<u32>| async move {
         format!("user {id}")
     });
 
@@ -199,12 +199,12 @@ async fn middleware_composes_with_extractors() {
 #[tokio::test]
 async fn per_route_middleware_covers_one_registration_only() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-App", "1".to_string()));
         res
     });
-    app.route_sync_with(
+    app = app.route_sync_with(
         Method::Get,
         "/stats",
         |req: RequestContext, next: Next| async move {
@@ -214,8 +214,8 @@ async fn per_route_middleware_covers_one_registration_only() {
         },
         |_| "stats",
     );
-    app.route_sync(Method::Post, "/stats", |_| "posted");
-    app.get("/elsewhere", |_| "elsewhere");
+    app = app.route_sync(Method::Post, "/stats", |_| "posted");
+    app = app.get("/elsewhere", |_| "elsewhere");
 
     let client = TestClient::start(app).await;
     let guarded = client.get("/stats").send().await;
@@ -242,7 +242,7 @@ async fn per_route_middleware_covers_one_registration_only() {
 async fn per_route_middleware_runs_inside_the_app_stack() {
     let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
     let mut app = AetherApp::new();
-    app.use_middleware({
+    app = app.use_middleware({
         let log = Arc::clone(&log);
         move |req: RequestContext, next: Next| {
             let log = Arc::clone(&log);
@@ -254,7 +254,7 @@ async fn per_route_middleware_runs_inside_the_app_stack() {
             }
         }
     });
-    app.route_sync_with(
+    app = app.route_sync_with(
         Method::Get,
         "/",
         {
@@ -286,7 +286,7 @@ async fn per_route_middleware_runs_inside_the_app_stack() {
 async fn per_route_guard_refuses_and_the_handler_never_runs() {
     static STATS_HITS: AtomicUsize = AtomicUsize::new(0);
     let mut app = AetherApp::new();
-    app.route_sync_with(
+    app = app.route_sync_with(
         Method::Get,
         "/stats",
         |req: RequestContext, next: Next| async move {
@@ -301,7 +301,7 @@ async fn per_route_guard_refuses_and_the_handler_never_runs() {
             "stats"
         },
     );
-    app.get("/public", |_| "public");
+    app = app.get("/public", |_| "public");
 
     let client = TestClient::start(app).await;
     let refused = client.get("/stats").send().await;
@@ -326,7 +326,7 @@ async fn per_route_guard_refuses_and_the_handler_never_runs() {
 #[tokio::test]
 async fn per_route_middleware_composes_with_extractors() {
     let mut app = AetherApp::new();
-    app.route_async_with(
+    app = app.route_async_with(
         Method::Get,
         "/users/{id}",
         |req: RequestContext, next: Next| async move {
@@ -350,12 +350,12 @@ async fn per_route_middleware_composes_with_extractors() {
 #[tokio::test]
 async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
     let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
         res.headers.push(("X-App", "1".to_string()));
         res
     });
-    app.group("", |group| {
+    app = app.group("", |group| {
         group.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
             res.headers.push(("X-Scoped", "group".to_string()));
@@ -363,7 +363,7 @@ async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
         });
         group.get("/by-group", |_| "one");
     });
-    app.route_sync_with(
+    app = app.route_sync_with(
         Method::Get,
         "/by-route",
         |req: RequestContext, next: Next| async move {
@@ -373,7 +373,7 @@ async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
         },
         |_| "two",
     );
-    app.get("/plain", |_| "three");
+    app = app.get("/plain", |_| "three");
 
     let client = TestClient::start(app).await;
     let by_group = client.get("/by-group").send().await;

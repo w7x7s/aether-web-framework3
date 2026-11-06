@@ -20,7 +20,7 @@
    let mut app = AetherApp::new();
    // السجلّات معطّلة افتراضيًا؛ هذه هي الطريق العامة لتفعيلها.
    // الوسيطة `true` تضيف زمن المعالج بالميكروثانية إلى سطر السجل.
-   app.enable_request_logging(true);
+   app = app.enable_request_logging(true);
    ```
    (تم التحقق من هذا المقطع بـ `cargo check` بتاريخ 2026-10-22 في مشروع مؤقت يعتمد على `aether`
    بالمسار — exit 0 بلا تحذيرات.)

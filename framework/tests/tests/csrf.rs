@@ -64,14 +64,14 @@ fn pair(token: &str) -> [(&'static str, String); 2] {
 /// A GET that renders whatever token the layer handed it, and a POST that records that it ran.
 fn app_with_form(csrf: CsrfTokens, ran: Arc<AtomicUsize>) -> AetherApp {
     let mut app = AetherApp::new();
-    app.enable_csrf(csrf);
-    app.get("/form", |ctx: RequestContext| {
+    app = app.enable_csrf(csrf);
+    app = app.get("/form", |ctx: RequestContext| {
         ctx.extension::<CsrfToken>()
             .map(CsrfToken::as_str)
             .unwrap_or("")
             .to_owned()
     });
-    app.post("/submit", move |_| {
+    app = app.post("/submit", move |_| {
         ran.fetch_add(1, Ordering::SeqCst);
         "submitted"
     });
@@ -83,8 +83,8 @@ fn app_with_form(csrf: CsrfTokens, ran: Arc<AtomicUsize>) -> AetherApp {
 #[tokio::test]
 async fn a_failed_response_does_not_issue_a_token() {
     let mut app = AetherApp::new();
-    app.enable_csrf(tokens(true));
-    app.get("/fail", |_| Response::status(500, "Internal Server Error"));
+    app = app.enable_csrf(tokens(true));
+    app = app.get("/fail", |_| Response::status(500, "Internal Server Error"));
     let client = TestClient::start(app).await;
 
     let response = client.get("/fail").send().await;
@@ -131,7 +131,7 @@ async fn a_safe_response_issues_the_token_it_hands_the_page() {
 #[tokio::test]
 async fn the_cookie_attributes_follow_the_configuration() {
     let mut app = AetherApp::new();
-    app.enable_csrf(CsrfTokens::new(
+    app = app.enable_csrf(CsrfTokens::new(
         SECRET,
         CsrfConfig {
             secure: false,
@@ -140,7 +140,7 @@ async fn the_cookie_attributes_follow_the_configuration() {
             ..CsrfConfig::default()
         },
     ));
-    app.get("/form", |_| "form");
+    app = app.get("/form", |_| "form");
     let client = TestClient::start(app).await;
 
     let response = client.get("/form").send().await;
@@ -157,14 +157,14 @@ async fn the_cookie_attributes_follow_the_configuration() {
 #[tokio::test]
 async fn the_rate_limiter_outranks_the_csrf_gate() {
     let mut app = AetherApp::new();
-    app.enable_csrf(tokens(true));
-    app.enable_rate_limit(RateLimitConfig {
+    app = app.enable_csrf(tokens(true));
+    app = app.enable_rate_limit(RateLimitConfig {
         burst: 1,
         per: Duration::from_secs(60),
         max_clients: 16,
     });
-    app.get("/form", |_| "form");
-    app.post("/submit", |_| "submitted");
+    app = app.get("/form", |_| "form");
+    app = app.post("/submit", |_| "submitted");
     let client = TestClient::start(app).await;
 
     // The one request inside the budget is answered and issued the token its page renders.
@@ -366,7 +366,7 @@ async fn safe_methods_are_not_gated() {
 async fn an_exempt_prefix_is_not_gated() {
     let ran = Arc::new(AtomicUsize::new(0));
     let mut app = AetherApp::new();
-    app.enable_csrf(CsrfTokens::new(
+    app = app.enable_csrf(CsrfTokens::new(
         SECRET,
         CsrfConfig {
             exempt_prefixes: vec!["/hooks/".to_owned()],
@@ -374,11 +374,11 @@ async fn an_exempt_prefix_is_not_gated() {
         },
     ));
     let counter = Arc::clone(&ran);
-    app.post("/hooks/stripe", move |_| {
+    app = app.post("/hooks/stripe", move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         "accepted"
     });
-    app.post("/submit", |_| "submitted");
+    app = app.post("/submit", |_| "submitted");
     let client = TestClient::start(app).await;
 
     assert_eq!(client.post("/hooks/stripe").send().await.status, 200);

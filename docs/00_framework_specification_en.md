@@ -72,7 +72,7 @@ TCP is a byte-stream protocol. A single HTTP request may arrive across multiple 
 
 ### The Aether Solution:
 - **Fast-Path (Stack-Read):** Reads into a local 8 KB stack buffer.
-- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2616` for the call, `app.rs:3018-3039` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
+- **Accumulator Buffer (`BytesMut`):** If `parse_request_incremental` returns `Ok(None)` (partial request), the bytes are safely preserved in `conn_buf`, and the next socket chunk is awaited (`framework/aether/src/app.rs:2639` for the call, `app.rs:3038-3059` for the timeout, which is `keep_alive_timeout` once the socket is idle between requests).
 - **Zero-Copy Slicing (`split_to`):** Once a request of length $N$ is consumed, `conn_buf.split_to(consumed)` advances the buffer in $O(1)$ time without memory reallocation, immediately evaluating any remaining pipelined bytes.
 
 ---
@@ -152,10 +152,10 @@ Aether includes a thread-safe DI container keyed by `TypeId`. The registration m
 
 ```rust
 let mut app = AetherApp::new();
-app.manage(DatabasePool::new("postgres://..."));
-app.manage(RedisCache::new("redis://..."));
+app = app.manage(DatabasePool::new("postgres://..."));
+app = app.manage(RedisCache::new("redis://..."));
 
-app.get_async("/data", |ctx: RequestContext| async move {
+app = app.get_async("/data", |ctx: RequestContext| async move {
     let db = ctx.state::<DatabasePool>().expect("DatabasePool registered");
     let _ = db;
     Response::text("Data fetched")
@@ -200,12 +200,12 @@ The variants are `HeaderTooLarge`, `BodyLimitExceeded`, `MalformedRequest`, `Rou
 `MethodNotAllowed`, `ValidationFailed(String)`, `DependencyCycleDetected(String)`, `Timeout`,
 `Io`, `Serialization(String)`, `Custom(String)` (`framework/core/src/error.rs:5-19`). There is no
 `PayloadTooLarge` variant. What the parse loop does with them is a three-arm match at
-`framework/aether/src/app.rs:2971-2979`:
+`framework/aether/src/app.rs:2991-2999`:
 
 - `AetherError::HeaderTooLarge` -> Returns `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> Returns `413 Content Too Large`.
 - any other parse error -> Returns `400 Bad Request`.
-- every one of the three is written with `Connection: close` (`app.rs:2980`), so the socket is not
+- every one of the three is written with `Connection: close` (`app.rs:3000`), so the socket is not
   reused after a framing error.
 - `AetherError::Timeout` is not answered by that match: a handler that overruns
   `request_timeout` gets `504 Gateway Timeout` plus `Connection: close` from the serve layer
@@ -234,9 +234,9 @@ struct CreateUserDto {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
-    app.get("/", |_ctx| Response::text("Aether Core Engine Running"));
+    app = app.get("/", |_ctx| Response::text("Aether Core Engine Running"));
 
-    app.get_async("/users/{id}", |ctx: RequestContext| async move {
+    app = app.get_async("/users/{id}", |ctx: RequestContext| async move {
         let user_id = ctx.param_parse::<u64>("id").unwrap_or(0);
         let profile = UserProfile {
             id: user_id,
@@ -245,7 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Response::json(serde_json::to_string(&profile).unwrap().into())
     });
 
-    app.post_async("/users", |ctx: RequestContext| async move {
+    app = app.post_async("/users", |ctx: RequestContext| async move {
         match ctx.json::<CreateUserDto>() {
             Ok(dto) => {
                 let profile = UserProfile {

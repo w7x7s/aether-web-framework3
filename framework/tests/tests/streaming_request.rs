@@ -228,7 +228,7 @@ async fn a_streamed_route_is_dispatched_before_its_body_arrives() {
     let entered = Arc::new(Notify::new());
     let signal = Arc::clone(&entered);
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
         let signal = Arc::clone(&signal);
         async move {
             // The test waits on this before sending a single body byte, so a frontend that
@@ -255,7 +255,7 @@ async fn a_streamed_route_is_dispatched_before_its_body_arrives() {
             ))
         }
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -306,7 +306,7 @@ async fn a_streamed_route_is_dispatched_before_its_body_arrives() {
 #[tokio::test]
 async fn a_chunked_body_reaches_the_handler_decoded() {
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(usize::MAX).await {
             Ok(body) => Response::json(Bytes::from(
                 json!({ "bytes": body.len(), "sum": checksum(&body) }).to_string(),
@@ -339,7 +339,7 @@ async fn a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch() {
         max_stream_body_bytes: 128,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", move |req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |req: RequestContext| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -379,7 +379,7 @@ async fn a_declared_length_over_the_buffered_ceiling_streams_to_its_route() {
         max_stream_body_bytes: 4096,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(usize::MAX).await {
             Ok(body) => Response::text_dynamic(format!("{} {}", body.len(), checksum(&body))),
             Err(error) => refuse(400, "Bad Request", error),
@@ -412,7 +412,7 @@ async fn a_body_past_the_ceiling_mid_stream_fails_the_read_and_closes() {
         max_stream_body_bytes: 64,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(4096).await {
             Ok(body) => Response::text_dynamic(format!("{}", body.len())),
             Err(BodyError::TooLarge) => Response::status(413, "Payload Too Large"),
@@ -439,7 +439,7 @@ async fn a_body_past_the_ceiling_mid_stream_fails_the_read_and_closes() {
 async fn an_unread_body_closes_the_connection_after_the_response() {
     let mut app = AetherApp::new();
     // The handler answers without touching the body, which is the case the close rule exists for.
-    app.route_stream(Method::Post, "/ignore", |_req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/ignore", |_req: RequestContext| async move {
         "done"
     });
 
@@ -469,10 +469,10 @@ async fn an_unread_body_closes_the_connection_after_the_response() {
 #[tokio::test]
 async fn a_small_early_answered_body_keeps_the_connection_alive() {
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/ignore", |_req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/ignore", |_req: RequestContext| async move {
         "done"
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
 
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
@@ -508,7 +508,7 @@ async fn a_body_that_stops_arriving_times_out_for_the_handler() {
         max_receive_time: Duration::from_millis(300),
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(1024).await {
             Ok(body) => Response::text_dynamic(format!("{}", body.len())),
             Err(BodyError::Timeout) => Response::status(408, "Request Timeout"),
@@ -536,7 +536,7 @@ async fn a_streaming_route_answers_100_continue_before_the_body() {
     let entered = Arc::new(Notify::new());
     let signal = Arc::clone(&entered);
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
         let signal = Arc::clone(&signal);
         async move {
             signal.notify_one();
@@ -592,7 +592,7 @@ async fn a_streaming_route_answers_100_continue_before_the_body() {
 #[tokio::test]
 async fn a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole() {
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(1024).await {
             Ok(body) => Response::text_dynamic(format!("{}", body.len())),
             Err(error) => refuse(400, "Bad Request", error),
@@ -636,7 +636,7 @@ async fn a_streaming_route_sends_no_interim_for_a_request_that_arrived_whole() {
 /// given, so a lane that ran past the declared length would show in the body, not hide.
 fn lane_echo_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.route_stream(
+    app = app.route_stream(
         Method::Post,
         "/echo",
         |mut req: RequestContext| async move {
@@ -650,7 +650,7 @@ fn lane_echo_app() -> AetherApp {
             }
         },
     );
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     app
 }
 
@@ -715,7 +715,7 @@ async fn a_streaming_route_refuses_an_unsupported_expectation_before_dispatch() 
     let entered = Arc::new(AtomicUsize::new(0));
     let signal = Arc::clone(&entered);
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
         let signal = Arc::clone(&signal);
         async move {
             signal.fetch_add(1, Ordering::SeqCst);

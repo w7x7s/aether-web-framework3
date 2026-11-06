@@ -501,13 +501,13 @@ fn build_app(config: Option<AetherConfig>) -> AetherApp {
         Some(config) => AetherApp::with_config(config),
         None => AetherApp::new(),
     };
-    app.get("/fast", |_| Response::text("fast"));
-    app.get_async("/slow", |_req: RequestContext| async {
+    app = app.get("/fast", |_| Response::text("fast"));
+    app = app.get_async("/slow", |_req: RequestContext| async {
         tokio::time::sleep(Duration::from_millis(400)).await;
         Response::text("slow")
     });
-    app.get("/payload", |_| Response::text("hello-payload"));
-    app.post_async("/echo", |req: RequestContext| async move {
+    app = app.get("/payload", |_| Response::text("hello-payload"));
+    app = app.post_async("/echo", |req: RequestContext| async move {
         Response::text_dynamic(format!(
             "method={}|path={}|query={}|x-marker={}|body={}",
             req.method,
@@ -517,7 +517,7 @@ fn build_app(config: Option<AetherConfig>) -> AetherApp {
             String::from_utf8_lossy(&req.body),
         ))
     });
-    app.get("/closing", |_| {
+    app = app.get("/closing", |_| {
         let mut response = Response::text("with-connection-field");
         // Exactly what an HTTP/1 handler may legitimately do, and what must not be able to
         // destroy the same response on a multiplexed connection.
@@ -526,7 +526,7 @@ fn build_app(config: Option<AetherConfig>) -> AetherApp {
     });
     // A handler that dies. Only the panic test asks for it, and what it proves is that the panic
     // is contained by the task boundary the dispatch already runs every handler on.
-    app.get("/boom", |_| -> Response {
+    app = app.get("/boom", |_| -> Response {
         panic!("deliberate: a panicking handler must cost one response only")
     });
     app
@@ -623,7 +623,7 @@ async fn head_carries_the_framing_and_no_payload() {
 async fn authority_satisfies_the_host_policy_a_host_header_would() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.enable_host_validation(["aether-h2.test"]);
+    app = app.enable_host_validation(["aether-h2.test"]);
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -641,11 +641,11 @@ async fn authority_satisfies_the_host_policy_a_host_header_would() {
 }
 
 /// A route that reports the `Host` field its handler is handed. The precedence itself is decided
-/// one layer down, in `header_maps`; this is the value a request author and a security decision
+/// one layer down, in `header_store`; this is the value a request author and a security decision
 /// both end up reading, so it has to be measured on the response.
 fn host_report_app() -> AetherApp {
     let mut app = build_app(None);
-    app.get_async("/host", |req: RequestContext| async move {
+    app = app.get_async("/host", |req: RequestContext| async move {
         Response::text_dynamic(format!(
             "single={}|multi={:?}",
             req.header("host").unwrap_or("<none>"),
@@ -710,7 +710,7 @@ async fn the_authority_replaces_a_disagreeing_host_on_the_wire() {
 async fn host_validation_reads_the_authority_and_not_the_field_it_replaces() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.enable_host_validation(["aether-h2.test"]);
+    app = app.enable_host_validation(["aether-h2.test"]);
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     // The TLS connection is named by SNI; the stream is addressed by `:authority`, which `h2`
     // takes from the URI given to `request_raw`. Only the second request needs that gap: a field
@@ -963,18 +963,18 @@ async fn a_websocket_route_reached_over_h2_answers_400() {
     // A policy that asks for a nonce makes the same "no chain ran" claim observable on the wire:
     // a nonce is drawn only where a handler can render it, so this refusal must carry the policy
     // with the source expression removed.
-    app.enable_security_headers_with(SecurityHeadersMiddleware {
+    app = app.enable_security_headers_with(SecurityHeadersMiddleware {
         content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
         ..SecurityHeadersMiddleware::default()
     });
-    app.use_middleware(move |req: RequestContext, next: Next| {
+    app = app.use_middleware(move |req: RequestContext, next: Next| {
         let counted = Arc::clone(&counted);
         async move {
             counted.fetch_add(1, Ordering::Relaxed);
             next(req).await
         }
     });
-    app.ws("/live", |_ctx, _socket| async move {});
+    app = app.ws("/live", |_ctx, _socket| async move {});
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -1023,10 +1023,10 @@ async fn a_101_from_a_middleware_is_refused_over_h2() {
     // HTTP/1-only rule: the same guard claim on the same route gets the same answer here.
     // Middleware registered after a route does not wrap it, so the chain goes on first.
     let mut app = AetherApp::new();
-    app.use_middleware(|_req: RequestContext, _next: Next| async move {
+    app = app.use_middleware(|_req: RequestContext, _next: Next| async move {
         Response::status(101, "Switching Protocols")
     });
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -1194,7 +1194,7 @@ async fn a_streamed_h2_route_is_dispatched_before_its_body_arrives() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let signal = Arc::clone(&entered);
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |mut req: RequestContext| {
         let signal = Arc::clone(&signal);
         async move {
             signal.notify_one();
@@ -1218,7 +1218,7 @@ async fn a_streamed_h2_route_is_dispatched_before_its_body_arrives() {
             ))
         }
     });
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let pki = pki("aether-h2.test");
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
@@ -1276,7 +1276,7 @@ async fn a_streamed_h2_route_is_dispatched_before_its_body_arrives() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_streamed_h2_body_arrives_whole_across_receive_windows() {
     let mut app = AetherApp::new();
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         // Reported so a frontend that buffered the body instead of streaming it cannot pass by
         // producing the same bytes in the same order.
         let lane = req.body_stream().is_some();
@@ -1334,14 +1334,14 @@ async fn a_declared_length_over_the_streaming_ceiling_is_413_before_dispatch_ove
         max_stream_body_bytes: 128,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", move |req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |req: RequestContext| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
             format!("{}", req.body.len())
         }
     });
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let pki = pki("aether-h2.test");
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
@@ -1385,14 +1385,14 @@ async fn an_h2_body_past_the_ceiling_mid_stream_fails_the_read() {
         max_stream_body_bytes: 64,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(4096).await {
             Ok(body) => Response::text_dynamic(format!("{}", body.len())),
             Err(BodyError::TooLarge) => Response::status(413, "Payload Too Large"),
             Err(_) => Response::status(400, "Bad Request"),
         }
     });
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let pki = pki("aether-h2.test");
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
@@ -1441,7 +1441,7 @@ async fn an_h2_body_past_the_ceiling_mid_stream_fails_the_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unread_h2_body_answers_and_the_connection_stays_usable() {
     let mut app = AetherApp::new();
-    app.route_stream(
+    app = app.route_stream(
         Method::Post,
         "/ignore",
         |mut req: RequestContext| async move {
@@ -1454,7 +1454,7 @@ async fn an_unread_h2_body_answers_and_the_connection_stays_usable() {
             }
         },
     );
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let pki = pki("aether-h2.test");
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
@@ -1499,7 +1499,7 @@ async fn a_streamed_h2_body_that_stops_arriving_times_out_for_the_handler() {
         max_receive_time: Duration::from_millis(300),
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
+    app = app.route_stream(Method::Post, "/up", |mut req: RequestContext| async move {
         match req.read_body(1024).await {
             Ok(body) => Response::text_dynamic(format!("{}", body.len())),
             // The body distinguishes this answer from one the framework writes when *it* times a
@@ -1556,7 +1556,7 @@ async fn a_streamed_h2_body_that_stops_arriving_times_out_for_the_handler() {
 async fn plaintext_http1_still_shares_the_port_with_h2() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.get("/ping", |_| Response::text("pong"));
+    app = app.get("/ping", |_| Response::text("pong"));
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
 
     // With ALPN now offering `h2` by default, a plaintext client on the same port must still get
@@ -1589,7 +1589,7 @@ async fn graceful_shutdown_drains_streams_in_flight() {
     let started = Arc::new(AtomicBool::new(false));
     let started_handler = Arc::clone(&started);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         async move {
             started.store(true, Ordering::SeqCst);
@@ -1667,7 +1667,7 @@ async fn an_active_response_outlives_the_idle_keep_alive_timeout() {
         ..AetherConfig::default()
     };
     let mut app = build_app(Some(config));
-    app.get("/slow-body", |_| {
+    app = app.get("/slow-body", |_| {
         Response::bytes(
             Bytes::from(vec![b'x'; 256 * 1024]),
             "application/octet-stream",
@@ -1739,13 +1739,13 @@ async fn a_reader_that_stops_gets_a_stream_reset_without_killing_the_connection(
         ..AetherConfig::default()
     };
     let mut app = build_app(Some(config));
-    app.get("/stall-body", |_| {
+    app = app.get("/stall-body", |_| {
         Response::bytes(
             Bytes::from(vec![b'x'; 256 * 1024]),
             "application/octet-stream",
         )
     });
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
@@ -1868,7 +1868,7 @@ async fn a_trickling_reader_is_cut_at_the_deadline_it_cannot_earn() {
         ..AetherConfig::default()
     };
     let mut app = build_app(Some(config));
-    app.get("/stall-body", |_| {
+    app = app.get("/stall-body", |_| {
         Response::bytes(Bytes::from(vec![b'x'; BODY]), "application/octet-stream")
     });
     let server = TestServer::start(app.enable_h2c()).await;
@@ -2022,7 +2022,7 @@ async fn a_slow_reader_that_earns_every_deadline_finishes_the_whole_body() {
         ..AetherConfig::default()
     };
     let mut app = build_app(Some(config));
-    app.get("/paced-body", |_| {
+    app = app.get("/paced-body", |_| {
         Response::bytes(Bytes::from(vec![b'x'; BODY]), "application/octet-stream")
     });
     let server = TestServer::start(app.enable_h2c()).await;
@@ -2106,7 +2106,7 @@ async fn a_stream_reset_cancels_the_running_handler_and_keeps_the_session() {
     let started_handler = Arc::clone(&started);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -2116,7 +2116,7 @@ async fn a_stream_reset_cancels_the_running_handler_and_keeps_the_session() {
             Response::text("late")
         }
     });
-    app.get("/ok", |_| "ok");
+    app = app.get("/ok", |_| "ok");
 
     let server = TestServer::start(app.enable_h2c()).await;
     let mut client = H2Client::connect_plain(server.addr).await;
@@ -2172,7 +2172,7 @@ async fn a_dropped_h2_connection_cancels_its_running_handlers() {
     let started_handler = Arc::clone(&started);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -2271,7 +2271,7 @@ async fn a_draining_h2_connection_abandons_a_stream_at_the_drain_budget() {
         ..AetherConfig::default()
     };
     let mut app = build_app(Some(config));
-    app.get("/stall-body", |_| {
+    app = app.get("/stall-body", |_| {
         Response::bytes(
             Bytes::from(vec![b'x'; 1024 * 1024]),
             "application/octet-stream",
@@ -2343,7 +2343,7 @@ async fn a_draining_h2_connection_abandons_a_stream_at_the_drain_budget() {
 async fn finished_streams_leave_no_memory_registration_behind() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
@@ -2431,13 +2431,13 @@ async fn a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the
     }
 
     let mut app = AetherApp::new();
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
     let layer = app.scheduling().expect("scheduling must be enabled");
 
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         if req.path == "/ext/big" {
             req.insert_extension_sized(vec![7u8; HEAP], HEAP);
         }
@@ -2445,7 +2445,7 @@ async fn a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the
     });
     for (path, declares) in [("/ext/plain", false), ("/ext/big", true)] {
         let reporter = Arc::clone(&layer);
-        app.get_async(path, move |req: RequestContext| {
+        app = app.get_async(path, move |req: RequestContext| {
             let reporter = Arc::clone(&reporter);
             async move {
                 let held = if declares {
@@ -2524,7 +2524,7 @@ async fn a_stream_the_memory_budget_cannot_cover_is_refused_without_harming_the_
         memory_budget_bytes: 72 * 1024,
         ..SchedulingResourceConfig::default()
     };
-    app.with_scheduling_resources(SchedulingConfig::default(), resources);
+    app = app.with_scheduling_resources(SchedulingConfig::default(), resources);
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 
@@ -2659,13 +2659,13 @@ async fn a_mounted_router_answers_with_its_own_state_over_h2c() {
     });
 
     let mut app = build_app(None);
-    app.manage(Tenant("app"));
-    app.get_async("/state", |ctx: RequestContext| async move {
+    app = app.manage(Tenant("app"));
+    app = app.get_async("/state", |ctx: RequestContext| async move {
         ctx.state::<Tenant>()
             .map(|t| t.0.to_string())
             .unwrap_or_else(|| "none".to_string())
     });
-    app.mount("/api", api);
+    app = app.mount("/api", api);
 
     let server = TestServer::start(app.enable_h2c()).await;
     let mut client = H2Client::connect_plain(server.addr).await;
@@ -2686,7 +2686,7 @@ async fn a_mounted_router_answers_with_its_own_state_over_h2c() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn h2c_multiplexes_without_stealing_the_port_from_http1() {
     let mut app = build_app(None);
-    app.get("/ping", |_| Response::text("pong"));
+    app = app.get("/ping", |_| Response::text("pong"));
     let server = TestServer::start(app.enable_h2c()).await;
 
     // Enabling cleartext HTTP/2 must not change what an HTTP/1.1 client sees on the same port:
@@ -2728,14 +2728,14 @@ async fn a_websocket_route_reached_over_h2c_answers_400() {
     let chain_runs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&chain_runs);
     let mut app = build_app(None);
-    app.use_middleware(move |req: RequestContext, next: Next| {
+    app = app.use_middleware(move |req: RequestContext, next: Next| {
         let counted = Arc::clone(&counted);
         async move {
             counted.fetch_add(1, Ordering::Relaxed);
             next(req).await
         }
     });
-    app.ws("/live", |_ctx, _socket| async move {});
+    app = app.ws("/live", |_ctx, _socket| async move {});
     let server = TestServer::start(app.enable_h2c()).await;
     let mut client = H2Client::connect_plain(server.addr).await;
 
@@ -2804,7 +2804,7 @@ async fn a_cleartext_connection_that_stops_at_the_preface_is_closed() {
     // `read_timeout` is 5s and is not configurable through `AetherConfig`, so this test is slow
     // by construction: it is waiting for the framework's own bound, not for a fixture.
     let mut app = build_app(None);
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
@@ -3216,7 +3216,7 @@ async fn a_panicking_handler_costs_one_stream_and_not_the_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_that_vanishes_mid_body_leaves_no_registration_behind() {
     let mut app = build_app(None);
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
@@ -3288,7 +3288,7 @@ struct Principal(String);
 /// 100 ms holding that value — long enough for several streams to overlap there.
 fn ext_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         let marker = req
             .header("x-marker")
             .map(str::to_string)
@@ -3299,7 +3299,7 @@ fn ext_app() -> AetherApp {
         tokio::time::sleep(Duration::from_millis(100)).await;
         next(req).await
     });
-    app.get_async("/who", |req: RequestContext| async move {
+    app = app.get_async("/who", |req: RequestContext| async move {
         match req.extension::<Principal>() {
             Some(principal) => Response::text_dynamic(principal.0.clone()),
             None => Response::text_dynamic("none".to_string()),
@@ -3417,7 +3417,7 @@ async fn the_same_request_gives_the_same_extension_over_http1_and_h2c() {
 async fn an_h2_body_is_priced_by_the_block_the_allocator_handed_out() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.with_scheduling_resources(
+    app = app.with_scheduling_resources(
         SchedulingConfig::default(),
         SchedulingResourceConfig::default(),
     );
@@ -3502,7 +3502,7 @@ impl BodySource for StreamedPieces {
 
 fn streamed_app(polls: Arc<AtomicUsize>) -> AetherApp {
     let mut app = build_app(None);
-    app.get_async("/streamed", |_req: RequestContext| async {
+    app = app.get_async("/streamed", |_req: RequestContext| async {
         Response::stream(
             BodyStream::from_chunks([
                 Bytes::from_static(b"hello"),
@@ -3512,14 +3512,14 @@ fn streamed_app(polls: Arc<AtomicUsize>) -> AetherApp {
             "text/plain; charset=utf-8",
         )
     });
-    app.get_async("/streamed-sized", |_req: RequestContext| async {
+    app = app.get_async("/streamed-sized", |_req: RequestContext| async {
         Response::stream_with_length(
             BodyStream::from_chunks([Bytes::from_static(b"hello"), Bytes::from_static(b"!")]),
             "text/plain; charset=utf-8",
             6,
         )
     });
-    app.get_async("/counted", move |_req: RequestContext| {
+    app = app.get_async("/counted", move |_req: RequestContext| {
         let polls = Arc::clone(&polls);
         async move {
             Response::stream_with_length(
@@ -3774,7 +3774,7 @@ async fn a_content_length_beside_transfer_encoding_is_reset_over_h2() {
 /// in the order they arrived, and the body it was given.
 fn length_report_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.post("/cl", |req: RequestContext| {
+    app = app.post("/cl", |req: RequestContext| {
         Response::text_dynamic(format!(
             "values={:?} received={} body=[{}]",
             req.header_values("content-length"),
@@ -3847,14 +3847,14 @@ async fn a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dis
         max_stream_body_bytes: 4,
         ..AetherConfig::default()
     });
-    app.route_stream(Method::Post, "/up", move |req: RequestContext| {
+    app = app.route_stream(Method::Post, "/up", move |req: RequestContext| {
         let counter = Arc::clone(&counter);
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
             format!("{}", req.body.len())
         }
     });
-    app.get("/fast", |_| Response::text("fast"));
+    app = app.get("/fast", |_| Response::text("fast"));
 
     let server = TestServer::start(app.enable_h2c()).await;
     let mut client = H2Client::connect_plain(server.addr).await;
@@ -3894,8 +3894,8 @@ async fn a_repeated_declared_length_over_the_streaming_ceiling_is_413_before_dis
 // Signed cookies over HTTP/2.
 //
 // `RequestContext::signed_cookie` reads the request's decoded header store, and on this frontend
-// that store is built by `header_maps` in `framework/aether/src/http2.rs` — a second builder, not
-// the HTTP/1 loop's `header_stores`. So these tests are not `signed_cookies.rs` repeated on a
+// that store is built by `header_store` in `framework/aether/src/http2.rs` — a second builder, not
+// the HTTP/1 loop's `header_store`. So these tests are not `signed_cookies.rs` repeated on a
 // different socket: they hold that builder to the two properties the accessor depends on, namely
 // that a `cookie` field reaches the handler with its value untouched (not decoded, not case- or
 // separator-normalised) and that a name carried twice is answered `Ambiguous` whichever shape it
@@ -3922,9 +3922,9 @@ fn h2_signer() -> Arc<CookieSigner> {
 /// Registration is a function rather than an app builder because `use_middleware` wraps only the
 /// routes registered **after** it, so the held variant below has to install its middleware before
 /// calling this.
-fn add_signed_cookie_routes(app: &mut AetherApp, signer: &Arc<CookieSigner>) {
+fn add_signed_cookie_routes(app: AetherApp, signer: &Arc<CookieSigner>) -> AetherApp {
     let set_side = Arc::clone(signer);
-    app.get("/login", move |_: RequestContext| {
+    let app = app.get("/login", move |_: RequestContext| {
         let value = set_side.value("session", "user-42").expect("a token name");
         Response::ok().set_cookie("session", &value, true, true, "Lax", Some(3600))
     });
@@ -3936,13 +3936,11 @@ fn add_signed_cookie_routes(app: &mut AetherApp, signer: &Arc<CookieSigner>) {
             SignedCookie::Invalid => Response::status(403, "Forbidden"),
             SignedCookie::Ambiguous => Response::status(409, "Conflict"),
         }
-    });
+    })
 }
 
 fn signed_cookie_app(signer: Arc<CookieSigner>) -> AetherApp {
-    let mut app = AetherApp::new();
-    add_signed_cookie_routes(&mut app, &signer);
-    app
+    add_signed_cookie_routes(AetherApp::new(), &signer)
 }
 
 /// The same two routes with every request held inside the middleware chain for 100 ms, so the
@@ -3953,13 +3951,12 @@ fn signed_cookie_app(signer: Arc<CookieSigner>) -> AetherApp {
 /// nothing and never runs, which costs this test its premise without costing it a single failure.
 /// The elapsed window asserted below is what catches that shape.
 fn held_signed_cookie_app(signer: Arc<CookieSigner>) -> AetherApp {
-    let mut app = AetherApp::new();
-    app.use_middleware(|req: RequestContext, next: Next| async move {
+    let app = AetherApp::new();
+    let app = app.use_middleware(|req: RequestContext, next: Next| async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         next(req).await
     });
-    add_signed_cookie_routes(&mut app, &signer);
-    app
+    add_signed_cookie_routes(app, &signer)
 }
 
 /// The `session=<value>` pair out of the `set-cookie` field a response carried, attributes dropped.
@@ -4204,7 +4201,7 @@ async fn a_duplicated_cookie_name_over_h2_is_ambiguous_whichever_shape_it_arrive
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cookie_split_across_fields_is_read_by_the_plain_accessor_over_h2() {
     let mut app = AetherApp::new();
-    app.get("/probe", |req| {
+    app = app.get("/probe", |req| {
         Response::text_dynamic(format!(
             "second={}|dupe={}|absent={}",
             req.cookie("theme").unwrap_or("<absent>"),
@@ -4382,7 +4379,7 @@ async fn a_signed_cookie_issued_over_tls_http2_is_read_back_on_the_same_connecti
 /// refused before dispatch rather than answered after the route had run.
 fn expectation_upload_app(ran: Arc<AtomicUsize>) -> AetherApp {
     let mut app = AetherApp::new();
-    app.put_async("/upload", move |req: RequestContext| {
+    app = app.put_async("/upload", move |req: RequestContext| {
         let ran = Arc::clone(&ran);
         async move {
             ran.fetch_add(1, Ordering::SeqCst);
@@ -4639,7 +4636,7 @@ async fn a_streamed_h2_route_answers_its_expectation_before_it_dispatches() {
     let entered = Arc::new(AtomicUsize::new(0));
     let mut app = AetherApp::new();
     let counter = Arc::clone(&entered);
-    app.route_stream(Method::Put, "/upload", move |mut req: RequestContext| {
+    app = app.route_stream(Method::Put, "/upload", move |mut req: RequestContext| {
         let entered = Arc::clone(&counter);
         async move {
             entered.fetch_add(1, Ordering::SeqCst);
@@ -4792,12 +4789,12 @@ async fn a_stream_that_already_ended_its_body_earns_no_informational_over_http2(
 
 fn cors_app(allowed: &'static [&'static str], methods: &'static str) -> AetherApp {
     let mut app = build_app(None);
-    app.enable_cors(CorsMiddleware::new(CorsConfig {
+    app = app.enable_cors(CorsMiddleware::new(CorsConfig {
         allowed_origins: allowed,
         allow_methods: methods,
         ..CorsConfig::default()
     }));
-    app.get("/data", |_| Response::text("payload"));
+    app = app.get("/data", |_| Response::text("payload"));
     app
 }
 
@@ -5016,8 +5013,8 @@ async fn an_approved_preflight_is_answered_with_its_allow_fields_over_h2() {
 async fn a_refused_identity_is_answered_over_h2() {
     let pki = pki("aether-h2.test");
     let mut app = build_app(None);
-    app.enable_compression();
-    app.get("/big", |_| Response::text_dynamic("a".repeat(8_000)));
+    app = app.enable_compression();
+    app = app.get("/big", |_| Response::text_dynamic("a".repeat(8_000)));
     let server = TestServer::start(app.tls(acceptor(&pki))).await;
     let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
 

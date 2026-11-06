@@ -185,7 +185,7 @@ async fn read_response<R: tokio::io::AsyncRead + Unpin>(io: &mut R) -> String {
 
 fn app_with_ping() -> AetherApp {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     app
 }
 
@@ -428,7 +428,7 @@ async fn websocket_upgrade_and_echo_run_over_tls() {
     // public handler signature became `WebSocket<Stream>`: an upgrade must work after a TLS
     // handshake instead of only on plaintext.
     let mut app = AetherApp::new();
-    app.ws("/wss", |_req, mut socket| async move {
+    app = app.ws("/wss", |_req, mut socket| async move {
         while let Ok(Some(message)) = socket.recv().await {
             let sent = match message {
                 WsMessage::Text(text) => socket.send_text(&text).await,
@@ -527,8 +527,8 @@ async fn a_partial_request_over_tls_is_answered_408_and_closed() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.get("/ping", |_| "pong");
-    app.post("/upload", |req| format!("got:{}", req.body.len()));
+    app = app.get("/ping", |_| "pong");
+    app = app.post("/upload", |req| format!("got:{}", req.body.len()));
 
     let pki = pki("localhost");
     let acceptor = TlsAcceptor::new(cert_set(&pki)).expect("acceptor");
@@ -602,7 +602,7 @@ async fn a_tls_client_that_leaves_cancels_the_running_handler() {
     let started_handler = Arc::clone(&started);
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let started = Arc::clone(&started_handler);
         let finished = Arc::clone(&finished_handler);
         async move {
@@ -612,7 +612,7 @@ async fn a_tls_client_that_leaves_cancels_the_running_handler() {
             Response::text("late")
         }
     });
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
 
     let pki = pki("localhost");
     let server =
@@ -665,7 +665,7 @@ async fn a_tls_client_that_half_closes_still_gets_its_response() {
     let finished = Arc::new(AtomicUsize::new(0));
     let finished_handler = Arc::clone(&finished);
     let mut app = AetherApp::new();
-    app.get_async("/slow", move |_: RequestContext| {
+    app = app.get_async("/slow", move |_: RequestContext| {
         let finished = Arc::clone(&finished_handler);
         async move {
             tokio::time::sleep(Duration::from_millis(250)).await;

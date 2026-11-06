@@ -56,13 +56,13 @@ fn status_codes(spec: &OpenApiSpec, path: &str, verb: &str) -> Vec<String> {
 #[test]
 fn the_document_covers_every_route_the_app_registered() {
     let mut app = AetherApp::new();
-    app.get("/", |_| "root");
-    app.get("/users", |_| "list");
-    app.post("/users", |_| "created");
-    app.get("/users/{id}", |_| "one");
-    app.put("/users/{id}", |_| "replaced");
-    app.delete("/users/{id}", |_| "gone");
-    app.patch("/users/{id}/profile", |_| "patched");
+    app = app.get("/", |_| "root");
+    app = app.get("/users", |_| "list");
+    app = app.post("/users", |_| "created");
+    app = app.get("/users/{id}", |_| "one");
+    app = app.put("/users/{id}", |_| "replaced");
+    app = app.delete("/users/{id}", |_| "gone");
+    app = app.patch("/users/{id}/profile", |_| "patched");
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(
@@ -95,8 +95,8 @@ fn the_document_covers_every_route_the_app_registered() {
 #[test]
 fn a_shared_dynamic_level_is_named_per_route() {
     let mut app = AetherApp::new();
-    app.get("/files/{name}/meta", |_| "meta");
-    app.post("/files/{id}", |_| "uploaded");
+    app = app.get("/files/{name}/meta", |_| "meta");
+    app = app.post("/files/{id}", |_| "uploaded");
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(
@@ -119,12 +119,12 @@ fn a_group_and_a_mount_contribute_their_prefixed_routes() {
     sub.get("/orders/{oid}", |_| "one order");
 
     let mut app = AetherApp::new();
-    app.group("/v1", |g| {
+    app = app.group("/v1", |g| {
         g.get("/status", |_| "ok");
         g.post("/items/{sku}", |_| "an item");
     });
-    app.mount("/api", sub);
-    app.get("/self", |_| "self");
+    app = app.mount("/api", sub);
+    app = app.get("/self", |_| "self");
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(
@@ -153,7 +153,7 @@ fn a_group_and_a_mount_contribute_their_prefixed_routes() {
 #[test]
 fn a_static_dir_is_listed_as_the_catch_all_it_registers() {
     let mut app = AetherApp::new();
-    app.static_dir("/assets", std::env::temp_dir());
+    app = app.static_dir("/assets", std::env::temp_dir());
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(operations(&spec), vec!["GET /assets/{filepath}"]);
@@ -169,8 +169,8 @@ fn a_static_dir_is_listed_as_the_catch_all_it_registers() {
 #[test]
 fn a_websocket_route_carries_the_upgrade_instead_of_a_twenty() {
     let mut app = AetherApp::new();
-    app.get("/status", |_| "ok");
-    app.ws("/live", |_req, _socket| async move {});
+    app = app.get("/status", |_| "ok");
+    app = app.ws("/live", |_req, _socket| async move {});
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(
@@ -187,8 +187,8 @@ fn a_websocket_route_carries_the_upgrade_instead_of_a_twenty() {
 #[test]
 fn the_document_omits_the_answers_that_have_no_registration() {
     let mut app = AetherApp::new();
-    app.get("/health", |_| "healthy");
-    app.post("/health", |_| "probed");
+    app = app.get("/health", |_| "healthy");
+    app = app.post("/health", |_| "probed");
 
     let spec = app.openapi_spec("Aether", "1.0.0");
     assert_eq!(operations(&spec), vec!["GET /health", "POST /health"]);
@@ -208,13 +208,13 @@ fn the_document_omits_the_answers_that_have_no_registration() {
 #[test]
 fn the_document_is_the_same_whatever_order_the_routes_were_registered_in() {
     let mut forwards = AetherApp::new();
-    forwards.get("/a/{x}/b", |_| "one");
-    forwards.post("/a/{y}", |_| "two");
-    forwards.get("/assets/*filepath", |_| "three");
+    forwards = forwards.get("/a/{x}/b", |_| "one");
+    forwards = forwards.post("/a/{y}", |_| "two");
+    forwards = forwards.get("/assets/*filepath", |_| "three");
 
     let mut backwards = AetherApp::new();
-    backwards.get("/assets/*filepath", |_| "three");
-    backwards.group("", |g| {
+    backwards = backwards.get("/assets/*filepath", |_| "three");
+    backwards = backwards.group("", |g| {
         g.post("/a/{y}", |_| "two");
         g.get("/a/{x}/b", |_| "one");
     });
@@ -229,7 +229,7 @@ fn the_document_is_the_same_whatever_order_the_routes_were_registered_in() {
 #[test]
 fn the_derived_json_carries_the_specs_keys() {
     let mut app = AetherApp::new();
-    app.get("/users/{id}", |_| "one");
+    app = app.get("/users/{id}", |_| "one");
 
     let spec = app.openapi_spec("Directory", "2.1.0");
     let json = spec.to_json().unwrap();

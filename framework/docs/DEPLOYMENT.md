@@ -75,21 +75,22 @@ toolchain). One listener serves `http://` and `https://`: the framing is decided
 connection's first bytes, not from the port.
 
 ```rust
-let mut app = AetherApp::new();
 // `get` takes a closure whose *return value* is the response; an `async` block is a future, not
 // a response, so a handler that returns one must be registered with `get_async`.
-app.get_async("/", |_: RequestContext| async move { "hello" });
+// Every registration and TLS builder consumes the app and returns it, so the whole setup —
+// routes and transport — is one expression.
 // chain first, then the leaf's key; an encrypted key or a key that does not match the
 // chain is refused here, at build time, not on the first client hello
-let app = app
+let app = AetherApp::new()
+    .get_async("/", |_: RequestContext| async move { "hello" })
     .tls_from_files("/etc/letsencrypt/live/example.com/fullchain.pem",
                     "/etc/letsencrypt/live/example.com/privkey.pem")?
     // opt-in: refuse plaintext instead of answering it on the same port
     .require_tls(true);
 ```
 
-(Route registration is `&mut self` — `app.get_async(..)` above — while the TLS builders consume and
-return `Self`, so the two cannot be chained into one expression. That asymmetry predates TLS.)
+(Since 0.2 every registration method takes `self` and returns `Self`, so routes and the TLS
+builders chain into one expression. In statement form, rebind it: `app = app.get_async(..)`.)
 
 Notes that matter in production:
 

@@ -94,7 +94,7 @@ rather than its whole length:
 use aether::prelude::*;
 use bytes::Bytes;
 
-app.route_stream(Method::Post, "/upload", |mut req: RequestContext| async move {
+app = app.route_stream(Method::Post, "/upload", |mut req: RequestContext| async move {
     match req.read_body(16 * 1024 * 1024).await {
         Ok(body) => Response::json(Bytes::from(format!("{}", body.len()))),
         Err(BodyError::TooLarge) => Response::status(413, "Payload Too Large"),
@@ -123,7 +123,7 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 struct CreateUser { name: String }
 
-app.post_async("/users/{id}", |Path(id): Path<u32>, Json(body): Json<CreateUser>| async move {
+app = app.post_async("/users/{id}", |Path(id): Path<u32>, Json(body): Json<CreateUser>| async move {
     format!("created user {id} named {}", body.name)
 });
 ```
@@ -134,7 +134,7 @@ Extraction failures return a typed rejection (400 for malformed input, 415 for a
 ## User middleware
 
 ```rust
-app.use_middleware(|req: RequestContext, next: Next| async move {
+app = app.use_middleware(|req: RequestContext, next: Next| async move {
     if req.header("x-token").is_none() {
         return Response::status(401, "Unauthorized");
     }
@@ -152,11 +152,11 @@ resolves the group's value first and the app's after — for the types the group
 only those:
 
 ```rust
-app.group("/tenant-a", |group| {
+app = app.group("/tenant-a", |group| {
     group.manage(Db::connect(DSN_A));       // this group's routes see this handle
     group.get_async("/rows", |State(db): State<Db>| async move { db.count().await });
 });
-app.get_async("/global", |State(db): State<Db>| async move { db.count().await });
+app = app.get_async("/global", |State(db): State<Db>| async move { db.count().await });
 ```
 
 A `Router` is the same thing with no prefix attached: it collects routes, guards and state, and
@@ -168,11 +168,11 @@ api.manage(Db::connect(DSN_A));
 api.use_middleware(require_tenant_header);
 api.get_async("/rows", |ctx: RequestContext| async move { /* .. */ });
 
-app.mount("/api", api);                     // /api/rows
+app = app.mount("/api", api);                     // /api/rows
 
 let mut v1 = Router::new();                 // a router mounted inside a group
 v1.get_async("/rows", |ctx: RequestContext| async move { /* .. */ });
-app.group("/tenants", |group| { group.mount("/v1", v1); });  // /tenants/v1/rows
+app = app.group("/tenants", |group| { group.mount("/v1", v1); });  // /tenants/v1/rows
 ```
 
 A mount behaves exactly like the same registrations written inline at that prefix: the app-wide
@@ -196,7 +196,7 @@ use aether::prelude::*;
 #[derive(Clone)]
 struct Principal(String); // any 'static + Send + Sync
 
-app.use_middleware(|mut req: RequestContext, next: Next| async move {
+app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
     if let Some(token) = req.header("authorization") {
         req.insert_extension(Principal(token.to_string()));
     }
@@ -205,12 +205,12 @@ app.use_middleware(|mut req: RequestContext, next: Next| async move {
 
 // As a typed argument. This form requires `Clone`, because the map holds one owner and hands a
 // copy onward — the same bound Axum's `Extension<T>` carries.
-app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
+app = app.get_async("/whoami", |Extension(p): Extension<Principal>| async move {
     format!("hello {}", p.0)
 });
 
 // Or borrowed from the context, which also works for a value deliberately left non-`Clone`.
-app.get_async("/whoami2", |req: RequestContext| async move {
+app = app.get_async("/whoami2", |req: RequestContext| async move {
     match req.extension::<Principal>() {
         Some(p) => Response::text_dynamic(p.0.clone()),
         None => Response::text_dynamic("anonymous".to_string()),
@@ -226,7 +226,7 @@ allocate nothing. `Debug` prints a count and never the values.
 
 ```rust
 let mut app = AetherApp::new();
-app.get("/hello", |_| "hello");
+app = app.get("/hello", |_| "hello");
 
 let client = TestClient::start(app).await;
 let res = client.get("/hello").send().await;
@@ -243,10 +243,10 @@ use aether::prelude::*;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
-    app.enable_security_headers();
+    app = app.enable_security_headers();
 
-    app.get("/", |_req| Response::text("hello"));
-    app.get("/users/{id}", |req| {
+    app = app.get("/", |_req| Response::text("hello"));
+    app = app.get("/users/{id}", |req| {
         let id = req.param("id").unwrap_or("unknown");
         let body = serde_json::json!({ "id": id }).to_string();
         Response::json(bytes::Bytes::from(body))
@@ -310,7 +310,7 @@ the number that bites. `max_connections`, `read_timeout` and `tls_handshake_time
 
 ```rust
 // Serves ./public/** at /files/** with a one-hour Cache-Control.
-app.static_dir_with_cache("/files", "./public", 3600);
+app = app.static_dir_with_cache("/files", "./public", 3600);
 ```
 
 Directories return 404 unless `StaticDirOptions::directory_listing` is on, and a
@@ -325,7 +325,7 @@ rejected.
 ## WebSocket
 
 ```rust
-app.ws("/ws", |_req, mut socket| async move {
+app = app.ws("/ws", |_req, mut socket| async move {
     while let Ok(Some(message)) = socket.recv().await {
         if let WsMessage::Text(text) = message {
             if socket.send_text(&text).await.is_err() {
@@ -353,9 +353,10 @@ out is served instead and no socket is handed over. The same rule holds for a gu
 chain in a separate task or races it with `select`: whichever response the guard returns is the
 answer, so a forked chain that completes with `101` while the guard returns 202 gets 202 and no
 handover. A guard cannot call `next` twice — `RequestContext` is not `Clone` and `next` consumes it.
-What a guard cannot do is edit that `101` or
-revoke the upgrade by mutating headers: the handshake validator reads the parsed header store, and
-the handshake response is synthesized by the protocol frontend. Neither does a refusal cancel work
+What a guard cannot do is edit that `101` or revoke the upgrade by mutating headers:
+`RequestContext` exposes no mutable header store (one store, read through
+`header`/`header_values`/`headers`), and the handshake response is synthesized by the protocol
+frontend. Neither does a refusal cancel work
 the guard already started: dropping a spawned chain's `JoinHandle` does not abort it, so the client
 is answered and the socket is not handed over while the forked middleware keeps running to
 completion — handoff authorisation is a rule about the response, not a kill switch.
@@ -428,8 +429,8 @@ cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
 ```
 
-The suite (re-measured 2026-11-06 on the track-142 tree) is **944 tests, 0 failures, 1 ignored** — 495 unit +
-430 integration + 19 doc tests over 63 `test result:` lines — with
+The suite (re-measured 2026-11-06 on the track-143 tree) is **946 tests, 0 failures, 1 ignored** — 495 unit +
+430 integration + 21 doc tests over 64 `test result:` lines — with
 the integration half spread over 30 checked-in targets: 102 raw-socket end-to-end tests in
 `tests/tests/http_e2e.rs`, 86 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
 mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 12 TLS wire tests in
@@ -437,7 +438,7 @@ mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 12 TLS wire tests
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
 table, tracked by track 108), 11 signed-cookie wire tests in `tests/tests/signed_cookies.rs` (what the
 client sent is not what this server issued, and five of the same classifications re-asked over HTTP/2 in
-`tests/tests/http2_e2e.rs`, where the request's fields are handed to a second header store: the value the
+`tests/tests/http2_e2e.rs`, where the request's fields are built into the request's one header store: the value the
 peer sent has to arrive untouched — a separator written `%2E` is refused rather than decoded — and a name
 carried twice has to stay refused whichever field shape it came in), and
 1 error-reporting wire test in `tests/tests/error_reporting.rs` (a redacted 5xx detail reaches an

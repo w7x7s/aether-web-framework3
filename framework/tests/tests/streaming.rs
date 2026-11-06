@@ -286,39 +286,39 @@ impl BodySource for Counted {
 
 fn streaming_app(polls: Option<Arc<AtomicUsize>>) -> AetherApp {
     let mut app = AetherApp::new();
-    app.get_async("/ping", |_req: RequestContext| async {
+    app = app.get_async("/ping", |_req: RequestContext| async {
         Response::text("pong")
     });
-    app.get_async("/stream", |_req: RequestContext| async {
+    app = app.get_async("/stream", |_req: RequestContext| async {
         Response::stream(
             chunks(&[&b"hello"[..], &b""[..], &b" world"[..], &b"!"[..]]),
             "text/plain; charset=utf-8",
         )
     });
-    app.get_async("/sized", |_req: RequestContext| async {
+    app = app.get_async("/sized", |_req: RequestContext| async {
         Response::stream_with_length(
             chunks(&[&b"abc"[..], &b"def"[..]]),
             "text/plain; charset=utf-8",
             6,
         )
     });
-    app.get_async("/broken", |_req: RequestContext| async {
+    app = app.get_async("/broken", |_req: RequestContext| async {
         Response::stream(FailingAfterOne(false), "text/plain; charset=utf-8")
     });
-    app.get_async("/short", |_req: RequestContext| async {
+    app = app.get_async("/short", |_req: RequestContext| async {
         Response::stream_with_length(chunks(&[&b"abc"[..]]), "text/plain; charset=utf-8", 6)
     });
-    app.get_async("/long", |_req: RequestContext| async {
+    app = app.get_async("/long", |_req: RequestContext| async {
         Response::stream_with_length(chunks(&[&b"abcdef"[..]]), "text/plain; charset=utf-8", 3)
     });
-    app.get_async("/empty", |_req: RequestContext| async {
+    app = app.get_async("/empty", |_req: RequestContext| async {
         // A status that forbids a body drops the attached source unread.
         let mut response = Response::status(204, "No Content");
         response.stream = Some(BodyStream::from_chunks([Bytes::from_static(b"ignored")]));
         response
     });
     let polls = polls.expect("this app needs its poll counter");
-    app.get_async("/counted", move |_req: RequestContext| {
+    app = app.get_async("/counted", move |_req: RequestContext| {
         let polls = Arc::clone(&polls);
         async move {
             Response::stream_with_length(
@@ -509,8 +509,8 @@ async fn a_static_file_is_streamed_with_its_length_and_its_ranges() {
     std::fs::write(base.join("report.txt"), b"registered file").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", public.clone());
-    app.static_file("/report", path_to_static(&base.join("report.txt")));
+    app = app.static_dir("/assets", public.clone());
+    app = app.static_file("/report", path_to_static(&base.join("report.txt")));
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -571,7 +571,7 @@ async fn a_streamed_file_revalidates_weakly_and_resumes_from_its_date() {
     std::fs::write(base.join("data.txt"), b"0123456789").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", base.clone());
+    app = app.static_dir("/assets", base.clone());
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 
@@ -635,7 +635,7 @@ async fn an_unsatisfiable_range_is_416_with_the_full_length() {
     std::fs::write(base.join("data.txt"), b"0123456789").unwrap();
 
     let mut app = AetherApp::new();
-    app.static_dir("/assets", base.clone());
+    app = app.static_dir("/assets", base.clone());
     let server = TestServer::start(app).await;
     let mut client = Client::connect(server.addr).await;
 

@@ -44,7 +44,7 @@ impl SchedServer {
     async fn start(app: AetherApp, scfg: SchedulingConfig, rcfg: SchedulingResourceConfig) -> Self {
         let turn = SERVER_TURN.lock().await;
         let mut app = app;
-        app.with_scheduling_resources(scfg, rcfg);
+        app = app.with_scheduling_resources(scfg, rcfg);
         let layer = app.scheduling().expect("scheduling enabled");
         let server = app.bind("127.0.0.1:0").await.expect("bind ephemeral port");
         let addr = server.local_addr();
@@ -104,7 +104,7 @@ fn base_cfg(policy: PolicyKind) -> SchedulingConfig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduled_server_serves_requests_normally() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = SchedServer::start(
         app,
         base_cfg(PolicyKind::AdaptiveTree),
@@ -147,7 +147,7 @@ async fn handler_concurrency_is_bounded_by_slots() {
     {
         let current = Arc::clone(&current);
         let peak = Arc::clone(&peak);
-        app.get_async("/slow", move |_req: RequestContext| {
+        app = app.get_async("/slow", move |_req: RequestContext| {
             let current = Arc::clone(&current);
             let peak = Arc::clone(&peak);
             async move {
@@ -209,7 +209,7 @@ async fn handler_queue_overflow_returns_503() {
     };
 
     let mut app = AetherApp::new();
-    app.get_async("/slow", |_req: RequestContext| async move {
+    app = app.get_async("/slow", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_millis(350)).await;
         "ok"
     });
@@ -263,7 +263,7 @@ async fn handler_timeout_releases_its_slot() {
         ..AetherConfig::default()
     };
     let mut app = AetherApp::with_config(config);
-    app.get_async("/hang", |_req: RequestContext| async move {
+    app = app.get_async("/hang", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         "never"
     });
@@ -370,7 +370,7 @@ async fn aborting_a_queued_admit_leaves_no_stranded_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_disconnect_frees_connection_capacity() {
     let mut app = AetherApp::new();
-    app.get_async("/slow", |_req: RequestContext| async move {
+    app = app.get_async("/slow", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_millis(250)).await;
         "ok"
     });
@@ -420,7 +420,7 @@ async fn divisible_driver_slices_a_big_job_while_serving_http() {
     };
 
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
 
     let layer = Arc::clone(&server.layer);
@@ -475,7 +475,7 @@ async fn divisible_driver_slices_a_big_job_while_serving_http() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn graceful_shutdown_drains_scheduled_workload() {
     let mut app = AetherApp::new();
-    app.get("/ping", |_| "pong");
+    app = app.get("/ping", |_| "pong");
     let server = SchedServer::start(
         app,
         base_cfg(PolicyKind::AdaptiveTree),
@@ -515,7 +515,7 @@ async fn policies_are_swappable_through_the_same_integration() {
         PolicyKind::AdaptiveTree,
     ] {
         let mut app = AetherApp::new();
-        app.get("/ping", |_| "pong");
+        app = app.get("/ping", |_| "pong");
         let server =
             SchedServer::start(app, base_cfg(policy), SchedulingResourceConfig::default()).await;
         let resp = get_raw(server.addr, "/ping").await;
@@ -551,7 +551,7 @@ async fn stress_120_concurrent_clients_over_scheduled_server() {
     };
 
     let mut app = AetherApp::new();
-    app.get_async("/work", |_req: RequestContext| async move {
+    app = app.get_async("/work", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_millis(5)).await;
         "done"
     });
@@ -635,7 +635,7 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
         ..Default::default()
     };
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, mut socket| async move {
+    app = app.ws("/ws", |_req, mut socket| async move {
         let _ = socket.recv().await;
     });
 
@@ -681,7 +681,7 @@ async fn websocket_buffers_are_charged_to_the_memory_budget() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_websocket_session_holds_its_buffer_registration() {
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, _socket| async move {
+    app = app.ws("/ws", |_req, _socket| async move {
         tokio::time::sleep(Duration::from_millis(400)).await;
     });
 
@@ -732,7 +732,7 @@ async fn a_websocket_peer_that_stops_reading_loses_its_buffer_registration() {
         write_timeout: Some(Duration::from_millis(200)),
         ..WebSocketLimits::default()
     });
-    app.ws("/ws", |_, mut socket| async move {
+    app = app.ws("/ws", |_, mut socket| async move {
         let text = "x".repeat(1024 * 1024);
         loop {
             if socket.send_text(&text).await.is_err() {
@@ -824,7 +824,7 @@ async fn a_websocket_peer_that_stops_reading_loses_its_buffer_registration() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn panicking_websocket_session_is_tallied_as_cancelled() {
     let mut app = AetherApp::new();
-    app.ws("/ws", |_req, _socket| async move {
+    app = app.ws("/ws", |_req, _socket| async move {
         panic!("websocket handler exploded");
     });
 
@@ -876,7 +876,7 @@ async fn idle_sockets_are_charged_what_they_hold_not_what_they_could_reach() {
     let mut app = AetherApp::new();
     // The handler sleeps so the in-flight registration can be observed: the buffered body
     // and the handler's own copy are both charged while it runs.
-    app.post_async("/echo", |_req: RequestContext| async move {
+    app = app.post_async("/echo", |_req: RequestContext| async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         "done"
     });
@@ -974,7 +974,7 @@ async fn buffered_body_is_priced_by_the_block_the_allocator_handed_out() {
         ..Default::default()
     };
     let mut app = AetherApp::new();
-    app.post_async(
+    app = app.post_async(
         "/half",
         |_req: RequestContext| async move { "never reached" },
     );
@@ -1045,7 +1045,7 @@ async fn a_memory_budget_refusal_reaches_a_client_that_is_still_sending() {
         ..Default::default()
     };
     let mut app = AetherApp::new();
-    app.post_async("/ingest", |_req: RequestContext| async move {
+    app = app.post_async("/ingest", |_req: RequestContext| async move {
         HITS.fetch_add(1, Ordering::Relaxed);
         "never reached"
     });
@@ -1138,8 +1138,8 @@ async fn a_large_answer_is_priced_against_the_memory_budget_without_being_withhe
         ..Default::default()
     };
     let mut app = AetherApp::new();
-    app.get("/small", |_req: RequestContext| "ok");
-    app.get("/big", |_req: RequestContext| "x".repeat(BODY));
+    app = app.get("/small", |_req: RequestContext| "ok");
+    app = app.get("/big", |_req: RequestContext| "x".repeat(BODY));
     let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
 
     // Control: an answer that fits the block the connection already owns prices nothing extra

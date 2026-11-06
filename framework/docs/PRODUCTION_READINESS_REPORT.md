@@ -759,7 +759,9 @@ Re-measured a thirty-ninth time 2026-11-06, same method, on the tree that carrie
 
 Re-measured a fortieth time 2026-11-06, same method, on the tree that carries track 141's index page served with listings off: unit **494** over 19 unit runs, integration **429** across 30 targets, doc **19** over 14 doc runs in that lane, 63 `test result:` lines, total **942 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **943**, which is 942 plus the one ignored test. Integration grew 428 -> 429 in exactly one target — `tests/http_e2e.rs` 101 -> 102 — the one wire pin this track added: a directory that holds an `index.html` answers with that page whether listings are on or off, and the tree root answers there too when it ships one. Unit held at 494 and the doc lane held at 19 over 14 runs, because this track changed no in-crate test and no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-141 tree.
 
-Re-measured a forty-first time 2026-11-06, same method, on the tree that carries track 142's declared-length ceiling left to the route: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **19** over 14 doc runs, 63 `test result:` lines, total **944 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **945**, which is 944 plus the single ignored test. Unit grew 494 -> 495 in exactly one crate - `aether-http` 112 -> 113 passed - and integration grew 429 -> 430 in exactly one target - `tests/streaming_request.rs` 12 -> 13 - the two pins this track added: the streaming head applies no declared-length ceiling of its own, so a `Content-Length` over the buffered `max_body_bytes` parses at the head and streams to a route whose `max_stream_body_bytes` allows it, while the buffered entry points still refuse the same bytes against their own ceiling. The doc lane held at 19 over 14 runs, because this track changed no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-142 tree.
+Re-measured a forty-first time 2026-11-06, same method, on the tree that carries track 142's declared-length ceiling left to the route: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **19** over 14 doc runs in that lane, 63 `test result:` lines, total **944 passed / 0 failed / 1 ignored**. The cross-check agrees: the 63 `running N tests` lines sum to **945**, which is 944 plus the one ignored test. Unit grew 494 -> 495 in exactly one crate - `aether-http` 112 -> 113 passed - and integration grew 429 -> 430 in exactly one target - `tests/streaming_request.rs` 12 -> 13 - the two pins this track added: the streaming head applies no declared-length ceiling of its own, so a `Content-Length` over the buffered `max_body_bytes` parses at the head and streams to a route whose `max_stream_body_bytes` allows it, while the buffered entry points still refuse the same bytes against their own ceiling. The doc lane held at 19 over 14 runs, because this track changed no example. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-142 tree, and the forty-second reading below supersedes it.
+
+Re-measured a forty-second time 2026-11-06, same method, on the tree that carries the 0.2 API pass — PROB-0011's by-value builders and PROB-0005's one header store: unit **495** over 19 unit runs, integration **430** across 30 targets, doc **21** over 15 doc runs, 64 `test result:` lines, total **946 passed / 0 failed / 1 ignored**. The cross-check agrees: the 64 `running N tests` lines sum to **947**, which is 946 plus the single ignored test. The doc lane grew 19 -> 21 in one crate — `aether` 15 -> 17 — the two doctests this slice added: a `no_run` example on `tls_from_files` and the `compile_fail` pin that `RequestContext` has no `headers` field. Its run count went 14 -> 15 because the crate's `compile_fail` example is compiled as a second doctest binary. Unit and integration held: the tests this slice rewrote replaced existing entries — `header_keys_are_lowercased_and_the_first_line_wins` became `repeated_lines_share_one_lowercase_key`, and the header-map upgrade test became `a_middleware_cannot_grant_or_revoke_a_websocket_upgrade` — so no test count moved outside the doc lane. No lane entered or left the census. Every prior figure was re-derived from this run's per-target `test result:` lines; this reading describes the track-143 tree.
 
 The checked-in E2E suite covers: routing params, 405/Allow, HEAD fallback, pipelining and
 chunked bodies, duplicate headers, multipart uploads, static conditional/range requests, CORS
@@ -788,7 +790,7 @@ fixed: `read_body` now re-prices the stream to its base on every refusal path. A
 flow-control credit is bounded since
 2026-10-25: a write interval renews the deadline only once it has moved 1024 bytes, so the same
 `max_response_time` is also a floor on consumption (`MIN_PROGRESS_FOR_RENEWAL`,
-`framework/aether/src/http2.rs:993`; PROB-0022, closed).
+`framework/aether/src/http2.rs:981`; PROB-0022, closed).
 The earlier
 external probe additionally covered status reasons, Arabic query decoding, JSON error escaping,
 compression negotiation, and traversal probes.
@@ -1474,7 +1476,8 @@ two tests that now cover post-`next` refusal and post-`next` timeout did not exi
 while the socket was upgraded anyway. An independent adversarial review agent was then run over the
 diff, and that is what found it (its finding 1), together with the related claim that a middleware
 cannot revoke an upgrade by editing headers because the validator reads the private parsed store
-(its finding 4, the same two-store defect as `PROB-0005`). Both were checked against the code before
+(its finding 4, the same two-store defect as `PROB-0005`, closed in 0.2 by deleting the public map).
+Both were checked against the code before
 being accepted, and the fix was then falsified rather than assumed: replacing the status guard with
 the old always-hand-off behaviour reproduced the bug exactly —
 `a_middleware_that_answers_after_next_refuses_the_upgrade`,
@@ -1522,15 +1525,16 @@ a time rather than declared covered:
    replaced by `.filter(|_| true)` (the old always-hand-off behaviour), the fork test fails
    `left: 101, right: 202` and the abandoned test fails `left: 101, right: 503`; both pass again once
    the guard is restored.
-3. **The two header stores.** Settled as a contract, not as an accident: writes to the public
-   `RequestContext::headers` map are handler-visible and never framework-visible, documented on the
-   field itself, and pinned by
-   `editing_the_public_header_map_does_not_grant_or_revoke_a_websocket_upgrade` in both directions
-   (strip the real handshake headers → still `101`; invent them in the map on a plain `GET` → still
-   `400`, and the same connection then serves an ordinary request). Making the map write-through to
-   the parsed store is a real option with a real cost — it would let a guard revoke an upgrade by
-   mutation, which is the behaviour the review found surprising — and it is exactly the open owner
-   decision `PROB-0005`, so this slice documents the asymmetry instead of pre-empting it.
+3. **The header store.** Settled as a contract, not as an accident: what a guard reads is the store
+   the handshake validator is fed from, and a guard cannot rewrite it — refusal has to be a returned
+   response. At the time the map itself was public and writes to it were handler-visible but not
+   framework-visible; the two directions are now pinned by
+   `a_middleware_cannot_grant_or_revoke_a_websocket_upgrade` (renamed from the header-map test when
+   the map was deleted). Making the map write-through to the parsed store was the alternative, with
+   a real cost — it would let a guard revoke an upgrade by mutation, which is the behaviour the
+   review found surprising. That was exactly the open owner decision `PROB-0005`; 0.2 closed it the
+   other way (2026-11-06), by deleting the public map and reading one store through
+   `header`/`header_values`/`headers`.
    Writing this test also corrected a wrong belief carried in the earlier docs: `allows_upgrade` is a
    **transport capability flag**, not a header scan, so a plain non-upgrade `GET` on a WS route does
    run the chain and the `400` comes from the validator afterwards; only the HTTP/2 transport case and
@@ -1542,8 +1546,8 @@ a time rather than declared covered:
    them. Windows only; `PROB-0012` remains open and no performance claim is made here.
 
 **Limits recorded, not hidden.** A guard refuses by returning a response, not by mutating the
-request: editing `RequestContext::headers` cannot revoke an upgrade, because `validate_handshake`
-reads the private parsed header store (the `PROB-0005` two-store defect), and a middleware that keeps
+request: `RequestContext` exposes no mutable header store at all (one store, read through
+`header`/`header_values`/`headers`; `PROB-0005` closed in 0.2), and a middleware that keeps
 status `101` while editing the response around it has those edits dropped — the CORS / security-header
 / compression pass does not apply to the handshake line either. Nothing wraps the session after the
 socket is handed over (that remains item 9). A WS route reached over HTTP/2 still answers 400

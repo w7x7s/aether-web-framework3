@@ -70,7 +70,7 @@
 
 ### الحل الهندسي المعتمد:
 - **المسار السريع (Fast-Path Stack Buffer):** قراءة سريعة في مصفوفة 8KB على الـ Stack.
-- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2616` لموضع النداء، و`app.rs:3018-3039` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
+- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2639` لموضع النداء، و`app.rs:3038-3059` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
 - **الاقتطاع الذري (`split_to`):** عند اكتمال طلب بحجم $N$ بايت، يتم اقتطاع الحجم بدقة $O(1)$ دون نسخ، وإعادة فحص الباقي فوراً للطلبات التالية في وضع Keep-Alive.
 
 ---
@@ -151,11 +151,11 @@
 let mut app = AetherApp::new();
 
 // تسجيل الخدمات
-app.manage(DatabaseConnectionPool::new());
-app.manage(RedisCacheClient::new());
+app = app.manage(DatabaseConnectionPool::new());
+app = app.manage(RedisCacheClient::new());
 
 // استدعاؤها داخل أي Handler
-app.get_async("/items", |ctx: RequestContext| async move {
+app = app.get_async("/items", |ctx: RequestContext| async move {
     let db = ctx.state::<DatabaseConnectionPool>().unwrap();
     let _ = db;
     Response::text("Items fetched")
@@ -200,12 +200,12 @@ pub struct ServerLimits {
 `MethodNotAllowed` و`ValidationFailed(String)` و`DependencyCycleDetected(String)` و`Timeout` و`Io`
 و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-19`)، ولا وجود لصنف
 `PayloadTooLarge`. أما ما تفعله حلقة التحليل بها فهو مطابق بثلاثة فروع في
-`framework/aether/src/app.rs:2971-2979`:
+`framework/aether/src/app.rs:2991-2999`:
 
 - `AetherError::HeaderTooLarge` -> ينتج `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> ينتج `413 Content Too Large`.
 - أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
-- الثلاثة تُكتب مع `Connection: close` (`app.rs:2980`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
+- الثلاثة تُكتب مع `Connection: close` (`app.rs:3000`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
 - `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
   `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:972-977`)
   ويُلغى عمله المُنشأ (`abort_handle.abort()`).
@@ -236,10 +236,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. مسار استعلام بسيط
-    app.get("/", |_ctx| Response::text("محرك Aether يعمل بكفاءة قصوى"));
+    app = app.get("/", |_ctx| Response::text("محرك Aether يعمل بكفاءة قصوى"));
 
     // 2. مسار ديناميكي مع معلمة مسار
-    app.get_async("/products/{id}", |ctx: RequestContext| async move {
+    app = app.get_async("/products/{id}", |ctx: RequestContext| async move {
         let product_id = ctx.param_parse::<u64>("id").unwrap_or(0);
         let product = Product {
             id: product_id,
@@ -250,7 +250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // 3. مسار استقبال وفك تشفير JSON
-    app.post_async("/products", |ctx: RequestContext| async move {
+    app = app.post_async("/products", |ctx: RequestContext| async move {
         match ctx.json::<CreateProductDto>() {
             Ok(dto) => {
                 let product = Product {

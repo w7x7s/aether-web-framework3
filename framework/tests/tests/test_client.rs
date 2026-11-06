@@ -10,25 +10,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn echo_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.get("/hello", |_| "hello");
-    app.get("/users/{id}", |req| {
+    app = app.get("/hello", |_| "hello");
+    app = app.get("/users/{id}", |req| {
         let id = req.param("id").unwrap_or("?").to_string();
         let q = req.query_decoded("q").unwrap_or_default();
         format!("id={id} q={q}")
     });
-    app.post("/echo", |req| {
+    app = app.post("/echo", |req| {
         let body: Value = req.json().expect("json body");
         Response::json(bytes::Bytes::from(body.to_string()))
     });
-    app.post("/form", |req| {
+    app = app.post("/form", |req| {
         let a = req.form_data().get("a").cloned().unwrap_or_default();
         let b = req.form_data().get("b").cloned().unwrap_or_default();
         format!("{a}:{b}")
     });
-    app.get("/whoami", |req| {
+    app = app.get("/whoami", |req| {
         req.header("x-custom").unwrap_or("none").to_string()
     });
-    app.get("/state", |req| {
+    app = app.get("/state", |req| {
         let counter = req.state::<Arc<AtomicUsize>>().expect("managed state");
         let n = counter.fetch_add(1, Ordering::SeqCst);
         format!("count={n}")
@@ -109,7 +109,7 @@ async fn custom_request_header_reaches_handler() {
 #[tokio::test]
 async fn managed_state_is_shared() {
     let mut app = echo_app();
-    app.manage(Arc::new(AtomicUsize::new(0)));
+    app = app.manage(Arc::new(AtomicUsize::new(0)));
     let client = TestClient::start(app).await;
     let first = client.get("/state").send().await;
     let second = client.get("/state").send().await;
@@ -130,7 +130,7 @@ async fn unknown_path_is_404() {
 #[tokio::test]
 async fn head_carries_length_without_body() {
     let mut app = AetherApp::new();
-    app.get("/thing", |_| "payload");
+    app = app.get("/thing", |_| "payload");
     let client = TestClient::start(app).await;
 
     let head = client.head("/thing").send().await;
@@ -146,8 +146,8 @@ async fn head_carries_length_without_body() {
 #[tokio::test]
 async fn security_headers_applied_when_enabled() {
     let mut app = AetherApp::new();
-    app.enable_security_headers();
-    app.get("/", |_| "ok");
+    app = app.enable_security_headers();
+    app = app.get("/", |_| "ok");
     let client = TestClient::start(app).await;
     let res = client.get("/").send().await;
     assert!(res.header("strict-transport-security").is_some());

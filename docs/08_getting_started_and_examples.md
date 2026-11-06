@@ -26,10 +26,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // 1. مسار نصي بسيط (المعالج غير المتزامن يُسجَّل بـ get_async)
-    app.get("/", |_ctx| Response::text("Hello from Aether Fast Framework! ⚡"));
+    app = app.get("/", |_ctx| Response::text("Hello from Aether Fast Framework! ⚡"));
 
     // 2. مسار ديناميكي مع معلمة مسار (Path Parameter) — الصيغة `{id}` لا `:id`
-    app.get_async("/users/{id}", |ctx: RequestContext| async move {
+    app = app.get_async("/users/{id}", |ctx: RequestContext| async move {
         let user_id = ctx.param("id").unwrap_or("0");
         let response_data = User {
             id: user_id.parse().unwrap_or(0),
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
 
     // 3. مسار POST لاستقبال وفك تشفير JSON
-    app.post_async("/users", |ctx: RequestContext| async move {
+    app = app.post_async("/users", |ctx: RequestContext| async move {
         match ctx.json::<CreateUserRequest>() {
             Ok(payload) => {
                 let new_user = User {
@@ -84,11 +84,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::new();
 
     // التسجيل بـ manage؛ القيمة تُقرأ داخل المعالج بالـ Type عبر ctx.state::<T>()
-    app.manage(AppState {
+    app = app.manage(AppState {
         counter: AtomicU64::new(0),
     });
 
-    app.get_async("/hits", |ctx: RequestContext| async move {
+    app = app.get_async("/hits", |ctx: RequestContext| async move {
         // الوصول للحالة المشتركة بأمان فائق دون أقفال ثقيلة
         let state = ctx.state::<AppState>().expect("AppState registered");
         let hits = state.counter.fetch_add(1, Ordering::Relaxed) + 1;

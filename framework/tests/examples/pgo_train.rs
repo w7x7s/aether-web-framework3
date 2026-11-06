@@ -47,22 +47,22 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut app = AetherApp::with_config(config);
     // The same four routes as `basic_api`, so the profile describes the workload the A/B subject
     // binary actually serves: a static JSON route, a dynamic-parameter route, and a body reader.
-    app.get("/health", |_req| {
+    app = app.get("/health", |_req| {
         Response::json(bytes::Bytes::from(
             r#"{"status":"healthy","engine":"Aether Rust"}"#,
         ))
     });
-    app.get("/api/users", |_req| {
+    app = app.get("/api/users", |_req| {
         Response::json(bytes::Bytes::from(
             r#"[{"id":1,"name":"Hamza"},{"id":2,"name":"Sara"}]"#,
         ))
     });
-    app.get("/users/{id}", |req| {
+    app = app.get("/users/{id}", |req| {
         let user_id = req.param("id").unwrap_or("unknown");
         let body = serde_json::json!({"user_id": user_id, "role": "architect"}).to_string();
         Response::json(bytes::Bytes::from(body))
     });
-    app.post("/api/items", |req| {
+    app = app.post("/api/items", |req| {
         let content = req.body_str().unwrap_or("{}");
         let received = serde_json::from_str::<serde_json::Value>(content.trim())
             .unwrap_or_else(|_| serde_json::Value::String(content.to_string()));

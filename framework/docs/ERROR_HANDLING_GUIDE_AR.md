@@ -85,7 +85,7 @@ aether::set_error_reporter(|r: &aether::ErrorReport| {
 مثال — خطأ معروف الصنف يختار حالته ورمزه بنفسه:
 
 ```rust
-app.get_async("/checkout", || async {
+app = app.get_async("/checkout", || async {
     Err::<&'static str, AetherError>(AetherError::ValidationFailed("cart is empty".into()))
 }); // 400 + `{"error":"Validation failure: cart is empty","code":"E4002"}`
 ```
@@ -93,7 +93,7 @@ app.get_async("/checkout", || async {
 وللحالة `417` وجهان على السلك، والفرق بينهما مقصود. الرفض الذي يصدره **المحلّل** — حقل `Expect` في
 رأس الطلب يسمّي ما لا يلبّيه الخادم — لا يمرّ بعقد أخطاء الـ Handler أصلا، لأن حلقة الاتصال تجيب قبل
 الاستدعاء بـ `AetherError::UnsupportedExpectation => Response::status(417, aether_http::response::canonical_reason(417))`
-(`app.rs:2977`)، فهي `417 (Expectation Failed)` مع `Connection: close` وبدون جسمٍ يحمل `code`:
+(`app.rs:2997`)، فهي `417 (Expectation Failed)` مع `Connection: close` وبدون جسمٍ يحمل `code`:
 يثبّتها `an_unsupported_expectation_is_refused_before_the_body_is_sent` على HTTP/1.1 و
 `an_unsupported_expectation_is_refused_over_http2_from_the_head` على HTTP/2، وهذه تشترط صراحة أن يكون
 الجسم فارغا. أما الرفض الذي **يُصرّح عنه الـ Handler بنفسه** — `AetherError::UnsupportedExpectation`
@@ -119,7 +119,7 @@ app.get_async("/checkout", || async {
      `aether::IntoResponseError` لا في نص الرسالة.
 
 يثبّت الجدول اختباران على TCP حقيقي: `a_handler_error_answers_400_and_says_so_in_the_body` و
-`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:5174` و`:5210`).
+`typed_handler_errors_answer_their_own_class` (`framework/tests/tests/http_e2e.rs:5183` و`:5219`).
 
 ---
 
@@ -203,7 +203,7 @@ X-Request-ID: req_000000000042
 ```
 يمكنك قراءة هذا المعرف واستخدامه في الـ Handlers عبر:
 ```rust
-app.get("/orders", |req| {
+app = app.get("/orders", |req| {
     let trace_id = req.request_id();
     format!(r#"{{"trace_id":"{}"}}"#, trace_id)
 });
@@ -216,7 +216,7 @@ app.get("/orders", |req| {
 
 ### 1. معالجة فشل فك الـ JSON بشكل أنيق:
 ```rust
-app.post_async("/api/checkout", |req| async move {
+app = app.post_async("/api/checkout", |req| async move {
     let payload: CheckoutDto = match req.json() {
         Ok(data) => data,
         Err(err) => {
@@ -233,7 +233,7 @@ app.post_async("/api/checkout", |req| async move {
 
 ### 2. إعادة التوجيه الآمن (Redirects):
 ```rust
-app.get("/old-docs", |_req| {
+app = app.get("/old-docs", |_req| {
     Response::redirect("/docs/v2", 301)
 });
 ```

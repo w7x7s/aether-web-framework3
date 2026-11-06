@@ -24,7 +24,7 @@ struct Tenant(u32);
 
 fn marked_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         // Stamps only an authenticated-looking request, which is what an auth middleware really
         // does — and what makes the "no marker" case below a test of absence rather than of an
         // empty value.
@@ -34,7 +34,7 @@ fn marked_app() -> AetherApp {
         }
         next(req).await
     });
-    app.get_async("/who", |req: RequestContext| async move {
+    app = app.get_async("/who", |req: RequestContext| async move {
         match req.extension::<Principal>() {
             Some(principal) => Response::text_dynamic(principal.0.clone()),
             None => Response::text_dynamic("none".to_string()),
@@ -60,18 +60,18 @@ async fn an_extension_set_by_middleware_reaches_the_handler() {
 #[tokio::test]
 async fn two_middlewares_share_one_map_and_both_values_survive() {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         req.insert_extension(Tenant(42));
         next(req).await
     });
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         // Reads the first middleware's value, which proves the chain passes one context along
         // rather than a copy per link.
         let tenant = req.extension::<Tenant>().map(|t| t.0).unwrap_or(0);
         req.insert_extension(Principal(format!("second:see{tenant}")));
         next(req).await
     });
-    app.get_async("/who", |req: RequestContext| async move {
+    app = app.get_async("/who", |req: RequestContext| async move {
         let principal = req
             .extension::<Principal>()
             .map(|p| p.0.clone())
@@ -89,7 +89,7 @@ async fn two_middlewares_share_one_map_and_both_values_survive() {
 #[tokio::test]
 async fn a_group_extension_reaches_its_routes_and_no_others() {
     let mut app = AetherApp::new();
-    app.group("/admin", |g| {
+    app = app.group("/admin", |g| {
         g.use_middleware(|mut req: RequestContext, next: Next| async move {
             req.insert_extension(Principal("admin".to_string()));
             next(req).await
@@ -104,7 +104,7 @@ async fn a_group_extension_reaches_its_routes_and_no_others() {
     });
     // Same handler, registered outside the group: the scoped middleware never runs for it, so the
     // map must be empty rather than inherited from the neighbouring route.
-    app.get_async("/public/who", |req: RequestContext| async move {
+    app = app.get_async("/public/who", |req: RequestContext| async move {
         Response::text_dynamic(
             req.extension::<Principal>()
                 .map(|p| p.0.clone())
@@ -191,7 +191,7 @@ struct TenantId(u32);
 
 fn extractor_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.use_middleware(|mut req: RequestContext, next: Next| async move {
+    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
         if req.header("x-tenant").is_some() {
             req.insert_extension(TenantId(7));
         }
@@ -199,7 +199,7 @@ fn extractor_app() -> AetherApp {
     });
     // `Extension` before the context-consuming last argument: the borrowing position the parts
     // extractors are documented to occupy.
-    app.get_async(
+    app = app.get_async(
         "/tenant",
         |Extension(tenant): Extension<TenantId>, req: RequestContext| async move {
             Response::text_dynamic(format!(
@@ -274,7 +274,7 @@ struct ScheduledServer {
 impl ScheduledServer {
     async fn start(app: AetherApp) -> Self {
         let mut app = app;
-        app.with_scheduling_resources(
+        app = app.with_scheduling_resources(
             aether::SchedulingConfig::default(),
             aether::SchedulingResourceConfig::default(),
         );
@@ -347,7 +347,7 @@ async fn a_declared_extension_is_registered_for_the_live_request_and_released_wi
     let park = Park::default();
     let chained = park.clone();
     let mut app = AetherApp::new();
-    app.use_middleware(move |mut req: RequestContext, next: Next| {
+    app = app.use_middleware(move |mut req: RequestContext, next: Next| {
         let chained = chained.clone();
         async move {
             if req.path == "/park/big" {
@@ -359,10 +359,10 @@ async fn a_declared_extension_is_registered_for_the_live_request_and_released_wi
             next(req).await
         }
     });
-    app.get_async("/park/plain", |_req: RequestContext| async {
+    app = app.get_async("/park/plain", |_req: RequestContext| async {
         Response::text_dynamic("plain".to_string())
     });
-    app.get_async("/park/big", |_req: RequestContext| async {
+    app = app.get_async("/park/big", |_req: RequestContext| async {
         Response::text_dynamic("big".to_string())
     });
 
@@ -400,7 +400,7 @@ async fn an_undeclared_extension_is_charged_its_container_and_still_serves() {
     let park = Park::default();
     let chained = park.clone();
     let mut app = AetherApp::new();
-    app.use_middleware(move |mut req: RequestContext, next: Next| {
+    app = app.use_middleware(move |mut req: RequestContext, next: Next| {
         let chained = chained.clone();
         async move {
             if req.path.starts_with("/park/") {
@@ -412,10 +412,10 @@ async fn an_undeclared_extension_is_charged_its_container_and_still_serves() {
             next(req).await
         }
     });
-    app.get_async("/park/plain", |_req: RequestContext| async {
+    app = app.get_async("/park/plain", |_req: RequestContext| async {
         Response::text_dynamic("plain".to_string())
     });
-    app.get_async("/park/small", |req: RequestContext| async move {
+    app = app.get_async("/park/small", |req: RequestContext| async move {
         Response::text_dynamic(match req.extension::<Vec<u8>>() {
             Some(v) => format!("{} bytes held", v.len()),
             None => "none".to_string(),

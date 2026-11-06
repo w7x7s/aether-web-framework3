@@ -34,22 +34,22 @@ struct Hits(Arc<AtomicUsize>);
 
 fn extractor_app() -> AetherApp {
     let mut app = AetherApp::new();
-    app.manage(Hits(Arc::new(AtomicUsize::new(0))));
+    app = app.manage(Hits(Arc::new(AtomicUsize::new(0))));
 
-    app.get_async("/users/{id}", |Path(id): Path<u32>| async move {
+    app = app.get_async("/users/{id}", |Path(id): Path<u32>| async move {
         format!("user {id}")
     });
-    app.get_async("/named/{name}", |Path(name): Path<String>| async move {
+    app = app.get_async("/named/{name}", |Path(name): Path<String>| async move {
         format!("hello {name}")
     });
-    app.get_async(
+    app = app.get_async(
         "/users/{id}/tabs/{tab}",
         |Path(p): Path<UserPath>| async move { format!("{}@{}", p.id, p.tab) },
     );
-    app.get_async("/items/{id}", |req: RequestContext| async move {
+    app = app.get_async("/items/{id}", |req: RequestContext| async move {
         format!("get-id:{}", req.param("id").unwrap_or("?"))
     });
-    app.post_async("/items/{item}", |req: RequestContext| async move {
+    app = app.post_async("/items/{item}", |req: RequestContext| async move {
         let item = req.param("item").unwrap_or("?").to_owned();
         let leaked = if req.param("id").is_some() {
             "leaked"
@@ -58,29 +58,29 @@ fn extractor_app() -> AetherApp {
         };
         format!("post-item:{item}:{leaked}")
     });
-    app.get_async("/search", |Query(q): Query<PageQuery>| async move {
+    app = app.get_async("/search", |Query(q): Query<PageQuery>| async move {
         let filter = q.filter.unwrap_or_else(|| "none".to_string());
         format!("page={} filter={filter}", q.page)
     });
-    app.post_async("/json", |Json(body): Json<CreateUser>| async move {
+    app = app.post_async("/json", |Json(body): Json<CreateUser>| async move {
         format!("{} is {}", body.name, body.age)
     });
-    app.post_async("/form", |Form(f): Form<LoginForm>| async move {
+    app = app.post_async("/form", |Form(f): Form<LoginForm>| async move {
         let remember = f.remember.unwrap_or(false);
         format!("{} remember={remember}", f.username)
     });
-    app.get_async("/hits", |State(h): State<Hits>| async move {
+    app = app.get_async("/hits", |State(h): State<Hits>| async move {
         let n = h.0.fetch_add(1, Ordering::SeqCst);
         format!("hit {n}")
     });
-    app.get_async(
+    app = app.get_async(
         "/multi/{id}",
         |Path(id): Path<u32>, Query(q): Query<PageQuery>| async move { format!("{id}:{}", q.page) },
     );
-    app.get_async("/ctx", |req: RequestContext| async move {
+    app = app.get_async("/ctx", |req: RequestContext| async move {
         req.header("x-trace").unwrap_or("no-trace").to_string()
     });
-    app.get_async("/zero", || async { "zero args" });
+    app = app.get_async("/zero", || async { "zero args" });
     app
 }
 
@@ -137,14 +137,14 @@ async fn cross_name_params_extract_under_each_methods_name() {
 #[tokio::test]
 async fn sibling_same_method_param_routes_keep_their_own_capture_names() {
     let mut app = AetherApp::new();
-    app.get_async("/users/{user}/edit", |req: RequestContext| async move {
+    app = app.get_async("/users/{user}/edit", |req: RequestContext| async move {
         format!(
             "edit user={} id={:?}",
             req.param("user").unwrap_or("?"),
             req.param("id")
         )
     });
-    app.get_async("/users/{id}", |req: RequestContext| async move {
+    app = app.get_async("/users/{id}", |req: RequestContext| async move {
         format!(
             "view id={} user={:?}",
             req.param("id").unwrap_or("?"),
@@ -368,7 +368,7 @@ async fn zero_argument_handler() {
 #[tokio::test]
 async fn extractors_work_in_route_groups() {
     let mut app = AetherApp::new();
-    app.group("/api/v1", |g| {
+    app = app.group("/api/v1", |g| {
         g.get_async("/items/{id}", |Path(id): Path<u64>| async move {
             format!("item {id}")
         });
@@ -384,7 +384,7 @@ async fn extractors_work_in_route_groups() {
 async fn state_extractor_missing_type_is_500() {
     struct NeverManaged;
     let mut app = AetherApp::new();
-    app.get_async("/oops", |_: State<NeverManaged>| async { "unreachable" });
+    app = app.get_async("/oops", |_: State<NeverManaged>| async { "unreachable" });
     let client = TestClient::start(app).await;
     let res = client.get("/oops").send().await;
     assert_eq!(res.status, 500);
@@ -402,7 +402,7 @@ async fn state_extractor_missing_type_is_500() {
 async fn extraction_failure_short_circuits_handler() {
     static CALLED: AtomicUsize = AtomicUsize::new(0);
     let mut app = AetherApp::new();
-    app.post_async("/guarded", |Json(_): Json<CreateUser>| async {
+    app = app.post_async("/guarded", |Json(_): Json<CreateUser>| async {
         CALLED.fetch_add(1, Ordering::SeqCst);
         "ran"
     });

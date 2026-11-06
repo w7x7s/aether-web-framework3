@@ -20,6 +20,7 @@
 11. [المرجع الشامل لدوال وكائنات Aether باللغة العربية (API Reference)](./09_api_reference.md)
 12. [تقرير التحول الهندسي ودراسة القدرات التنافسية (بالعربية)](./10_competitive_engineering_report_ar.md)
 13. [Comprehensive Engineering Transformation & Capability Report (English)](./10_competitive_engineering_report_en.md)
+14. [دليل الترقية 0.1 → 0.2 (Migration Guide)](./11_migration_0_1_to_0_2.md)
 
 ---
 

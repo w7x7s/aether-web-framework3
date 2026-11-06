@@ -492,18 +492,25 @@ def census_from_log(text: str) -> Census:
 
     Unit, integration and doc are told apart by the `Running`/`Doc-tests` line that precedes each
     `test result:`; a summary line without a preceding runner cannot be placed and is refused by
-    `check` instead of being counted as unit.
+    `check` instead of being counted as unit. One runner owns two summaries: cargo compiles the
+    `compile_fail` doctests as a second binary under the same `Doc-tests` marker, so a summary with
+    no new marker after a `running N tests` header belongs to that doc lane (track 143).
     """
     census = Census()
     where = ""
+    doc_lane = ""
+    merged = False
     for raw in text.splitlines():
         line = raw.strip().replace("\\", "/")
         if line.startswith(("Running ", "Doc-tests ")):
             where = line
+            doc_lane = line if line.startswith("Doc-tests ") else ""
+            merged = False
             continue
         running = RUNNING.match(line)
         if running:
             census.running += int(running.group(1))
+            merged = True
             continue
         match = RESULT.match(line)
         if not match:
@@ -513,25 +520,27 @@ def census_from_log(text: str) -> Census:
         census.failed += failed
         census.ignored += ignored
         census.result_lines += 1
-        if where.startswith("Doc-tests"):
+        lane = where or (doc_lane if merged else "")
+        if lane.startswith("Doc-tests"):
             census.doc += passed
             census.doc_runs += 1
-        elif where.startswith("Running tests/"):
+        elif lane.startswith("Running tests/"):
             census.integration += passed
             census.targets += 1
-            name = where.split("/", 1)[1].split(".rs", 1)[0]
+            name = lane.split("/", 1)[1].split(".rs", 1)[0]
             census.by_target[name] = census.by_target.get(name, 0) + passed
         else:
-            if not where:
+            if not lane:
                 census.unplaced += 1
             census.unit += passed
             census.unit_runs += 1
-            crate = DEP_CRATE.search(where)
+            crate = DEP_CRATE.search(lane)
             if crate:
                 census.by_crate[crate.group(1).replace("_", "-")] = (
                     census.by_crate.get(crate.group(1).replace("_", "-"), 0) + passed
                 )
         where = ""
+        merged = False
     return census
 
 
