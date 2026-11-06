@@ -1099,13 +1099,20 @@ D2b. New decisions opened by that work: whether to keep the WebSocket branch's d
     the session to write `1001 (going away)` and end on its own terms, with a one-second grace
     before the abort. The test this line was written beside pinned the old abort as *current*
     behaviour, which is exactly why "current" was not the same as "right".
-D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSocket** route is still
+D2c. Opened while implementing A4: a middleware-authored `101` on a **non-WebSocket** route was still
     served (A6), and the A4 refusal adds no extra log line — `LoggerMiddleware` already records the
     `500` as the response status, and a per-request `eprintln!` there would be an unbounded
-    client-influenced stderr write.
-D3. Owner decisions still unmade (re-read against the ledger on 2026-10-27, track 88): PROB-0004
-    (the scheduler comparison sweep is paused), PROB-0005 (two header stores), PROB-0011 (builders
-    cannot chain), the release shape those two need, and permessage-deflate (owner-deferred, PRR 7).
+    client-influenced stderr write. **The serving half closed in track 89 (2026-10-27):** the shared
+    response exit refuses every status in `100..200`, whoever authored it (`serve.rs:834`), pinned
+    for a handler (`every_1xx_from_a_handler_is_refused_not_only_101`, `response_exit.rs:171`) and
+    for a middleware (`a_hand_built_101_from_a_middleware_is_refused_with_500`, `http_e2e.rs:4805`).
+    The logging half still holds.
+D3. Owner decisions still unmade (re-read against the ledger on 2026-11-06, track 148): PROB-0004
+    (the scheduler comparison sweep is paused), permessage-deflate (owner-deferred, PRR 7), D6
+    (whether `aether-runtime`, a crate with no dependents, stays in the publish payload), D7
+    (`max_requests_per_connection`) and D8 (a declared MSRV). PROB-0005 and PROB-0011 left this list
+    by being decided and delivered rather than by a ruling — both closed in the 0.2 release track
+    (2026-11-06), which is also the release shape they needed.
     Three names left this list by closing rather than by a ruling — PROB-0009 (D9), PROB-0016
     (track 74) and PROB-0019 (track 53 stopped the tool recycling IDs; its three historical rows are
     the permanent `[RECYCLED ID]` readings the `validate` gate pins). PROP-0001 is not a decision:
@@ -1706,16 +1713,17 @@ D5c. **The verification asked for before committing (2026-10-23).** Two question
     2026-10-23 local, and the `app.rs:83-108` correction plus these last checker runs landed just
     after local midnight — 2026-10-24 in `+0300`, still 2026-10-23 in UTC. Every `2026-10-23` in this
     track therefore means the UTC day; the event log's `...Z` timestamps are the same clock.
-D6. `framework/aether/Cargo.toml:12` declares `aether-runtime = { path = "../runtime" }`, and nothing
-    in the shipped crate references it: `grep -rn "aether_runtime" --include=*.rs framework` returns
-    nothing at all (not even inside `framework/runtime/` itself), and `cargo tree -p aether
-    -i aether-runtime` shows exactly one edge (`aether` → `aether-runtime`). That crate's own
-    `lib.rs:3-9` says it is a legacy prototype that nothing uses and that its `handle_connection`
-    drops split requests, never enforces `Host` and applies no I/O timeouts. So every downstream
-    install of `aether` today pulls a crate whose lib doc says "Do not treat it as supported API".
-    Registered, not removed: deleting a manifest line is a publish-payload change and the owner's
-    `2026-10-22` ruling keeps that decision separate from doc work. Found while verifying the
-    `docs/02` §2 claim about `RequestArena` (its only live-looking use is in this dead crate).
+D6. `framework/aether/Cargo.toml` no longer declares `aether-runtime`: track 111's dependency audit
+    removed the declaration (commit `a835738`, 2026-11-02) because no source line in `aether` named
+    the crate, and `cargo tree -p aether -i aether-runtime` now matches no package. The crate stays
+    a workspace member with its four `framework/runtime/tests/connection.rs` tests. The open half is
+    the publish payload: whether a crate with no dependent, whose own `lib.rs` calls it a legacy
+    prototype that never enforces `Host` and applies no I/O timeouts, should still ship as part of
+    the workspace. Registered, not removed: dropping a workspace member changes the publish payload,
+    and the owner's 2026-10-22 ruling keeps that decision separate from doc work. Found while
+    verifying the `docs/02` §2 claim about `RequestArena` (its only live-looking use is in this
+    crate); the two live rows that still called it the worker event loop were corrected in track
+    148.
 
 D7. No `max_requests_per_connection` cap anywhere in the workspace — surfaced 2026-10-23 while
     re-checking `ACTIX_FAIR_COMPARISON.md` F6, whose four sub-claims turned out to be three fixes
@@ -1724,13 +1732,15 @@ D7. No `max_requests_per_connection` cap anywhere in the workspace — surfaced 
     require a per-connection request cap. Registered as an owner decision alongside `enable_h2c`
     naming, not fixed here: adding a cap changes the keep-alive contract every benchmark measures.
 
-D8. No MSRV is declared anywhere, while `framework/README.md:185` states "the verified toolchain is
-    rustc 1.98.1". Checked 2026-10-23 over all 19 tracked manifests
-    (`git ls-files "*Cargo.toml" | xargs grep -c rust-version`): every count is 0. The README sentence
-    is true as a record of what this workspace was built with — it is not a floor, and nothing makes
-    it one, so a consumer on an older 1.85-plus toolchain gets a resolution or compile failure rather
-    than a Cargo error. Registered, not fixed: adding `rust-version` is a public compatibility
-    promise across 19 crates and downstream `my_cool_site`, and choosing the floor is an owner call.
+D8. No MSRV is declared anywhere, while `framework/README.md:270` states "the verified toolchain is
+    rustc 1.98.1". Re-checked 2026-11-06 over all 17 tracked manifests
+    (`git ls-files "*Cargo.toml" | xargs grep -c rust-version`): every count is 0 — track 111's
+    deletion of two crates took the 2026-10-23 reading from 19 to 17. `rustc --version` here still
+    reads 1.98.1, so the sentence is true as a record of what this workspace was built with — it is
+    not a floor, and nothing makes it one, so a consumer on an older 1.85-plus toolchain gets a
+    resolution or compile failure rather than a Cargo error. Registered, not fixed: adding
+    `rust-version` is a public compatibility promise across 17 crates and downstream `my_cool_site`,
+    and choosing the floor is an owner call.
 
 D9. **PROB-0009's decision half executed 2026-10-24 — option C′, a dedicated `IntoResponseError`
     trait.** The owner chose C′ over the two alternatives this register put forward: flipping the
@@ -8907,3 +8917,25 @@ The version is `0.2.0` in `framework/Cargo.toml:24` (`[workspace.package]`), and
 - Re-run the `my_cool_site` port to strengthen section 3 - refused as unnecessary here: no public signature or accessor changed, and that compile result belongs to track 143.
 
 **What this track does not claim.** No code, test, performance or cross-platform claim. The other-crate comparison is at signature-line granularity, not a full semantic API diff; a multi-line signature outside `app.rs` that changed only on a continuation line would not appear in the line scan (the app.rs comparison was done with a parser). The note's Rust blocks are compiled as fragments wrapped in an async `main`; the note presents them as snippets, not as a program.
+
+## Track 148 - two live documents still taught the dead runtime crate as the worker loop, and the gap register still read the pre-0.2 tree (2026-11-06)
+
+**What was open.** Four sources still described the tree before the 0.2 release boundary. First, `docs/01_architecture_and_lifecycle.md` listed `aether-runtime` as "the worker event loop and TCP connection handling", and `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md` carried the same row in its crate table. `aether` has not depended on that crate since commit `a835738` (2026-11-02, track 111's dependency audit) - `cargo tree -p aether -i aether-runtime` answers "did not match any packages" - and the serving path `AetherApp` runs is the loop in `aether/src/serve.rs`; the crate's own `lib.rs` calls itself a legacy prototype, and its `handle_connection` is called nowhere. Second, `framework/docs/BASELINE_MEASUREMENTS.md` printed one row, `aether-runtime`, `aether-validation` | 0 lib tests, then in the analysis bullet said `aether-runtime` has no tests at all, while the same document's integration table counts the crate's four `connection` tests: it asserted both 0 and 4. Third, `.project-governance/notes/2026-10-21-improvement-register.md` described the gaps of a tree that no longer exists: D2c still said a middleware-authored `101` on a non-WebSocket route is served, although the shared response exit refuses every `1xx` since track 89; D3 still listed PROB-0005 and PROB-0011, both closed by the 0.2 release track (2026-11-06), and still asked for "the release shape those two need", which that track is; D6 still described `framework/aether/Cargo.toml` declaring the crate, an edge track 111 deleted; D8 still counted 19 manifests and cited `README.md:185` where the sentence is at 270 now. Fourth, §19.1 of `2026-10-26-remediation-roadmap.md` read that stale register back as the plan's open-gap set.
+
+**The fix.** Documentation only, no code, test or pin. The two live architecture documents now call `aether-runtime` a legacy byte-stream prototype: it serves nothing in `AetherApp`, `aether` has not depended on it since track 111, and it stays a workspace member for its four tests. The baseline paragraph splits the count - 0 library tests, four `connection` integration tests - so the table and the analysis agree, and the sentence about the two deleted crates (`aether-serialization`, `aether-observability`) replaces the rows that left with them. The register carries dated re-reads rather than silent rewrites: D2c marks its serving half closed in track 89 with the three pins, D3 is the 2026-11-06 list (PROB-0004, permessage-deflate, D6, D7, D8), D6 records the removed edge and leaves the publish-payload question open, D8 records 17 manifests on the same check with `rustc 1.98.1` still verified. In the roadmap, the §19.1 row is marked as the reading it was (the 540 / 0 / 1 tree) and a dated re-read paragraph follows it before §19.2, so the plan's history and the current set are both present.
+
+**Test.** Every claim was re-derived before editing. `git log --oneline -S "aether-runtime" -- framework/aether/Cargo.toml` gives `a835738` (2026-11-02) and the first commit, and the manifest at HEAD has no such line. `cargo tree -p aether -i aether-runtime` matches no package. `cargo test -p aether-runtime` runs 4 passing tests, all in the `connection` integration target, none in the library. `git ls-files "*Cargo.toml" | wc -l` counts 17 and none declares `rust-version` (`grep -c rust-version` is 0 on every one), and `rustc --version` reads 1.98.1. `grep -rn "max_requests\|requests_per_connection" --include=*.rs framework` returns nothing, so D7 stays open as written. The 1xx refusal was read at `framework/aether/src/serve.rs:834` with its two pins (`response_exit.rs:171`, `http_e2e.rs:4805`). Against the problem ledger the open problems are PROB-0004 (paused) and PROB-0012 (environment-blocked); D1 is the only open non-defect gap.
+
+**Census.** Unchanged: 946 passed / 0 failed / 1 ignored over 64 `test result:` lines, cite 112 citations in 16 live documents over 77 spans with 0 findings, counts 6 documents with 0 findings, name pass 390 qualified / 1455 bare (36 sheltered by 30 reasons, 10 attributed, 1 exempted), govtests 173. The new sentences name only existing symbols (`connection`, `handle_connection`, `aether-runtime`), so the name pass did not move.
+
+**Documents and pins.** Five files: the two architecture documents, `BASELINE_MEASUREMENTS.md`, the improvement register and the remediation roadmap. No source coordinate moved and no citation pin changed; `docs/01` and the full documentation have no pinned coordinates, and the register's `serve.rs:834` reference is inside prose the citation gate does not pin.
+
+**Gate history.** Two ladders. The first ran on the five content edits: `fmt`, `clippy`, `tests`, `cite`, `evidence`, `counts` and `govtests` passed, and `validate` exited 1 on exactly its four pinned findings. The second ran after this record and the two pointer rows were added and reproduced the same result: 946 / 0 / 1, cite 112 / 16 / 77 / 0, the name pass at 390 / 1455 and govtests 173.
+
+**Refused alternatives.**
+- Delete the crate or drop it from the workspace - refused: that changes the publish payload, and the owner's 2026-10-22 ruling keeps that decision separate from documentation; it is D6, open.
+- Rewrite §19.1 as if it had been written today - refused: it is a dated reading of the 540 / 0 / 1 tree, and a plan that silently rewrites its own history cannot be checked; a dated re-read beside it can.
+- Declare `rust-version` while the count was being corrected - refused: the floor is a public compatibility promise across 17 crates and downstream `my_cool_site`, and choosing it is D8, an owner call.
+- Write "4 tests" without the split - refused: the crate genuinely has 0 library tests, and the four are the `connection` integration target; collapsing them is how the baseline document came to say two different things.
+
+**What this track does not claim.** No code, test, performance or cross-platform claim, and no problem closed: PROB-0004 stays paused, PROB-0012 stays environment-blocked, permessage-deflate stays owner-deferred, and D6, D7 and D8 stay owner decisions. The register's D2c logging half still holds; only the serving half is marked closed.
