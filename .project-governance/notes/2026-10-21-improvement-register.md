@@ -1951,12 +1951,17 @@ per-request from per-connection cost; allocation spread 0.00 across four trials 
 store and gated three header reads behind the features that consume them, and **31.00 (2595 B)** after
 G15 below. Remaining work, priced:
 
-- **G14 — the double header store is the largest measured site (+18.00 allocs/req, the stage ladder at
-  `aether-bench-compare/src/bin/cost_probe.rs`).** `RequestContext` owns both the public
-  `headers: HashMap<String, String>` and the private `header_multi: HashMap<String, HeaderLines>`, which
-  costs two key Strings plus two value Strings per field line and two table allocations per request; a
-  3-line request cannot fall below ~14 allocations while both exist. Closing it is **PROB-0005** (remove
-  or merge a public field), an API break deliberately left open for the owner. Not a task: a decision.
+- **G14 — CLOSED 2026-11-06 by the 0.2 release (track 143): the double header store is gone, and the largest measured site became one map per request.** `RequestContext` owned both the
+  public `headers: HashMap<String, String>` and the private `header_multi: HashMap<String, HeaderLines>`, which
+  cost two key Strings plus two value Strings per field line and two table allocations per request; a
+  3-line request could not fall below ~14 allocations while both existed. Closing it was **PROB-0005**
+  (remove or merge a public field), an API break deliberately left open for the owner; the owner took the
+  0.2 pass, and track 143 shipped one private `header_multi` store behind `header`/`header_values`/`headers`
+  with no write surface. **Priced after the fact (track 151):** the request path read 31.00 allocs/req on the
+  pre-0.2 tree under track 124's corrected denominator and 21.008 on the shipped 0.2 tree, a 9.99 drop where
+  the stage ladder had predicted +18.00 for the second store; that 9.99 is the whole 0.2 request-path delta
+  rather than the store alone, and the remaining 16.008 allocs/req is attributed site by site in the
+  track-151 record. Register item E2 was settled by the same change, so G14 leaves nothing open.
 - **G15 — CLOSED and RETAINED 2026-10-24 (tracks 46, 48): the parser no longer sizes its httparse
   slot array to the configured ceiling.** `parse_head` estimates the head's field lines from the line terminators already
   in the buffer (`parser.rs:header_slot_estimate` — bounded by `max_header_bytes`, stops at the blank
@@ -9027,3 +9032,31 @@ All three were reverted. Hashes after restoration: `static_dir.rs` `bd70075a7f17
 **G16 priced and closed.** The ledger's last open allocation item said an idle keep-alive connection allocates 21.6 times a second. Re-priced on this tree with the production arm's own counter (`counting=1`), over windows bounded by two `STATS` lines at least 10 s apart: 0 allocations and 0 bytes at 8 sockets (three 10-second runs), at 64 sockets (three 10-second runs), and at 8 and 64 sockets over 30 seconds each. The setup request is what the old figure priced: 23.75 allocations per connection at HEAD, so eight connections' 190 allocations over a 10 s idle window read as 19.0/s, and the track-44 tree's 31.00 allocs/req reads as 24.8/s - 21.6/s sits between them. The original probe is gone, so this is recorded as the only mechanism found, not as proof of how it sampled. Nothing on an idle connection allocates, so there is nothing to fix; the G-item is closed.
 
 **What this track does not claim.** No throughput, latency, CPU or memory number: the measured figures above are allocation counts, agent-run on this Windows box, and every throughput or CPU claim stays the owner's to make. No cross-platform claim; PROB-0012 still blocks the Linux run. G16, which said an idle keep-alive connection allocates 21.6 times a second, was priced and closed here. The interner removes the name allocation only; the value `String` per field line, the owned request-line strings and the response constructor are named above and stay open.
+
+## Track 152 - the plan still waited for a release decision that had already shipped (2026-11-06)
+
+**What was open.** Track 143 shipped the 0.2 release on this tree: the by-value builders, the single private header store, the migration note. The records that describe the *next* work were never told. Three places still asked the owner for a decision that had been made and executed, and one allocation item still read as open work although the release closed it:
+
+| place | what it said | what is true |
+| --- | --- | --- |
+| register, G14 | "the double header store is the largest measured site (+18.00 allocs/req) ... Closing it is PROB-0005, an API break deliberately left open for the owner. Not a task: a decision." | track 143 merged the stores; the 0.2 tree measured 21.008 allocs/req against the pre-0.2 tree's 31.00 (track 151) |
+| roadmap §5, bullets one and two | PROB-0011 and PROB-0005 listed as the breaking items that should ship as one documented pass | both shipped in that pass on 2026-11-06 |
+| roadmap §5, closing paragraph | "Decision the owner owns: the release shape (one 0.2 API pass with a migration note, or leave the API frozen)." | the owner chose the pass; track 143 is it |
+| roadmap §9, row 76 and the paragraph under it | "nothing until the release shape is chosen"; "76, 77 and 78 are stopped on the owner's decisions and machine" | 76 is done; only 77 and 78 still wait, and on the machine and the measurement protocol, not on a decision |
+| roadmap §19.5 | PROB-0005 and PROB-0011 "blocked on an owner decision"; the release shape "blocked on an owner ruling" | resolved 2026-11-06 by track 143 |
+
+Each is a current-tense claim in a live planning section, so each is false the moment the release landed. The register's G14 is the one that matters most: it is the durable open-work list, and a closed item left in it invites the work to be redone.
+
+**The fix.** Documentation only; no code, test, pin or count changed. G14 is retitled **CLOSED 2026-11-06 by the 0.2 release (track 143)** and its body now carries the pricing: 31.00 allocs/req on the pre-0.2 tree under track 124's corrected denominator and 21.008 on the shipped 0.2 tree, a 9.99 drop where the stage ladder predicted +18.00 for the second store, with the explicit boundary that the 9.99 is the whole 0.2 request-path delta rather than the store alone and that the remaining 16.008 is attributed in the track-151 record. The two §5 bullets are struck through and carry delivered notes in the style PROB-0009 and PROP-0001 already use in that section, and the closing paragraph is replaced by a dated statement that the section holds no open decision. §9's row 76 says done, and its closing paragraph separates the two tracks that are still stopped from the one that is not. §19.5's three rows are replaced by one struck, dated row: a blocked list that silently drops its cleared rows hides when and how they cleared.
+
+**Census.** 952 passed / 0 failed / 1 ignored over 64 `test result:` lines - unit 501 over 19 unit runs, integration 430 across 30 targets, doc 21 over 15 doc runs - cite 112 citations in 16 live documents over 77 distinct spans, name pass 390 qualified / 1455 bare (36 sheltered by 30 reasons, 10 attributed, 1 exempted), evidence 36 documents, counts 6 documents, govtests 173. Unchanged from track 151 because nothing the suite runs was touched.
+
+**Refused alternatives.**
+- Rewrite the §5 heading, which says "two items", to match the four bullets - refused: the heading dates the plan as drafted and the bullets carry the outcome. Editing both makes the record claim the plan was written with hindsight.
+- Edit the dated records that mention PROB-0005 or PROB-0011 as open (the register's track-72, track-113, track-114, track-116, track-117, track-118 and track-124 passages, and the roadmap's §19.1 row) - refused: those are logs written on their day, and rewriting a record produces a different record. Track 144 set the same boundary for the 2026-10-20 entries in `WORKING_CONTEXT.md`.
+- Correct §19.1's "4 open" line - refused: it is the 2026-10-27 reading under a heading that dates it, and the 2026-11-06 re-read stating 2 open sits directly beneath the table; the pair is the record, and deleting the older half destroys the comparison.
+- Delete the resolved rows from §19.5 instead of striking them - refused: the table's value is that a reader can see what cleared and when; a row that disappears cannot be told apart from one that was never written.
+- Change `problems.json` or the roadmap's problem counts - refused: the ledger already holds two open entries and the counts gate reads them; nothing there is stale.
+- Make this a code change - refused: nothing the suite or a gate measures is wrong here; the tree is the source of truth and the documents are what drifted.
+
+**What this track does not claim.** No performance number of its own: 31.00, 21.008 and 9.99 are track 151's readings, restated here to close G14, not re-measured. No claim that the remaining roadmap plan is complete or correct - only the five passages above were re-read against the tree, and the other dated sections were left as written. The run is Windows-only; PROB-0012 still blocks a cross-platform claim.

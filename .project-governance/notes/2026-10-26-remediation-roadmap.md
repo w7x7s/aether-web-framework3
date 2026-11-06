@@ -181,11 +181,20 @@ this track touched, three in crates it did not (`benchmarks`, `runtime`, `schedu
 
 Grouped deliberately, because both are breaking and should ship as one documented pass, not two
 surprises:
-- **PROB-0011** — `&mut self` route registration versus by-value builders means `AetherApp::new().get(..).tls_from_files(..)`
-  cannot compile (E0507). Unifying is breaking.
-- **PROB-0005** — `RequestContext` owns header lines twice (public `HashMap` + private multi store).
+- ~~**PROB-0011** — `&mut self` route registration versus by-value builders means `AetherApp::new().get(..).tls_from_files(..)`
+  cannot compile (E0507). Unifying is breaking.~~
+  **Delivered 2026-11-06 (track 143).** Thirty-eight `AetherApp` methods take `self` and return `Self`,
+  the chained form the README teaches compiles, and `docs/11_migration_0_1_to_0_2.md` is the migration note.
+  The by-value change moves an ownership token, not memory; the store merge shipped beside it is what the request path measured
+  (register, track 151).
+- ~~**PROB-0005** — `RequestContext` owns header lines twice (public `HashMap` + private multi store).
   True single ownership means replacing the public field with an accessor: breaking for readers. Note
-  this also settles register item E2, whose performance argument is weaker than the ownership one.
+  this also settles register item E2, whose performance argument is weaker than the ownership one.~~
+  **Delivered 2026-11-06 (track 143).** One private `header_multi` store behind `header`,
+  `header_values` and `headers`, both frontends building it, and a `compile_fail,E0609` doctest as the
+  pin from the other side: a public field cannot come back without turning that doctest red. Register
+  item E2 is settled by the same change, and the allocation effect is priced in the register's track-151
+  record.
 - ~~**PROB-0009** (remaining half) — a handler `Err` answers 400 even for internal failures; actix/hyper
   answer 500. Status-semantics change, user-visible.~~
   **Closed 2026-10-27, and this bullet was stale before it.** D9 (2026-10-24) made the error type
@@ -200,8 +209,9 @@ surprises:
   entry was closed on 2026-10-28. The proposal's 2026-10-20 caveat that `-openapi` "stays out" is
   superseded by F-02 in this roadmap: `aether-openapi` is re-exported too, and the additive wire
   is what the owner's 2026-10-26 plan authorized.
-Decision the owner owns: the release shape (one 0.2 API pass with a migration note, or leave the API
-frozen). Everything after that is mine to implement.
+**Resolved 2026-11-06.** The owner chose the 0.2 API pass with a migration note, and track 143 shipped
+it, so this section holds no open decision: PROB-0009 and PROP-0001 were delivered before it, and
+PROB-0011 and PROB-0005 shipped with it. Nothing here waits on the owner any more.
 
 ## 6. Track 77 — verification breadth (PROB-0012) without waiting for a Linux box
 
@@ -244,7 +254,7 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 73 | fmt / clippy / validate | one: repair vs accepted-debt (the `fmt` half only) | validate half ratcheted (slice 1); clippy half closed — `--workspace --all-targets -- -D warnings` exits 0 (slice 2); only the `fmt` decision is left |
 | 74 | PROB-0016, PROB-0027 | no (PROB-0027 close is a rule) | done — priced on a live server, both on HTTP/1.1 and h2c; 513 -> 526 |
 | 75 | PROB-0028 | no — the label was the defect, and the cap was refused on evidence | done — ceiling re-measured (350,879 served / 350,880 refused, 16.7 %), both quantities named at every advertised site, one wire test added; 526 -> 527 |
-| 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | nothing until the release shape is chosen; PROP-0001 can go now |
+| 76 | PROB-0005/0009/0011, PROP-0001 | **yes** (three breaking) | done — the owner chose the 0.2 pass and track 143 shipped it on 2026-11-06; PROP-0001 went in track 91 (2026-10-28) and PROB-0009 closed on 2026-10-27 |
 | 77 | PROB-0012 | **yes** (CI runner or a Linux host) | first step taken 2026-10-27 — the target installs and `cargo check --workspace --target x86_64-unknown-linux-gnu` fails only in `ring`'s build script (`x86_64-linux-gnu-gcc` missing; no gcc/clang/zig and no WSL here); `aether-http`, `aether-router`, `aether-core` and the `#[cfg(unix)]` shutdown block check clean for Linux; the whole workspace still needs the owner's host or cross compiler |
 | 78 | perf, E1–E9 | **yes** (owner measures) | pinned worker sweep, task #69 |
 | 79 | evidence durability | no | done 2026-10-27 — six scratch pointers in the readiness report now state method instead of a directory, the four raw logs `SUMMARY.md` already indexed are committed (12 -> 16 files), and `evidence_check.py` fails on the next absolute path that leaves the repository; see §12 |
@@ -252,7 +262,8 @@ committed, the doc must carry the reading, the exact command, and the date it wa
 | 81 | PROB-0033 | no | done 2026-10-27 — baselines taken with `wait_for_registration`; three full-suite runs 527 / 0 / 1; a leaked handler guard caught by both fixed tests; see §10 |
 
 I will take 73, 74, 75 and 79 as far as the evidence allows without asking again; 80 is done (§11);
-79 is done (§12); 76, 77 and 78 are stopped on the owner's decisions and machine, not on analysis.
+79 is done (§12); 76 is done (track 143, 2026-11-06); 77 and 78 are stopped on the owner's
+machine and measurement protocol, not on analysis.
 
 ## 10. Track 81 (executed 2026-10-27, unplanned) — a test baseline that measured the harness's own scheduling
 
@@ -566,9 +577,7 @@ manual builder). PROP-0001 is closed in the ledger.
 
 | id | blocked on | unblocked by |
 | --- | --- | --- |
-| PROB-0005 | an owner decision: replacing the public `headers: HashMap` with an accessor is breaking | the release-shape decision below |
-| PROB-0011 | the same: unifying `&mut self` registration with by-value builders is breaking | the release-shape decision below |
-| release shape | owner: one 0.2 API pass with a migration note, or the API stays frozen | an owner ruling |
+| ~~PROB-0005~~, ~~PROB-0011~~ and the 0.2 release shape | **resolved 2026-11-06 (track 143)**: the owner chose one 0.2 API pass with a migration note, and it shipped | — |
 | PROB-0004 | owner paused the scheduler comparison sweep | the owner resuming it with pre-declared confirm/refute criteria |
 | PROB-0012 | no Linux/macOS host, no WSL/container runtime here | an owner CI runner or a Linux machine; until then every claim stays worded "verified on Windows" |
 | PRR 9 / E1–E9 | no profile names the stage, and the p50 gap vs Actix is unattributed | the owner's measurement protocol (release-vs-release, same session, repeats, rotated order, null arm) |
@@ -657,6 +666,7 @@ Tracks are numbered from 88 because 76–78 are reserved and unexecuted; 88–10
 | 149 | A directory holding an `index.html` was served at both `/assets/app` and `/assets/app/`, so a page reached without its trailing slash resolved every relative reference against the parent directory instead of itself - the listing branch had always `301`-ed that form for exactly this reason, and the two wire tests pinned the page's `200` as intended | no | **done 2026-11-06**: `serve_from_dir` answers the page only at the slash form and `301`s the slashless form through `redirect_to_directory`, after the page is confirmed to exist so a directory with no answer still gets `404`; the two existing wire tests carry the new assertions plus an empty-directory guard, three mutants (no redirect, redirect before the lookup, prefix dropped) were killed, the matrix and readiness report state the rule - suite unchanged at 946 passed / 0 failed / 1 ignored - see the improvement register's track-149 record |
 | 150 | A directory's trailing-slash redirect rebuilt `Location` from the route prefix and segments and dropped the request's query, so `/assets/guide?page=2` and `/assets/app?q=a%20b` were sent to the slash form without their parameters - the listing's redirect had always done this and track 149's page redirect inherited it | no | **done 2026-11-06**: `StaticRequest` carries `query` from `req.query_str` and `redirect_to_directory` appends it verbatim after the directory's slash only when present and non-empty; the unit test gained three cases and the two wire tests now assert the exact `Location` for escaped and empty queries, three mutants (query ignored, `?` for an empty query, query before the slash) were killed, the matrix and readiness report state the rule - suite unchanged at 946 passed / 0 failed / 1 ignored - see the improvement register's track-150 record |
 | 151 | The request path allocated a lowercased `String` for every field-name key and grew a `String` from empty for the request id, so each benchmark request paid five name allocations it did not need | no | **done 2026-11-06**: `HeaderStore` keys are `Cow<'static, str>` interned against a 27-entry table and `next_request_id` writes into a buffer sized for the longest id; measured counted-vs-counted 21.008 -> 16.008 allocs/req and 2153.9 -> 2119.9 B/req at 8 x 3000, six unit tests pin the rules, seven mutants were killed, 36 pins and 43 citation coordinates re-derived; G16 re-priced to 0 allocations on idle keep-alive sockets (10 s three times at 8 and 64 sockets, 30 s once at each) and closed - suite 952 passed / 0 failed / 1 ignored - see the improvement register's track-151 record |
+| 152 | The plan still waited for a release decision that had shipped: the register's G14 read as open work although track 143 merged the header stores, roadmap §5 listed PROB-0011 and PROB-0005 as an unshipped breaking pass and closed with "Decision the owner owns: the release shape", §9 row 76 said "nothing until the release shape is chosen", and §19.5 listed the same three as blocked | no | **done 2026-11-06**: documentation only - G14 is retitled closed with track 151's 31.00 -> 21.008 pricing, the two bullets are struck through with delivered notes, §5 and §9 close with dated statements that the pass shipped, and §19.5's three rows become one struck dated row - suite unchanged at 952 passed / 0 failed / 1 ignored - see the improvement register's track-152 record |
 Two rules bind every track above: a failed gate is recorded as failed rather than smoothed with a
 looser bound, and no performance claim is published that the owner did not measure. Dated and
 historical documents keep their coordinates; only live documents are re-derived.
