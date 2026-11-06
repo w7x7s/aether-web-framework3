@@ -1813,12 +1813,15 @@ impl AetherApp {
             false,
         );
 
-        if tree.options.directory_listing {
-            // A catch-all needs at least one character after the prefix, so the root of the tree
-            // is the one directory the route above can never reach — and the one a developer who
-            // switched listings on is most likely to open. `find` trims trailing slashes, so this
-            // registration answers both `/assets` (with a redirect) and `/assets/` (with the
-            // listing).
+        // A catch-all needs at least one character after the prefix, so the root of the tree is
+        // the one directory the route above can never reach. It needs a route of its own
+        // whenever the tree can answer there: a listing, or the page the operator ships as
+        // `index.html`. The index is read once, here, because the route table is fixed from
+        // this point on.
+        let root_has_index = tree.root.join("index.html").is_file();
+        if tree.options.directory_listing || root_has_index {
+            // `find` trims trailing slashes, so this registration answers both `/assets` (with
+            // a redirect when it lists) and `/assets/`.
             let root_route = if tree.prefix.is_empty() {
                 "/".to_string()
             } else {

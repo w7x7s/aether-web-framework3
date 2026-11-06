@@ -92,8 +92,15 @@ pub(crate) async fn serve_from_dir(
         return Response::status(404, "Not Found");
     };
     if metadata.is_dir() {
+        // A directory that has a page is a page, listing on or off: the flag opts into
+        // publishing the names a directory holds, not into serving the page it already holds.
+        // Checking here rather than inside `serve_directory` is what makes the page reachable
+        // without the listing.
+        if let Some(index) = contained_child(root, &path.join("index.html")).await {
+            return serve_file(root, request, &index, options).await;
+        }
         return if options.directory_listing {
-            serve_directory(root, prefix, request, &path, options).await
+            serve_directory(prefix, request, &path, options).await
         } else {
             // A listing leaks filenames and is a common misconfiguration; it is opt-in.
             Response::status(404, "Not Found")
@@ -106,19 +113,13 @@ pub(crate) async fn serve_from_dir(
     serve_file(root, request, &path, options).await
 }
 
+/// The listing for a directory that holds no page of its own.
 async fn serve_directory(
-    root: &Path,
     prefix: &str,
     request: &StaticRequest<'_>,
     directory: &Path,
     options: StaticDirOptions,
 ) -> Response {
-    // A directory that has a page is a page: an app that ships `index.html` must not have its
-    // home page replaced by a folder view the moment listing is switched on.
-    if let Some(index) = contained_child(root, &directory.join("index.html")).await {
-        return serve_file(root, request, &index, options).await;
-    }
-
     let relative = request.relative.trim_end_matches('/');
     let at_root = relative.is_empty();
     // Relative links in a listing resolve against the final segment, so a directory reached

@@ -1193,6 +1193,61 @@ async fn a_directory_with_an_index_page_is_still_that_page() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// `index.html` is the directory's own page whether or not a listing is on: the flag opts into
+/// publishing the names a directory holds, not into serving the page it already holds. The
+/// listing-off branch is the one that used to answer `404` before looking, and the tree's own
+/// root had no route at all, so both forms of both directories are asked for here.
+#[tokio::test]
+async fn an_index_page_is_served_when_listings_are_off() {
+    let base = temp_dir("index_off");
+    let public = base.join("site");
+    let page_dir = public.join("app");
+    std::fs::create_dir_all(&page_dir).unwrap();
+    std::fs::write(public.join("index.html"), b"<h1>home</h1>").unwrap();
+    std::fs::write(public.join("other.txt"), b"other").unwrap();
+    std::fs::write(page_dir.join("index.html"), b"<h1>app</h1>").unwrap();
+
+    let mut app = AetherApp::new();
+    app.static_dir("/assets", public.clone());
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    for (path, expected) in [
+        ("/assets/app/", "<h1>app</h1>"),
+        ("/assets/app", "<h1>app</h1>"),
+        ("/assets/", "<h1>home</h1>"),
+        ("/assets", "<h1>home</h1>"),
+    ] {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        let page = client.response(true).await;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body, expected.as_bytes(), "{path}");
+        assert_eq!(
+            page.header("Content-Type"),
+            Some("text/html; charset=utf-8"),
+            "{path}"
+        );
+    }
+
+    // Opting out of a listing still means a directory with no page is a `404`, and a file
+    // beside a page is still that file.
+    client
+        .send_request("GET", "/assets/missing/", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(client.response(true).await.status, 404);
+    client
+        .send_request("GET", "/assets/other.txt", &[], b"")
+        .await
+        .unwrap();
+    let file = client.response(true).await;
+    assert_eq!(file.status, 200);
+    assert_eq!(file.body, b"other");
+
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The `.br`/`.gz` siblings are opt-in, chosen by q-value, labelled with `Content-Encoding`, and
 /// the answer carries `Vary` so a cache never replays one encoding as another.
 #[tokio::test]
