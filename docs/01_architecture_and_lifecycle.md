@@ -51,7 +51,9 @@
 - **`aether-core`**: محرك الذاكرة `RequestArena` ومحرك التشخيص `Diagnostic` وأنواع `AetherError`.
 - **`aether-http`**: تراكيب البيانات ونماذج HTTP (الترويسات، محلل HTTP/1.1، حدود الأمان `ServerLimits`، والردود) — لا يحتوي على أي كود HTTP/2، فالترميز يتولاه `h2` والجسر في `aether/src/http2.rs`.
 - **`aether-router`**: محرك التوجيه الراديكسي (Radix Trie) مع دعم المعلمات الديناميكية وفحص الأفعال بـ Bitmask.
-- **`aether-runtime`**: حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP.
+- **`aether-runtime`**: نموذج قديم (legacy prototype) لحلقة اتصال بايتية — لا يستخدمه مسار الخدمة
+  الحقيقي في `AetherApp`، ولا تعتمد عليه `aether` منذ المسار 111؛ يبقى عضو workspace لاختباراته
+  الأربعة فقط.
 - **`aether-middleware`**: معالجات الأمان وCORS وتسجيل الطلبات الموجه للأداء الفائق.
 - **`aether-security`، `aether-websocket`، `aether-openapi`، `aether-scheduler`**: التشفير والتحقق من JWT، محلل إطارات WebSocket (RFC 6455)، مولد OpenAPI v3.1 المشتق من جدول المسارات، والجدولة التكيفية — أربعتها موصولة بواجهة `aether`.
 - **`aether-validation`، `aether-dependency`**: حزمتان داخل الـ workspace لا تعتمد عليهما `aether` بعد المسار 111: الأولى فحص ASCII والبريد بقناع `u64` (كلمة-بكلمة، لا تعليمات متجهية)، والثانية حاوية حقن التبعيات (DAG).

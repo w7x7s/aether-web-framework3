@@ -47,7 +47,7 @@
 | `aether-core` | مخصص الذاكرة السريعة `RequestArena` ومحرك التشخيص `Diagnostic Engine` |
 | `aether-http` | محلل طلبات HTTP/1.1 والردود، والملفات الثابتة — **لا يحتوي أي كود HTTP/2**: الترميز يتولّاه `h2` 0.4 والجسر فوق `ServiceCore` في `aether/src/http2.rs` (انظر «حالة التوصيل» أدناه و§19) |
 | `aether-router` | شجرة المسارات `RadixRouter` مع فحص الأفعال بالـ 64-Bit Bitmask |
-| `aether-runtime` | حلقة أحداث العامل (Worker Event Loop) ومعالجة اتصالات TCP |
+| `aether-runtime` | نموذج قديم (legacy prototype) لحلقة اتصال بايتية — **لا يستخدمه مسار الخدمة في `AetherApp`**: لا تعتمد عليه `aether` منذ المسار 111، ويبقى عضو workspace لاختباراته الأربعة فقط |
 | `aether-middleware` | الترويسات الأمنية، CORS، ومسجل الطلبات الدقيق بالميكروثانية |
 | `aether-security` | التشفير السريع، التحقق من JWT، والمقارنة بزمن ثابت `constant_time_eq` — **موصولة بالواجهة الموحدة منذ المسار 91 (2026-10-28): `aether::{JwtValidator, JwtValidationOptions, VerifiedJwt, constant_time_eq, audit_request_desync}`** |
 | `aether-validation` | التحقق من صحة البريد الإلكتروني والنصوص بقناع `u64` يفحص ثمانية بايتات في كل طلقة (فحص كلمة-بكلمة، لا تعليمات متجهية) — **لا تعتمد عليها `aether`** (مختبَرة داخل `framework/tests` فقط) |

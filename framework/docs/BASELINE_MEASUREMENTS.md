@@ -141,12 +141,13 @@ current):
 | `aether-fuzz` (lib) | 4 |
 | doc tests | 21 over 15 doc runs (`aether` 17, `aether-security` 4) — track 111 took the 16 runs to 14, track 114 took 16 tests to 19, track 143 took 19 to 21: a `no_run` example on `tls_from_files` and the `compile_fail` pin that `RequestContext` has no `headers` field, while the crate's `compile_fail` example runs as a second doctest binary and took its runs from 14 to 15 |
 | integration (`framework/tests/tests` + `framework/scheduler/tests` + crate `tests/`): `http_e2e` 102, `http2_e2e` 86, `nested_routers` 14, `engine` 21, `extractors` 21, `scheduling` 18, `user_middleware` 13, `test_client` 12, `tls_e2e` 12, `streaming` 11, `sim` 9, `handler_exec_semantics` 9, `csrf` 10, `streaming_request` 13, `pump_head_of_line` 8, `extensions_e2e` 8, `openapi_derivation` 8, `http_conformance` 7, `response_exit` 6, `memory_reprice` 4, `facade_wiring` 4, `router_properties` 5, `parser_properties` 4, `bearer_auth` 3, `connection` 4, `secret_rendering` 2, `stress` 2, `policy_extension` 2, `error_reporting` 1, `signed_cookies` 11 | 430 across 30 targets |
-| `aether-runtime`, `aether-validation` | 0 — the two rows this table carried for `aether-serialization` and `aether-observability` left with the crates track 111 deleted |
+| `aether-runtime`, `aether-validation` | 0 lib tests — the runtime crate's four tests are the `connection` integration target counted above; the two rows this table carried for `aether-serialization` and `aether-observability` left with the crates track 111 deleted |
 | **total** | **946 passed / 0 failed / 1 ignored** (495 unit + 430 integration + 21 doc) |
 
 **Analysis**:
 - Test coverage is partial: the crates that the framework actually runs on are covered, while
-  `aether-runtime` and `aether-validation` still have 0 tests (see the table above). `aether-openapi` left that list on 2026-10-31, when track 108 gave it the seven unit tests the table above counts
+  `aether-validation` still has 0 tests and `aether-runtime` has none in its library — its four
+  tests are the `connection` integration target (see the table above). `aether-openapi` left that list on 2026-10-31, when track 108 gave it the seven unit tests the table above counts
 - Critical security tests exist (smuggling, path traversal)
 - Need to add integration tests for full request lifecycle
 
