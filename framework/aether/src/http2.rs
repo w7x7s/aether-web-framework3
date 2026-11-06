@@ -43,7 +43,7 @@ use aether_http::response::{
 };
 use aether_scheduler::JobId;
 
-use crate::app::{HeaderLines, HeaderStore, RequestParts};
+use crate::app::{HeaderStore, RequestParts};
 use crate::request_body::{BodyError, BodyWriter};
 use crate::serve::{Head, PeerWatch, ServeOutcome, ServiceCore, Version};
 use crate::transport::Stream;
@@ -933,7 +933,8 @@ async fn read_body_buffer(
 ///
 /// `None` means more field lines than `max_headers_count`.
 fn header_store(parts: &http::request::Parts, limits: &ServerLimits) -> Option<HeaderStore> {
-    let mut header_multi: HeaderStore = HashMap::with_capacity(parts.headers.len());
+    let mut header_multi =
+        HeaderStore::with_value_capacity(parts.headers.iter().map(|(_, v)| v.len()).sum());
 
     let mut lines = 0usize;
     // `HeaderMap::iter` yields one item per value, so repeated lines are counted individually —
@@ -944,16 +945,14 @@ fn header_store(parts: &http::request::Parts, limits: &ServerLimits) -> Option<H
             return None;
         }
         let key = crate::app::intern_field_name(name.as_str());
-        let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        header_multi.entry(key).or_default().push(value);
+        let value = String::from_utf8_lossy(value.as_bytes());
+        header_multi.push_line(key, &value);
     }
 
     if let Some(authority) = parts.uri.authority().filter(|a| !a.as_str().is_empty()) {
-        // `insert` rather than "only when absent": the authority replaces whatever `Host` lines the
-        // client sent, including duplicates, so exactly one host survives and it is the routed one.
-        let mut lines: HeaderLines = Default::default();
-        lines.push(authority.as_str().to_string());
-        header_multi.insert(crate::app::intern_field_name("host"), lines);
+        // The authority replaces whatever `Host` lines the client sent, including duplicates, so
+        // exactly one host survives and it is the routed one.
+        header_multi.set_line(crate::app::intern_field_name("host"), authority.as_str());
     }
 
     Some(header_multi)
@@ -1482,22 +1481,20 @@ mod tests {
         .expect("inside the line budget");
 
         assert_eq!(
-            multi["x-marker"]
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["first", "second"],
+            multi
+                .get("x-marker")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["first", "second"]),
             "a repeated field line must not be silently merged or dropped"
         );
         assert_eq!(
-            multi["accept"]
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["text/html"]
+            multi
+                .get("accept")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["text/html"])
         );
         assert!(
-            !multi.contains_key("X-Marker"),
+            multi.get("X-Marker").is_none(),
             "keys are stored lowercase, so a handler cannot miss on case"
         );
     }
@@ -1514,8 +1511,10 @@ mod tests {
         .expect("inside the line budget");
 
         assert_eq!(
-            multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["aether-h2.test:8443"]
+            multi
+                .get("host")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["aether-h2.test:8443"])
         );
     }
 
@@ -1534,8 +1533,10 @@ mod tests {
         .expect("inside the line budget");
 
         assert_eq!(
-            multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["aether-h2.test"],
+            multi
+                .get("host")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["aether-h2.test"]),
             "the Host lines the client sent must not survive alongside the routed authority"
         );
     }
@@ -1551,8 +1552,10 @@ mod tests {
         .expect("inside the line budget");
 
         assert_eq!(
-            multi["host"].iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["explicit.test"]
+            multi
+                .get("host")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["explicit.test"])
         );
     }
 
@@ -1584,7 +1587,7 @@ mod tests {
             &ServerLimits::default(),
         )
         .expect("inside the line budget");
-        assert!(!multi.contains_key("host"), "got {:?}", multi.get("host"));
+        assert!(multi.get("host").is_none(), "invented a host");
     }
 
     /// The e2e drain test goes through `TestServer`, where the listener's watchdog is armed with

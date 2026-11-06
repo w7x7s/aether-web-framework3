@@ -424,11 +424,15 @@ impl ServiceCore {
         // a refused request has no page to protect and no cookie to refresh.
         let (csrf_refused, csrf_token, csrf_minted) = match &self.csrf {
             Some(csrf) if rejection.is_none() && !csrf.is_exempt(&parts.path) => {
-                let cookies = header_multi
+                // The CSRF checks take owned lines: the store borrows its values from its own
+                // buffer, and this is the only reader that wants them as `String`s. It runs once
+                // per safe request, on a feature that is off unless an app turns it on.
+                let cookies: Vec<String> = header_multi
                     .get("cookie")
-                    .map_or(&[][..], |lines| lines.as_slice());
+                    .map(|lines| lines.iter().map(str::to_string).collect())
+                    .unwrap_or_default();
                 if is_safe_method(method_enum) {
-                    match csrf.valid_cookie(cookies) {
+                    match csrf.valid_cookie(&cookies) {
                         // Reuse the token already in the browser: two tabs opened before either
                         // response keep one cookie, and a form already on the user's screen
                         // keeps working. Rotating here would invalidate every open form.
@@ -444,10 +448,11 @@ impl ServiceCore {
                         },
                     }
                 } else {
-                    let headers = header_multi
+                    let headers: Vec<String> = header_multi
                         .get(csrf.header_name())
-                        .map_or(&[][..], |lines| lines.as_slice());
-                    if csrf.checks(cookies, headers) {
+                        .map(|lines| lines.iter().map(str::to_string).collect())
+                        .unwrap_or_default();
+                    if csrf.checks(&cookies, &headers) {
                         (false, None, false)
                     } else {
                         // Empty body, no reason, no token echoed, no cookie refreshed: nothing a

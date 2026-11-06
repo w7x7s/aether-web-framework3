@@ -309,29 +309,159 @@ impl AppStateContainer {
     }
 }
 
-/// Field lines received for one header name. Two are inline because a single line is the
-/// overwhelming norm and a doubled field (`Cookie`, `Connection`) is the common exception,
-/// so materialising a request head allocates per line rather than per line plus one `Vec`
-/// per distinct name. `aether-http` already uses `SmallVec` for the borrowed side of the
-/// same data structure.
-pub(crate) type HeaderLines = smallvec::SmallVec<[String; 2]>;
-
 /// The field-name key of the request header store.
 ///
 /// A name the framework compares against — or one essentially every client sends — is interned
-/// as a `&'static str`, so a common request head allocates a value per field line and nothing for
-/// the name. A name outside the table is lowercased into an owned key, which is the behaviour
-/// every request had before the table existed. Measured on the shipped 0.2 tree at 8 connections
-/// x 3000 requests, interned names are worth one allocation per field line on the benchmark
-/// request's four fields (`aether-bench-compare`, `layer_ladder.py`, 2026-11-06).
+/// as a `&'static str`, so the store writes no name bytes and allocates nothing for the key. A name
+/// outside the table is lowercased into an owned key, which is the behaviour every request had
+/// before the table existed. Measured on the shipped 0.2 tree at 8 connections x 3000 requests,
+/// interned names are worth one allocation per field line on the benchmark request's four fields
+/// (`aether-bench-compare`, `layer_ladder.py`, 2026-11-06).
 ///
 /// The key is always ASCII-lowercase, because the table and `to_ascii_lowercase` agree and every
 /// lookup in the framework is by lowercase literal; RFC 9110 §4.2 makes the name
 /// case-insensitive on the wire, so two spellings must resolve to one key.
 pub(crate) type HeaderName = std::borrow::Cow<'static, str>;
 
+/// One field line's range inside [`HeaderStore::values`].
+type LineRange = std::ops::Range<u32>;
+
+/// Distinct field names a [`HeaderStore`] holds before its entry array spills to the heap.
+///
+/// A browser head carries eight to twelve fields, the benchmark request carries four; eight is
+/// the point where the inline array still fits one cache line's worth of entries per field.
+const INLINE_HEADER_FIELDS: usize = 8;
+
 /// Every field line of a request, keyed by lowercase name, in wire order.
-pub(crate) type HeaderStore = HashMap<HeaderName, HeaderLines>;
+///
+/// The head costs at most two heap blocks: one inline entry array, and one `String` holding every
+/// value contiguously. A `HashMap` charged a block for its table on every request — the largest
+/// single site the counted instrument attributed — and a `String` per field line charged one more
+/// for each. Neither is needed at this size: a linear scan of a handful of interned keys is shorter
+/// than the allocation it replaces, and appending the values to one buffer costs one allocation for
+/// the request instead of one per line.
+///
+/// A head above [`INLINE_HEADER_FIELDS`] distinct names spills the entry array to the heap — one
+/// allocation, the same one-block shape the map had.
+#[derive(Default)]
+pub(crate) struct HeaderStore {
+    fields: smallvec::SmallVec<
+        [(HeaderName, smallvec::SmallVec<[LineRange; 2]>); INLINE_HEADER_FIELDS],
+    >,
+    values: String,
+}
+
+impl HeaderStore {
+    /// Reserve the value buffer for `bytes` of field values, so appending them is one allocation.
+    ///
+    /// The frontends know the head's value bytes before they build the store, and reserving them
+    /// exactly means the buffer never grows past the length the request already declared.
+    pub(crate) fn with_value_capacity(bytes: usize) -> Self {
+        Self {
+            fields: smallvec::SmallVec::new(),
+            values: String::with_capacity(bytes),
+        }
+    }
+
+    /// Append a field line, adding the name when this is its first line.
+    pub(crate) fn push_line(&mut self, name: HeaderName, value: &str) {
+        let range = self.append_value(value);
+        match self.field_index(&name) {
+            Some(index) => self.fields[index].1.push(range),
+            None => self.fields.push((name, smallvec::smallvec![range])),
+        }
+    }
+
+    /// Replace every line of `name` with this one, keeping its position in the store.
+    ///
+    /// Used by the HTTP/2 builder, where the routed authority replaces whatever `Host` lines the
+    /// client sent, including duplicates. The replaced bytes stay in the buffer: the store lives
+    /// one request, so compacting them would cost a copy to reclaim memory never reused.
+    pub(crate) fn set_line(&mut self, name: HeaderName, value: &str) {
+        let range = self.append_value(value);
+        match self.field_index(&name) {
+            Some(index) => {
+                self.fields[index].1.clear();
+                self.fields[index].1.push(range);
+            }
+            None => self.fields.push((name, smallvec::smallvec![range])),
+        }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<HeaderLines<'_>> {
+        self.fields
+            .iter()
+            .find(|(key, _)| key.as_ref() == name)
+            .map(|(_, ranges)| HeaderLines {
+                values: &self.values,
+                ranges,
+            })
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, HeaderLines<'_>)> {
+        self.fields.iter().map(|(name, ranges)| {
+            (
+                name.as_ref(),
+                HeaderLines {
+                    values: &self.values,
+                    ranges,
+                },
+            )
+        })
+    }
+
+    fn field_index(&self, name: &HeaderName) -> Option<usize> {
+        self.fields
+            .iter()
+            .position(|(key, _)| key.as_ref() == name.as_ref())
+    }
+
+    fn append_value(&mut self, value: &str) -> LineRange {
+        let start = self.values.len() as u32;
+        self.values.push_str(value);
+        start..self.values.len() as u32
+    }
+}
+
+/// The lines received for one field name, borrowed from a [`HeaderStore`].
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderLines<'a> {
+    values: &'a str,
+    ranges: &'a [LineRange],
+}
+
+impl<'a> HeaderLines<'a> {
+    pub(crate) fn len(self) -> usize {
+        self.ranges.len()
+    }
+
+    pub(crate) fn first(self) -> Option<&'a str> {
+        self.ranges.first().map(|range| self.slice(range))
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = &'a str> {
+        let values = self.values;
+        self.ranges
+            .iter()
+            .map(move |range| &values[range.start as usize..range.end as usize])
+    }
+
+    /// The lines joined by `separator`, which is what RFC 9110 §5.3 means by a repeated field.
+    pub(crate) fn join(self, separator: &str) -> String {
+        let mut joined = String::new();
+        for (index, line) in self.iter().enumerate() {
+            if index > 0 {
+                joined.push_str(separator);
+            }
+            joined.push_str(line);
+        }
+        joined
+    }
+
+    fn slice(self, range: &LineRange) -> &'a str {
+        &self.values[range.start as usize..range.end as usize]
+    }
+}
 
 /// Field names this server reads, plus the ones essentially every client sends.
 ///
@@ -746,13 +876,11 @@ impl RequestContext {
     /// every layer of the server must agree on: middleware, handler and the framework's own
     /// checks all resolve a duplicated field to this line.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.lines_for(name)
-            .and_then(|values| values.first())
-            .map(String::as_str)
+        self.lines_for(name).and_then(|values| values.first())
     }
 
-    /// Every field the request carried, as `(lowercase name, first line)`, in no particular
-    /// order. Repeated lines are reachable through [`Self::header_values`].
+    /// Every field the request carried, as `(lowercase name, first line)`, in wire order.
+    /// Repeated lines are reachable through [`Self::header_values`].
     ///
     /// Names are normalised because RFC 9110 §4.2 makes field names case-insensitive; the wire
     /// casing is not retained, so a proxy that must reproduce it byte-for-byte should read the
@@ -770,7 +898,7 @@ impl RequestContext {
     pub fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.header_multi
             .iter()
-            .map(|(name, lines)| (&**name, lines.first().map(String::as_str).unwrap_or("")))
+            .map(|(name, lines)| (name, lines.first().unwrap_or("")))
     }
 
     /// Every field line received for `name`, in wire order.
@@ -782,17 +910,17 @@ impl RequestContext {
     /// a cookie value or a quoted string).
     pub fn header_values(&self, name: &str) -> Vec<&str> {
         self.lines_for(name)
-            .map(|values| values.iter().map(String::as_str).collect())
+            .map(|values| values.iter().collect())
             .unwrap_or_default()
     }
 
     /// Keys of the multi store are ASCII-lowercase, so a query that is already lowercase
     /// hits directly; only a mixed-case name needs a lowercased `String` to look up.
-    fn lines_for(&self, name: &str) -> Option<&HeaderLines> {
+    fn lines_for(&self, name: &str) -> Option<HeaderLines<'_>> {
         if name.bytes().all(|b| !b.is_ascii_uppercase()) {
             self.header_multi.get(name)
         } else {
-            self.header_multi.get(name.to_ascii_lowercase().as_str())
+            self.header_multi.get(&name.to_ascii_lowercase())
         }
     }
 
@@ -822,7 +950,7 @@ impl RequestContext {
     /// more than once, the first occurrence wins exactly as it does within one field;
     /// [`Self::signed_cookie`] is the accessor that refuses that ambiguity instead of choosing.
     pub fn cookie(&self, name: &str) -> Option<&str> {
-        for line in self.lines_for("cookie")? {
+        for line in self.lines_for("cookie")?.iter() {
             for part in line.split(';') {
                 let trimmed = part.trim();
                 if let Some((k, v)) = trimmed.split_once('=')
@@ -3877,22 +4005,18 @@ impl Router {
 ///
 /// A field value holding a non-UTF-8 byte must stay visible: `httparse` accepts it, and discarding
 /// the whole line would also discard a `close` directive or the `Origin` the CORS decision is made
-/// on. `into_owned` reserves exactly the value's length — the `Display` path `to_string()` takes on
-/// a `Cow` starts from a zero-capacity `String` and grows, charging one or two extra allocations
-/// per line for the same bytes.
+/// on. The lossy `Cow` is copied into the store's single value buffer, which is reserved for the
+/// head's exact value bytes first, so the whole store is one allocation whatever the line count.
 ///
 /// Repeated field lines share one lowercase key and keep wire order inside it, so `Cookie` and
 /// `cookie` are correctly merged and `header()` resolves a duplicated field to its first line
 /// (RFC 9110 §5.2). The name is normalised rather than kept in wire casing: a store keyed by two
 /// spellings would let `X-Dup` and `x-dup` answer differently depending on which accessor asked.
 fn header_store(headers: &[aether_http::header::HeaderView<'_>]) -> HeaderStore {
-    let mut multi: HeaderStore = HashMap::with_capacity(headers.len());
+    let mut multi = HeaderStore::with_value_capacity(headers.iter().map(|h| h.value.len()).sum());
     for h in headers {
-        let owned = String::from_utf8_lossy(h.value).into_owned();
-        multi
-            .entry(intern_field_name(h.name))
-            .or_default()
-            .push(owned);
+        let value = String::from_utf8_lossy(h.value);
+        multi.push_line(intern_field_name(h.name), &value);
     }
     multi
 }
@@ -3932,7 +4056,9 @@ fn parts_from_view(
 /// First field-line value for `name`, in wire order. Keys of the multi map are stored
 /// ASCII-lowercase, so `name` must be given lowercase.
 pub(crate) fn header_first(headers: &HeaderStore, name: &str) -> Option<String> {
-    headers.get(name).and_then(|values| values.first().cloned())
+    headers
+        .get(name)
+        .and_then(|values| values.first().map(str::to_string))
 }
 
 /// Every field line for `name`, joined into the single value RFC 9110 §5.2 says the repeated
@@ -3943,14 +4069,7 @@ pub(crate) fn header_first(headers: &HeaderStore, name: &str) -> Option<String> 
 /// instead would let a client that plants its own `X-Forwarded-For` line decide the answer
 /// before the proxy's appended line is ever looked at.
 pub(crate) fn header_joined(headers: &HeaderStore, name: &str) -> Option<String> {
-    let lines = headers.get(name)?;
-    let mut iter = lines.iter();
-    let mut joined = iter.next()?.clone();
-    for line in iter {
-        joined.push_str(", ");
-        joined.push_str(line);
-    }
-    Some(joined)
+    headers.get(name).map(|lines| lines.join(", "))
 }
 
 /// The connection's buffers are charged for the blocks they reserve as they grow (see
@@ -4448,12 +4567,12 @@ pub(crate) fn header_value_multi<'a>(
     // lowercase literal - every framework caller does - needs no temporary to look it up.
     let hit = match headers.get(name) {
         Some(values) => values,
-        None => headers.get(name.to_ascii_lowercase().as_str())?,
+        None => headers.get(&name.to_ascii_lowercase())?,
     };
-    // One field line is the common case and is already a contiguous string in the store;
+    // One field line is the common case and is already contiguous in the store's value buffer;
     // joining it would copy it for nothing.
     match hit.len() {
-        1 => Some(std::borrow::Cow::Borrowed(&hit[0])),
+        1 => Some(std::borrow::Cow::Borrowed(hit.first().unwrap_or_default())),
         _ => Some(std::borrow::Cow::Owned(hit.join(", "))),
     }
 }
@@ -4805,12 +4924,11 @@ mod tests {
     }
 
     fn multi(pairs: &[(&str, &[&str])]) -> HeaderStore {
-        let mut map: HeaderStore = HashMap::new();
+        let mut map = HeaderStore::default();
         for (name, values) in pairs {
-            map.insert(
-                intern_field_name(name),
-                values.iter().map(|v| (*v).to_string()).collect(),
-            );
+            for value in *values {
+                map.push_line(intern_field_name(name), value);
+            }
         }
         map
     }
@@ -4897,22 +5015,50 @@ mod tests {
     /// `header()` resolving to the first line and `header_values()` returning both depend on.
     #[test]
     fn two_spellings_of_one_name_share_one_store_key() {
-        let mut store: HeaderStore = HashMap::new();
-        store
-            .entry(intern_field_name("Host"))
-            .or_default()
-            .push("a.example".into());
-        store
-            .entry(intern_field_name("HOST"))
-            .or_default()
-            .push("b.example".into());
-        assert_eq!(store.len(), 1);
+        let mut store = HeaderStore::default();
+        store.push_line(intern_field_name("Host"), "a.example");
+        store.push_line(intern_field_name("HOST"), "b.example");
+        assert_eq!(store.iter().count(), 1);
         assert_eq!(header_first(&store, "host").as_deref(), Some("a.example"));
         assert_eq!(
             store.get("host").map(|lines| lines.len()),
             Some(2),
             "both wire lines must survive under the one key"
         );
+    }
+
+    /// A head with more distinct names than the inline array holds spills the entries to the heap;
+    /// every name must still own its own lines, in wire order, after the spill and after a later
+    /// append grows the value buffer. The ranges are offsets into the buffer, so a copied or
+    /// reallocated entry array would otherwise hand one name another name's bytes.
+    #[test]
+    fn a_head_past_the_inline_capacity_still_groups_its_lines() {
+        let mut store = HeaderStore::default();
+        for index in 0..(INLINE_HEADER_FIELDS + 4) {
+            let name = format!("x-field-{index}");
+            store.push_line(intern_field_name(&name), &format!("v{index}"));
+        }
+        // A second line on the first name, after the entry array has spilled.
+        store.push_line(intern_field_name("x-field-0"), "second");
+
+        assert_eq!(store.iter().count(), INLINE_HEADER_FIELDS + 4);
+        assert_eq!(
+            store
+                .get("x-field-0")
+                .map(|lines| lines.iter().collect::<Vec<_>>()),
+            Some(vec!["v0", "second"])
+        );
+        for index in 1..(INLINE_HEADER_FIELDS + 4) {
+            let name = format!("x-field-{index}");
+            let expected = format!("v{index}");
+            assert_eq!(
+                store
+                    .get(&name)
+                    .map(|lines| lines.iter().collect::<Vec<_>>()),
+                Some(vec![expected.as_str()]),
+                "{name} lost its line or took another field's bytes"
+            );
+        }
     }
 
     /// The request-id buffer is sized for the longest id the format can produce, so the write
@@ -5120,7 +5266,7 @@ mod tests {
                 query_str: None,
                 method: Method::Get,
                 param_map: HashMap::new(),
-                header_multi: HashMap::new(),
+                header_multi: HeaderStore::default(),
                 body: Bytes::new(),
                 body_stream: None,
                 request_id: "t".to_string(),
