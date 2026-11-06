@@ -9167,3 +9167,41 @@ No negative survived.
 - Share one `Arc<str>` path between the parts and the log line - refused: it replaces a `String` with a refcounted handle, still one allocation, and adds a pointer chase to the log path.
 
 **What this track does not claim.** No throughput, latency, CPU or memory number: the figures above are allocation counts from the harness's own global allocator counter, agent-run on this Windows box, with Actix measured in the same session; requests-per-second is not used. No claim that the access-log path is cheaper when logging is on - it pays the same one `String` it always did. No claim that every remaining allocation on the counted route is now removed; the gap to Actix is 3.97 allocs/req and the next step, track 151's zero-copy header store, is still open. No cross-platform claim; PROB-0012 still blocks the Linux run.
+
+## Track 156 - the second path copy, in the HTTP/1 buffered loop (2026-11-06)
+
+**What was open.** Track 155 removed the borrow-forced `String` copy of the request path from the shared serving core's `serve` and gated the one copy the access log needs behind `log_path_copy`. The HTTP/1 buffered loop in `app.rs` builds its own `RequestParts` and still did `path: path_str.clone()` while the WebSocket upgrade's `101` access-log line read `&path_str` afterwards — the same defect track 155 fixed one function away. The clone was paid by every buffered request, including the benchmark's `GET /plaintext`, for a line that is off by default; the upgrade line needs the path only when logging is on.
+
+**The fix.** The buffered arm now takes its copy through the same rule: `let log_path = crate::serve::log_path_copy(logger_clone.enabled, &path_str);`, moves `path: path_str` into the parts the router and the handler read, and the `101` log site reads `if let Some(path) = &log_path`. `log_path_copy` is now `pub(crate)` and its doc comment states that both log sites take their copy through it, so the rule has one definition rather than one per loop. With logging off the upgrade log line is skipped exactly as before (`LoggerMiddleware::log` already early-returned when disabled), so no wire behaviour changes.
+
+**Measurement after.** Same instrument, command and denominator as tracks 151 and 155 (8 connections x 3000 requests, `rlbench`'s 200-per-connection warmup inside the counted window, `denom = 25600`, `counting=1`, 0 failures), three runs on the harness rebuilt against this tree:
+
+| arm | allocations/request | bytes/request |
+| --- | --- | --- |
+| Aether, before (track 155 tree) | 14.008164 / 14.007227 / 14.008086 | 2107.885 / 2107.8675 / 2107.8825 |
+| Aether, this tree, run 1 / 2 / 3 | 13.008125 / 13.0071875 / 13.008125 | 2097.89875 / 2097.88125 / 2097.89875 |
+| Actix, same session | 10.0375 | 681.5475 |
+
+One allocation and ten bytes per request left the counted route - the clone's `String` and its capacity for the ten-byte path - and the three runs span 0.001 alloc/req, the instrument's own noise. The gap to Actix is now 2.97 allocs/req (was 3.97). The bytes reading is the allocation's own capacity, the same removal seen from the allocator's side.
+
+**Test.** One new wire test, `websocket_upgrade_answers_101_with_request_logging_on` in `framework/tests/tests/http_e2e.rs`: an app built with `enable_request_logging(false)` (logging on, timing off) serves a `/ws/logged` echo route; the client sends the RFC 6455 sample handshake, the test asserts `101` and the published accept value, then echoes one frame and asserts the same payload returns. That is the path the change touched - the `101` line now reads `log_path` instead of the moved `path_str` - and it proves logging on does not change what the upgrade answers.
+
+**Sensitivity: mutant runs.** Three injections, each killed by exactly the intended test and each restored before the next, with the restored file compared byte-for-byte against a saved copy:
+- Returning from the connection task inside the `101` log block (gating the upgraded session on logging being on) was killed by the new wire test at its echo read: the client saw the `101` and then `ConnectionAborted` instead of a frame.
+- Dropping the `Sec-WebSocket-Accept` line from the handshake was killed by the new wire test's accept-value assertion.
+- Making `log_path_copy` return `None` unconditionally was killed by track 155's `the_request_path_is_copied_only_for_the_access_log` unit test, which pins that the rule copies when logging is on.
+
+No negative survived, and no test was added to pin an allocation: the wire test pins behaviour, the unit test pins the rule, and the allocation is priced by the harness.
+
+**Census.** 959 passed / 0 failed / 1 ignored over 64 `test result:` lines - unit 507 over 19 unit runs (`aether` 106, `aether-http` 117 including 1 ignored), integration 431 across 30 targets (`http_e2e` 103, one more than its 102 for the new test), doc 21 over 15 doc runs - cite 112 citations in 16 live documents over 77 distinct spans and 0 findings, name pass 390 qualified / 1455 bare (36 sheltered by 30 reasons, 10 attributed, 1 exempted), evidence 36 documents, counts 6 documents, govtests 173.
+
+**Coordinates.** The `app.rs` insertions shifted every pinned line below them by six (between the new block and the `101` log site) or eight (below it), and the new test shifted the `http_e2e.rs` pins by forty-nine. Seventeen `PINS` tuples in `cite_check.py` were moved with the document coordinates, not guessed: `app.rs` 2875->2881, 2985->2993, 2994-2998->3002-3006, 3025->3033, 3064->3072, 3065-3073->3073-3081, 3071->3079, 3074->3082, 3076->3084, 3112-3133->3120-3141, 3158->3166, 3965-3967->3973-3975, 4101->4109, 4330->4338, 4379->4387, and `http_e2e.rs` 5225->5274, 5261->5310. The six count documents, both READMEs and `OWNER_VISION.md` were re-derived for 959 / 507 / 431 / `http_e2e` 103 / running 960, and the readiness report's forty-seventh reading records the new lane split; the forty-sixth is kept, reworded only enough that the gate reads one live sentence.
+
+**Refused alternatives.**
+- Keep the clone only for the upgrade log line - refused: that is the allocation, paid by every buffered request for a line that logging off never prints.
+- Compute `log_path` after building the parts from `&parts.path` - refused: it is the same `String` copy at a later line, so it removes no allocation.
+- Remove the `101` log line - refused: it is a real access-log record when logging is on, and track 155's rule already makes it cost nothing when logging is off.
+- Gate the request-id copy the same way - refused here: the id reaches the context and the response header, so it is copied rather than moved; that is track 151's step 5.
+- Fold this into track 155 - refused: 155 was committed and priced; one change one price, and this is the same defect at a second address.
+
+**What this track does not claim.** No throughput, latency, CPU or memory number: the figures above are allocation counts from the harness's own global allocator counter, agent-run on this Windows box, with Actix measured in the same session. No claim that the WebSocket route is benchmarked - the counted route is `GET /plaintext`; the wire test exists because the change touched the upgrade log site, not because the upgrade is on the measured path. No claim that the allocation is gone when logging is on - a logged buffered request still pays the same one `String`. No cross-platform claim; PROB-0012 still blocks the Linux run. The gap to Actix is 2.97 allocs/req and the next measured step, the per-request `tokio::spawn` task box (1 alloc / 640 B, priced by ablation in this campaign), is still open.
