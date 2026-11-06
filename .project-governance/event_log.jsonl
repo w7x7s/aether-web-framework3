@@ -95,3 +95,5 @@
 {"time": "2026-11-04T15:27:23Z", "action": "map_refreshed"}
 {"time": "2026-11-04T16:35:30Z", "action": "done_and_deleted", "id": "PROB-0034", "from": "problems"}
 {"time": "2026-11-04T16:36:32Z", "action": "map_refreshed"}
+{"time": "2026-11-06T13:39:11Z", "action": "done_and_deleted", "id": "PROB-0005", "from": "problems"}
+{"time": "2026-11-06T13:39:12Z", "action": "done_and_deleted", "id": "PROB-0011", "from": "problems"}

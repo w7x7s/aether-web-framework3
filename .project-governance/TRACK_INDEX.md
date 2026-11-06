@@ -7,15 +7,20 @@ section. The index below names, for every track, the file and section that actua
 ## Current state, in reading order
 
 0. `bash gates.sh` — one command runs all eight gates and exits with the truth; run it before
-   believing anything below.
-1. `problems.json` — the four open items, each with the evidence that keeps it open. Two are owner
-   decisions (PROB-0005, PROB-0011), one needs the paused comparison sweep (PROB-0004), one is the
-   unverified platform (PROB-0012). PROB-0009's residual was closed by track 83.
+   believing anything below. The gate logs it writes are the only figures this index trusts.
+1. `problems.json` — the open set, each item carrying the evidence that keeps it open. As of
+   2026-11-06 (track 143) it holds PROB-0004 (the owner-paused comparison sweep) and PROB-0012 (no
+   Linux/macOS run); PROB-0005 and PROB-0011 were closed by the 0.2 release, and PROB-0009's
+   residual was closed by track 83. Read the file, not this sentence, when the sets disagree.
 2. `notes/2026-10-26-remediation-roadmap.md` — the sequenced plan and the gate table (§0).
 3. `notes/2026-10-21-improvement-register.md` — the per-track record (`## Track N`) and the
    concern register (A–G).
 4. `WORKING_CONTEXT.md` — the historical log. The early headings run to `## Active Track 15`;
    `## Last Update` is the last heading, and everything after it is one append-only section.
+
+A stage is finished when it has all four: the ladder run recorded in that section, one
+`## Track N` section in the register, one row in the table below, and — if it closed a problem —
+`done PROB-XXXX`. A stage that skips one of the four is not a stage; it is a note.
 
 ## Where each track is recorded
 
@@ -109,6 +114,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 140 | register heading | `## Track 140`; roadmap §19.7 row 140 - the CSP nonce was drawn in the request prologue, so every framework answer paid an OS-entropy draw and an entropy failure turned a 429/400/403/404 into a 500; the draw now happens only in `MatchResult::Found` behind a reachability predicate, framework answers carry the policy with the nonce expression removed, two existing tests extended (h1 404/429, h2 upgrade 400), two killed mutants, five coordinates and their pins re-derived, census unchanged |
 | 141 | register heading | `## Track 141`; roadmap §19.7 row 141 - a default `static_dir` answered `404` for a directory holding `index.html` because the lookup sat inside the listing branch, and the tree root had no route unless listings were on; the index is served in either mode from the directory resolution, the prefix route now exists when the listing is on or the root ships an index at registration, one wire pin (http_e2e 101 -> 102) red first at `/assets/`, two mutants killed on distinct paths, 21 coordinates and their pins re-derived, census 942 passed / 0 failed / 1 ignored with integration 429 |
 | 142 | register heading | `## Track 142`; roadmap §19.7 row 142 - the HTTP/1 head parser applied the buffered `max_body_bytes` ceiling to a declared `Content-Length` before routing, so a streaming route refused every declared upload over 2 MiB although the h2 frontend and the config both say `max_stream_body_bytes` governs it; the ceiling is now the caller's parameter, the streaming head passes none, and the route's pre-dispatch refusal remains; one unit + one wire pin red first, three killed mutants, nine coordinates re-derived, census 944 passed / 0 failed / 1 ignored |
+| 143 | register heading | `## Track 143`; roadmap §19.7 row 143 - the 0.2 bounded breaking pass closed PROB-0011 (38 `AetherApp` builders now take `self` and return `Self`) and PROB-0005 (one private header store behind `header`, `header_values` and `headers`, the public map removed, both frontends built from it), bumped the workspace to 0.2.0 with all 16 members inheriting it, and added `docs/11_migration_0_1_to_0_2.md`; one `compile_fail,E0609` doctest plus a `no_run` example took the doc lane 19 -> 21 over 15 runs, the count gate learned cargo's merged `compile_fail` doctest binary, 35 citations and 27 pins moved, and the census is 946 passed / 0 failed / 1 ignored with integration 430 and doc 21 |
 
 ## Rule from 2026-10-27
 

@@ -8,22 +8,6 @@
     "type": "problem"
   },
   {
-    "id": "PROB-0005",
-    "title": "RequestContext still owns header field lines twice",
-    "description": "app.rs keeps the public pub headers: HashMap<String,String> plus the private header_multi store. Duplicate-casing and first-line semantics are now consistent (commit 462472d) and values use SmallVec, but true single ownership means replacing the public field with an accessor - breaking for downstream readers, so it needs an owner decision.",
-    "created_at": "2026-10-20T01:32:45Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
-    "id": "PROB-0011",
-    "title": "AetherApp mixes &mut-self route registration with by-value builders, so no configuration can be chained",
-    "description": "get/get_async/post/.. take &mut self and return &mut Self, while tls/tls_from_files/require_tls/listen consume Self. A single expression like AetherApp::new().get(..).tls_from_files(..)? cannot compile (E0507 'cannot move out of a mutable reference'), which is how the freshly written TLS doc snippets were found wrong and had to be rewritten into statement form. Unifying the builder style is a breaking API decision (owner); Axum and Actix both chain.",
-    "created_at": "2026-10-20T19:53:31Z",
-    "status": "open",
-    "type": "problem"
-  },
-  {
     "id": "PROB-0012",
     "title": "Cross-platform parity is a stated requirement but only Windows has actually been built and tested",
     "description": "Every green result in this repository, including the transport/TLS stage, comes from Windows 10.0.26200 x64 (MSVC). This host has no WSL and no container runtime, so Linux has never run cargo test or cargo build --release here, and macOS never at all. Recorded as an open verification gap, not a failure: the new layer has no platform cfg (the only one in tls.rs/transport.rs is #[cfg(test)]) and depends on rustls + ring + tokio-rustls, which is an argument for portability rather than evidence of it. Also unverified on Linux: whether the graceful-shutdown reasoning in transport::refuse (written against Windows RST behaviour) and the tokio peek semantics hold identically. 2026-10-27 update: the typing half advanced. `cargo check -p <crate> --target x86_64-unknown-linux-gnu` exits 0 for eleven of the thirteen library crates (core, http, router, runtime, middleware, validation, serialization, dependency, openapi, observability, scheduler). The two that fail (security, websocket) fail inside `ring v0.17.14`'s build script for want of `x86_64-linux-gnu-gcc`, identically with `--no-default-features`, so the blocker is a cross C toolchain and not this repository's code. Re-checked on this host the same day: no docker, no podman, no WSL. The status is unchanged because nothing has executed on Linux yet, and no document may say otherwise.",

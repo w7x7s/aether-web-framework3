@@ -23,8 +23,12 @@ exception to the rules above or to the owner rulings recorded in `OWNER_VISION.m
 2. Inspect `OWNER_VISION.md` and active tasks in `requirements.json`.
 3. Implement active requirements one by one.
 4. When a requirement is completed and verified, mark it done: `python3 .project-governance/tools/project_governance_bootstrap.py done REQ-XXXX`
-5. Automatically add user feature requests or bugs to governance using `new requirement` or `new problem`.
-6. There is one ledger per repository. The tool finds it by walking up from the current directory and
+5. Close a stage in all four places, in this order: the ladder run (`bash gates.sh`, result attached
+   to the record), one `## Track N` section in `notes/2026-10-21-improvement-register.md`, one row in
+   `TRACK_INDEX.md`, and `done PROB-XXXX` for every problem the stage closed. A stage missing one of
+   the four is a note, not a stage; `status` is the read that shows which ones are still open.
+6. Automatically add user feature requests or bugs to governance using `new requirement` or `new problem`.
+7. There is one ledger per repository. The tool finds it by walking up from the current directory and
    prints `[LEDGER] using <root>` to stderr when that walk changes the target, so commands run from any
    subdirectory read and write the repository's ledger instead of minting a parallel ID space
    (PROB-0025). `init` is only for a repository that has no ledger yet: it refuses with `[ERROR]` and
