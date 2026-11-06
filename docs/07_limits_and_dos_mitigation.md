@@ -109,9 +109,11 @@ let permit = tokio::select! {
 إذا تجاوزت الترويسات 8 KB، يتم الرد بـ `431 Request Header Fields Too Large`.  
 هناك حدّان مطبَّقان ولا يجوز قراءة أحدهما مكان الآخر:
 - **المفكوك (decoded):** المحلّل يفحص حجم الجسم بعد فك الترميز ضد `max_body_bytes` (2 MB
-  افتراضياً) — للـ `Content-Length` المعلن (`framework/http/src/parser.rs:449`) ولل chunked
-  التراكمي (`framework/http/src/parser.rs:1042`، `:1059`)، وللـ DATA على HTTP/2
-  (`framework/aether/src/http2.rs:893`).
+  افتراضياً) — للـ chunked التراكمي (`framework/http/src/parser.rs:1067`، `:1084`)، وللـ DATA على
+  HTTP/2 (`framework/aether/src/http2.rs:893`). أما `Content-Length` المعلن فيُرفض ضد السقف الذي
+  يسمّيه المنفذ: المسارات المخزَّنة (buffered) تفحصه ضد `max_body_bytes`
+  (`framework/http/src/parser.rs:465`)، ومنفذ البثّ لا يفرض سقفاً عند قراءة الـ head لأن السقف
+  قرارٌ يُعرف بعد التوجيه، فيطبّق المسار `max_stream_body_bytes` (64 MB افتراضياً) قبل الإرسال.
 - **الأسلاك (wire):** HTTP/1.1 يرفض قبل ذلك بمجرد أن يتجاوز عدد البايتات التي استلمها المقبس
   مجموع الحدّين: `conn_buf.len() + n > max_header_bytes + max_body_bytes` = 2,105,344
   (`framework/aether/src/app.rs:3064`) فيُجاب `413` مع `Connection: close` ويُغلق الاتصال قبل

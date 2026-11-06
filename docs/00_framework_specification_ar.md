@@ -37,7 +37,7 @@
 └───────────────────┬─────────────────────┘
                     ▼
 ┌─────────────────────────────────────────┐
-│ 3. محلل الطلب بدون نسخ (Incremental)    │  -> `parse_request_incremental` (`framework/http/src/parser.rs:725`) بمطابقة RFC 9112 وحظر Request Smuggling
+│ 3. محلل الطلب بدون نسخ (Incremental)    │  -> `parse_request_incremental` (`framework/http/src/parser.rs:748`) بمطابقة RFC 9112 وحظر Request Smuggling
 └───────────────────┬─────────────────────┘
                     ▼
 ┌─────────────────────────────────────────┐

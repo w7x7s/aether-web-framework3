@@ -217,7 +217,7 @@ PINS: tuple[Pin, ...] = (
     ),
     Pin(
         "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
-        r"`tests/streaming_request\.rs` \((\d+), two of them",
+        r"`tests/streaming_request\.rs` \((\d+), three of them",
         "target",
         ("streaming_request",),
     ),

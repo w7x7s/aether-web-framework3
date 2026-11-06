@@ -266,7 +266,7 @@ NAME_EXCEPTIONS: dict[tuple[str, str], str] = {
 # called out in their comment.
 PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/00 - the incremental parser's entry point.
-    ("framework/http/src/parser.rs", 725, 725): r"pub fn parse_request_incremental",
+    ("framework/http/src/parser.rs", 748, 748): r"pub fn parse_request_incremental",
     # docs/00 - where the connection loop calls that parser.
     ("framework/aether/src/app.rs", 2616, 2616): r"let parse_result = match aether_http::parser::parse_request_incremental\(",
     # docs/00, docs/07 - the receive read: the shorter of the idle bound and what is left of the
@@ -338,13 +338,13 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # docs/03 - turning that bitmask into an `Allow` header value.
     ("framework/router/src/trie.rs", 64, 64): r"pub fn bitmask_to_allow_header\(bitmask: u64\) -> String \{",
     # docs/04 - the smuggling checks over Content-Length and Transfer-Encoding.
-    ("framework/http/src/parser.rs", 370, 452): (
+    ("framework/http/src/parser.rs", 382, 468): (
         r"let mut headers = HeaderMap::new\(\);",
         r"^ {4}\}$",
     ),
     # docs/04 - the CL.TE unit test whose line the page cites; pinned on the `fn` line because a
     # `let limits = ServerLimits::default();` body line is not unique in this file.
-    ("framework/http/src/parser.rs", 1107, 1107): r"fn test_smuggling_cl_te_conflict_rejected\(\) \{",
+    ("framework/http/src/parser.rs", 1132, 1132): r"fn test_smuggling_cl_te_conflict_rejected\(\) \{",
     # docs/04, docs/10 - HMAC verification, constant time by construction of `ring`.
     ("framework/security/src/jwt.rs", 123, 123): r"hmac::verify\(&self\.key, signed_data, &sig_bytes\)",
     # docs/04, docs/10 - the project's own constant-time comparison helper.
@@ -387,13 +387,16 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
         r"let permit = tokio::select! \{",
         r"^ {12}\};$",
     ),
-    # docs/07 - the declared-length bound.
-    ("framework/http/src/parser.rs", 449, 449): r"cl > limits\.max_body_bytes",
+    # docs/07 - the declared-length bound. The comparison is against the ceiling the *entry point*
+    # names: the buffered callers pass `max_body_bytes`, the streaming one passes none because the
+    # route applies `max_stream_body_bytes`. Pinned on `declared_body_ceiling`, not on a limit
+    # field, so a future edit cannot restore the buffered ceiling without moving this pin.
+    ("framework/http/src/parser.rs", 465, 465): r"cl > declared_body_ceiling",
     # docs/07 - the per-chunk DATA bound on chunked framing.
-    ("framework/http/src/parser.rs", 1042, 1042): r"size > limits\.max_body_bytes as u64",
+    ("framework/http/src/parser.rs", 1067, 1067): r"size > limits\.max_body_bytes as u64",
     # docs/07 - the cumulative bound; this one line is generic, so the pin's line is the coordinate
     # and `checked_add` at 659-661 is what makes it cumulative. Keep the pair when editing.
-    ("framework/http/src/parser.rs", 1059, 1059): r"^\s*> limits\.max_body_bytes$",
+    ("framework/http/src/parser.rs", 1084, 1084): r"^\s*> limits\.max_body_bytes$",
     # docs/07 - the h2 DATA bound that mirrors it.
     ("framework/aether/src/http2.rs", 893, 893): r"buf\.len\(\) \+ chunk\.len\(\) > limits\.max_body_bytes",
     # docs/09 - the error-to-response contract, including the three deliberate omissions and the
@@ -431,7 +434,7 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     # `aether-http`'s own tests: the runtime crate's exported worker loop and the fuzz oracle.
     # The bitmask line the O(1) method test compiles to.
     ("framework/runtime/src/worker.rs", 32, 32): r"RequestView::parse\(&conn_buf, &limits\)",
-    ("framework/fuzz/src/lib.rs", 87, 87): r"match RequestView::parse\(data, &limits\) \{",
+    ("framework/fuzz/src/lib.rs", 86, 86): r"match RequestView::parse\(data, &limits\) \{",
     ("framework/router/src/node.rs", 43, 43): r"allowed_methods & method\.bitmask\(\)",
     # FEATURE_COMPLETENESS_MATRIX - the four shapes of the typed-error mapping, and the 5xx
     # `error_detail` the reporter path depends on.

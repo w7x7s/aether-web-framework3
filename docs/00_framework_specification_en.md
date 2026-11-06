@@ -39,7 +39,7 @@ Aether executes requests along an explicit, non-blocking asynchronous pipeline d
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
-│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:725`): RFC 9112 validation & Smuggling defense
+│ 3. Zero-Copy Incremental Parser         │  -> `parse_request_incremental` (`framework/http/src/parser.rs:748`): RFC 9112 validation & Smuggling defense
 └─────────────────┬───────────────────────┘
                   ▼
 ┌─────────────────────────────────────────┐
