@@ -1708,13 +1708,21 @@ async fn a_refused_preflight_still_varies_on_the_fields_that_decided_it() {
 /// A CSP nonce is only worth anything if the header and the markup carry the *same* value: a
 /// policy that names one nonce and a page that renders another blocks the page's own script.
 /// This is the end-to-end claim — one value drawn by the server, substituted into the header,
-/// and reachable by the handler.
+/// and reachable by the handler — and its other half: an answer that renders no markup draws
+/// nothing, so its policy goes out with the nonce expression removed.
 #[tokio::test]
 async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
     let mut app = AetherApp::new();
     app.enable_security_headers_with(SecurityHeadersMiddleware {
         content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
         ..SecurityHeadersMiddleware::default()
+    });
+    // Three requests are let through; the fourth is the limiter's refusal. Both framework answers
+    // below exercise the path that runs before a handler.
+    app.enable_rate_limit(RateLimitConfig {
+        burst: 3,
+        per: Duration::from_secs(60),
+        max_clients: 16,
     });
     app.get("/page", |req: RequestContext| {
         let nonce = req
@@ -1751,6 +1759,27 @@ async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
         )
     }
 
+    /// A framework answer renders no markup that could carry a nonce, so none is drawn: the
+    /// policy still goes out, with the source expression removed rather than filled or left as
+    /// an empty-and-therefore-ignored one.
+    async fn fetch_framework_answer(client: &mut Client, path: &str, status: u16) {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        let response = client.response(true).await;
+        assert_eq!(response.status, status);
+        let policy = response
+            .header("Content-Security-Policy")
+            .expect("a framework answer carries the configured policy too")
+            .to_string();
+        assert!(
+            !policy.contains("nonce-"),
+            "no handler ran, yet the policy names a nonce: {policy}"
+        );
+        assert_eq!(policy, "default-src 'self'; script-src 'self'");
+    }
+
+    // A path no route matched: the 404 is written by the router, never dispatched.
+    fetch_framework_answer(&mut client, "/missing", 404).await;
+
     let (first_nonce, first_body) = fetch(&mut client).await;
     assert_eq!(first_nonce.len(), 22, "16 random bytes as base64url");
     assert_eq!(
@@ -1767,6 +1796,10 @@ async fn a_csp_nonce_reaches_the_handler_and_the_header_that_authorises_it() {
         second_body,
         format!("<script nonce=\"{second_nonce}\">go()</script>")
     );
+
+    // The limiter's refusal is written before the handler on a route that exists. It must be the
+    // 429 the limiter decided, not a 500 from the nonce draw: the draw happens after it.
+    fetch_framework_answer(&mut client, "/page", 429).await;
 
     server.stop().await;
 }

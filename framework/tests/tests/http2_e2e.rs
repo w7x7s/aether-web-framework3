@@ -960,6 +960,13 @@ async fn a_websocket_route_reached_over_h2_answers_400() {
     let chain_runs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&chain_runs);
     let mut app = build_app(None);
+    // A policy that asks for a nonce makes the same "no chain ran" claim observable on the wire:
+    // a nonce is drawn only where a handler can render it, so this refusal must carry the policy
+    // with the source expression removed.
+    app.enable_security_headers_with(SecurityHeadersMiddleware {
+        content_security_policy: Some("default-src 'self'; script-src 'self' 'nonce-{nonce}'"),
+        ..SecurityHeadersMiddleware::default()
+    });
     app.use_middleware(move |req: RequestContext, next: Next| {
         let counted = Arc::clone(&counted);
         async move {
@@ -996,6 +1003,14 @@ async fn a_websocket_route_reached_over_h2_answers_400() {
         0,
         "the HTTP/2 refusal must come from the transport gate, before the middleware chain"
     );
+    let policy = response
+        .header("content-security-policy")
+        .expect("the refusal carries the configured policy");
+    assert!(
+        !policy.contains("nonce-"),
+        "no chain ran, yet the policy names a nonce: {policy}"
+    );
+    assert_eq!(policy, "default-src 'self'; script-src 'self'");
 
     client.close().await;
     server.stop().await;

@@ -341,25 +341,6 @@ impl ServiceCore {
             }
         };
 
-        // A policy that names `{nonce}` gets one fresh value per request, drawn before dispatch so
-        // the handler can render it onto its tags and the response header can name the same value.
-        // An app whose policy does not ask for one pays nothing: no draw, no extension, no clone.
-        let csp_nonce: Option<CspNonce> = match &self.security {
-            Some(s) if s.needs_nonce() => match CspNonce::generate() {
-                Ok(nonce) => Some(nonce),
-                // No OS entropy means no unpredictable token, and a guessable nonce is worse
-                // than an error page: it makes the policy look enforced while allowing injected
-                // markup. Refuse the request instead of serving a page that claims protection.
-                Err(_) => {
-                    return ServeOutcome::Response {
-                        response: Response::status(500, "Internal Server Error"),
-                        close_after_response,
-                    };
-                }
-            },
-            _ => None,
-        };
-
         // 2. Route match against the radix trie.
         let mut match_result = self.router.find(method_enum, &path_str);
 
@@ -393,8 +374,9 @@ impl ServiceCore {
         // so a request they refuse never reaches a handler, a static file, or the WebSocket
         // upgrade path. The route match above is the one routing work a refusal still pays for:
         // it is a deterministic, side-effect-free lookup whose result the CORS, OPTIONS and
-        // dispatch branches below all reuse. A configured CSP nonce is drawn above it as well,
-        // because a refused response carries the policy header too. Among the checks the order is
+        // dispatch branches below all reuse. No CSP nonce is drawn for a refusal: no dispatched
+        // markup can name one, so the policy goes out with its nonce expression removed. Among the
+        // checks the order is
         // by cost: the host allow-list is a header comparison, the limiter takes a lock, and CSRF
         // is the only one that does cryptographic work — verifying the cookie's HMAC and, on a
         // safe request without one, minting a token from OS entropy. A request the two cheaper
@@ -577,6 +559,14 @@ impl ServiceCore {
             _ => None,
         };
 
+        // A policy that names `{nonce}` gets a fresh value only where a handler is about to run,
+        // because only dispatched markup can render it. Every answer the framework writes on its
+        // own — a security refusal, a routing 404 or 405, a preflight, the generic OPTIONS, an
+        // upgrade the frontend forbids — skips the OS-entropy draw and goes out with the nonce
+        // expression removed (the middleware's documented fail-closed rendering). An app whose
+        // policy names no placeholder pays nothing either way.
+        let mut csp_nonce: Option<CspNonce> = None;
+
         let is_preflight = preflight.is_some();
         let mut response = if let Some(r) = rejection
             .or(asterisk_options)
@@ -588,6 +578,30 @@ impl ServiceCore {
         } else {
             match match_result {
                 MatchResult::Found { handler_id, params } => {
+                    // Only two answers this branch writes are not dispatched: a WebSocket route's
+                    // 405, and an upgrade the frontend forbids (the h2 400). Neither has a chain
+                    // or a handler that could render a nonce. On HTTP/1.1 a GET without upgrade
+                    // fields does reach the chain, so its 400 is a dispatched answer.
+                    let reaches_dispatch = !self.ws_handlers.contains_key(&handler_id)
+                        || (method_enum == Method::Get && allows_upgrade);
+                    if reaches_dispatch
+                        && let Some(security) = &self.security
+                        && security.needs_nonce()
+                    {
+                        csp_nonce = match CspNonce::generate() {
+                            Ok(nonce) => Some(nonce),
+                            // No OS entropy means no unpredictable token, and a guessable nonce is
+                            // worse than an error page: it makes the policy look enforced while
+                            // allowing injected markup. Refuse the request instead of serving a
+                            // page that claims protection.
+                            Err(_) => {
+                                return ServeOutcome::Response {
+                                    response: Response::status(500, "Internal Server Error"),
+                                    close_after_response,
+                                };
+                            }
+                        };
+                    }
                     let mut param_map = HashMap::with_capacity(params.len());
                     for p in params {
                         // Routing stays on the raw path so `%2F` cannot change segment
