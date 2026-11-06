@@ -8864,3 +8864,24 @@ The version is `0.2.0` in `framework/Cargo.toml:24` (`[workspace.package]`), and
 - Add the figure to the counts gate so a future drift is caught - refused for this track: the gate pins six named sentences, and widening it to every count in every document is a gate-design change, not a one-line correction; the unpinned-count audit remains a stated limit.
 
 **What this track does not claim.** No code, test, performance or cross-platform claim. The search covered the literal اليوم only; a stale count stated without that word, or a current claim in another language, can still be live.
+
+## Track 146 - the same audit's English "today" was a stale workspace count (2026-11-06)
+
+**What was open.** Track 145 scanned the corpus for the Arabic اليوم only, and its record says so. The live documents also use the English word. Reading every `today` in the 28 live documents found one count claim: `SCHEDULING_COMPARISON.md` said "the workspace is **50 `test result:` lines / 474 tests** today (2026-10-23, response-block pricing)", a sentence whose own parenthetical date contradicts "today". The current tree measures 64 `test result:` lines and 946 tests. The other eight occurrences are behavioural or historical - the scheduler design's engine comparison, the deployment note on cleartext h2, the final report's HTTP/1.1 recommendation, the readiness report quoting a closed issue title, the ADR's routing note, and two statements inside the dated `BASELINE-2026-10-19.md` snapshot - and none states a count.
+
+**The fix.** One sentence in `framework/docs/SCHEDULING_COMPARISON.md`, documentation only; no code, test, citation pin or source coordinate changed. The sentence now reads 50 lines / 474 tests as a 2026-10-23 reading and 64 lines / 946 tests as a 2026-11-06 reading, so the paragraph keeps its point - that its earlier figures drifted and must be re-derived - without claiming the old number for the current tree.
+
+**Test.** No test was added; the claim is a count and its evidence is the run. `cargo test -p aether-scheduler` printed 57 passed over seven test targets plus an empty doc-test target, which matches the paragraph's own "57 tests green across 8 targets" (seven plus doc-tests). The full ladder held the pinned figures: 946 passed / 0 failed / 1 ignored over 64 `test result:` lines, `cite` 112 citations in 16 live documents over 77 spans with 0 findings, `counts` 6 documents with 0 findings, `govtests` 173 tests OK, and `validate` exiting 1 on exactly its four pinned findings.
+
+**Census.** Unchanged: 946 / 0 / 1, cite 112 / 16 / 77 / 0, name pass 390 qualified / 1455 bare (36 sheltered by 30 reasons, 10 attributed, 1 exempted), 0 findings. The edit names no product symbol, so the name pass did not move.
+
+**Documents and pins.** One sentence of `SCHEDULING_COMPARISON.md`; no pin, coordinate or counts-gate sentence moved, because every pinned figure was already correct.
+
+**Gate history.** One ladder ran after the edit: `fmt`, `clippy`, `tests`, `cite`, `evidence`, `counts` and `govtests` all passed, and `validate` exited 1 on exactly its four pinned findings.
+
+**Refused alternatives.**
+- Replace the 50 / 474 reading with only the current 64 / 946 - refused: the paragraph's purpose is to show that its predecessor figures drifted, and a single current figure would erase the evidence.
+- Add the workspace total to the counts gate - refused for the same reason as track 145: widening the six-sentence pin set to every count in every document is a gate-design change, not a one-line correction.
+- Treat every "today" as a count claim - refused: eight of the nine are behavioural or inside a dated snapshot, and rewording them would make dated records into different records.
+
+**What this track does not claim.** No code, test, performance or cross-platform claim. The scan covered the Arabic اليوم (track 145) and the English `today` in full; a stale count stated with "currently", "now" or no time word at all can still be live.
