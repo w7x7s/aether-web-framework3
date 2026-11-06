@@ -9,7 +9,7 @@ section. The index below names, for every track, the file and section that actua
 0. `bash gates.sh` — one command runs all eight gates and exits with the truth; run it before
    believing anything below. The gate logs it writes are the only figures this index trusts.
 1. `problems.json` — the open set, each item carrying the evidence that keeps it open. As of
-   2026-11-06 (track 143) it holds PROB-0004 (the owner-paused comparison sweep) and PROB-0012 (no
+   2026-11-06 (track 144) it holds PROB-0004 (the owner-paused comparison sweep) and PROB-0012 (no
    Linux/macOS run); PROB-0005 and PROB-0011 were closed by the 0.2 release, and PROB-0009's
    residual was closed by track 83. Read the file, not this sentence, when the sets disagree.
 2. `notes/2026-10-26-remediation-roadmap.md` — the sequenced plan and the gate table (§0).
