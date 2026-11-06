@@ -1,6 +1,6 @@
 # Aether 0.2 — migrating from 0.1
 
-0.2 is a breaking release with two public API changes. Both fail at compile time, and neither changes
+0.2 is a breaking release with two public API breaks. Both fail at compile time, and neither changes
 what the server sends on the wire.
 
 الخلاصة بالعربية: (١) دوال التسجيل على `AetherApp` صارت تأخذ `self` وتُرجع `Self`، فالسلسلة أو
@@ -66,11 +66,11 @@ let app = AetherApp::new().group("/api", |g| {
 
 ## 2. `RequestContext` has one private header store
 
-In 0.1 `RequestContext` exposed `pub headers: HashMap<String, String>`, keyed by the wire casing of
-the first field line, beside a private store that held every repeated line and that `header()` /
-`header_values()` actually read. A middleware could mutate the public map, and those writes were
-visible to a later handler but not to the framework's own decisions — the two-store defect registered
-as PROB-0005.
+In 0.1 `RequestContext` exposed `pub headers: HashMap<String, String>` beside a private store that
+held every repeated line and that `header()` / `header_values()` actually read. Its key casing was
+frontend-dependent: HTTP/1 kept the first field line's casing, HTTP/2 lowercased the name, so
+`get("X-Id")` matched over HTTP/1 and not over HTTP/2. A middleware could mutate that map, and
+those writes reached a later handler but not the framework's own decisions — PROB-0005.
 
 In 0.2 the field is gone. One store holds every line under a lowercase name, and three read-only
 accessors expose it:
@@ -80,6 +80,9 @@ accessors expose it:
 | `header(name)` | the first field line for `name`, case-insensitive, as `Option<&str>` |
 | `header_values(name)` | every field line for `name`, in wire order, as `Vec<&str>` |
 | `headers()` | every field as `(lowercase name, first line)`, in no particular order |
+
+`headers()` is new in 0.2: 0.1 had no enumeration accessor, only the public map and the two
+name lookups. It is an addition, not one of the two breaks.
 
 There is no mutable counterpart. A guard that used to rewrite the request refuses by returning a
 response instead. Per-request data that is not a header belongs in the extension map:

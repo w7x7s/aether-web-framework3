@@ -1041,9 +1041,9 @@ Behavioral changes (not signature breaks) that embedders must know:
   runtime's active worker count with a note when it differs from the configured one.
 - Response `Connection: close` is emitted once, not twice.
 - `RequestContext::header()` returns the first field line; `header_values()` returns every line
-  of a name in wire order, and `headers()` enumerates one lowercase `(name, first line)` pair per
-  field. The 0.1 public map keyed by wire casing is gone; a middleware that must hand a decision
-  to the handler uses `extensions_mut()`, which no framework check reads.
+  of a name in wire order, and `headers()` (new in 0.2) enumerates one lowercase `(name, first
+  line)` pair per field. The 0.1 public map is gone — wire-cased on HTTP/1, lowercase over HTTP/2;
+  a middleware hands a decision to the handler via `extensions_mut()`, which no framework check reads.
 - Static handlers now answer satisfiable `Range` requests with 206 and unsatisfiable ones with
   416 instead of always returning 200.
 - `framework/middleware/src/timeout.rs` (unreferenced, uncompilable dead file) was deleted
