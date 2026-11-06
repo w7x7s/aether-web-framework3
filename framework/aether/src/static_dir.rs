@@ -65,6 +65,10 @@ pub(crate) struct StaticRequest<'a> {
     /// request end in a slash": a router that matches `/dir/` and `/dir` to the same route
     /// reports the same capture for both, and only the raw path keeps the distinction.
     pub path: &'a str,
+    /// The raw query string, with no leading `?`. A directory redirect carries it across: it is
+    /// what the client asked for, and dropping it silently changes the resource the slash form
+    /// then represents.
+    pub query: Option<&'a str>,
     pub if_none_match: Option<&'a str>,
     pub if_range: Option<&'a str>,
     pub range: Option<&'a str>,
@@ -102,7 +106,7 @@ pub(crate) async fn serve_from_dir(
             // against the parent instead, where every one of them is a different (and usually
             // missing) resource. This is the same rule a listing follows, applied to the page.
             if !request.path.ends_with('/') {
-                return redirect_to_directory(prefix, request.relative);
+                return redirect_to_directory(prefix, request.relative, request.query);
             }
             return serve_file(root, request, &index, options).await;
         }
@@ -132,7 +136,7 @@ async fn serve_directory(
     // Relative links in a listing resolve against the final segment, so a directory reached
     // without its trailing slash answers a redirect instead of a page whose links all miss.
     if !request.path.ends_with('/') {
-        return redirect_to_directory(prefix, relative);
+        return redirect_to_directory(prefix, relative, request.query);
     }
 
     let listing = match read_listing(directory, options).await {
@@ -429,9 +433,12 @@ fn render_listing(display: &str, entries: &[ListingEntry], at_root: bool) -> Str
 /// The trailing-slash redirect for a directory.
 ///
 /// `Location` is rebuilt from the route prefix and the request's own segments, so the only bytes
-/// that reach the header from the request are percent-encoded segments — never the raw URI, and
-/// never a CR or LF that would end the field early.
-fn redirect_to_directory(prefix: &str, relative: &str) -> Response {
+/// that reach the header from the target's path are percent-encoded segments — never a raw path,
+/// and never a CR or LF that would end the field early. The query is the one part copied
+/// verbatim: both frontends produce it from a request target that cannot carry a control
+/// character, and decoding then re-encoding it would change what it means (`a%20b` would become
+/// `a%2520b`). An empty query is not a query, so `?` alone is never published.
+fn redirect_to_directory(prefix: &str, relative: &str, query: Option<&str>) -> Response {
     let encoded: Vec<String> = relative
         .split('/')
         .filter(|segment| !segment.is_empty())
@@ -443,6 +450,10 @@ fn redirect_to_directory(prefix: &str, relative: &str) -> Response {
     location.push_str(&encoded.join("/"));
     if !encoded.is_empty() {
         location.push('/');
+    }
+    if let Some(query) = query.filter(|query| !query.is_empty()) {
+        location.push('?');
+        location.push_str(query);
     }
     let mut response = Response::status(301, "Moved Permanently");
     response.add_header("Location", location);
@@ -564,17 +575,25 @@ mod tests {
 
     #[test]
     fn a_redirect_names_the_directory_once() {
-        let redirect = |prefix: &str, relative: &str| {
-            redirect_to_directory(prefix, relative)
+        let redirect = |prefix: &str, relative: &str, query: Option<&str>| {
+            redirect_to_directory(prefix, relative, query)
                 .headers
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("location"))
                 .map(|(_, value)| value.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(redirect("/assets", "guide"), "/assets/guide/");
-        assert_eq!(redirect("/assets", "a b/c"), "/assets/a%20b/c/");
-        assert_eq!(redirect("/assets", ""), "/assets/");
+        assert_eq!(redirect("/assets", "guide", None), "/assets/guide/");
+        assert_eq!(redirect("/assets", "a b/c", None), "/assets/a%20b/c/");
+        assert_eq!(redirect("/assets", "", None), "/assets/");
+        // The query is carried verbatim, after the directory's slash; an empty one is dropped
+        // rather than published as a bare `?`.
+        assert_eq!(
+            redirect("/assets", "guide", Some("q=a%20b&x=1%2Fy")),
+            "/assets/guide/?q=a%20b&x=1%2Fy"
+        );
+        assert_eq!(redirect("/assets", "", Some("page=2")), "/assets/?page=2");
+        assert_eq!(redirect("/assets", "guide", Some("")), "/assets/guide/");
     }
 
     #[test]

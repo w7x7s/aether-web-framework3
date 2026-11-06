@@ -1138,13 +1138,15 @@ async fn directory_listing_is_opt_in_and_never_widens_the_resolver() {
 
     // Reached without its trailing slash, a directory redirects: every relative link on a
     // listing resolves against the final segment, and that segment is empty only after `/`.
+    // The query travels with it, unchanged: it is part of what the client asked for, and
+    // re-encoding or dropping it would change the listing (or page) that finally answers.
     client
-        .send_request("GET", "/assets/guide", &[], b"")
+        .send_request("GET", "/assets/guide?page=2", &[], b"")
         .await
         .unwrap();
     let redirect = client.response(true).await;
     assert_eq!(redirect.status, 301);
-    assert_eq!(redirect.header("Location"), Some("/assets/guide/"));
+    assert_eq!(redirect.header("Location"), Some("/assets/guide/?page=2"));
 
     for hostile in [
         "/assets/%2e%2e/secret.txt",
@@ -1252,6 +1254,21 @@ async fn an_index_page_is_served_when_listings_are_off() {
     // listing follows: `app.js` in `/assets/app/index.html` means `/assets/app/app.js`, but at
     // `/assets/app` the browser would ask for `/assets/app.js`.
     for (path, location) in [("/assets/app", "/assets/app/"), ("/assets", "/assets/")] {
+        client.send_request("GET", path, &[], b"").await.unwrap();
+        let redirect = client.response(true).await;
+        assert_eq!(redirect.status, 301, "{path}");
+        assert_eq!(redirect.header("Location"), Some(location), "{path}");
+    }
+
+    // The query is part of the request and travels with the redirect unchanged. It is the one
+    // part of the target that is copied verbatim rather than re-encoded: `a%20b` decoded and
+    // encoded again would become `a%2520b`, and an empty query stays empty instead of
+    // publishing a bare `?`.
+    for (path, location) in [
+        ("/assets/app?q=a%20b", "/assets/app/?q=a%20b"),
+        ("/assets/app?x=1%2Fy", "/assets/app/?x=1%2Fy"),
+        ("/assets/app?", "/assets/app/"),
+    ] {
         client.send_request("GET", path, &[], b"").await.unwrap();
         let redirect = client.response(true).await;
         assert_eq!(redirect.status, 301, "{path}");

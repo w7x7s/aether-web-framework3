@@ -369,6 +369,7 @@ impl StaticTree {
             &StaticRequest {
                 relative: &relative,
                 path: &req.path,
+                query: req.query_str.as_deref(),
                 if_none_match: if_none_match.as_deref(),
                 if_range: if_range.as_deref(),
                 range: range.as_deref(),

@@ -253,7 +253,10 @@ list — the matrix has had that row as `VERIFIED_IMPLEMENTED` since 2026-10-18.
   with that page in either mode since track 141, at the directory's slash form only since track
   149: the slashless form `301`s to it, because a relative reference resolves against the final
   segment, which is empty only after `/`. Before track 141 only a listing-enabled tree could
-  serve a site's home page.
+  serve a site's home page. Since track 150 that `301`'s `Location` also carries the
+  request's query string unchanged — the one part of the target copied verbatim rather than
+  re-encoded, because `a%20b` decoded and encoded again would become `a%2520b` — and a bare
+  `?` is never published.
 - Retained earlier fixes: HEAD→GET fallback with body suppression, CORS preflight only when no
   user OPTIONS route exists, preflight requires a routable requested method, percent-decoded
   path parameters, IPv6-aware config, JSON-escaped error bodies, graceful Ctrl+C drain with
