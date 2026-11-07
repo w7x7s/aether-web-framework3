@@ -2,10 +2,10 @@
 
 A gate that compares a document to a run is only worth its exit code if it fails when the two
 disagree. The tests here drive every failure path on a synthetic tree: a wrong total, a wrong lane
-split, a wrong per-target or per-crate row, a sentence that was reworded away, a sentence that now
-appears twice, a log that is missing, a log older than the tree, and a citation summary that did not
-parse. Each one asserts the finding exists, so a gate that stops reporting one of them goes red here
-before it goes green there.
+split, a wrong per-target or per-crate row, a derived delta that no longer sums to its total, a
+sentence that was reworded away, a sentence that now appears twice, a log that is missing, a log
+older than the tree, and a citation summary that did not parse. Each one asserts the finding exists,
+so a gate that stops reporting one of them goes red here before it goes green there.
 
 The last group runs the real pins against the real documents. Its sentence check needs no logs, so
 it holds on a fresh clone; the comparison against the last `gates.sh` run is skipped only when that
@@ -61,6 +61,7 @@ Suite: **20 workspace tests pass, 0 fail, 1 ignored**, with 2 HTTP/2 wire tests.
 Split: **20 tests, 0 failures, 1 ignored** - 10 unit + 7 integration + 3 doc tests over 5 `test result:` lines.
 Citations: 20 citations over 9 spans in 4 live documents; 5 qualified and 6 bare names.
 Wired: `wire` 5, `http2` 2, all 7 across 2 targets.
+Delta: the recount was 5 on 2026-10-23, twice, identical, and the 15 tests added since are slices.
 | `aether` (lib) | 6 |
 | `aether-core` (lib) | 4 |
 """
@@ -95,6 +96,12 @@ PINS = (
         r"(\d+) qualified and (\d+) bare names",
         "field",
         ("qualified", "bare"),
+    ),
+    count_check.Pin(
+        "DOC.md",
+        r"the recount was (\d+) on 2026-10-23, twice, identical, and the (\d+) tests added since",
+        "delta_from",
+        ("passed",),
     ),
 )
 
@@ -232,6 +239,14 @@ class SyntheticTreeTest(unittest.TestCase):
     def test_a_wrong_citation_count_is_reported(self):
         problems = self.messages(DOC_TEXT.replace("20 citations over", "21 citations over"))
         self.assertTrue(any("citations is printed as 21" in p for p in problems), problems)
+
+    def test_a_delta_that_no_longer_sums_to_the_total_is_reported(self):
+        problems = self.messages(DOC_TEXT.replace("the 15 tests added", "the 16 tests added"))
+        self.assertTrue(any("adds 16 tests to 5 = 21" in p for p in problems), problems)
+
+    def test_a_baseline_moved_without_its_delta_is_reported(self):
+        problems = self.messages(DOC_TEXT.replace("the recount was 5 on", "the recount was 4 on"))
+        self.assertTrue(any("adds 15 tests to 4 = 19" in p for p in problems), problems)
 
     def test_a_removed_sentence_is_reported(self):
         problems = self.messages(DOC_TEXT.replace("with 2 HTTP/2 wire tests.\n", "\n"))

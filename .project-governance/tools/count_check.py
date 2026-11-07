@@ -24,7 +24,9 @@ pass the rule exists to prevent.
 
 The cross-check sentence those documents print is pinned too: the `running N tests` lines of the
 run sum to one more than the passed count, and both halves are compared, so the explanation beside
-a total cannot keep an old total.
+a total cannot keep an old total. A figure the document derives rather than measures - the matrix
+adds a delta to a dated baseline - is read on both ends, because a delta and the total it derives
+from are one claim.
 
 The pins carry no numbers, only the sentence that states one and which figure it is, so a track
 that adds tests updates the documents and leaves this file alone. A pin whose sentence is reworded
@@ -112,6 +114,7 @@ class Pin(NamedTuple):
       status_reading - seven counts in `names` order then the total, all compared
       corpus         - one group, compared with the document count the evidence gate scanned
       workspace_members - one group, compared with the crates `framework/Cargo.toml` lists
+      delta_from     - two groups (baseline, delta); baseline + delta must equal `names[0]`
 
     `source` is the document whose rows the status kinds recount; it defaults to `file`.
     """
@@ -483,6 +486,15 @@ PINS: tuple[Pin, ...] = (
         r"`running N tests` lines sum to (\d+), which is (\d+) plus the one ignored test",
         "field",
         ("running", "passed"),
+    ),
+    # A figure the document derives instead of measuring: the matrix names the 2026-10-23 recount
+    # and adds "the N tests added since". A total that moved without the delta moving with it is
+    # exactly how 467 survived at a 962-test run, so both ends are read from the sentence.
+    Pin(
+        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+        r"the same per-target recount was (\d+) on 2026-10-23, twice, identical, and the (\d+) tests added",
+        "delta_from",
+        ("passed",),
     ),
 )
 
@@ -913,6 +925,24 @@ def check(
                             where,
                             f"the corpus is printed as {claimed}; the evidence gate scanned {corpus}",
                             "re-derive the sentence from this run",
+                        )
+                    )
+                continue
+            if pin.kind == "delta_from":
+                baseline, claimed = int(match.group(1)), int(match.group(2))
+                actual = _number(census, pin.names[0])
+                if actual is None:
+                    findings.append(
+                        Finding(where, f"the tool has no metric named {pin.names[0]}", pin.pattern)
+                    )
+                elif baseline + claimed != actual:
+                    findings.append(
+                        Finding(
+                            where,
+                            f"the sentence adds {claimed} tests to {baseline} = "
+                            f"{baseline + claimed}; the run measured {actual} {pin.names[0]}",
+                            "re-derive the delta from this run, or the baseline it is measured "
+                            "from; a delta and a total are one claim",
                         )
                     )
                 continue
