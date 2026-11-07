@@ -232,7 +232,7 @@ run, not copied from another document.
    is missing is a measurement, not an idea.
 
 **What the tree measures at, today.** The suite is **962 passed / 0 failed / 1 ignored** over 64
-`test result:` lines, re-measured on the track-159 tree and cross-checked by a second rule (the
+`test result:` lines, re-measured on the track-160 tree and cross-checked by a second rule (the
 `running N tests` lines sum to 963, which is 962 plus the one ignored test). The completeness matrix
 is **123 / 3 / 8 / 0 / 0 / 0 / 2 = 136 rows**, recounted by two independent parsers that agree on the
 same line set. The citation gate reads 113 citations in 16 live documents, 78 distinct spans, 0

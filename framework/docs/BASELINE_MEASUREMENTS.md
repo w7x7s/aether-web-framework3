@@ -69,7 +69,7 @@
 
 > Snapshot of 2026-10-18, kept as the record of that run. It is not a current count: the same
 > `cargo test --workspace` command now reports **510 in-crate unit tests** (the per-target table
-> below is the current reading, re-measured 2026-11-06 on the track-159 tree — where it is 510).
+> below is the current reading, re-measured 2026-11-07 on the track-160 tree — where it is 510).
 
 - **Total Tests**: 19 tests passed
 - **Failed**: 0
@@ -87,11 +87,11 @@
 > - **aether-security**: 2 tests (constant-time, JWT verification)
 > - **aether-serialization / -observability / -openapi / -runtime / -validation**: 0 tests
 
-Current, per test target (re-measured 2026-11-06 on the track-159 tree by parsing the `test result:`
+Current, per test target (re-measured 2026-11-07 on the track-160 tree by parsing the `test result:`
 lines of `cargo test --workspace` — 64 result lines, 962 passed / 0 failed / 1 ignored; the chain
 below runs from track 60's 488 to track 86's 540 and is kept as the record of those tracks, not as
-the current total. Tracks 87–159 are recounted in the register and
-`.project-governance/WORKING_CONTEXT.md`; track 159 is the reading this table carries). Track 60's
+the current total. Tracks 87–160 are recounted in the register and
+`.project-governance/WORKING_CONTEXT.md`; track 160 is the reading this table carries). Track 60's
 read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
