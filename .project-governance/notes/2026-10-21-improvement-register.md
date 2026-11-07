@@ -9351,3 +9351,83 @@ One negative is recorded rather than smoothed over: no test counts heap blocks, 
 - Change `panic = "unwind"` while correcting its justification - refused: the setting is correct and load-bearing under both mechanisms; only the sentence was wrong.
 
 **What this track does not claim.** No behaviour change, no performance change, no allocation change: the counted route is byte-for-byte the track-159 route, and this record publishes no new measurement of it. No claim that the comment class is now closed repo-wide - the grep covered `JoinError` in `.rs`, `.md` and `.toml`, not every mechanism name track 157 or 159 retired. No cross-platform claim; PROB-0012 still blocks the Linux run.
+
+## Track 161 - a derived delta and two dead pointers survived the tracks that moved the figures (2026-11-07)
+
+**What was open.** Track 160 closed a class in comments; the same class existed one layer up, in
+numbers, and three gates read past it. `FEATURE_COMPLETENESS_MATRIX.md` printed two figures that are
+one claim: "the same per-target recount was 474 on 2026-10-23 ... and the 467 tests added since".
+The 467 was derived, not measured - it was the 941-test reading minus that baseline - and commit
+`f955452` wrote it at 941. Commit `2f87fd6` moved the total to 962 and left the delta behind, so a
+live sentence summed to 941 in a document whose own first line says 962. The same sentence told the
+reader the slices are "recorded per track in `.project-governance/WORKING_CONTEXT.md`", but that
+file's track headings stop at `## Active Track 15` and its `## Last Update` log ends at track 81;
+the 488 slices come from tracks 32-160. `BASELINE_MEASUREMENTS.md` carried the second dead pointer:
+"Tracks 87-160 are recounted in the register and `.project-governance/WORKING_CONTEXT.md`". The
+register half is true - all 74 of those tracks are recorded there, tracks 98, 101 and 102 as their
+slice headings - and the other half is the same error.
+
+**Why no gate saw it.** `count_check.py` pins totals, lane splits, per-target and per-crate rows,
+status tables, the citation figures and the `running` cross-check. Every one of those is a figure
+the run measured; a figure the *document* derives from one of them had no kind, so the pin set could
+not express it. That is the hole, not the sentence: 467 was correct when written, and the gate that
+exists to hold printed figures had no way to notice it stop being correct.
+
+**The fix.** Two live sentences, both in files that were already line-count- and
+line-ending-asserted. `488` replaces `467` (`962 - 474`), and the pointer becomes
+"`.project-governance/TRACK_INDEX.md`", which is the map that actually covers every track: its table
+rows 1-10, 11-15 and 16-68 are ranges into `WORKING_CONTEXT.md` and rows 69-160 name a register
+heading each. `BASELINE_MEASUREMENTS.md` now says "Tracks 87-160 are all recorded in the register,
+mapped by `.project-governance/TRACK_INDEX.md`" - "recorded", not "one section each", because tracks
+98, 101 and 102 live under their slice headings. Both edits are line-neutral: the matrix is 817 lines
+(0 CRLF, 817 LF) before and after, the baseline document 342 (342 CRLF, 0 LF) before and after.
+
+**The gate.** One new pin kind, `delta_from`: two captured groups, a baseline and a delta, compared
+as `baseline + delta == census.<field>`. The pin on the matrix sentence therefore reads both numbers
+out of the sentence - a total that moves without the delta moving is a finding, and so is a baseline
+edited without the delta. The kind is documented beside the others in `Pin`'s docstring.
+`test_count_check.py` gains a delta line in the synthetic document (baseline 5, delta 15, census 20)
+and two tests over it, one moving the delta and one moving the baseline.
+
+**Sensitivity, three injections, one at a time, every file restored and re-hashed.** The document
+changed back to 467 reports exactly one finding: "the sentence adds 467 tests to 474 = 941; the run
+measured 962 passed". The gate made to ignore the baseline (`claimed != actual`) fails the new tests.
+The gate made to accept only an overshoot (`baseline + claimed > actual`) fails them too - the two
+tests pin both directions, so neither a truncated nor a reversed comparison survives. No Rust test
+was added and no Rust source was touched; the census is the track-160 census re-measured, 962 passed
+/ 0 failed / 1 ignored over 64 `test result:` lines.
+
+**Coordinates.** Nothing pinned moved: the two documents carry printed figures and pointers, not
+`path:line` spans, and no source line was edited. The `counts` gate's document set is unchanged at
+six. The matrix's own docs-accuracy cell records the new rule, since it is where a reader looks for
+what the document gates read.
+
+**Verification.** Four files changed, and none of them is Rust source: the two documents,
+`count_check.py` and `test_count_check.py`. Both documents are line-neutral (the matrix 817 lines, 0
+CRLF / 817 LF; the baseline document 342, 342 CRLF / 0 LF, each counted before and after), and the
+suite's shape is untouched by construction. The eight gates pass on this tree: fmt, clippy, tests,
+cite, evidence, counts, govtests, and `validate` exiting 1 with exactly the four pinned findings. The
+census is the track-160 census re-measured, not copied: 962 passed / 0 failed / 1 ignored over 64
+`test result:` lines, unit 510 + integration 431 + doc 21, `running` lines summing to 963, cite 113
+citations over 78 spans in 16 live documents with 390 qualified and 1457 bare names, counts 0
+findings over 6 documents, evidence 0 over 36, and govtests 175 OK (173 plus the two new cases).
+
+**Refused alternatives.**
+- Rewrite the baselines the sentence compares against (474, 488, 540) - refused: those are dated
+  readings of the trees that produced them, and the standing rule keeps a historical record's text.
+- Point the sentence at the register alone - refused: tracks 32-68 are recorded in
+  `WORKING_CONTEXT.md`'s log, not in the register, so that pointer would be the mirror image of this
+  defect. `TRACK_INDEX.md` is the map that covers both halves, which is what the sentence needs.
+- Gate the pointer as well - refused: the truth of "recounted in X" is a property of X's contents,
+  which `test_track_index.py` already holds (every quoted heading present and unique); a second rule
+  reading prose pointers would have to exempt a historical reading such as
+  `PRODUCTION_READINESS_REPORT.md:531`, which cites `WORKING_CONTEXT.md` for a 2026-10-26 split that
+  it did record.
+- Derive the delta in the tool from a constant baseline - refused: reading both figures out of the
+  sentence is what makes editing either one a finding, instead of only the one the tool knows.
+
+**What this track does not claim.** No claim that every derived figure in every live document is now
+gated. The grep for "tests added", "added since" and "tests since" over the live documents returned
+this sentence only, and the one other arithmetic claim it found beside it
+(`FEATURE_COMPLETENESS_MATRIX.md:153`, "15 + 11 + 2 + 1 = 29") sums correctly by hand. No
+performance claim of any kind, and no cross-platform claim; PROB-0012 still blocks the Linux run.
