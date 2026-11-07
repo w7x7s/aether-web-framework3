@@ -90,8 +90,8 @@
 Current, per test target (re-measured 2026-11-07 on the track-160 tree by parsing the `test result:`
 lines of `cargo test --workspace` — 64 result lines, 962 passed / 0 failed / 1 ignored; the chain
 below runs from track 60's 488 to track 86's 540 and is kept as the record of those tracks, not as
-the current total. Tracks 87–160 are recounted in the register and
-`.project-governance/WORKING_CONTEXT.md`; track 160 is the reading this table carries). Track 60's
+the current total. Tracks 87–160 are all recorded in the register, mapped by
+`.project-governance/TRACK_INDEX.md`; track 160 is the reading this table carries). Track 60's
 read of the
 same table was 488, track 62's three `app.rs` worker-count unit tests took it to 491, track 65's
 one `app.rs` bind-advice unit test took it to 492, track 67's one `http2_e2e` wire test took it to
