@@ -174,16 +174,50 @@ async fn sibling_same_method_param_routes_keep_their_own_capture_names() {
 
 #[tokio::test]
 async fn path_rejects_non_numeric_primitive() {
-    let client = TestClient::start(extractor_app()).await;
-    let res = client.get("/users/notanumber").send().await;
-    assert_eq!(res.status, 400);
-    let body: Value = res.json().expect("json error body");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("invalid path parameters")
-    );
+    let primitive_hits = Arc::new(AtomicUsize::new(0));
+    let struct_hits = Arc::new(AtomicUsize::new(0));
+    let handler_hits = primitive_hits.clone();
+    let app = AetherApp::new().get_async("/users/{id}", move |Path(id): Path<u32>| {
+        handler_hits.fetch_add(1, Ordering::SeqCst);
+        async move { format!("user {id}") }
+    });
+    let handler_hits = struct_hits.clone();
+    let app = app.get_async("/users/{id}/tabs/{tab}", move |Path(p): Path<UserPath>| {
+        handler_hits.fetch_add(1, Ordering::SeqCst);
+        async move { format!("{}@{}", p.id, p.tab) }
+    });
+    let client = TestClient::start(app).await;
+    for id in [
+        "notanumber",
+        "4294967296",
+        "-1",
+        "9999999999999999999999999999999999999999",
+    ] {
+        for path in [format!("/users/{id}"), format!("/users/{id}/tabs/inbox")] {
+            let res = client.get(&path).send().await;
+            assert_eq!(res.status, 400, "path={path}");
+            let body: Value = res.json().expect("json error body");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("invalid path parameters"),
+                "path={path} body={body}"
+            );
+            assert_eq!(primitive_hits.load(Ordering::SeqCst), 0);
+            assert_eq!(struct_hits.load(Ordering::SeqCst), 0);
+        }
+    }
+    let res = client.get("/users/4294967295").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "user 4294967295");
+    assert_eq!(primitive_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(struct_hits.load(Ordering::SeqCst), 0);
+    let res = client.get("/users/4294967295/tabs/inbox").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "4294967295@inbox");
+    assert_eq!(primitive_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(struct_hits.load(Ordering::SeqCst), 1);
     client.shutdown().await;
 }
 

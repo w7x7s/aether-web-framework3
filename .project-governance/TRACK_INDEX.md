@@ -135,6 +135,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 161 | register heading | `## Track 161`; roadmap §19.7 row 161 - the matrix printed a derived delta (474 + 467 = 941) under a total that had moved to 962, and two live pointers named `WORKING_CONTEXT.md` for slices and tracks its frozen log stops holding; a new `delta_from` pin kind reads the baseline and the delta out of the sentence, both documents point at `TRACK_INDEX.md`, two tests and three injections, no Rust source touched |
 | 162 | register heading | `## Track 162`; roadmap §19.7 row 162 - PROB-0035: Json accepted malformed strings ending +json; validate type/subtype tokens, widen two existing wire tests, three killed mutants and independent PASS review; no performance claim |
 | 163 | register heading | `## Track 163`; roadmap §19.7 row 163 - Json media-type refusal and positive controls on real h2c and TLS/ALPN h2; old extractor fails independently on each transport, independent PASS, live census 963; no production or performance change |
+| 164 | register heading | `## Track 164`; roadmap §19.7 row 164 - unsigned primitive/struct Path boundaries: 400 before handler, u32 maximum accepted; existing wire test widened, four killed wrong-variant runs, independent PASS; no production defect or performance claim |
 
 ## Rule from 2026-10-27
 

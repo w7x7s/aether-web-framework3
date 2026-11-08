@@ -9533,3 +9533,54 @@ policy remain unchanged. This adds no feature and claims no exploit, Linux cover
 latency, CPU, RAM or Actix win. PROB-0012 remains open; owner-run comparative measurements remain
 pending. Tracks 162 and 163 remain local without commit or push.
 
+## Track 164 - Unsigned path extraction rejects overflow before the handler (2026-11-07)
+
+**Decision and priority.** This is a verification gap, not a demonstrated production defect.
+The two ledger problems remain owner-paused scheduler evidence and environment-blocked Linux
+execution. No performance optimisation can bypass those constraints. Read-only discovery offered
+query duplicate keys, form equals-sign parsing and numeric path boundaries. The proposed form
+issue was rejected: split_once preserves everything after the first equals sign, and empty values
+are not intrinsically malformed. Query duplicates already have an explicit last-value-wins policy.
+The chosen narrow pin is the documented Path extraction-failure contract on unsigned boundaries.
+No production patch, feature, dependency or new problem ID is warranted when the baseline works.
+
+**Pre-declared criteria and independent assessment.** Path<u32> and the id field of UserPath
+must reject notanumber, 4294967296, -1 and a forty-digit decimal with 400 and the JSON
+invalid-path-parameters error. Both closure-entry counters must stay zero after each refusal.
+Then each route must accept 4294967295 with an exact response body and exactly one invocation
+of only its own handler. A separate read-only assessment confirmed checked parsing and the
+extraction-before-handler contract; tightening leading-plus or whitespace policy was excluded.
+The giant decimal stays well below request-target limits, so rejection tests the extractor.
+
+**Experiment.** HEAD was exported into the required scratch isolation and all 13 tracked local
+changes overlaid byte-for-byte, including tracks 162 and 163. Untracked files were not copied.
+Only the existing path_rejects_non_numeric_primitive test in framework/tests/tests/extractors.rs
+was widened; the test-local app exposes primitive and named-struct routes with separate counters
+incremented at closure entry, before future construction. The real HTTP/1 TestClient sends eight
+negative requests and two successful maximum-value controls. All 21 extractor tests passed on
+the unchanged production implementation. No test function was added or removed.
+
+**Sensitivity and independent review.** Four isolated runs actually failed expected assertions,
+not compilation or setup: parse-u64-then-cast-u32 independently for primitive and struct paths
+returned 200 instead of 400 at 4294967296; a Path rejection status of 422 failed the required 400;
+and rejecting u32::MAX failed the successful 200 control. Candidate source/test bytes were
+restored and checked, and the targeted original test passed again. An independent reviewer
+read the actual helpers, handler ordering, complete test and four logs, independently reran all
+21 extractor tests and returned PASS with no required fix. That reviewer inspected rather than
+regenerated the mutant logs and did not certify the full suite or export provenance.
+
+**Verification.** Only the reviewed test block was applied to the main tree, preserving CRLF and
+all earlier local work; normalised extractor bytes agree with the unmutated isolated source.
+The main-tree eight-gate ladder passed fmt, clippy, tests, cite, evidence, counts, govtests and
+validate's expected exit 1 with exactly the four historical findings. Census remains 963 passed /
+0 failed / 1 ignored: 510 unit, 432 integration across 30 targets, 21 doc, 64 result lines and
+running sum 964. Extractors remains 21. Govtests 175 OK; cite 113 citations / 78 spans / 16 live
+documents, 390 qualified / 1458 bare names; evidence 0 findings over 36 documents and counts 0
+over 6. No live numeric claim needed a change; no pinned source citation moved.
+
+**Limits and next boundary.** This proves the selected Path<u32> primitive and named-struct
+HTTP/1 cases, not every numeric type or HTTP/2/TLS behavior. No new defect, exploit, throughput,
+latency, CPU, RAM or comparative win is claimed. Linux PROB-0012 and owner-run scheduler/Actix
+measurements remain pending. Earlier tracks 162/163 and this track remain local, without commit
+or push; evidence-tool production and test files remain untouched.
+
