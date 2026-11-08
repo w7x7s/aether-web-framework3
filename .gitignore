@@ -1,2 +1,6 @@
 /framework/target/
 /target/
+
+# Python bytecode from the governance tools
+__pycache__/
+*.pyc
