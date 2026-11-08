@@ -5084,3 +5084,81 @@ async fn a_refused_identity_is_answered_over_h2() {
     client.close().await;
     server.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn json_media_type_validation_reaches_h2c_and_tls_streams() {
+    let pki = pki("aether-json.test");
+    for tls in [false, true] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let handler_hits = hits.clone();
+        let app =
+            AetherApp::new().post_async("/json", move |Json(value): Json<serde_json::Value>| {
+                handler_hits.fetch_add(1, Ordering::SeqCst);
+                async move { value["name"].as_str().unwrap().to_owned() }
+            });
+        let app = if tls {
+            app.tls(acceptor(&pki))
+        } else {
+            app.enable_h2c()
+        };
+        let server = TestServer::start(app).await;
+        let mut client = if tls {
+            H2Client::connect(server.addr, "aether-json.test", &pki.ca_der).await
+        } else {
+            H2Client::connect_plain(server.addr).await
+        };
+        for content_type in [
+            "garbage+json",
+            "text/plain, application/problem+json",
+            "/problem+json",
+            "application//problem+json",
+            "application/problem +json",
+            "application/pröblem+json",
+        ] {
+            let res = tokio::time::timeout(
+                Duration::from_secs(3),
+                client.request(
+                    "POST",
+                    "/json",
+                    Some(br#"{"name":"Zaid"}"#.to_vec()),
+                    &[("content-type", content_type)],
+                ),
+            )
+            .await
+            .expect("media-type refusal within the bound");
+            assert_eq!(
+                res.status, 415,
+                "tls={tls} type={content_type:?} body={}",
+                res.body
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+        }
+        for content_type in [
+            Some("Application/Problem+JSON; charset=utf-8"),
+            Some("model/example+json"),
+            None,
+        ] {
+            let headers: Vec<_> = content_type
+                .map(|value| ("content-type", value))
+                .into_iter()
+                .collect();
+            let before = hits.load(Ordering::SeqCst);
+            let res = tokio::time::timeout(
+                Duration::from_secs(3),
+                client.request(
+                    "POST",
+                    "/json",
+                    Some(br#"{"name":"Zaid"}"#.to_vec()),
+                    &headers,
+                ),
+            )
+            .await
+            .expect("valid JSON response within the bound");
+            assert_eq!(res.status, 200, "tls={tls} type={content_type:?}");
+            assert_eq!(res.body, "Zaid");
+            assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+        }
+        client.close().await;
+        server.stop().await;
+    }
+}

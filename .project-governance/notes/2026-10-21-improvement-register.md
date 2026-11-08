@@ -9482,3 +9482,54 @@ latency, CPU, RAM or comparative performance claim; the owner-run Actix comparis
 Malformed values formerly accepted intentionally become 415. This is token-shape validation only,
 not full parameter validation, registry validation or a new duplicate-header policy.
 
+## Track 163 - Json media-type validation on both HTTP/2 transports (2026-11-07)
+
+**Decision and scope.** Close track 162's explicitly unverified h2 wire path before adding features
+or making a performance claim. This track changes tests and their live evidence, not production
+behavior: the shared Json extractor change belongs to track 162. No new problem ID is required
+for this verification gap; PROB-0035 was already closed by track 162.
+
+**Wire experiment.** The candidate was exercised on the exported tree used for track 162, under
+the required scratch isolation. One new test in framework/tests/tests/http2_e2e.rs runs twice:
+prior-knowledge h2c and trusted TLS with an explicit ALPN h2 assertion in H2Client::connect.
+Both use the real h2 client and server sockets, not a direct extractor call. Six malformed
+Content-Type values accompany a valid JSON body: garbage+json, a comma-combined type, an empty
+type, an extra slash, an internal space and a non-ASCII subtype. Each must answer 415, and the
+handler counter must remain zero. On the same connection, case-insensitive structured-suffix
+with parameters, model/example+json and missing-header controls must each answer 200, the exact
+body Zaid and one additional handler invocation. Request and complete response-body reads are
+bounded by a three-second timeout. Connections and servers are closed after each transport.
+
+**Sensitivity and review.** The old committed extractor was substituted independently for each
+transport, with the loop restricted to h2c alone and TLS alone. Both targeted commands exited
+101: the old implementation answered 200 where the new test required 415. Candidate source and
+test bytes were restored and their hashes checked. A separate read-only reviewer inspected the
+actual helper transport, test and sensitivity logs, independently reran the targeted test and
+returned PASS with no must-fix finding. That reviewer did not independently run the full ladder
+or prove concurrency, Linux or performance behavior.
+
+**Failed gates remain failed.** The first main-tree ladder passed fmt, clippy, tests, cite,
+evidence and the pinned validate check, but counts failed with 25 stale census findings and
+govtests failed against those live documents. The test added one integration case. After the
+numeric census correction, another ladder still failed counts and govtests: the edited report
+changed the name-resolution census from 1457 to 1458 bare names, leaving two stale copies.
+Those two current claims were corrected from that run; neither failed run is called green.
+
+**Verification and evidence.** The subsequent complete main-tree ladder passed fmt, clippy,
+tests, cite, evidence, counts, govtests and validate's expected exit 1 with exactly the four
+historical findings. The combined local working tree measures 963 passed / 0 failed / 1 ignored:
+510 unit over 19 runs, 432 integration across 30 targets and 21 doc over 15 runs; 64 result lines
+and a running sum of 964. Only http2_e2e grows, 86 -> 87; no target enters or leaves. Govtests
+reports 175 OK. Cite reports 113 citations / 78 spans / 16 live documents and 390 qualified /
+1458 bare names; evidence 0 findings over 36 documents; counts 0 findings over 6 documents.
+Six live census documents were re-derived, including the 963 - 474 = 489 matrix delta. The
+track-159 readiness reading retains its old figures, is explicitly historical, and is followed
+by the new current reading. Dates and per-target provenance were updated, not merely totals.
+These are working-tree runs including uncommitted track 162, not isolated intermediate commit
+verification. No evidence-tool production or test file is changed.
+
+**Limits.** Token-shape validation only: parameter validation and the first Content-Type field
+policy remain unchanged. This adds no feature and claims no exploit, Linux coverage, throughput,
+latency, CPU, RAM or Actix win. PROB-0012 remains open; owner-run comparative measurements remain
+pending. Tracks 162 and 163 remain local without commit or push.
+
