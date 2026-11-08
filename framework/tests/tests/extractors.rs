@@ -224,7 +224,13 @@ async fn json_body_roundtrip() {
 
 #[tokio::test]
 async fn json_rejects_wrong_content_type_with_415() {
-    let client = TestClient::start(extractor_app()).await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let handler_hits = hits.clone();
+    let app = AetherApp::new().post_async("/json", move |Json(body): Json<CreateUser>| {
+        handler_hits.fetch_add(1, Ordering::SeqCst);
+        async move { format!("{} is {}", body.name, body.age) }
+    });
+    let client = TestClient::start(app).await;
     for content_type in [
         "text/plain",
         // A JSON *sequence* is a framed stream of texts, not one JSON document; accepting it
@@ -236,18 +242,34 @@ async fn json_rejects_wrong_content_type_with_415() {
         // contains `+json` earlier, or ends in bare `json`, is not a JSON document type.
         "application/vnd.foo+jsonx",
         "application/x-json",
+        "garbage+json",
+        "text/plain, application/problem+json",
+        "/problem+json",
+        "application//problem+json",
+        "application/problem +json",
+        "application/pröblem+json",
     ] {
         let res = client
             .post("/json")
             .header("Content-Type", content_type)
-            .body("name=Zaid")
+            .body(r#"{"name":"Zaid","age":30}"#)
             .send()
             .await;
         assert_eq!(
             res.status, 415,
             "{content_type:?} is not a JSON document type"
         );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
+    let res = client
+        .post("/json")
+        .header("Content-Type", "application/json")
+        .body(r#"{"name":"Zaid","age":30}"#)
+        .send()
+        .await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "Zaid is 30");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     client.shutdown().await;
 }
 
@@ -259,6 +281,7 @@ async fn json_media_type_is_case_insensitive_on_both_sides() {
     let client = TestClient::start(extractor_app()).await;
     for content_type in [
         "application/json",
+        "model/example+json",
         "APPLICATION/JSON",
         "application/vnd.api+json",
         "application/vnd.api+JSON",

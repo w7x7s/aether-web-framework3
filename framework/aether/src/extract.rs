@@ -66,9 +66,9 @@ pub struct Path<T>(pub T);
 /// last-value-wins, matching [`RequestContext::queries_decoded`].
 pub struct Query<T>(pub T);
 
-/// JSON request body deserialized into `T`. When the request carries a `Content-Type`, it
-/// must be `application/json` (or a `+json` media type); a missing `Content-Type` is parsed
-/// leniently.
+/// JSON request body deserialized into `T`. A present `Content-Type` must have token-shaped
+/// type/subtype components and name `application/json` or a `+json` subtype; a missing field
+/// is parsed leniently. Media-type parameters are not validated.
 pub struct Json<T>(pub T);
 
 /// `application/x-www-form-urlencoded` request body deserialized into `T` (struct or map).
@@ -545,17 +545,20 @@ impl<T: DeserializeOwned> FromRequest for Json<T> {
     fn from_request(ctx: RequestContext) -> Result<Self, Response> {
         if let Some(content_type) = ctx.header("content-type") {
             let mime = content_type.split(';').next().unwrap_or("").trim();
-            // RFC 9110 §8.3.1 makes a media type case-insensitive, which covers the
-            // structured-syntax suffix too: `application/vnd.api+JSON` names the same type as
-            // its lowercase spelling. A case-sensitive `ends_with("+json")` answered 415 to a
-            // legal request. The suffix is read through `get`, so a value whose fifth-from-last
-            // byte splits a multi-byte character is declined rather than panicked on.
-            let suffix = mime
-                .len()
-                .checked_sub("+json".len())
-                .and_then(|start| mime.get(start..));
-            let is_json = mime.eq_ignore_ascii_case("application/json")
-                || suffix.is_some_and(|s| s.eq_ignore_ascii_case("+json"));
+            let is_token = |part: &str| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            };
+            let is_json = mime.split_once('/').is_some_and(|(kind, subtype)| {
+                is_token(kind)
+                    && is_token(subtype)
+                    && (mime.eq_ignore_ascii_case("application/json")
+                        || subtype
+                            .get(subtype.len().saturating_sub(5)..)
+                            .is_some_and(|s| s.eq_ignore_ascii_case("+json")))
+            });
             if !is_json {
                 return Err(reject(
                     415,

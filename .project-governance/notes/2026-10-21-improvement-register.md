@@ -9431,3 +9431,54 @@ gated. The grep for "tests added", "added since" and "tests since" over the live
 this sentence only, and the one other arithmetic claim it found beside it
 (`FEATURE_COMPLETENESS_MATRIX.md:153`, "15 + 11 + 2 + 1 = 29") sums correctly by hand. No
 performance claim of any kind, and no cross-platform claim; PROB-0012 still blocks the Linux run.
+
+## Track 162 - Json accepted a suffix without a media type (2026-11-07)
+
+**Problem and priority.** PROB-0035 is a correctness defect, not an optimisation or a new feature.
+The Json extractor accepted any pre-parameter string ending in `+json`: `garbage+json` and
+`text/plain, application/problem+json` therefore reached the handler with a valid JSON body.
+The isolated baseline wire test actually returned 200 for `garbage+json` where it expected 415.
+RFC 9110 section 8.3.1 defines type/subtype using tokens, and RFC 6839 attaches the suffix to the
+subtype. This is a validation defect, not a demonstrated exploit or a claim that all malformed
+Content-Type recovery is forbidden by HTTP.
+
+**Decision and alternatives.** The initial discovery suggested rejecting duplicate Content-Type
+lines. An independent read-only assessment rejected that scope: RequestContext deliberately exposes
+the first line consistently, and changing duplicate handling is a separate policy decision. The
+chosen fix validates nonempty ASCII HTTP tokens on both sides of the slash before checking the
+case-insensitive JSON type or subtype suffix. The slash is not a token character, so extra slashes
+fail. No dependency, allocation, full parameter parser or media-type registration lookup is added.
+Restricting suffixes to application/* was refused: model/example+json remains accepted.
+Missing Content-Type, first-line policy and existing parameter stripping remain unchanged. The
+Json type documentation explicitly states that parameters are not validated.
+
+**Experiment and tests.** Work ran on an exported committed tree in the required scratch isolation,
+not a branch. The existing 415 wire test now uses a valid JSON body, rather than a body that would
+fail deserialization anyway. Six malformed inputs widen it: no slash, a comma-combined type,
+empty type, extra slash, internal space and a non-ASCII subtype. A handler counter must stay zero
+after every rejection; a final valid request must return 200, the exact response body and one hit.
+The acceptance test adds model/example+json beside its case and parameter controls. The missing
+header and malformed body tests remain. All 21 extractor wire tests passed on the candidate.
+No new test function was added, so the workspace census does not increase.
+
+**Sensitivity and independent review.** Three wrong variants were injected one at a time in the
+isolated tree and each test command exited 101: removing type-token validation admitted
+/problem+json; removing subtype-token validation admitted the comma-combined value; restricting
+the type to application rejected model/example+json. The original candidate bytes were restored
+and their hash checked. A separate independent review read the actual code, tests and all three
+mutant logs, independently reran all 21 extractor tests and returned PASS with no must-fix finding.
+Its explicit limits: full framework gates and cross-platform behavior were not independently run.
+
+**Verification.** The main-tree eight-gate ladder passed fmt, clippy, tests, cite, evidence, counts,
+govtests and validate's expected exit 1 with exactly the four historical findings. The run measured
+962 passed / 0 failed / 1 ignored over 64 result lines; cite 113 citations / 78 spans / 16 live
+documents and 390 qualified / 1457 bare names; counts 0 findings over 6 documents; evidence 0 over
+36 documents; govtests 175 OK. No pinned citation names extract.rs or extractors.rs, so no live
+coordinate needed moving. Existing tests were widened, not removed or weakened.
+
+**Limits.** These wire tests use HTTP/1; the extractor is shared with HTTP/2, but this track does
+not claim a dedicated h2 media-type test. No Linux claim: PROB-0012 remains open. No throughput,
+latency, CPU, RAM or comparative performance claim; the owner-run Actix comparison stays pending.
+Malformed values formerly accepted intentionally become 415. This is token-shape validation only,
+not full parameter validation, registry validation or a new duplicate-header policy.
+
