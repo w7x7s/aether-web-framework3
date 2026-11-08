@@ -101,3 +101,5 @@
 {"time": "2026-11-07T14:38:09Z", "action": "done_and_deleted", "id": "PROB-0035", "from": "problems"}
 {"time": "2026-11-07T15:09:21Z", "action": "new_problem", "id": "PROB-0036", "title": "Static directory applies Range to HEAD requests"}
 {"time": "2026-11-07T15:20:47Z", "action": "done_and_deleted", "id": "PROB-0036", "from": "problems"}
+{"time": "2026-11-08T16:07:53Z", "action": "new_problem", "id": "PROB-0037", "title": "The bounded admission walk costs tail latency the simulator measures but does not price"}
+{"time": "2026-11-08T16:07:55Z", "action": "done_and_deleted", "id": "PROB-0004", "from": "problems"}
