@@ -513,6 +513,13 @@ PINS: dict[tuple[str, int, int], str | tuple[str, str]] = {
     ("framework/aether/src/cookie.rs", 31, 91): (r"impl RequestContext \{", r"^\}$"),
     # docs/09 section 7.6 - the fifteen unit tests the section cites as its evidence.
     ("framework/security/src/cookie.rs", 192, 401): (r"^#\[cfg\(test\)\]$", r"^\}$"),
+    # framework/docs/SCHEDULING_COMPARISON.md - the admission walk's window constant, and the
+    # rotation that applies it so a pile of unfittable jobs cannot hide the queue's tail.
+    ("framework/scheduler/src/engine.rs", 204, 204): r"pub const ADMISSION_SCAN_WINDOW: usize = 32;",
+    ("framework/scheduler/src/engine.rs", 410, 411): (
+        r"let start = self\.st\.admission_cursor % n;",
+        r"let window = ADMISSION_SCAN_WINDOW\.min\(n\);",
+    ),
 }
 
 
