@@ -9598,3 +9598,64 @@ or push; evidence-tool production and test files remain untouched.
 
 **Limits and next work.** Windows correctness verification only; Linux execution PROB-0012 and owner-paused scheduler work PROB-0004 remain open. No throughput, latency, CPU, RAM or Actix improvement measured or claimed. No commit, push, amend or merge. Close PROB-0036 only after this ladder record and the track-index row exist.
 
+## Track 166 - Maintenance cycle: live run, live security probes, Linux blocker evidence (2026-11-07)
+
+**Scope.** Owner-directed continuous maintenance cycle on the track-165 tree. No production change, no new feature, no performance number claimed or recorded; the probes below are correctness evidence only. Independent reviewer not applicable (no candidate code change).
+
+**Linux blocker, re-verified.** `wsl.exe -l -v`: WSL not installed. `docker`: not found. `rustup target list --installed` includes x86_64-unknown-linux-gnu, so a compile-only cross check was attempted: `cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu` fails at ring v0.17.14's build script because x86_64-linux-gnu-gcc is absent; no clang/gcc/zig on PATH either. Even cross-compilation is blocked, not only execution. PROB-0012 stays open; owner says Linux comes later ("بعدين نكمل على لينكس"). Installing a toolchain or WSL is an owner-environment decision, not taken here.
+
+**Live run, release build.** `cargo build --release -p aether-examples --bin basic_api` succeeded (3,351,040-byte exe). Ran with AETHER_PORT=18766 on 127.0.0.1 and sent real requests: GET / 200 HTML 839 bytes; /health 200 JSON 43; /api/users 200 JSON 55; /users/hamza 200 JSON 65; /nope 404; POST /api/items valid JSON echoed as a parsed object; POST body `"},"x":"` returned as an escaped JSON string, not injected structure; DELETE /health 405 with Allow: GET, HEAD, OPTIONS.
+
+**Live adversarial probes, real sockets.** Content-Length+Transfer-Encoding smuggling shape 400; 70,000-byte header 431; 500 header fields 431; duplicate Content-Length `1, 2` 400; 24-digit Content-Length 400; HTTP/1.1 without Host 400; malformed request target 400; a request line that stops mid-header answered 408 after ~5 s. One probe attempt failed for an environment reason, recorded honestly: curl with a 70 KB -H argument exceeded the shell's argument limit, so the huge-header probe was rerun over a Python socket and answered 431.
+
+**Second example live.** `full_async_api` release build ran on :3000: GET / 200; static CSS 200 with declared Content-Type; /search decoded the percent-encoded Arabic query and read the cookie; /api/async-stat shared state counter returned 1 then 2 across two requests; group routes /api/v1/health and /api/v1/users/42 answered. POST /api/users with a body missing the DTO's required age field correctly answered 400; the same body with age present answered 200 with the full response DTO. The initial empty-looking response was the 400 with Content-Length 0, not a silent failure.
+
+**Gates.** Full ladder run after this record; suite census unchanged at 963 passed / 0 failed / 1 ignored (no test added). Working tree carries tracks 162-165 uncommitted; no commit, push or merge. PROB-0004 (owner-paused scheduler measurements) and PROB-0012 (Linux) remain the only open problems.
+
+## Track 167 - Maintenance cycle: scheduler demo live, downstream build, fresh fuzz campaign (2026-11-07)
+
+**Scope.** Continuation of the owner-directed maintenance cycle on the track-165 tree. Verification only; no production change, no new feature, no performance claim (rates below are campaign throughput of the fuzz runner, not a framework benchmark). No candidate code change, so independent review not applicable.
+
+**Scheduling demo live.** `cargo build --release -p aether-examples --bin scheduling_demo` succeeded. Ran on 127.0.0.1:3000 with the 20,000-unit divisible background job active: three GET /ping requests each answered 200 while the job ran; GET /sched-stats reported policy adaptive_tree, handler_slots 2, active_divisible 1, work_executed advancing, rejected_queue_full 0, starvation_promotions 0, cancelled 0. This is functional coexistence evidence under the demo's own load, not a starvation or latency measurement; PROB-0004 stays owner-paused.
+
+**Downstream consumer.** my_cool_site (threekway v0.1.0, path dependency on this working tree's framework/aether): `cargo check` passed, exit 0, 18.62 s. The 0.2 public API still compiles for the real consumer.
+
+**Fresh fuzz campaign.** `cargo run -p aether-fuzz --release -- --seconds 120 --seed 20261107` (new seed, not the historical one): 6,189,056 executions in 120.029 s, corpus 12 to 697, 695 outcome buckets, crashes 0, exit 0. Parser/router fuzz stability holds on the current tree.
+
+**Gates.** Full ladder after this record: fmt, clippy, tests, cite, evidence, counts, govtests PASS; validate exits 1 with exactly the four pinned historical findings. Suite census unchanged 963 passed / 0 failed / 1 ignored. Open problems remain PROB-0004 (owner measurements) and PROB-0012 (Linux, owner-deferred). No commit, push or merge.
+
+## Track 168 - Live h2c and WebSocket verification on a real listener (2026-11-07)
+
+**Scope.** Maintenance-cycle continuation. Verification only; no production change, no performance claim. The probe is scratch under C:/tmp/t168-probe (a path dependency on this tree's framework/aether); its recipe is recorded here because scratch is disposable.
+
+**Probe server.** AetherApp::new().enable_h2c(), GET /ping -> "pong", ws /echo echoing Text and Binary; listen 127.0.0.1:18768; release build. First build failed on a wrong import (aether::websocket::WsMessage does not exist; the facade exports WsMessage at the root) - a probe mistake, corrected, not a framework defect.
+
+**h2c live.** A separate client binary using the h2 crate with prior-knowledge handshake: GET /ping returned status 200 and body exactly "pong". This is a real HTTP/2 connection on the same port that also serves HTTP/1.1 and WebSocket upgrades.
+
+**WebSocket live.** Raw Python socket, RFC 6455 handshake with a random key: server answered 101 and the Sec-WebSocket-Accept matched the SHA-1/base64 derivation exactly. Masked text frame (Arabic UTF-8) echoed byte-exact; masked binary frame 00 01 02 ff echoed byte-exact; masked close frame answered with opcode 8. First probe attempt died printing Arabic to a cp1252 console (client-side encoding error, after the echo had already arrived); rerun with UTF-8 stdout passed all assertions.
+
+**Gates.** Full ladder after this record: all PASS, validate at its four pinned historical findings; suite 963/0/1 unchanged. Open: PROB-0004 (owner measurements), PROB-0012 (Linux, owner-deferred). No commit, push or merge.
+
+## Track 169 - Panic-path audit and live stability soak (2026-11-07)
+
+**Scope.** Maintenance-cycle continuation, verification only: no production change, no performance claim. Client-harness timings were observed but are not recorded as framework measurements.
+
+**Panic-path audit.** Enumerated every `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!` outside `#[cfg(test)]` modules across the ten library crates. Network-facing candidates were read and are safe: websocket frame parsing guards the 64-bit length form with `buf.len() < 10` before the slice (`websocket/src/lib.rs:92`, `connection.rs:629`), slice bounds are re-checked against `total_len` before the payload borrow, and the declared length from an oversized frame is only compared to a limit before returning `MessageTooLarge`; router build-time `position(...).unwrap()` follows a push of exactly that prefix (invariant holds, registration-time only); `serve.rs:681` lock `unwrap` cannot poison from request input because the guarded block performs no panicking work. Remaining sites are test-client code, internal layout invariants, or documentation strings. No reachable panic found; no code change made.
+
+**Live soak.** Release `basic_api` on 127.0.0.1:18766, eight persistent HTTP/1.1 connections, 2,500 sequential GET /health each (20,000 total): all 20,000 answered 200 with the exact expected JSON body, zero protocol mismatches, zero client exceptions; the server answered 200 again after the run and its log contains no error or panic line. Elapsed client time was noted but is not a framework measurement and is not recorded.
+
+**Abort stability.** 200 connections sent a partial request head and closed immediately; the server stayed live and answered a subsequent complete request 200, with no panic or error in its log.
+
+**Gates.** Full ladder after this record: all gates PASS, validate at its four pinned historical findings; suite 963 passed / 0 failed / 1 ignored. Open problems unchanged: PROB-0004 (owner measurements), PROB-0012 (Linux, owner-deferred). No commit, push or merge.
+
+## Track 170 - Live static-directory and Windows path-traversal verification (2026-11-07)
+
+**Scope.** Maintenance-cycle continuation on Windows-specific static file serving: traversal shapes, junction escape, listing policy, precompressed selection. Verification only; no production change, no performance claim. Probe and fixtures are scratch under C:/tmp/t170-probe and C:/tmp/t170-static.
+
+**Setup.** Release probe serving /assets with directory_listing and precompressed enabled and /bare with defaults, root C:/tmp/t170-static/public; a secret file with a unique marker lives outside the root. Requests sent as raw HTTP/1.1 on real sockets; response body compared against the marker.
+
+**Traversal results, all refusals and no leak.** GET /assets/app.js 200 "PUBLIC-OK". Not found 404. Denied and marker-free: /assets/../secret/secret.txt, percent-encoded %2e%2e, encoded-slash ..%2fsecret%2fsecret.txt, double-encoded %252e%252e, backslash ..\secret\secret.txt, encoded backslash %2e%2e%5c..., drive-letter /assets/C:/Windows/win.ini, UNC /assets/\\localhost\c$\Windows\win.ini, and null-byte app.js%00.txt. The junction test created a real NTFS junction public/jump -> secret; GET /assets/jump/secret.txt answered 404 with no marker in the body (track 128's reparse-point refusal holds live). Directory listing authorised only where enabled: /assets/ 200, /assets/sub/ 200 via index, a space-bearing directory and file name 200; /bare/ with defaults 404. Precompressed: /assets/app.js with Accept-Encoding: br answered 200 with Content-Encoding: br, and with no Accept-Encoding served the plain bytes.
+
+**Client-side notes, recorded honestly.** Two Python SyntaxWarnings about backslash escapes appeared in the first probe run; the intended byte sequences were still sent and asserted, and the junction/encoding run used explicit byte literals. A junction inside a scratch fixture is a test artifact only; it was removed after the run.
+
+**Gates.** Full ladder after this record: all gates PASS, validate at its four pinned historical findings; suite 963 passed / 0 failed / 1 ignored. Remaining open problems are the owner-blocked PROB-0004 (measurements) and PROB-0012 (Linux). No commit, push or merge.

@@ -137,6 +137,11 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 163 | register heading | `## Track 163`; roadmap §19.7 row 163 - Json media-type refusal and positive controls on real h2c and TLS/ALPN h2; old extractor fails independently on each transport, independent PASS, live census 963; no production or performance change |
 | 164 | register heading | `## Track 164`; roadmap §19.7 row 164 - unsigned primitive/struct Path boundaries: 400 before handler, u32 maximum accepted; existing wire test widened, four killed wrong-variant runs, independent PASS; no production defect or performance claim |
 | 165 | register heading | `## Track 165`; roadmap section 19.7 row 165 - PROB-0036 static HEAD ignores Range, preserves conditional 304 and selected variant metadata; real HTTP/1, h2c and TLS tests, five killed wrong variants, independent PASS; no performance claim |
+| 166 | register heading | `## Track 166`; roadmap section 19.7 row 166 - maintenance cycle: release examples run live with real requests and adversarial socket probes, all refusals correct; Linux re-verified blocked (no WSL/Docker/cross-gcc, ring build fails), PROB-0012 stays open; no code change |
+| 167 | register heading | `## Track 167`; roadmap section 19.7 row 167 - scheduling demo live (ping 200 beside active divisible job), my_cool_site cargo check green, fresh 120s fuzz seed 20261107: 6.19M executions, zero crashes; no code change |
+| 168 | register heading | `## Track 168`; roadmap section 19.7 row 168 - live h2c prior-knowledge GET 200/pong and RFC6455 WebSocket handshake/text/binary/close on one real listener; scratch probe recipe recorded; no code change |
+| 169 | register heading | `## Track 169`; roadmap section 19.7 row 169 - panic-site audit (network-facing sites guarded, none reachable), 20,000-request keep-alive soak zero mismatches, 200 aborted connections leave server live; no code change |
+| 170 | register heading | `## Track 170`; roadmap section 19.7 row 170 - live static traversal matrix (dotdot, double-encoded, backslash, drive, UNC, NUL), NTFS junction refused, listing/index/precompressed correct, marker never leaked; no code change |
 
 ## Rule from 2026-10-27
 
