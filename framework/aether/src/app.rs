@@ -567,7 +567,7 @@ impl StaticTree {
     async fn answer(&self, req: RequestContext, relative: String) -> Response {
         let if_none_match = req.header("if-none-match").map(str::to_string);
         let if_range = req.header("if-range").map(str::to_string);
-        let range = req.header("range").map(str::to_string);
+        let range = req.header("range").filter(|_| req.method == Method::Get);
         let accept_encoding = req.header("accept-encoding").map(str::to_string);
         crate::static_dir::serve_from_dir(
             &self.root,
@@ -578,7 +578,7 @@ impl StaticTree {
                 query: req.query_str.as_deref(),
                 if_none_match: if_none_match.as_deref(),
                 if_range: if_range.as_deref(),
-                range: range.as_deref(),
+                range,
                 accept_encoding: accept_encoding.as_deref(),
             },
             self.options,

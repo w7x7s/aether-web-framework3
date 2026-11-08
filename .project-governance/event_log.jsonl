@@ -99,3 +99,5 @@
 {"time": "2026-11-06T13:39:12Z", "action": "done_and_deleted", "id": "PROB-0011", "from": "problems"}
 {"time": "2026-11-07T14:34:39Z", "action": "new_problem", "id": "PROB-0035", "title": "Json accepts malformed media types ending in +json"}
 {"time": "2026-11-07T14:38:09Z", "action": "done_and_deleted", "id": "PROB-0035", "from": "problems"}
+{"time": "2026-11-07T15:09:21Z", "action": "new_problem", "id": "PROB-0036", "title": "Static directory applies Range to HEAD requests"}
+{"time": "2026-11-07T15:20:47Z", "action": "done_and_deleted", "id": "PROB-0036", "from": "problems"}

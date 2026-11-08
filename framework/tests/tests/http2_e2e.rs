@@ -601,22 +601,82 @@ async fn multiplexed_streams_are_served_concurrently() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn head_carries_the_framing_and_no_payload() {
+    let directory = std::env::temp_dir().join(format!(
+        "aether-h2-head-range-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("data.txt"), b"0123456789").unwrap();
     let pki = pki("aether-h2.test");
-    let server = TestServer::start(tls_app(&pki)).await;
-    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
-
-    let response = client.request("HEAD", "/payload", None, &[]).await;
-
-    assert_eq!(response.status, 200);
-    assert_eq!(response.body, "", "HEAD must not carry a payload");
-    assert_eq!(
-        response.header("content-length"),
-        Some("13"),
-        "HEAD must still describe what GET would have returned"
-    );
-
-    client.close().await;
-    server.stop().await;
+    for tls in [false, true] {
+        let app = if tls {
+            tls_app(&pki)
+        } else {
+            build_app(None).enable_h2c()
+        };
+        let server = TestServer::start(app.static_dir("/assets", directory.clone())).await;
+        let mut client = if tls {
+            H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await
+        } else {
+            H2Client::connect_plain(server.addr).await
+        };
+        let response = client.request("HEAD", "/payload", None, &[]).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, "", "HEAD must not carry a payload");
+        assert_eq!(
+            response.header("content-length"),
+            Some("13"),
+            "HEAD must still describe what GET would have returned"
+        );
+        let full = client.request("GET", "/assets/data.txt", None, &[]).await;
+        assert_eq!(full.status, 200);
+        assert_eq!(full.body, "0123456789");
+        let etag = full.header("etag").unwrap().to_owned();
+        for range in ["bytes=2-5", "bytes=99-"] {
+            for condition in [None, Some("\"stale\""), Some(etag.as_str())] {
+                let mut headers = vec![("range", range)];
+                if let Some(condition) = condition {
+                    headers.push(("if-none-match", condition));
+                }
+                let head = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    client.request("HEAD", "/assets/data.txt", None, &headers),
+                )
+                .await
+                .expect("HEAD completes without DATA");
+                let matches = condition == Some(etag.as_str());
+                assert_eq!(
+                    head.status,
+                    if matches { 304 } else { 200 },
+                    "tls={tls} range={range} condition={condition:?}"
+                );
+                assert_eq!(head.header("content-range"), None);
+                assert_eq!(
+                    head.header("content-length"),
+                    if matches { None } else { Some("10") }
+                );
+                assert!(head.body.is_empty());
+            }
+            let partial = client
+                .request("GET", "/assets/data.txt", None, &[("range", range)])
+                .await;
+            if range == "bytes=2-5" {
+                assert_eq!(partial.status, 206);
+                assert_eq!(partial.header("content-range"), Some("bytes 2-5/10"));
+                assert_eq!(partial.body, "2345");
+            } else {
+                assert_eq!(partial.status, 416);
+                assert_eq!(partial.header("content-range"), Some("bytes */10"));
+            }
+        }
+        client.close().await;
+        server.stop().await;
+    }
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

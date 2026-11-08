@@ -814,6 +814,39 @@ async fn static_files_support_conditional_and_range_requests() {
         .expect("a streamed file answer publishes the date its ETag was built from")
         .to_string();
 
+    for range in ["bytes=2-5", "bytes=99-"] {
+        for condition in [None, Some("\"stale\""), Some(etag.as_str())] {
+            let mut headers = vec![("Range", range)];
+            if let Some(condition) = condition {
+                headers.push(("If-None-Match", condition));
+            }
+            client
+                .send_request("HEAD", "/assets/data.txt", &headers, b"")
+                .await
+                .unwrap();
+            let head = client.response(false).await;
+            let matches = condition == Some(etag.as_str());
+            assert_eq!(
+                head.status,
+                if matches { 304 } else { 200 },
+                "range={range} condition={condition:?}"
+            );
+            assert_eq!(head.header("Content-Range"), None);
+            assert_eq!(
+                head.header("Content-Length"),
+                if matches { None } else { Some("10") }
+            );
+            assert!(head.body.is_empty());
+            client
+                .send_request("GET", "/assets/data.txt", &[], b"")
+                .await
+                .unwrap();
+            let after = client.response(true).await;
+            assert_eq!(after.status, 200);
+            assert_eq!(after.body, b"0123456789");
+        }
+    }
+
     client
         .send_request("GET", "/assets/data.txt", &[("If-None-Match", &etag)], b"")
         .await
@@ -1359,6 +1392,36 @@ async fn precompressed_variants_are_selected_by_accept_encoding() {
         brotli.header("Content-Type")
     );
     assert_eq!(brotli.header("Vary"), Some("Accept-Encoding"));
+
+    for (coding, bytes) in [
+        ("br", b"fake-brotli".as_slice()),
+        ("gzip", b"fake-gzip".as_slice()),
+    ] {
+        let len = bytes.len().to_string();
+        client
+            .send_request(
+                "HEAD",
+                "/assets/app.js",
+                &[("Accept-Encoding", coding), ("Range", "bytes=2-5")],
+                b"",
+            )
+            .await
+            .unwrap();
+        let head = client.response(false).await;
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("Content-Length"), Some(len.as_str()));
+        assert_eq!(head.header("Content-Range"), None);
+        assert_eq!(head.header("Content-Encoding"), Some(coding));
+        assert_eq!(head.header("Vary"), Some("Accept-Encoding"));
+        assert!(head.body.is_empty());
+        client
+            .send_request("GET", "/assets/app.js", &[("Accept-Encoding", coding)], b"")
+            .await
+            .unwrap();
+        let after = client.response(true).await;
+        assert_eq!(after.status, 200);
+        assert_eq!(after.body, bytes);
+    }
 
     // A tie prefers Brotli, and gzip is still reachable on its own.
     client

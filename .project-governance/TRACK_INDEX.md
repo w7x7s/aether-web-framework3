@@ -136,6 +136,7 @@ that wrapped from one line to two moved `## Active Track 10` off line 268 and fa
 | 162 | register heading | `## Track 162`; roadmap §19.7 row 162 - PROB-0035: Json accepted malformed strings ending +json; validate type/subtype tokens, widen two existing wire tests, three killed mutants and independent PASS review; no performance claim |
 | 163 | register heading | `## Track 163`; roadmap §19.7 row 163 - Json media-type refusal and positive controls on real h2c and TLS/ALPN h2; old extractor fails independently on each transport, independent PASS, live census 963; no production or performance change |
 | 164 | register heading | `## Track 164`; roadmap §19.7 row 164 - unsigned primitive/struct Path boundaries: 400 before handler, u32 maximum accepted; existing wire test widened, four killed wrong-variant runs, independent PASS; no production defect or performance claim |
+| 165 | register heading | `## Track 165`; roadmap section 19.7 row 165 - PROB-0036 static HEAD ignores Range, preserves conditional 304 and selected variant metadata; real HTTP/1, h2c and TLS tests, five killed wrong variants, independent PASS; no performance claim |
 
 ## Rule from 2026-10-27
 
