@@ -3,8 +3,9 @@
 //! Every claim here is about bytes that arrive after the head: that an undeclared body is
 //! chunked on HTTP/1.1 and close-delimited on HTTP/1.0, that a declared length is honoured in
 //! both directions, that a source which fails or ends early ends the *connection* rather than
-//! leaving a client reading the next response as the rest of this one, that a `HEAD` never
-//! polls the source, and that a static file is answered from metadata with its bytes streamed.
+//! leaving a client reading the next response as the rest of this one, that a `HEAD` carries a
+//! `GET`'s framing and never polls the source, and that a static file is answered from metadata
+//! with its bytes streamed.
 //!
 //! What is *not* measured here: resident memory. The per-chunk registration is pinned by unit
 //! tests on the pricing helpers; no test in this suite samples RSS, and none claims to.
@@ -269,6 +270,21 @@ impl BodySource for FailingAfterOne {
     }
 }
 
+/// A source that fails before it produces a single byte.
+struct FailingBeforeFirst(bool);
+
+impl BodySource for FailingBeforeFirst {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            if self.0 {
+                return None;
+            }
+            self.0 = true;
+            Some(Err(std::io::Error::other("the source failed")))
+        })
+    }
+}
+
 /// A source that counts how many times it was asked for a chunk.
 struct Counted {
     chunks: Chunks,
@@ -335,32 +351,72 @@ fn streaming_app(polls: Option<Arc<AtomicUsize>>) -> AetherApp {
 }
 
 #[tokio::test]
-async fn a_chunked_response_is_decoded_and_the_connection_stays_usable() {
-    let server = TestServer::start(streaming_app(Some(Arc::new(AtomicUsize::new(0))))).await;
-    let mut client = Client::connect(server.addr).await;
-
-    client.send_request("GET", "/stream", &[]).await;
-    let (head, body) = client.message().await;
-    assert_eq!(head.status, 200);
-    assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
-    assert_eq!(head.header("Content-Length"), None);
-    let Body::Chunked { decoded, raw } = body else {
-        panic!("an undeclared stream must be chunked");
-    };
-    // The empty chunk the source produced was skipped: an empty frame is the terminator.
-    assert_eq!(decoded, b"hello world!");
-    assert!(
-        raw.ends_with(b"\r\n0\r\n\r\n"),
-        "{:?}",
-        String::from_utf8_lossy(&raw)
-    );
-
-    // The terminator is what makes the socket reusable at all.
-    client.send_request("GET", "/ping", &[]).await;
-    let (head, body) = client.message().await;
-    assert_eq!(head.status, 200);
-    assert!(matches!(body, Body::Sized(body) if body == b"pong"));
-
+async fn a_chunked_response_finishes_before_the_connection_is_reused_or_closed() {
+    let app = streaming_app(Some(Arc::new(AtomicUsize::new(0))))
+        .get_async("/empty-stream", |_req: RequestContext| async {
+            Response::stream(chunks(&[]), "text/plain")
+        })
+        .get_async("/closing-stream", |_req: RequestContext| async {
+            let mut response = Response::stream(chunks(&[b"abc"]), "text/plain");
+            response.add_header("Connection", "close");
+            response
+        })
+        .get_async("/empty-1024-stream", |_req: RequestContext| async {
+            // Exactly the guard's limit of empty frames, then a real end: the cap has not tripped.
+            let source = Chunks(
+                std::iter::repeat_n(Bytes::new(), 1024)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+            Response::stream(source, "text/plain")
+        });
+    let server = TestServer::start(app).await;
+    for (path, payload, wire) in [
+        (
+            "/stream",
+            b"hello world!".as_slice(),
+            b"5\r\nhello\r\n6\r\n world\r\n1\r\n!\r\n0\r\n\r\n".as_slice(),
+        ),
+        ("/empty-stream", b"".as_slice(), b"0\r\n\r\n".as_slice()),
+        (
+            "/closing-stream",
+            b"abc".as_slice(),
+            b"3\r\nabc\r\n0\r\n\r\n".as_slice(),
+        ),
+        (
+            "/empty-1024-stream",
+            b"".as_slice(),
+            b"0\r\n\r\n".as_slice(),
+        ),
+    ] {
+        for close in [false, true] {
+            let mut client = Client::connect(server.addr).await;
+            let headers = if close {
+                vec![("Connection", "close")]
+            } else {
+                vec![]
+            };
+            client.send_request("GET", path, &headers).await;
+            let (head, body) = client.message().await;
+            assert_eq!(head.status, 200);
+            assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
+            assert_eq!(head.header("Content-Length"), None);
+            let Body::Chunked { decoded, raw } = body else {
+                panic!("an undeclared stream must be chunked");
+            };
+            assert_eq!(decoded, payload, "{path}, close={close}");
+            assert_eq!(raw, wire, "{path}, close={close}");
+            if close || path == "/closing-stream" {
+                assert_eq!(head.header("Connection"), Some("close"));
+                assert!(client.rest_until_close().await.is_empty());
+            } else {
+                client.send_request("GET", "/ping", &[]).await;
+                let (head, body) = client.message().await;
+                assert_eq!(head.status, 200);
+                assert!(matches!(body, Body::Sized(body) if body == b"pong"));
+            }
+        }
+    }
     server.stop().await;
 }
 
@@ -383,25 +439,43 @@ async fn a_declared_length_stream_sends_exactly_that_many_bytes() {
 }
 
 #[tokio::test]
-async fn a_source_error_ends_the_body_without_a_terminator() {
-    let server = TestServer::start(streaming_app(Some(Arc::new(AtomicUsize::new(0))))).await;
-    let mut client = Client::connect(server.addr).await;
-
-    client.send_request("GET", "/broken", &[]).await;
-    let head = client.head().await;
-    assert_eq!(head.status, 200);
-    assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
-
-    let rest = client.rest_until_close().await;
-    assert_eq!(
-        rest, b"3\r\nabc\r\n",
-        "the body that was produced is sent, and nothing else"
+async fn an_incomplete_source_ends_the_body_without_a_terminator() {
+    let app = streaming_app(Some(Arc::new(AtomicUsize::new(0)))).get_async(
+        "/empty-spin",
+        |_req: RequestContext| async {
+            let source = Chunks(
+                std::iter::once(Bytes::from_static(b"abc"))
+                    .chain(std::iter::repeat_n(Bytes::new(), 1025))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+            Response::stream(source, "text/plain")
+        },
     );
-    assert!(
-        !rest.windows(5).any(|window| window == b"0\r\n\r\n"),
-        "a failed source must not be framed as a finished body"
-    );
-
+    let app = app.get_async("/broken-empty", |_req: RequestContext| async {
+        Response::stream(FailingBeforeFirst(false), "text/plain")
+    });
+    let server = TestServer::start(app).await;
+    for (path, produced) in [
+        ("/broken", b"3\r\nabc\r\n".as_slice()),
+        ("/empty-spin", b"3\r\nabc\r\n".as_slice()),
+        ("/broken-empty", b"".as_slice()),
+    ] {
+        for close in [false, true] {
+            let mut client = Client::connect(server.addr).await;
+            let headers = if close {
+                vec![("Connection", "close")]
+            } else {
+                vec![]
+            };
+            client.send_request("GET", path, &headers).await;
+            let head = client.head().await;
+            assert_eq!(head.status, 200);
+            assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
+            let rest = client.rest_until_close().await;
+            assert_eq!(rest, produced, "{path}, close={close}");
+        }
+    }
     server.stop().await;
 }
 
@@ -455,6 +529,71 @@ async fn head_never_polls_a_streamed_source() {
     client.send_request("GET", "/counted", &[]).await;
     let (_, body) = client.message().await;
     assert!(matches!(body, Body::Sized(body) if body == b"abcdef"));
+    assert!(polls.load(Ordering::SeqCst) >= 1);
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_head_over_an_undeclared_stream_names_the_framing_and_sends_no_body() {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let app =
+        streaming_app(Some(Arc::new(AtomicUsize::new(0)))).get_async("/counted-undeclared", {
+            let polls = Arc::clone(&polls);
+            move |_req: RequestContext| {
+                let polls = Arc::clone(&polls);
+                async move {
+                    Response::stream(
+                        Counted {
+                            chunks: chunks(&[&b"hello"[..], &b" world"[..]]),
+                            polls,
+                        },
+                        "text/plain; charset=utf-8",
+                    )
+                }
+            }
+        });
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send_request("HEAD", "/counted-undeclared", &[])
+        .await;
+    let head = client.head().await;
+    assert_eq!(head.status, 200);
+    assert_eq!(head.version, "HTTP/1.1", "the HEAD answer is HTTP/1.1");
+    assert_eq!(
+        head.header("Transfer-Encoding"),
+        Some("chunked"),
+        "a HEAD carries the GET's framing"
+    );
+    assert_eq!(head.header("Content-Length"), None);
+    assert_eq!(
+        head.header("Connection"),
+        None,
+        "an HTTP/1.1 HEAD leaves the connection reusable"
+    );
+    assert_eq!(polls.load(Ordering::SeqCst), 0, "HEAD drained the source");
+    assert!(
+        client.buffered.is_empty(),
+        "no body bytes may follow a HEAD's head"
+    );
+
+    // Nothing followed the head, so the next message starts where a client expects it.
+    client.send_request("GET", "/ping", &[]).await;
+    let (head, body) = client.message().await;
+    assert_eq!(head.status, 200);
+    assert!(matches!(body, Body::Sized(body) if body == b"pong"));
+
+    // The HEAD consumed no source, so the same connection still streams it for a GET.
+    client.send_request("GET", "/counted-undeclared", &[]).await;
+    let (head, body) = client.message().await;
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
+    let Body::Chunked { decoded, .. } = body else {
+        panic!("an undeclared stream must be chunked");
+    };
+    assert_eq!(decoded, b"hello world");
     assert!(polls.load(Ordering::SeqCst) >= 1);
 
     server.stop().await;
@@ -649,4 +788,73 @@ async fn an_unsatisfiable_range_is_416_with_the_full_length() {
 
     server.stop().await;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A source that delivers one chunk and then panics. This is user code, but not handler code: the
+/// writer polls it after dispatch has returned, outside the `catch_unwind` that turns a handler
+/// panic into a 500.
+struct PanickingAfterOne(bool);
+
+impl BodySource for PanickingAfterOne {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            if self.0 {
+                panic!("a response body source panicked mid-stream");
+            }
+            self.0 = true;
+            Some(Ok(Bytes::from_static(b"abc")))
+        })
+    }
+}
+
+/// CONTRACT: on HTTP/1 the writer polls a body source on the connection's own task, so a panic
+/// there costs that connection and never the server. What was written before the panic stays, the
+/// chunked body is never terminated (a terminator would tell the client the payload is complete),
+/// and a fresh connection is served as usual.
+#[tokio::test]
+async fn a_panicking_body_source_ends_the_connection_and_not_the_server() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/panics", |_req: RequestContext| async {
+        Response::stream(PanickingAfterOne(false), "text/plain; charset=utf-8")
+    });
+    app = app.get_async("/ping", |_req: RequestContext| async {
+        Response::text("pong")
+    });
+    let server = TestServer::start(app).await;
+
+    let mut client = Client::connect(server.addr).await;
+    client.send_request("GET", "/panics", &[]).await;
+    let head = client.head().await;
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("Transfer-Encoding"), Some("chunked"));
+
+    // Read to the end of the connection either way: the panic drops the socket, and a reset and a
+    // FIN are both "the connection is over". What must not happen is an open connection or a
+    // terminated body.
+    let mut rest = std::mem::take(&mut client.buffered);
+    let mut buf = [0u8; 1024];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => break,
+            Ok(Ok(read)) => rest.extend_from_slice(&buf[..read]),
+            Err(_) => panic!(
+                "the connection stayed open after the source panicked, with {rest:?} received"
+            ),
+        }
+    }
+    assert_eq!(
+        rest, b"3\r\nabc\r\n",
+        "the chunk written before the panic is sent and the body is never terminated"
+    );
+
+    let mut next = Client::connect(server.addr).await;
+    next.send_request("GET", "/ping", &[]).await;
+    let (head, body) = next.message().await;
+    assert_eq!(head.status, 200);
+    assert!(
+        matches!(&body, Body::Sized(bytes) if bytes == b"pong"),
+        "the port stopped serving after a body source panicked: {body:?}"
+    );
+
+    server.stop().await;
 }

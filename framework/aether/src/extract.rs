@@ -30,6 +30,7 @@
 //! Note: sync handlers (`get`, `post`, …) keep the `Fn(RequestContext) -> R` shape; extractor
 //! support is available on the `*_async` registration methods.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -40,6 +41,13 @@ use serde::de::{DeserializeOwned, Deserializer, MapAccess, Visitor};
 use aether_http::response::Response;
 
 use crate::app::RequestContext;
+
+/// Derive macros for the two extractor traits below.
+///
+/// The macro and the trait share a name on purpose (they live in different namespaces), so a
+/// user writes `#[derive(FromRequestParts)]` next to a type that implements the trait of the
+/// same name.
+pub use aether_derive::{FromRequest, FromRequestParts};
 
 /// Extractor that borrows from the request context. Used for every handler argument
 /// except the last one.
@@ -61,6 +69,29 @@ pub trait FromRequest: Sized {
 /// - Positional tuples are **not** supported: the underlying parameter map is unordered.
 ///   Use a struct, or fall back to [`RequestContext::param`]/[`RequestContext::param_parse`].
 pub struct Path<T>(pub T);
+
+/// Borrowed, zero-copy view over the route's captured path parameters.
+///
+/// Unlike [`Path<T>`], which deserializes into an owned type, `Params<'req>` lends `&str`
+/// references into the request's already-allocated parameter storage. No `String` is cloned
+/// and no serde deserialization runs — suitable for handlers that only read parameter values.
+///
+/// The owned [`Vec<(&'static str, String)>`] on [`RequestContext::params`] remains the source of
+/// truth; `Params` borrows it, so it cannot outlive the request context.
+///
+/// ```rust,no_run
+/// use aether::prelude::*;
+///
+/// let app: AetherApp = todo!();
+/// app.get_async("/users/{id}", |ctx: RequestContext| async move {
+///     let params = ctx.params();
+///     match params.get("id") {
+///         Some(id) => Response::text_dynamic(format!("user {id}")),
+///         None => Response::status(404, "Not Found"),
+///     }
+/// });
+/// ```
+pub struct Params<'a>(pub(crate) &'a [(&'static str, String)]);
 
 /// Query string parameters deserialized into `T` (struct or map). Repeated keys are
 /// last-value-wins, matching [`RequestContext::queries_decoded`].
@@ -97,8 +128,113 @@ fn reject(status: u16, status_text: &'static str, message: impl Into<String>) ->
 /// targets (including through `Option`) require exactly one entry and parse its value.
 /// An empty map deserializes into an all-optional struct (or fails for required fields),
 /// matching strict framework behavior.
-fn from_string_map<T: DeserializeOwned>(map: &HashMap<String, String>) -> Result<T, String> {
+fn from_params<'de, T, M>(map: M) -> Result<T, String>
+where
+    T: DeserializeOwned,
+    M: ParamMap<'de> + Copy,
+{
     T::deserialize(ParamsDeserializer { map }).map_err(|e| e.to_string())
+}
+
+/// The map shape the deserializer reads: entries as `&str` pairs.
+///
+/// Two implementations exist: the owned `HashMap<String, String>` of path parameters, and
+/// the `Cow` map the query extractor builds, which borrows each key/value when there is no
+/// percent-escape to decode.
+trait ParamMap<'de> {
+    type Iter: Iterator<Item = (&'de str, &'de str)>;
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool;
+    fn single_value(&self) -> Option<&'de str>;
+    fn iter(&self) -> Self::Iter;
+}
+
+impl<'de> ParamMap<'de> for &'de [(&'static str, String)] {
+    type Iter = std::iter::Map<
+        std::slice::Iter<'de, (&'static str, String)>,
+        fn(&'de (&'static str, String)) -> (&'de str, &'de str),
+    >;
+
+    fn len(&self) -> usize {
+        let s: &[(&'static str, String)] = self;
+        s.len()
+    }
+    fn is_empty(&self) -> bool {
+        let s: &[(&'static str, String)] = self;
+        s.is_empty()
+    }
+    fn single_value(&self) -> Option<&'de str> {
+        let s: &[(&'static str, String)] = self;
+        if s.len() == 1 {
+            s.first().map(|(_, v)| v.as_str())
+        } else {
+            None
+        }
+    }
+    fn iter(&self) -> Self::Iter {
+        fn pair<'a>(value: &'a (&'static str, String)) -> (&'a str, &'a str) {
+            (value.0, value.1.as_str())
+        }
+        let s: &[(&'static str, String)] = self;
+        s.iter()
+            .map(pair as fn(&'de (&'static str, String)) -> (&'de str, &'de str))
+    }
+}
+
+impl<'de> ParamMap<'de> for &'de HashMap<String, String> {
+    type Iter = std::iter::Map<
+        std::collections::hash_map::Iter<'de, String, String>,
+        fn((&'de String, &'de String)) -> (&'de str, &'de str),
+    >;
+
+    fn len(&self) -> usize {
+        HashMap::len(*self)
+    }
+    fn is_empty(&self) -> bool {
+        HashMap::is_empty(*self)
+    }
+    fn single_value(&self) -> Option<&'de str> {
+        if self.len() == 1 {
+            HashMap::values(*self).next().map(String::as_str)
+        } else {
+            None
+        }
+    }
+    fn iter(&self) -> Self::Iter {
+        fn pair<'a>(value: (&'a String, &'a String)) -> (&'a str, &'a str) {
+            (value.0.as_str(), value.1.as_str())
+        }
+        HashMap::iter(*self).map(pair as fn((&'de String, &'de String)) -> (&'de str, &'de str))
+    }
+}
+
+impl<'de, 'query: 'de> ParamMap<'de> for &'de HashMap<Cow<'query, str>, Cow<'query, str>> {
+    type Iter = std::iter::Map<
+        std::collections::hash_map::Iter<'de, Cow<'query, str>, Cow<'query, str>>,
+        fn((&'de Cow<'query, str>, &'de Cow<'query, str>)) -> (&'de str, &'de str),
+    >;
+
+    fn len(&self) -> usize {
+        HashMap::len(*self)
+    }
+    fn is_empty(&self) -> bool {
+        HashMap::is_empty(*self)
+    }
+    fn single_value(&self) -> Option<&'de str> {
+        if self.len() == 1 {
+            HashMap::values(*self).next().map(|value| &**value)
+        } else {
+            None
+        }
+    }
+    fn iter(&self) -> Self::Iter {
+        fn pair<'de, 'query>(
+            value: (&'de Cow<'query, str>, &'de Cow<'query, str>),
+        ) -> (&'de str, &'de str) {
+            (&**value.0, &**value.1)
+        }
+        HashMap::iter(*self).map(pair as fn(_) -> _)
+    }
 }
 
 // `serde::de::value::MapDeserializer` does not support structs, and `StrDeserializer` does
@@ -106,20 +242,18 @@ fn from_string_map<T: DeserializeOwned>(map: &HashMap<String, String>) -> Result
 // `Path<MyStruct>`). These two minimal deserializers close that gap with full primitive
 // parsing.
 
-struct ParamsDeserializer<'de> {
-    map: &'de HashMap<String, String>,
+struct ParamsDeserializer<M> {
+    map: M,
 }
 
-impl<'de> ParamsDeserializer<'de> {
+impl<'de, M: ParamMap<'de>> ParamsDeserializer<M> {
     fn single_value(&self) -> Result<&'de str, DeError> {
-        if self.map.len() == 1 {
-            Ok(self.map.values().next().expect("one entry"))
-        } else {
-            Err(serde::de::Error::invalid_type(
+        self.map.single_value().ok_or_else(|| {
+            serde::de::Error::invalid_type(
                 serde::de::Unexpected::Map,
                 &"exactly one parameter (or a struct/map target for named parameters)",
-            ))
-        }
+            )
+        })
     }
 }
 
@@ -135,15 +269,15 @@ macro_rules! forward_num {
     };
 }
 
-impl<'de> Deserializer<'de> for ParamsDeserializer<'de> {
+impl<'de, M: ParamMap<'de> + Copy> Deserializer<'de> for ParamsDeserializer<M> {
     type Error = DeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_map(ParamsMapAccess::new(self.map))
+        visitor.visit_map(ParamsMapAccess::new(self.map.iter()))
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-        visitor.visit_map(ParamsMapAccess::new(self.map))
+        visitor.visit_map(ParamsMapAccess::new(self.map.iter()))
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -152,7 +286,7 @@ impl<'de> Deserializer<'de> for ParamsDeserializer<'de> {
         _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, DeError> {
-        visitor.visit_map(ParamsMapAccess::new(self.map))
+        visitor.visit_map(ParamsMapAccess::new(self.map.iter()))
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
@@ -273,21 +407,18 @@ impl<'de> Deserializer<'de> for ParamsDeserializer<'de> {
     }
 }
 
-struct ParamsMapAccess<'de> {
-    iter: std::collections::hash_map::Iter<'de, String, String>,
+struct ParamsMapAccess<'de, I> {
+    iter: I,
     value: Option<&'de str>,
 }
 
-impl<'de> ParamsMapAccess<'de> {
-    fn new(map: &'de HashMap<String, String>) -> Self {
-        Self {
-            iter: map.iter(),
-            value: None,
-        }
+impl<'de, I: Iterator<Item = (&'de str, &'de str)>> ParamsMapAccess<'de, I> {
+    fn new(iter: I) -> Self {
+        Self { iter, value: None }
     }
 }
 
-impl<'de> MapAccess<'de> for ParamsMapAccess<'de> {
+impl<'de, I: Iterator<Item = (&'de str, &'de str)>> MapAccess<'de> for ParamsMapAccess<'de, I> {
     type Error = DeError;
 
     fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
@@ -475,7 +606,7 @@ impl<'de> Deserializer<'de> for ValueDeserializer<'de> {
 
 impl<T: DeserializeOwned> FromRequestParts for Path<T> {
     fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
-        from_string_map(&ctx.params).map(Path).map_err(|msg| {
+        from_params(&ctx.params[..]).map(Path).map_err(|msg| {
             reject(
                 400,
                 "Bad Request",
@@ -485,29 +616,55 @@ impl<T: DeserializeOwned> FromRequestParts for Path<T> {
     }
 }
 
+impl<'a> Params<'a> {
+    /// Returns the value of the first parameter named `key`, as a `&str` into the request's
+    /// owned storage. No `String` is cloned.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns `true` if no parameters were captured.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the number of captured parameters.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Iterates over `(key, value)` pairs as `(&str, &str)` references.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (*k, v.as_str()))
+    }
+}
+
 impl<T: DeserializeOwned> FromRequestParts for Query<T> {
     fn from_parts(ctx: &RequestContext) -> Result<Self, Response> {
         let map = match ctx.query_str {
-            Some(ref q) => {
-                let mut map = HashMap::with_capacity(8);
-                for pair in q.split('&') {
+            Some(ref query) => {
+                // Decode lazily: a pair with no `%` or `+` borrows the request's query
+                // string, so the common case allocates only the map table.
+                let mut map: HashMap<Cow<'_, str>, Cow<'_, str>> =
+                    HashMap::with_capacity(query.bytes().filter(|b| *b == b'&').count() + 1);
+                for pair in query.split('&') {
                     if pair.is_empty() {
                         continue;
                     }
-                    let (k, v) = match pair.split_once('=') {
-                        Some((k, v)) => (k, v),
-                        None => (pair, ""),
-                    };
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
                     map.insert(
-                        aether_http::url::form_decode(k),
-                        aether_http::url::form_decode(v),
+                        aether_http::url::form_decode_cow(key),
+                        aether_http::url::form_decode_cow(value),
                     );
                 }
                 map
             }
             None => HashMap::new(),
         };
-        from_string_map(&map).map(Query).map_err(|msg| {
+        from_params(&map).map(Query).map_err(|msg| {
             reject(
                 400,
                 "Bad Request",
@@ -606,7 +763,7 @@ impl<T: DeserializeOwned> FromRequest for Form<T> {
                 aether_http::url::form_decode(v),
             );
         }
-        from_string_map(&map)
+        from_params(&map)
             .map(Form)
             .map_err(|msg| reject(400, "Bad Request", format!("invalid form body: {msg}")))
     }

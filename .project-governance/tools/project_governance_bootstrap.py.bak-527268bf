@@ -1,0 +1,1344 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Project Governance Bootstrap v4.2 - Fully English Clean Edition
+- All console output, file contents, comments, and instructions in English.
+- This tool carries no knowledge of any particular project: every file it writes is a neutral
+  template, so it can initialise governance for any repository.
+- `init` creates or completes the ledger of a repository: SYSTEM_PROMPT.md, AGENTS.md,
+  OWNER_VISION.md and PROJECT_MAP.md, plus the agent-team folder when a dispatcher sits beside this
+  tool. It writes only what is missing, so running it on an incomplete tree repairs it without
+  replacing a file that already has content; it refuses only when a ledger lives in a parent
+  directory, because that would start a second ID space.
+- Run it with no command to be asked for the project folder.
+- Other commands locate that ledger by walking up from the target directory, and refuse when no
+  repository around them has one.
+- Supports external paths via --root. The search walks up, so `init` for a nested directory inside an
+  existing repository is refused along with the rest; initialise that project outside this tree.
+"""
+import json, re, sys, shutil, os, subprocess, tempfile
+from pathlib import Path
+from datetime import datetime, timezone
+
+# A Windows console can default to a legacy code page; a quoted owner sentence in another
+# script must print, not crash the command that only wanted to show a summary.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+TOOL_VERSION = "4.3-clean-en"
+GOV_DIR = ".project-governance"
+TOOLS_DIR = "tools"
+FILES = {
+    "requirements": "requirements.json",
+    "problems": "problems.json",
+    "proposals": "proposals.json",
+    "criticisms": "criticisms.json",
+    "project_map": "PROJECT_MAP.md",
+    "owner_vision": "OWNER_VISION.md",
+    "working_context": "WORKING_CONTEXT.md",
+    "system_prompt": "SYSTEM_PROMPT.md",
+    "event_log": "event_log.jsonl",
+}
+EXCLUDED_DIRS = {".git",".hg",".svn",".idea",".venv","venv","env","node_modules","target","dist","build","out","__pycache__",".mypy_cache",".project-governance","bin","obj",".next",".turbo"}
+EXCLUDED_NAMES = {".env",".env.local","credentials.json","secrets.json","id_rsa"}
+AGENT_TEAM = "agent-team"
+TEAM_DISPATCHER = "agent_dispatch.py"
+LIB_DIR = "agent_team_lib"
+WISDOM_NAME = "WISDOM.md"
+NOTES_DIR = "notes"
+MERGES_NAME = "MERGES.md"
+
+def now(): return datetime.now(timezone.utc).isoformat()[:19]+"Z"
+def norm(s): return re.sub(r'\s+', ' ', s.strip().lower())
+
+class GovernanceError(Exception):
+    """A governance file cannot be trusted: refuse the command instead of guessing."""
+
+LEDGER_MARKERS = ("problems.json", "requirements.json", "proposals.json", "criticisms.json",
+                  "event_log.jsonl")
+
+
+def locate_ledger(start):
+    """The nearest directory at or above `start` that already holds a governance ledger.
+
+    The ledger is identified by its data files, not by the directory name alone, so an empty
+    `.project-governance/` left behind by an interrupted run does not shadow the real one above it.
+    """
+    current = Path(start).resolve()
+    for candidate in (current, *current.parents):
+        gov = candidate / GOV_DIR
+        if gov.is_dir() and any((gov / name).exists() for name in LEDGER_MARKERS):
+            return candidate
+    return None
+
+
+def resolve_root(start):
+    """The root a governance command must act on: found by walking up, never invented.
+
+    Resolving the root from the current directory alone let `new` run from a subdirectory create a
+    second `.project-governance/` with its own empty ledger, and the first ID it allocated
+    (`PROB-0001`) was one the real ledger had used and closed years earlier. The root `validate`
+    reads would never have seen that item, so nothing failed. Measurement: 2026-10-25, PROB-0025.
+    """
+    found = locate_ledger(start)
+    if found is None:
+        raise GovernanceError(
+            f"no governance ledger in {Path(start).resolve()} or any parent directory. These "
+            f"commands act on the ledger that holds the ID history, so they will not start a new "
+            f"one here: run them inside a project that has `{GOV_DIR}/`, pass --root, or use "
+            f"`init` to create the first ledger of a repository."
+        )
+    return found
+
+def load_json_list(root, key):
+    p = root / GOV_DIR / FILES[key]
+    if not p.exists(): return []
+    # An unparsable list used to be read as [], which silently restarted the
+    # numbering at 0001 and then overwrote the file with the new items.
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise GovernanceError(f"{p} cannot be read as JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise GovernanceError(f"{p} must contain a JSON list, found {type(data).__name__}")
+    # The file shape is checked above; these are the fields every reader uses,
+    # so an element that lacks them is refused before `.upper()` or `norm()`
+    # meets it.
+    for number, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            raise GovernanceError(f"{p} item {number} is not a JSON object")
+        if not isinstance(item.get('id'), str) or not isinstance(item.get('title'), str):
+            raise GovernanceError(f"{p} item {number} needs a string \"id\" and \"title\"")
+        if 'description' in item and not isinstance(item['description'], str):
+            raise GovernanceError(f"{p} item {number} has a non-string \"description\"")
+    return data
+
+def _atomic_write_bytes(path, content):
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent,
+                                         prefix=f".{path.name}.", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except OSError as exc:
+        raise GovernanceError(f"{path} cannot be written: {exc}") from exc
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def save_json_list(root, key, data):
+    p = root / GOV_DIR / FILES[key]
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    _atomic_write_bytes(p, text.replace("\n", os.linesep).encode("utf-8"))
+
+
+def log(root, action, data):
+    p = root / GOV_DIR / FILES["event_log"]
+    rec = {"time": now(), "action": action, **data}
+    entry = (json.dumps(rec, ensure_ascii=False) + os.linesep).encode("utf-8")
+    try:
+        history = p.read_bytes()
+    except FileNotFoundError:
+        history = b""
+    except OSError as exc:
+        raise GovernanceError(f"{p} cannot be written: cannot read existing history: {exc}") from exc
+    # Preserve every historical byte, but never join a new record to an incomplete tail.
+    separator = b"\n" if history and not history.endswith(b"\n") else b""
+    _atomic_write_bytes(p, history + separator + entry)
+
+def _ledger_records(root):
+    """Yield the event log's records, naming every line it cannot read.
+
+    Both the high-water mark and the reuse check depend on the whole ledger, so
+    a line that does not parse is reported on stderr with its line number and
+    skipped: the rest of the ledger still counts, and nothing is silently
+    treated as absent. A log that cannot be read at all is refused, because an
+    empty ledger would restart the numbering.
+    """
+    p = root / GOV_DIR / FILES["event_log"]
+    if not p.exists(): return
+    try:
+        text = p.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        # `read_text` decodes, so invalid UTF-8 fails with a ValueError, not
+        # an OSError: both are refusals, not tracebacks.
+        raise GovernanceError(f"{p} cannot be read: {exc}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        line=line.strip()
+        if not line: continue
+        try: rec=json.loads(line)
+        except ValueError:
+            print(f"[WARN] {FILES['event_log']} line {number} is not valid JSON; "
+                  f"any ID it recorded cannot be considered", file=sys.stderr)
+            continue
+        if not isinstance(rec, dict):
+            print(f"[WARN] {FILES['event_log']} line {number} is not a JSON object; "
+                  f"any ID it recorded cannot be considered", file=sys.stderr)
+            continue
+        yield rec
+
+def ledger_ids(root, prefix):
+    """Every ID this prefix has ever had, including closed and deleted ones.
+
+    `done_item` removes an item from its list, so the list alone is not a
+    high-water mark: closing the newest item would hand its number out again.
+    The event log is append-only and keeps every allocation.
+
+    Corrupt lines are a declared limit, not an exception: each one is named on
+    stderr and skipped, the valid lines around it still count, and a record
+    whose `id` is not a string contributes nothing. Skipping means an ID that
+    exists only on a corrupt line is invisible here; `validate` reports the
+    same lines, so the gap is visible rather than silent.
+    """
+    found=set()
+    for rec in _ledger_records(root):
+        value=rec.get('id')
+        if isinstance(value, str) and value.upper().startswith(prefix.upper()+"-"):
+            found.add(value.upper())
+    return found
+
+ALLOCATION_ACTIONS = {"new_requirement","new_problem","new_proposal","new_criticism"}
+
+def ledger_allocations(root):
+    """How many times each ID was handed out: {ID: [(time, title), ...]}.
+
+    Only allocation records count: `done_and_deleted` and `promoted` carry an
+    ID without handing out a new one, so counting them would make every closed
+    item look like a reuse. Same malformed-line limit as `ledger_ids`.
+    """
+    found={}
+    for rec in _ledger_records(root):
+        action=rec.get('action'); value=rec.get('id')
+        if action in ALLOCATION_ACTIONS and isinstance(value, str):
+            found.setdefault(value.upper(), []).append((rec.get('time',''), rec.get('title','')))
+    return found
+
+def next_id(items, prefix, extra_ids=()):
+    nums=[]
+    for it in items:
+        m=re.search(r'(\d+)', it.get('id',''))
+        if m: nums.append(int(m.group(1)))
+    for i in extra_ids:
+        m=re.search(r'(\d+)', i)
+        if m: nums.append(int(m.group(1)))
+    return f"{prefix}-{max(nums)+1:04d}" if nums else f"{prefix}-0001"
+
+# ===== PROJECT MAP - Smart inspect =====
+EXECUTABLE_EXTS = {".rs",".py",".ts",".tsx",".js",".jsx",".go",".java",".kt",".cs",".cpp",".c",".h",".hpp",".swift",".php",".rb",".dart",".sh"}
+EXECUTABLE_NAMES = {"cargo.toml","package.json","tauri.conf.json","pyproject.toml","go.mod","pom.xml","build.gradle","makefile"}
+
+def walk_project(root, max_entries=500):
+    files=[]
+    for cur, dirs, fnames in os.walk(root, topdown=True):
+        cp=Path(cur)
+        dirs[:]=[d for d in dirs if d not in EXCLUDED_DIRS and not d.startswith(".") or d in {".vscode",".github",".clinerules"}]
+        for fn in sorted(fnames):
+            p=cp/fn
+            if fn in EXCLUDED_NAMES: continue
+            suf=p.suffix.lower()
+            is_executable = suf in EXECUTABLE_EXTS or fn.lower() in EXECUTABLE_NAMES
+            if not is_executable: continue
+            if p.stat().st_size>800_000: continue
+            try: rel=p.relative_to(root).as_posix()
+            except: rel=p.as_posix()
+            if rel.startswith(".project-governance/"): continue
+            files.append(p)
+            if len(files)>=max_entries: return files, True
+    return files, False
+
+def smart_describe_file(path, root):
+    name=path.name.lower()
+    suf=path.suffix.lower()
+    try: parent=path.parent.relative_to(root).as_posix()
+    except: parent="root"
+    
+    content = ""
+    try: content = path.read_text(encoding='utf-8', errors='ignore')[:3000]
+    except: content = ""
+    
+    if name=="cargo.toml": return "Rust Config", "Defines dependencies and package parameters"
+    if name=="package.json": return "Node Config", "Dependencies, scripts, and package settings"
+    if name=="main.rs": return "Main Entry Point", "Application bootstrap and runtime initialization"
+    
+    fns = re.findall(r'fn\s+(\w+)', content)
+    comps = re.findall(r'(?:function|const|class)\s+(\w+)', content)
+    
+    if suf in {".rs"}: return f"Rust Code | {parent}", f"Key functions: {', '.join(fns[:4])}" if fns else "Source executable"
+    elif suf in {".ts", ".tsx"}: return f"TypeScript | {parent}", f"Exports: {', '.join(comps[:3])}" if comps else "UI / logic file"
+    elif suf == ".py": return f"Python Script | {parent}", "Python script or module"
+    else: return f"Executable {suf} | {parent}", "Source code file"
+
+def detect_stack(root, files):
+    names = {p.name.lower() for p in files}
+    suffixes = {p.suffix.lower() for p in files}
+    stack = []
+    if "cargo.toml" in names or ".rs" in suffixes: stack.append("Rust")
+    if "package.json" in names or suffixes & {".js", ".jsx", ".ts", ".tsx"}: stack.append("JavaScript/TypeScript")
+    if "pyproject.toml" in names or "requirements.txt" in names or ".py" in suffixes: stack.append("Python")
+    if "tauri.conf.json" in names: stack.append("Tauri")
+    if "go.mod" in names or ".go" in suffixes: stack.append("Go")
+    return list(dict.fromkeys(stack)) or ["Undefined Stack"]
+
+def generate_project_map(root):
+    files, truncated = walk_project(root)
+    stack = detect_stack(root, files)
+    lines=[]
+    lines.append("# PROJECT MAP - Current Repository Evidence Map")
+    lines.append(f"_Generated: {now()} by {TOOL_VERSION}_")
+    lines.append(f"_Root Path: {root}_")
+    lines.append("_Regenerate with: `python -B .project-governance/tools/project_governance_bootstrap.py map`_")
+    lines.append("")
+    lines.append("## 🧰 Detected Stack")
+    for s in stack: lines.append(f"- {s}")
+    lines.append("")
+    lines.append("## ⚡ Source & Config Files")
+    lines.append(f"Total Files Scanned: {len(files)} executable/config files "
+                 "(markdown, data files, files over 800 KB and `.project-governance/` excluded)")
+    lines.append("")
+    lines.append("| Path | Summary | Description |")
+    lines.append("|---|---|---|")
+    
+    for p in sorted(files, key=lambda x: (len(x.parts), x.as_posix())):
+        try: rel=p.relative_to(root).as_posix()
+        except: rel=p.name
+        short, detail = smart_describe_file(p, root)
+        lines.append(f"| `{rel}` | {short} | {detail} |")
+        
+    if truncated:
+        lines.append("\n> Scan limited to 500 executable files.")
+        
+    lines.append("\n## 📂 Governance Directory Structure")
+    lines.append("| File | Role |")
+    lines.append("|---|---|")
+    lines.append("| requirements.json | Active tasks - deleted upon completion |")
+    lines.append("| problems.json | Active bugs or obstacles |")
+    lines.append("| proposals.json | Proposed additions requiring approval |")
+    lines.append("| criticisms.json | Architecture or code quality concerns |")
+    lines.append("| PROJECT_MAP.md | Generated repository file index |")
+    lines.append("| OWNER_VISION.md | Read-only owner intent and constraints |")
+    lines.append("| SYSTEM_PROMPT.md | Project-independent AI instructions |")
+
+    team = root / GOV_DIR / AGENT_TEAM
+    if (team / TEAM_DISPATCHER).is_file():
+        lines.append("")
+        lines.append("## 🤖 Agent Team")
+        lines.append("| File | Role |")
+        lines.append("|---|---|")
+        lines.append("| agent-team/agent_dispatch.py | Background worker dispatcher; routines spend no model call |")
+        lines.append("| agent-team/dispatcher.json | Engines, concurrency and this project's routine presets |")
+        lines.append("| agent-team/HANDOFF.md | Manager handoff, rewritten after each milestone |")
+        lines.append("| agent-team/jobs/ | Worker prompts and transcripts, local only; digest.md keeps one line per deleted job |")
+        lines.append("| agent-team/consults/ | Consultation records: question, opinions, synthesis and decision; kept after the jobs are swept |")
+
+    return "\n".join(lines)
+
+def install_self_copy(root):
+    source=Path(__file__).resolve()
+    target_dir=root / GOV_DIR / TOOLS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target=target_dir / "project_governance_bootstrap.py"
+    # A repair pass must not replace a project's own copy: it may be the version that wrote the
+    # ledger, and the tool cannot tell a local fix from an old copy. It is written when missing.
+    if target.exists():
+        return "already in place (kept)"
+    shutil.copy2(source, target)
+    return f"installed to {target}"
+
+
+TEAM_README = """# Agent team
+
+One lead agent hands bounded jobs to background workers while it keeps working.
+
+- `agent_dispatch.py` - the dispatcher. Standard library only, no package to install.
+- `agent_team_lib/` - the text and model helpers the dispatcher imports at load time.
+- `dispatcher.json` - engines, concurrency, and the deterministic routines this project declares.
+- `HANDOFF.md` - current state only, so another manager can take over without rereading history.
+- `jobs/` - worker prompts and transcripts (keep it out of version control).
+- `consults/` - consultation records: question, opinions, synthesis and decision (keep it out of
+  version control).
+- `tests/` - the dispatcher's own tests, installed so this project can verify the team it runs.
+
+## The loop
+
+```
+python .project-governance/agent-team/agent_dispatch.py start --prompt "<one bounded task>"
+python .project-governance/agent-team/agent_dispatch.py status
+python .project-governance/agent-team/agent_dispatch.py collect <job> --diff
+python .project-governance/agent-team/agent_dispatch.py clean <job> --discard   # once applied
+```
+
+`start` returns at once. It picks the first installed engine (opencode, qoder, kilo) and, in a git
+repository, gives the worker its own worktree, so this tree is untouched until the lead applies the
+patch `collect` prints. The worker prompt already carries the governance prompt, the optional
+`--scope` label and the job rules. Each `status` row ends with the next command to run.
+
+## Working as the lead
+
+You are the lead for this session, not the team's permanent manager; another agent can take over
+from `HANDOFF.md`. Before planning, read `.project-governance/SYSTEM_PROMPT.md` and the project's
+`AGENTS.md`, and do not reread the repository to build a general picture. Spend your own context on
+decisions, not on work a bounded job can do:
+
+- Begin with `doctor --probe`: start a job only on an engine that answered `WORKER OK`, and
+  re-probe after a CLI update rather than trusting the previous result.
+- A deterministic check is a `routine` run and costs no model call.
+- A question that needs discovery, a design, an edit or a review becomes a worker job.
+- A worker's exit code means its process ended, not that its task succeeded; read its message as
+  evidence, then judge the diff and run the check yourself before applying anything.
+- Delegate read-only discovery with a compact report. Give every editing worker its own worktree;
+  `--scope` names the area but does not lock it. Start at most three jobs by default.
+- Run independent jobs in the background and keep managing: check `status` or `report` when
+  results are due instead of waiting, then read every diff before applying it. Nothing merges
+  automatically.
+- Do not start a second copy of the project's heaviest suite while its gate ladder runs.
+- Update `HANDOFF.md` after each milestone, not only when the quota looks low: goal, governing
+  prompt path, decisions, completed work, changed files, verification, risks, and every running
+  job's id, engine and scope. The dispatcher cannot read provider credits; check the CLI's own
+  usage display when it has one. The next manager reads the governance prompt, then `HANDOFF.md`,
+  then `status`, and collects finished jobs instead of repeating them.
+- Never commit, push, publish, delete data or change credentials without the owner's explicit
+  approval.
+
+## Keeping the record small
+
+Nothing here accumulates silently. A finished job is condensed to one line before its folder is
+deleted (`jobs/digest.md`); a closed consultation is condensed the same way by `consult prune`
+(`consults/DIGEST.md`); each routine keeps only its newest five logs. The governance side does the
+same for its notes: `summarize` rebuilds `WISDOM.md`, `consolidate` folds a duplicate note into a
+larger one, and `status` prints the tree's size. Condense with those commands, never by deleting
+the append-only records.
+
+Verify this project's copy of the team, after any edit to the dispatcher or its library:
+
+```
+python -B -m unittest discover -s .project-governance/agent-team/tests
+```
+
+## Consultation (only for a hard question)
+
+The team does not vote on ordinary work. Open a consultation only when a decision is hard or complex
+enough that independent opinions change the answer, and the lead would otherwise guess: a design
+choice with real trade-offs, a risky migration, a diagnosis that contradicts itself. A question with
+one right answer, a measured result, or a task one worker can do is not one.
+
+```
+consult start --question "<the question>"   # one advisory worker per role, then returns
+consult show <consult>                      # every answer, as it arrives
+consult synthesize <consult>                # one chair worker weighs them into one decision
+consult decide <consult> --choice "<decision>" --why "<evidence>" [--dissent "..."] [--next "..."]
+consult decide <consult> ... --start        # also launch the implementation as a job
+consult close <consult>                     # sweep the advisory jobs, keep the record
+consult prune [--keep N] [--apply]          # condense closed consultations into DIGEST.md
+```
+
+Roles are declared in `dispatcher.json` under `consult.roles` (default: architect, critic,
+pragmatist), each with its own brief and optional engine/model; `consult.chair` names the role that
+synthesizes. Advisory workers are ordinary jobs - same engine seam, worktree and concurrency limit -
+and their prompt forbids edits: an opinion, not a patch. `--role` narrows a consultation, and
+`consult add <consult> --role <role>` relaunches one role that failed or returned nothing. A
+synthesis needs at least two opinions.
+
+The lead records the decision; nothing is decided automatically. `decide` refuses while an advisory
+worker is still running and refuses a second decision. `--start` turns the decision into one more
+background job whose prompt carries the question, the decision, the reasons and the synthesis.
+`close` sweeps the advisory jobs and their worktrees - refusing to discard a worktree that holds
+changes it was not told about - and keeps `consults/<consult>/{question.md,opinions/,synthesis.md,
+decision.md}` as the record. While a consultation is open, `clean` keeps its participants even when
+they finished.
+
+`consult prune` condenses every closed consultation beyond the newest `--keep` (default 10) into
+one line each in `consults/DIGEST.md` - id, closed date, question and decision - and removes those
+folders. An open consultation is never pruned, and the digest is append-only, so a decision stays
+readable after the opinions are gone; without `--apply` it only lists the lines it would keep.
+
+## All commands
+
+```
+doctor [--probe]                  list engines; --probe proves one tiny run answers
+start [--engine <name>] [--no-worktree] [--scope "<label>"] --prompt "<task>"
+status [<job>]                    jobs, state, and the next command
+report [--json]                   every job on one page
+collect <job> [--diff]            worker message and patch
+clean [<job>] [--apply] [--discard] [--keep-record]
+stop <job>                        end a queued or running worker
+routine --list | routine <name>   deterministic checks, no AI call
+set-model --list                  each engine's model and its fallbacks
+set-model <engine> <model> [--fallbacks <a,b>] [--clear-fallbacks]
+consult list                      open and finished consultations
+consult start|show|synthesize|decide|close <consult>   opinions in, one recorded decision
+consult prune [--keep N] [--apply]   condense closed consultations into DIGEST.md
+```
+
+`clean` with no job id only lists what it would delete: finished job folders, their worktrees and
+the routine logs, with the bytes each would free. `clean --apply` deletes them. A worktree that
+still holds work this tree has not applied is kept and named, because the worker's only copy lives
+there; `clean <job> --discard` throws one job's changes away once they are applied, or when they
+are not wanted.
+
+Every deleted job folder leaves one line in `jobs/digest.md` first - job id, state, engine, exit,
+changed files and the worker's first line - so cleaning up condenses the transcript (often tens of
+kilobytes) instead of losing what it proved. `--keep-record` skips that job entirely.
+
+While a consultation is open, `clean` keeps its participant jobs even when they finished;
+`consult close` sweeps them and leaves the consultation record in place.
+
+## Engines
+
+`dispatcher.json` names each engine's CLI (`bin`, a name on PATH or a full path), its model and its
+timeouts. `doctor` lists which CLIs exist; `doctor --probe` runs one tiny prompt through each
+installed engine and prints `WORKER OK` or `WORKER FAILED` with the reason, because an installed CLI
+can still refuse a headless run. Start workers with an engine whose probe passed, and re-run the
+probe after a CLI update.
+
+### A retired model
+
+An engine has one `model` and an optional `models` list. `doctor --probe` and every job try them in
+that order, and move to the next entry only when the diagnostic names the model ("model not found",
+"has been deprecated"); a task failure stays on the model that hit it and keeps its record. The
+job's `modelAttempts` lists what each model answered. Change the choice without editing JSON:
+
+```
+set-model --list                                    # what each engine would try
+set-model opencode free-model --fallbacks free-alt  # chosen model, then fallbacks
+set-model opencode free-model --clear-fallbacks     # drop every fallback
+```
+
+`set-model` rewrites `dispatcher.json` atomically and keeps the rest of the file; an unknown engine
+is refused before anything is written, so one typo cannot empty a configured engine.
+
+### Your own CLI
+
+A CLI this tool does not know is an entry in `dispatcher.json`, not a code change:
+
+```json
+"mine": {
+  "type": "custom", "bin": "my-cli", "model": "", "timeoutSec": 1200,
+  "template": ["{bin}", "run", "--task", "{promptFile}", "--model={model}"]
+}
+```
+
+`{bin}` is the executable `doctor` found, `{promptFile}` the path to the job's task file, `{prompt}`
+that file's text and `{model}` the configured model or the `--model` override. Write an optional
+flag as one part (`--model={model}`): with an empty model the whole part is dropped. Prefer
+`{promptFile}` where the CLI reads a file - the task is multi-line and may be Unicode, and a Windows
+`.cmd` launcher rewrites inline arguments. `doctor --probe` runs this same template, and
+`start --engine mine` uses it; when it is the only installed CLI, `start` and the `status` hint pick
+it without a flag.
+
+## What the tool does not enforce
+
+- The lead reviews every diff and applies it; nothing is merged automatically.
+- Do not run a second copy of the project's heaviest suite while its gate ladder is running.
+- The worker reads the project's own governance prompt first: `.project-governance/SYSTEM_PROMPT.md`.
+
+## Routines
+
+`dispatcher.json` declares them under `"routines"`; each entry has `steps` (argv lists), optional
+`okExit` (exit codes that mean "the check ran and answered", default `[0]`), and optional `summary`.
+A step part written `{python}` runs the interpreter that runs the dispatcher.
+
+Each routine keeps only its newest runs (`ROUTINE_LOG_KEEP`, 5) under `routine/`; the next run of
+that routine prunes the older logs, and `clean` removes the folder.
+"""
+
+
+def find_team_source(explicit=None):
+    """The folder holding the dispatcher to install, or None.
+
+    Looked for beside this tool first, then in the layouts a project keeps it in, so one copy of
+    this script works from a downloads folder and from inside an initialised project alike.
+    """
+    here = Path(__file__).resolve().parent
+    candidates = []
+    if explicit:
+        candidates.append(Path(explicit).expanduser())
+    candidates += [here, here / AGENT_TEAM, here.parent / AGENT_TEAM, here / GOV_DIR / AGENT_TEAM]
+    for candidate in candidates:
+        if (candidate / TEAM_DISPATCHER).is_file():
+            return candidate.resolve()
+    return None
+
+
+def ensure_team_ignores(root):
+    """Keep worker transcripts and routine logs out of version control, once."""
+    wanted = ["__pycache__/",
+              f"{GOV_DIR}/{AGENT_TEAM}/jobs/",
+              f"{GOV_DIR}/{AGENT_TEAM}/consults/",
+              f"{GOV_DIR}/{AGENT_TEAM}/routine/"]
+    path = root / ".gitignore"
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    present = {line.strip() for line in existing.splitlines()}
+    missing = [line for line in wanted if line not in present]
+    if not missing:
+        return "already ignored"
+    block = ""
+    if existing and not existing.endswith("\n"):
+        block += "\n"
+    if "# Agent-team worker transcripts stay local" not in existing:
+        block += "\n# Agent-team worker transcripts stay local\n"
+    block += "\n".join(missing) + "\n"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(block)
+    return ".gitignore updated"
+
+
+def install_agent_team(root, source):
+    """Copy what the team folder is missing, write a neutral README, and let the dispatcher init."""
+    dest = root / GOV_DIR / AGENT_TEAM
+    created = []
+    dest.mkdir(parents=True, exist_ok=True)
+    dispatcher = dest / TEAM_DISPATCHER
+    if not dispatcher.exists():
+        shutil.copy2(source / TEAM_DISPATCHER, dispatcher)
+        created.append(dispatcher.relative_to(root).as_posix())
+    readme = dest / "README.md"
+    if not readme.exists():
+        readme.write_text(TEAM_README, encoding="utf-8")
+        created.append(readme.relative_to(root).as_posix())
+    # The extension library sits beside the dispatcher; install it before the dispatcher runs,
+    # because the dispatcher imports it at load time.
+    source_lib = source / LIB_DIR
+    if source_lib.is_dir():
+        dest_lib = dest / LIB_DIR
+        dest_lib.mkdir(parents=True, exist_ok=True)
+        for item in sorted(source_lib.glob("*.py")):
+            target = dest_lib / item.name
+            if not target.exists():
+                shutil.copy2(item, target)
+                created.append(target.relative_to(root).as_posix())
+    # The team's own tests travel with it, so a project can verify what it installed.
+    source_tests = source / "tests"
+    if source_tests.is_dir():
+        dest_tests = dest / "tests"
+        dest_tests.mkdir(parents=True, exist_ok=True)
+        for item in sorted(source_tests.glob("*.py")):
+            target = dest_tests / item.name
+            if not target.exists():
+                shutil.copy2(item, target)
+                created.append(target.relative_to(root).as_posix())
+    config, handoff = dest / "dispatcher.json", dest / "HANDOFF.md"
+    missing_before = [path for path in (config, handoff) if not path.exists()]
+    try:
+        result = subprocess.run([sys.executable, "-B", str(dispatcher), "init"],
+                                cwd=str(root), stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                check=False)
+    except OSError as exc:
+        raise GovernanceError(f"the installed dispatcher could not be started: {exc}") from exc
+    if result.returncode != 0:
+        raise GovernanceError("the installed dispatcher could not initialise: "
+                              + (result.stderr or result.stdout).strip())
+    created += [path.relative_to(root).as_posix() for path in missing_before]
+    return dest, created
+
+def init_project(root, agent_team=True, team_source=None):
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise GovernanceError(f"{root} is not an existing directory; create the project folder "
+                              f"first, then run `init` again.")
+    existing = locate_ledger(root)
+    if existing is not None and existing != root:
+        # PROB-0025: a ledger above the target means this repository already has its ID history.
+        # Writing a second one here would allocate PROB-0001 again and no root ledger would see it.
+        raise GovernanceError(
+            f"a governance ledger already exists at {existing / GOV_DIR}, above this directory. "
+            f"Creating one at {root} would start a second ID space beside it; run `init` at that "
+            f"root instead, or pass --root {existing}."
+        )
+    repairing = existing is not None
+    g=root / GOV_DIR
+    g.mkdir(exist_ok=True)
+    copy_msg=install_self_copy(root)
+    added=[]
+    kept=[]
+    def write_if_missing(path, text):
+        if path.exists():
+            kept.append(path.relative_to(root).as_posix())
+            return False
+        path.write_text(text, encoding='utf-8')
+        added.append(path.relative_to(root).as_posix())
+        return True
+
+    # 1. OWNER_VISION.md
+    ov=g / FILES["owner_vision"]
+    write_if_missing(ov, """# Owner Vision (owner-controlled)
+This file is controlled by the project owner. The AI may read it but MUST NOT edit, rewrite, reorganize, or append to it.
+
+## Project identity
+- Project name: [Specify Name]
+- Domain: [Specify Domain]
+
+## Project purpose
+[Describe core requirements and target goals for this project]
+
+## Priorities
+1. Correctness
+2. Performance
+3. Simplicity
+
+## Constraints
+- Do not introduce unnecessary dependencies or over-engineer.
+""")
+
+    for key in ["requirements","problems","proposals","criticisms"]:
+        p=g / FILES[key]
+        if p.exists():
+            kept.append(p.relative_to(root).as_posix())
+        else:
+            save_json_list(root, key, [])
+            added.append(p.relative_to(root).as_posix())
+
+    # 2. Agent team (before the map, so the generated index lists it).
+    if agent_team:
+        source = find_team_source(team_source)
+        if source is None:
+            print(f"[SKIP] agent team: no {TEAM_DISPATCHER} beside this tool or under "
+                  f"{GOV_DIR}/{AGENT_TEAM}/. The governance is complete without it; pass "
+                  f"--team-source FOLDER to install a dispatcher, or copy one in and run "
+                  f"`{TEAM_DISPATCHER} init` there.")
+        else:
+            dest, team_created = install_agent_team(root, source)
+            added += team_created
+            ignores = ensure_team_ignores(root)
+            state = "initialized" if team_created else "already complete"
+            print(f"[SUCCESS] Agent team {state} at: {dest} ({ignores})")
+
+    # 3. PROJECT_MAP.md - generated, so it is refreshed rather than kept.
+    pm=g / FILES["project_map"]
+    pm.write_text(generate_project_map(root), encoding='utf-8')
+
+    # 4. WORKING_CONTEXT.md
+    wc=g / FILES["working_context"]
+    write_if_missing(wc, f"# Working Context\n\n## Current Goal\nInitialize project development.\n\n## Last Update\n{now()}\n")
+
+    # 5. SYSTEM_PROMPT.md (Instructions for AI) - a template only for a tree that has no rules yet.
+    sp=g / FILES["system_prompt"]
+    write_if_missing(sp, """# Generic Project Governance Agent
+
+You are an engineering assistant working in the repository that contains `.project-governance/`.
+This system tracks tasks without relying on external assumptions. Never assume past project context, stacks, or features without explicit repository evidence.
+
+## Governance Files
+- `OWNER_VISION.md`: Read-only source of owner intent.
+- `PROJECT_MAP.md`: Generated repository index.
+- `requirements.json`: Approved active work items.
+- `problems.json`: Confirmed blockers or bugs.
+- `proposals.json`: Optional improvements requiring approval.
+- `criticisms.json`: Concerns regarding design, security, or quality.
+- `WISDOM.md`: Derived digest of the ledger, rules and notes. Never edit it; run `summarize`
+  to rebuild it, and `consolidate` to fold a duplicate note into another. `status` reports
+  whether the page is current and prints the tree's size, so growth is visible first.
+
+## Parallel Work (when `agent-team/` exists)
+The team is the default execution path, not an occasional tool: every stage of work routes through
+it, and the lead keeps the judgement.
+- Open a session with the dispatcher's `doctor --probe`, then `status`, then `agent-team/HANDOFF.md`,
+  and keep that file current (running jobs, last verified state, open work). Use an engine only
+  after its probe answered, and re-probe after a CLI update instead of trusting the last result.
+- Route every stage: discovery, measurement, implementation and review each become a worker job; a
+  deterministic check is a `routine`; only a decision stays with the lead or a `consult`.
+- Send each bounded task to a worker (`start --prompt ... --scope ...`, `--worktree` for any job
+  that edits files), at most three at a time. Read the result with `collect`, check the diff against
+  the tree, run the check yourself, apply it yourself, then `clean --discard`. `--scope` is a label,
+  not a lock.
+- A worker's exit code says its process ended, not that its task succeeded: its message is evidence,
+  never authority - the diff and the check output are what the lead judges.
+- Work the lead authored gets a separate worker's read-only review: one verdict
+  (PASS / SHOULD-FIX / BLOCKED), per-point evidence with `file:line`, and no writes.
+- A contested decision opens a `consult`; record the outcome with `decide`.
+- Deterministic checks belong in `dispatcher.json` under `routines` and spend no model call.
+- Skip the team only when a job would cost more than it saves (a one-line edit, a decision only the
+  lead can make), and say so in the handoff. A worker's verdict never replaces the gate ladder or
+  the owner's approval, and no worker commits, pushes, merges or edits outside its scope.
+
+## Routine Elimination
+Never spend model calls on work a program can do the same way every time. When a task repeats,
+classify it before doing it again:
+- Programmable: the steps are fixed and observable - write a small script, or declare the check
+  under `routines` so it spends no model call. Run it instead of re-deriving it in prose.
+- Needs judgement: reading ambiguous evidence, weighing trade-offs, deciding, reviewing - keep it
+  with the model. Never encode a decision as a script that only pretends to make one.
+- Hybrid: let the program produce the deterministic part (collect, count, format, check) and give
+  the model only that output to interpret, choose and explain.
+Automate only work that has already repeated and whose measured cost is worth its upkeep: say how
+often it runs and what it saves. Do not build a tool for a one-off, and keep a manual step manual
+when a script would cost more to maintain than it saves. Every script that edits files or reports
+a verdict needs a test, lives in this repository, and runs without a model. Automation prepares
+evidence; it never replaces the owner's approval, a review or a gate.
+
+## Mandatory Workflow
+1. Check status: `python3 .project-governance/tools/project_governance_bootstrap.py status`
+2. Inspect `OWNER_VISION.md` and active tasks in `requirements.json`.
+3. Implement active requirements one by one.
+4. When a requirement is completed and verified, mark it done: `python3 .project-governance/tools/project_governance_bootstrap.py done REQ-XXXX`
+5. Automatically add user feature requests or bugs to governance using `new requirement` or `new problem`.
+6. There is one ledger per repository: the tool walks up from the current directory to find it and
+   prints `[LEDGER] using <root>` when that walk changes the target, so commands from a subdirectory
+   write the real ledger instead of minting a parallel ID space. `init` completes a ledger that is
+   missing files without replacing one that exists, and refuses only when a ledger lives in a
+   parent directory, because that would start a second ID space.
+""")
+
+    # 6. AGENTS.md - owner-authored once written; never replaced by a re-init.
+    agents=root / "AGENTS.md"
+    write_if_missing(agents, """# Project Governance Rules
+Before starting work, read `.project-governance/SYSTEM_PROMPT.md`, `OWNER_VISION.md`, and `PROJECT_MAP.md`.
+Use the helper script `.project-governance/tools/project_governance_bootstrap.py` to keep tasks and project maps updated.
+## Agent team (the default execution path)
+When `.project-governance/agent-team/` exists, the team is the default execution path, not an
+optional tool. Open a session with `doctor --probe`, then `status`, then `agent-team/HANDOFF.md`.
+Route every bounded stage to a worker in its own worktree, at most three at a time; read the result
+and the diff with `collect`, run the check yourself, apply the patch yourself, then `clean`. Work
+you authored gets a separate read-only review with one verdict. A worker's output is evidence, not
+authority, and never replaces the gate ladder or the owner's approval. Skip the team only when a
+job would cost more than it saves, and say so in the handoff.
+""")
+
+    print(f"[SUCCESS] Governance {'repaired' if repairing else 'initialized'} at: {g}")
+    print(f"   {copy_msg}")
+    if added: print("   added: " + ", ".join(added))
+    if kept: print("   kept: " + ", ".join(kept))
+    return 0
+
+def add_item(root, kind, title, desc="", exclude_id=None):
+    map_prefix={"requirement":"REQ","problem":"PROB","proposal":"PROP","criticism":"CRIT"}
+    prefix=map_prefix.get(kind, "REQ")
+    file_key=kind+"s"
+    if kind=="criticism": file_key="criticisms"
+    elif kind=="requirement": file_key="requirements"
+    elif kind=="problem": file_key="problems"
+    elif kind=="proposal": file_key="proposals"
+    
+    items=load_json_list(root, file_key)
+    all_items=[]
+    for fk in ["requirements","problems","proposals","criticisms"]: all_items.extend(load_json_list(root, fk))
+    
+    nt=norm(title)
+    for it in all_items:
+        # A promotion under an unchanged title must not match the item being
+        # promoted: `exclude_id` names the one entry that may hold that title.
+        if exclude_id is not None and it['id'].upper()==exclude_id.upper(): continue
+        if norm(it['title'])==nt:
+            print(f"[DUPLICATE ERROR] {it['id']} already exists: {it['title']}")
+            return 2
+            
+    new_id=next_id(items, prefix, ledger_ids(root, prefix))
+    item={"id":new_id, "title":title.strip(), "description":desc.strip(), "created_at":now(), "status":"open", "type":kind}
+    items.append(item)
+    save_json_list(root, file_key, items)
+    log(root, f"new_{kind}", {"id":new_id, "title":title})
+    print(f"[ADDED] {new_id} [{kind}] - {title}")
+    return 0
+
+def done_item(root, item_id):
+    item_id=item_id.upper()
+    for fk in ["requirements","problems","proposals","criticisms"]:
+        items=load_json_list(root, fk)
+        found=None; rest=[]
+        for it in items:
+            if it['id'].upper()==item_id: found=it
+            else: rest.append(it)
+        if found:
+            record = {"id": found['id'], "from": fk, "title": found['title']}
+            # A killed process cannot roll back; retain the full item before removing it.
+            log(root, "completion_intent", {**record, "item": found})
+            save_json_list(root, fk, rest)
+            try:
+                log(root, "done_and_deleted", record)
+            except GovernanceError:
+                save_json_list(root, fk, items)
+                raise
+            print(f"[COMPLETED & REMOVED] {found['id']} from {fk}")
+            return 0
+    print(f"[NOT FOUND] Item: {item_id}")
+    return 2
+
+def promote_item(root, old_id, new_title):
+    old_id=old_id.upper()
+    # Read everything the promotion will touch before the first write: a file
+    # that cannot be read must refuse the command, not surface after the source
+    # has already been deleted.
+    for fk in ["requirements","problems","proposals","criticisms"]:
+        load_json_list(root, fk)
+    for fk in ["criticisms","problems","proposals"]:
+        items=load_json_list(root, fk)
+        found=None
+        for it in items:
+            if it['id'].upper()==old_id: found=it
+        if found is None: continue
+        before={it['id'] for it in load_json_list(root, "requirements")}
+        try:
+            rc=add_item(root, "requirement", new_title, found.get('description',''), exclude_id=found['id'])
+        except GovernanceError:
+            # `add_item` may have written the requirement before the ledger
+            # refused it: restore the requirement list so nothing is lost.
+            save_json_list(root, "requirements",
+                           [it for it in load_json_list(root, "requirements") if it['id'] in before])
+            raise
+        if rc != 0: return rc
+        save_json_list(root, fk, [it for it in items if it is not found])
+        log(root, "promoted", {"from":found['id'], "to":new_title})
+        print(f"[PROMOTED] {found['id']} converted to requirement.")
+        return 0
+    print(f"[NOT FOUND] ID: {old_id}")
+    return 2
+
+def _size_label(size):
+    """A byte count a person reads without dividing: KiB below a MiB, one decimal above."""
+    if size >= 1024 * 1024:
+        return f"{size / (1024.0 * 1024.0):.1f} MiB"
+    return f"{size / 1024.0:.0f} KiB"
+
+
+def _folder_bytes(folder):
+    total = 0
+    for item in folder.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _governance_size(root):
+    """The counts and bytes a governance tree can let pile up, one line's worth.
+
+    The notes and the derived page, then the team's three self-cleaning folders. A missing team
+    folder is normal - governance works without it - so it is reported as absent rather than as
+    an empty team that has nothing to clean.
+    """
+    g = root / GOV_DIR
+    notes = _governance_notes(root)
+    note_bytes = sum(path.stat().st_size for path in notes)
+    wisdom = g / WISDOM_NAME
+    team = g / AGENT_TEAM
+    usage = None
+    if team.is_dir():
+        usage = []
+        for name, pattern in (("jobs", None), ("consults", None), ("routine", "*.log")):
+            folder = team / name
+            if not folder.is_dir():
+                usage.append((0, 0))
+                continue
+            if pattern is None:
+                items = [path for path in folder.iterdir() if path.is_dir()]
+            else:
+                items = [path for path in folder.rglob(pattern) if path.is_file()]
+            usage.append((len(items), _folder_bytes(folder)))
+    return len(notes), note_bytes, wisdom.stat().st_size if wisdom.is_file() else 0, usage
+
+
+def status(root):
+    print("\n=== Governance Status ===")
+    g=root / GOV_DIR
+    reqs=load_json_list(root, "requirements")
+    probs=load_json_list(root, "problems")
+    props=load_json_list(root, "proposals")
+    crits=load_json_list(root, "criticisms")
+    print(f"Location: {g}/")
+    print(f"Counts -> Requirements: {len(reqs)} | Problems: {len(probs)} | Proposals: {len(props)} | Criticisms: {len(crits)}")
+    if reqs:
+        print("\n[ACTIVE REQUIREMENTS]:")
+        for it in reqs[:5]: print(f"   - {it['id']}: {it['title']}")
+    else:
+        print("\n[INFO] No active requirements.")
+    wisdom = g / WISDOM_NAME
+    newest_note = max((p.stat().st_mtime for p in _governance_notes(root)), default=0)
+    if not wisdom.is_file():
+        print(f"\n[WISDOM] not built; `summarize` condenses the notes into {WISDOM_NAME}")
+    elif newest_note > wisdom.stat().st_mtime:
+        print(f"\n[WISDOM] stale: a note changed after {WISDOM_NAME}; run `summarize`")
+    else:
+        print(f"\n[WISDOM] current; regenerate it after a new note or track record")
+    note_count, note_bytes, wisdom_bytes, usage = _governance_size(root)
+    print(f"\n[SIZE] notes: {note_count} file(s), {_size_label(note_bytes)}; {WISDOM_NAME}: "
+          f"{_size_label(wisdom_bytes) if wisdom_bytes else 'not built'}")
+    if usage is not None:
+        jobs, consults, logs = usage
+        print(f"[SIZE] team: jobs {jobs[0]} ({_size_label(jobs[1])}), consults {consults[0]} "
+              f"({_size_label(consults[1])}), routine logs {logs[0]} ({_size_label(logs[1])}); "
+              f"`clean` and `consult prune` condense them")
+    return 0
+
+def map_cmd(root):
+    g=root / GOV_DIR
+    content=generate_project_map(root)
+    pm=g / FILES["project_map"]
+    pm.write_text(content, encoding='utf-8')
+    log(root, "map_refreshed", {})
+    print("[SUCCESS] PROJECT_MAP.md updated successfully.")
+    return 0
+
+def _lib_text(root):
+    """The installed extension library's text module, or a refusal that names the fix."""
+    team = root / GOV_DIR / AGENT_TEAM
+    if not (team / LIB_DIR / "text.py").is_file():
+        raise GovernanceError(
+            f"{team / LIB_DIR} is missing, so no summary can be built. Run `init` to install the "
+            f"agent team and its library, then run this command again.")
+    entry = str(team)
+    if entry not in sys.path:
+        sys.path.insert(0, entry)
+    from agent_team_lib import text as libtext
+    return libtext
+
+
+def _governance_notes(root):
+    notes = root / GOV_DIR / NOTES_DIR
+    if not notes.is_dir():
+        return []
+    return sorted(path for path in notes.glob("*.md")
+                  if path.is_file() and path.name != MERGES_NAME)
+
+
+def _ledger_bullets(root, key, limit=6):
+    lines = []
+    for item in load_json_list(root, key)[:limit]:
+        title = " ".join(str(item.get("title") or "").split())
+        lines.append(f"- {item.get('id', '?')}: {title}")
+    return lines
+
+
+def _track_bullets(index_text, limit=10):
+    def clip(summary, size=220):
+        """A cut summary ends on a word, so it never reads as a sentence that stops mid-word."""
+        if len(summary) <= size:
+            return summary
+        return summary[:size].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+    rows = []
+    for line in index_text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) >= 3 and cells[0].isdigit():
+            summary = " ".join(cells[2].split())
+            summary = re.sub(r"^`## Track \d+`\s*[-;:]?\s*", "", summary)
+            rows.append(f"- Track {cells[0]}: {clip(summary)}")
+    return rows[-limit:]
+
+
+def _governing_documents(root):
+    """The documents that state rules, as opposed to history that reports what happened."""
+    g = root / GOV_DIR
+    docs = [g / FILES["owner_vision"], g / FILES["system_prompt"], root / "AGENTS.md"]
+    notes = g / NOTES_DIR
+    if notes.is_dir():
+        docs += [path for path in sorted(notes.glob("*.md"))
+                 if any(word in path.name.lower() for word in ("policy", "directive", "rules"))]
+    return [path for path in docs if path.is_file()]
+
+
+def _cap_wisdom(text_value, budget):
+    """Drop whole trailing sections until the document fits the byte budget."""
+    if len(text_value.encode("utf-8")) <= budget:
+        return text_value
+    kept = []
+    used = 0
+    for part in re.split(r"(?m)^(?=## )", text_value):
+        size = len(part.encode("utf-8"))
+        if used + size > budget - 100:
+            break
+        kept.append(part)
+        used += size
+    return ("".join(kept).rstrip()
+            + "\n\n(condensed to the size budget; raise --max-kb to keep more)\n")
+
+
+def build_wisdom(root, max_kb=32):
+    """The condensed governance record: current truth, rules, newest lessons, note summaries.
+
+    Every line is either a measured ledger count or a sentence quoted from a source, so the
+    file is a reading aid over the records, never a second record that can disagree with them.
+    """
+    libtext = _lib_text(root)
+    budget = max(4, int(max_kb)) * 1024
+    g = root / GOV_DIR
+    notes = _governance_notes(root)
+    sources = [(f"{NOTES_DIR}/{path.name}", path) for path in notes]
+    for name in (FILES["working_context"], "TRACK_INDEX.md"):
+        path = g / name
+        if path.is_file():
+            sources.append((name, path))
+    register = next((path for path in notes if "improvement-register" in path.name), None)
+    register_text = (register.read_text(encoding="utf-8", errors="replace")
+                     if register else "")
+
+    lines = ["# Project wisdom (derived)", "",
+             f"Generated {now()} from {len(sources)} governance document(s). Regenerate with:", "",
+             f"    python -B {GOV_DIR}/{TOOLS_DIR}/project_governance_bootstrap.py summarize", "",
+             "Every sentence below is quoted from a source named beside it. Editing this file is "
+             "lost on the next run; edit the source instead.", "",
+             "## Current truth", ""]
+    for key, label in (("requirements", "requirements open"), ("problems", "problems open"),
+                       ("proposals", "proposals open"), ("criticisms", "criticisms open")):
+        lines.append(f"- {len(load_json_list(root, key))} {label}")
+    lines.append("")
+    for key, label in (("requirements", "Active requirements"), ("problems", "Open problems")):
+        bullets = _ledger_bullets(root, key)
+        if bullets:
+            lines += [f"### {label}", ""] + bullets + [""]
+    index = g / "TRACK_INDEX.md"
+    if index.is_file():
+        tracks = _track_bullets(index.read_text(encoding="utf-8", errors="replace"))
+        if tracks:
+            lines += ["### Newest tracks", ""] + tracks + [""]
+
+    rule_lines = []
+    governing = _governing_documents(root)
+    if governing:
+        rule_lines = libtext.rules(
+            "\n\n".join(path.read_text(encoding="utf-8", errors="replace") for path in governing),
+            limit=12)
+    if rule_lines:
+        lines += ["## Standing rules", "",
+                  "Quoted from " + ", ".join(f"`{path.relative_to(root).as_posix()}`"
+                                             for path in governing) + ".", ""]
+        lines += [f"- {rule}" for rule in rule_lines] + [""]
+
+    lessons = []
+    if register_text:
+        for section in libtext.sections(register_text)[-12:]:
+            gist = libtext.summarize(section.get("body") or "", max_sentences=2, max_chars=700)
+            if gist:
+                lessons.append((section.get("title") or "(untitled)", gist))
+    if lessons:
+        lines += ["## Lessons from the register (newest first)", ""]
+        for title, gist in reversed(lessons):
+            lines += [f"### {title}", ""] + [f"- {sentence}" for sentence in gist.splitlines()] + [""]
+
+    summaries = []
+    for path in notes:
+        if path is register:
+            continue
+        source_text = path.read_text(encoding="utf-8", errors="replace")
+        gist = libtext.summarize(source_text, max_sentences=3, max_chars=700)
+        if gist:
+            summaries.append((f"{NOTES_DIR}/{path.name}", gist))
+    if summaries:
+        lines += ["## Note summaries", ""]
+        for name, gist in summaries:
+            lines += [f"### {name}", ""] + [f"- {sentence}" for sentence in gist.splitlines()] + [""]
+
+    lines += ["## Sources", "", "| document | KiB |", "|---|---|"]
+    for name, path in sources:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        lines.append(f"| {name} | {size / 1024.0:.1f} |")
+    return _cap_wisdom("\n".join(lines) + "\n", budget)
+
+
+def summarize_cmd(root, args):
+    content = build_wisdom(root, getattr(args, "max_kb", 32))
+    if getattr(args, "dry_run", False):
+        print(content)
+        return 0
+    path = root / GOV_DIR / WISDOM_NAME
+    path.write_text(content, encoding="utf-8")
+    print(f"[SUCCESS] {GOV_DIR}/{WISDOM_NAME}: "
+          f"{len(content.encode('utf-8')) / 1024.0:.1f} KiB condensed from "
+          f"{len(_governance_notes(root))} note(s), the ledger and the track index.")
+    print(f"   next: read {GOV_DIR}/{WISDOM_NAME}; regenerate after a new note or track record.")
+    return 0
+
+
+def consolidate_cmd(root, args):
+    """Find notes that say the same thing twice and fold the smaller into the larger.
+
+    The append-only records are the exception: a file above the size cap is a chronology, not
+    a duplicate, so it is named and left alone instead of being rewritten.
+    """
+    libtext = _lib_text(root)
+    g = root / GOV_DIR
+    by_name = {}
+    skipped = []
+    for path in _governance_notes(root):
+        size = path.stat().st_size
+        if size > args.max_file_kb * 1024:
+            skipped.append((path.name, size))
+            continue
+        by_name[path.name] = path.read_text(encoding="utf-8", errors="replace")
+    found = libtext.pairs(by_name, threshold=args.threshold)
+    if found:
+        print(f"{len(found)} near-duplicate pair(s) at or above {args.threshold:.2f}:")
+        for row in found:
+            print(f"  {row['a']} ~ {row['b']}: similarity {row['score']:.2f}, "
+                  f"containment {row['containment']:.2f}")
+        if not args.apply:
+            print("Run again with --apply to append the smaller file's unique paragraphs to the "
+                  f"larger file and remove it; the audit line lands in {NOTES_DIR}/{MERGES_NAME}.")
+    else:
+        print(f"No note pair at or above {args.threshold:.2f} among {len(by_name)} file(s) "
+              f"up to {args.max_file_kb} KiB.")
+    # A chronology stays out of every comparison, so it is named even when other pairs matched.
+    if skipped:
+        print("Left alone as historical records: "
+              + ", ".join(f"{name} ({size / 1024.0:.0f} KiB)" for name, size in skipped))
+    if not found or not args.apply:
+        return 0
+    merged = set()
+    merges_path = g / NOTES_DIR / MERGES_NAME
+    audit = []
+    for row in found:
+        left, right = row["a"], row["b"]
+        if left in merged or right in merged:
+            continue
+        left_path, right_path = g / NOTES_DIR / left, g / NOTES_DIR / right
+        if left_path.stat().st_size >= right_path.stat().st_size:
+            base, extra = left_path, right_path
+        else:
+            base, extra = right_path, left_path
+        base_text = base.read_text(encoding="utf-8", errors="replace")
+        extra_text = extra.read_text(encoding="utf-8", errors="replace")
+        fresh = libtext.merge_unique(base_text, extra_text)
+        body = ("\n\n".join(fresh) if fresh
+                else "The base file already stated this content; the original was removed.")
+        merged_text = (base_text.rstrip()
+                       + f"\n\n## Merged from {extra.name} "
+                         f"({datetime.now(timezone.utc).strftime('%Y-%m-%d')})\n\n"
+                       + body + "\n")
+        base.write_text(merged_text, encoding="utf-8")
+        extra.unlink()
+        merged.update({base.name, extra.name})
+        audit.append(f"- {now()}: merged {extra.name} into {base.name} "
+                     f"(similarity {row['score']:.2f}, {len(fresh)} paragraph(s) kept).")
+        print(f"  merged {extra.name} into {base.name} ({len(fresh)} paragraph(s) kept)")
+    if audit:
+        header = "" if merges_path.exists() else (
+            f"# Merges\n\nOne line per file `consolidate` folded into another. The content is in "
+            f"the target file; this line is the audit trail.\n\n")
+        with merges_path.open("a", encoding="utf-8") as handle:
+            handle.write(header + "\n".join(audit) + "\n")
+        print(f"[SUCCESS] {len(audit)} file(s) condensed; audit in "
+              f"{GOV_DIR}/{NOTES_DIR}/{MERGES_NAME}.")
+    return 0
+
+
+def validate(root):
+    all_items=[]
+    for k in ["requirements","problems","proposals","criticisms"]: all_items.extend(load_json_list(root, k))
+    titles={}; ids={}; ok=True
+    for it in all_items:
+        nt=norm(it['title'])
+        if nt in titles:
+            print(f"[DUPLICATE TITLE] {it['id']} and {titles[nt]}")
+            ok=False
+        titles[nt]=it['id']
+        if it['id'] in ids:
+            print(f"[DUPLICATE ID] {it['id']}")
+            ok=False
+        ids[it['id']]=1
+    # The open lists cannot show an ID that was closed and handed out again,
+    # because closing deletes it; only the append-only log can.
+    open_ids={i.upper() for i in ids}
+    allocations=ledger_allocations(root)
+    for item_id, uses in sorted(allocations.items()):
+        if len(uses)<2: continue
+        ok=False
+        print(f"[RECYCLED ID] {item_id} was allocated {len(uses)} times: "
+              + "; ".join(f"{t} {title!r}" for t,title in uses))
+        if item_id in open_ids:
+            print(f"[OPEN VS HISTORY] {item_id} is open now under an ID that earlier items already used")
+    for item_id in sorted(open_ids-set(allocations)):
+        # An item that never passed through `add_item` has no allocation record,
+        # so once it is gone the high-water mark forgets its number entirely.
+        ok=False
+        print(f"[UNLOGGED ID] {item_id} is open with no allocation record in the ledger")
+    if ok: print(f"[VALID] Clean state - {len(all_items)} total items.")
+    return 0 if ok else 1
+
+def interactive_init(default_root):
+    """Ask for the project folder, then create or complete its governance.
+
+    Running the script with no command is how it is used outside a terminal started in the
+    project, so the folder is the one thing the caller must supply.
+    """
+    default = Path(default_root).resolve()
+    try:
+        answer = input(f"Project folder to create or repair governance in [{default}]: ")
+    except EOFError:
+        answer = ""
+    answer = answer.strip()
+    if len(answer) >= 2 and answer[0] == answer[-1] and answer[0] in "\"'":
+        answer = answer[1:-1].strip()
+    root = Path(answer).expanduser().resolve() if answer else default
+    if not root.is_dir():
+        raise GovernanceError(f"{root} is not an existing directory; enter an existing project "
+                              f"folder, or press Enter to use {default}.")
+    print(f"[TARGET] {root}")
+    return init_project(root)
+
+def main():
+    import argparse
+    p=argparse.ArgumentParser(description="Clean English Governance Tool")
+    p.add_argument("--root", default=".", help="Target project root path")
+    sub=p.add_subparsers(dest="cmd", required=False)
+    i=sub.add_parser("init", help="Create or complete the governance structure; refuses only a parent ledger")
+    i.add_argument("--no-agent-team", action="store_true",
+                   help="create only the governance files, without the agent-team folder")
+    i.add_argument("--team-source", default=None, metavar="FOLDER",
+                   help="folder holding agent_dispatch.py to install (default: search beside this tool)")
+    a=sub.add_parser("new", help="Add new item")
+    a.add_argument("kind", choices=["requirement","problem","proposal","criticism"])
+    a.add_argument("title")
+    a.add_argument("--desc", default="")
+    d=sub.add_parser("done", help="Complete and remove item")
+    d.add_argument("id")
+    pr=sub.add_parser("promote", help="Promote item to requirement")
+    pr.add_argument("old_id")
+    pr.add_argument("new_title")
+    sub.add_parser("status", help="Show status summary")
+    sub.add_parser("validate", help="Check integrity")
+    sub.add_parser("map", help="Refresh repository map")
+    sm=sub.add_parser("summarize", help="Condense the governance notes into WISDOM.md")
+    sm.add_argument("--max-kb", type=int, default=32, dest="max_kb",
+                    help="hard size budget for WISDOM.md in KiB (default 32)")
+    sm.add_argument("--dry-run", action="store_true", dest="dry_run",
+                    help="print the summary instead of writing it")
+    co=sub.add_parser("consolidate", help="Find near-duplicate notes and merge the smaller into the larger")
+    co.add_argument("--apply", action="store_true", help="perform the merge; without it only list")
+    co.add_argument("--threshold", type=float, default=0.55,
+                    help="shingle-similarity bar for 'the same note twice' (default 0.55)")
+    co.add_argument("--max-file-kb", type=int, default=128, dest="max_file_kb",
+                    help="files above this size are chronological records and are left alone (default 128)")
+    args=p.parse_args()
+    
+    root=Path(args.root).resolve()
+    try:
+        if args.cmd is None:
+            return interactive_init(root)
+        if args.cmd=="init":
+            return init_project(root, agent_team=not args.no_agent_team,
+                                team_source=args.team_source)
+        # Every other command acts on the ledger that holds the ID history, wherever in this
+        # repository it lives - see `resolve_root`.
+        ledger_root=resolve_root(root)
+        if ledger_root!=root:
+            print(f"[LEDGER] using {ledger_root} (resolved by walking up from {root})", file=sys.stderr)
+        root=ledger_root
+        if args.cmd=="new": return add_item(root, args.kind, args.title, args.desc)
+        if args.cmd=="done": return done_item(root, args.id)
+        if args.cmd=="promote": return promote_item(root, args.old_id, args.new_title)
+        if args.cmd=="status": return status(root)
+        if args.cmd=="validate": return validate(root)
+        if args.cmd=="map": return map_cmd(root)
+        if args.cmd=="summarize": return summarize_cmd(root, args)
+        if args.cmd=="consolidate": return consolidate_cmd(root, args)
+    except GovernanceError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+
+if __name__=="__main__":
+    sys.exit(main())

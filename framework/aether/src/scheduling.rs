@@ -21,9 +21,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use aether_scheduler::{
-    BlockedReason, JobId, JobState, NewJob, RejectReason, ResourceConfig, ResourceSnapshot,
-    SchedulerEngine, SchedulerMetrics, SchedulingConfig, Work,
+    BlockedReason, JobState, RejectReason, ResourceSnapshot, SchedulerEngine, SchedulerMetrics,
+    Work,
 };
+pub use aether_scheduler::{JobId, NewJob, ResourceConfig, SchedulingConfig};
 use tokio::sync::Notify;
 
 /// Why admission did not produce a running job.
@@ -114,6 +115,8 @@ pub struct SchedulingLayer {
     notify: Notify,
     epoch: Instant,
     queue_wait: Duration,
+    /// Deadline for one slice; `None` leaves it to the driver's contract.
+    slice_timeout: Option<Duration>,
 }
 
 /// RAII admission token. Released as `complete` (explicit) or `cancel` (drop ⇒
@@ -128,11 +131,13 @@ impl SchedulingLayer {
     #[must_use]
     pub fn new(cfg: SchedulingConfig, rcfg: ResourceConfig) -> Arc<Self> {
         let queue_wait = cfg.max_queue_wait;
+        let slice_timeout = cfg.slice_timeout;
         Arc::new(Self {
             engine: Mutex::new(SchedulerEngine::new(cfg, rcfg)),
             notify: Notify::new(),
             epoch: Instant::now(),
             queue_wait,
+            slice_timeout,
         })
     }
 
@@ -185,16 +190,30 @@ impl SchedulingLayer {
     }
 
     fn lock(&self) -> MutexGuard<'_, SchedulerEngine> {
+        let _wait = crate::fn_profile::enter(crate::fn_profile::Site::SchedLockWait);
         // The engine is pure sync code that never panics internally; a foreign
-        // panic while locked must not brick the server (fail-open policy, design §8).
-        self.engine
+        // panic while locked must not brick the server (fail-open policy).
+        let guard = self
+            .engine
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(_wait);
+        guard
+    }
+
+    /// Cancel a job that never became active (queue timeout paths).
+    fn cancel_queued(&self, id: JobId) {
+        let mut e = self.lock();
+        let _release = crate::fn_profile::enter(crate::fn_profile::Site::SchedRelease);
+        e.cancel(id, self.now());
     }
 
     fn pump_and_state(&self, id: JobId) -> Option<JobState> {
         let mut e = self.lock();
-        e.pump(self.now());
+        {
+            let _pump = crate::fn_profile::enter(crate::fn_profile::Site::SchedPump);
+            e.pump(self.now());
+        }
         e.job_state(id)
     }
 
@@ -207,6 +226,7 @@ impl SchedulingLayer {
             let mut e = self.lock();
             let ok = e.adjust_memory(id, delta);
             if ok && delta < 0 {
+                let _pump = crate::fn_profile::enter(crate::fn_profile::Site::SchedPump);
                 e.pump(self.now());
                 freed = true;
             }
@@ -222,12 +242,16 @@ impl SchedulingLayer {
         {
             let mut e = self.lock();
             let now = self.now();
-            if completed {
-                e.complete(id, now);
-            } else {
-                e.cancel(id, now);
+            {
+                let _release = crate::fn_profile::enter(crate::fn_profile::Site::SchedRelease);
+                if completed {
+                    e.complete(id, now);
+                } else {
+                    e.cancel(id, now);
+                }
             }
             // Freed capacity: give the oldest eligible waiter its shot immediately.
+            let _pump = crate::fn_profile::enter(crate::fn_profile::Site::SchedPump);
             e.pump(now);
         }
         self.notify.notify_waiters();
@@ -242,11 +266,17 @@ impl SchedulingLayer {
         let (id, active) = {
             let mut e = self.lock();
             let now = self.now();
-            let id = e.admit(job, now).map_err(|r| match r {
-                RejectReason::QueueFull => AdmitFailure::QueueFull,
-                RejectReason::MemoryBudget => AdmitFailure::MemoryBudget,
-            })?;
-            e.pump(now);
+            let id = {
+                let _admit = crate::fn_profile::enter(crate::fn_profile::Site::SchedAdmit);
+                e.admit(job, now).map_err(|r| match r {
+                    RejectReason::QueueFull => AdmitFailure::QueueFull,
+                    RejectReason::MemoryBudget => AdmitFailure::MemoryBudget,
+                })?
+            };
+            {
+                let _pump = crate::fn_profile::enter(crate::fn_profile::Site::SchedPump);
+                e.pump(now);
+            }
             // Read under the lock that admitted: no other holder can see this id
             // yet, so its state cannot change between the pump and this read.
             (id, e.job_state(id) == Some(JobState::Active))
@@ -280,12 +310,12 @@ impl SchedulingLayer {
                 _ => {}
             }
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                self.lock().cancel(id, self.now());
+                self.cancel_queued(id);
                 token.disarm();
                 return Err(AdmitFailure::TimedOut);
             };
             if tokio::time::timeout(remaining, wait).await.is_err() {
-                self.lock().cancel(id, self.now());
+                self.cancel_queued(id);
                 token.disarm();
                 return Err(AdmitFailure::TimedOut);
             }
@@ -323,6 +353,7 @@ impl SchedulingLayer {
             let grant = {
                 let mut e = self.lock();
                 let now = self.now();
+                let _pump = crate::fn_profile::enter(crate::fn_profile::Site::SchedPump);
                 e.pump(now)
                     .grants
                     .into_iter()
@@ -339,11 +370,24 @@ impl SchedulingLayer {
                 continue;
             };
             let started = Instant::now();
-            let progress = f(quota).await;
+            let progress = {
+                let _slice = crate::fn_profile::enter(crate::fn_profile::Site::SliceWork);
+                match self.slice_timeout {
+                    // A dropped slice future is a cancellation, not a panic: the job
+                    // is cancelled by the guard's Drop and its slot goes back.
+                    Some(limit) => tokio::time::timeout(limit, f(quota))
+                        .await
+                        .map_err(|_| AdmitFailure::TimedOut)?,
+                    None => f(quota).await,
+                }
+            };
             let elapsed = started.elapsed();
             executed = executed.saturating_add(progress.work);
-            self.lock()
-                .report_slice(id, progress.work, elapsed, self.now());
+            {
+                let mut e = self.lock();
+                let _report = crate::fn_profile::enter(crate::fn_profile::Site::SchedReport);
+                e.report_slice(id, progress.work, elapsed, self.now());
+            }
             if progress.done {
                 break;
             }

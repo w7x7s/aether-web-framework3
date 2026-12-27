@@ -11,11 +11,137 @@ use std::fmt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 
-use crate::{WsOpcode, parse_client_frame};
+use crate::{WsOpcode, parse_client_frame_inner};
+
+#[cfg(feature = "compression")]
+use crate::handshake::PerMessageDeflate;
+
+/// Per-connection `permessage-deflate` state (RFC 7692).
+///
+/// Both streams are raw DEFLATE. Inflate output is capped by the caller's
+/// `max_message_bytes` on every step, so a small compressed message cannot expand
+/// into an unbounded allocation.
+#[cfg(feature = "compression")]
+struct Deflate {
+    inflater: flate2::Decompress,
+    deflater: flate2::Compress,
+    /// Reset the inflater after each message (client offered no-context-takeover).
+    reset_inflater: bool,
+    /// Reset the deflater after each message (server negotiated no-context-takeover).
+    reset_deflater: bool,
+}
+
+#[cfg(feature = "compression")]
+impl Deflate {
+    fn new(params: PerMessageDeflate) -> Self {
+        // Window bits stay at the 32 KiB default: flate2's window-bits constructor is only
+        // available with a zlib backend, and the negotiator declines offers that name a
+        // smaller window rather than accepting one it cannot honor.
+        Self {
+            inflater: flate2::Decompress::new(false),
+            deflater: flate2::Compress::new(flate2::Compression::fast(), false),
+            reset_inflater: params.client_no_context_takeover,
+            reset_deflater: params.server_no_context_takeover,
+        }
+    }
+
+    /// Inflate one message, refusing as soon as the output would pass `max`.
+    fn inflate(&mut self, compressed: &[u8], max: usize) -> Result<Vec<u8>, WsError> {
+        // RFC 7692 §7.2.1: the payload is a DEFLATE stream without its final block,
+        // completed by an empty stored block.
+        let mut stream = Vec::with_capacity(compressed.len() + 4);
+        stream.extend_from_slice(compressed);
+        stream.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+
+        let mut out: Vec<u8> = Vec::new();
+        let mut scratch = [0u8; 8192];
+        let mut consumed = 0usize;
+        loop {
+            let before_in = self.inflater.total_in();
+            let before_out = self.inflater.total_out();
+            let status = self
+                .inflater
+                .decompress(
+                    &stream[consumed..],
+                    &mut scratch,
+                    flate2::FlushDecompress::Sync,
+                )
+                .map_err(|_| WsError::Protocol("invalid compressed message"))?;
+            let read = (self.inflater.total_in() - before_in) as usize;
+            let produced = (self.inflater.total_out() - before_out) as usize;
+            consumed += read;
+            if out.len().saturating_add(produced) > max {
+                return Err(WsError::MessageTooLarge);
+            }
+            out.extend_from_slice(&scratch[..produced]);
+            match status {
+                flate2::Status::StreamEnd => break,
+                _ if consumed == stream.len() && produced < scratch.len() => break,
+                _ if read == 0 && produced == 0 => break,
+                _ => {}
+            }
+        }
+        if self.reset_inflater {
+            self.inflater.reset(false);
+        }
+        Ok(out)
+    }
+
+    /// Deflate one message with a sync flush, dropping the flush marker.
+    ///
+    /// When `server_no_context_takeover` was negotiated (RFC 7692 §7.1.1.1), the deflater is
+    /// reset afterwards so the next message never references the previous message's window.
+    fn deflate(&mut self, input: &[u8]) -> Vec<u8> {
+        let out = deflate_raw(&mut self.deflater, input);
+        if self.reset_deflater {
+            self.deflater.reset();
+        }
+        out
+    }
+}
+
+/// Deflate one message with a raw DEFLATE stream and a sync flush, removing the trailing
+/// `0x00 0x00 0xff 0xff` block per RFC 7692 §7.2.1.
+#[cfg(feature = "compression")]
+fn deflate_raw(deflater: &mut flate2::Compress, input: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(input.len() / 2 + 16);
+    let mut scratch = [0u8; 8192];
+    let mut consumed = 0usize;
+    loop {
+        let before_in = deflater.total_in();
+        let before_out = deflater.total_out();
+        let status = deflater
+            .compress(
+                &input[consumed..],
+                &mut scratch,
+                flate2::FlushCompress::Sync,
+            )
+            .expect("raw deflate into a slice cannot fail");
+        let read = (deflater.total_in() - before_in) as usize;
+        let produced = (deflater.total_out() - before_out) as usize;
+        consumed += read;
+        out.extend_from_slice(&scratch[..produced]);
+        if status == flate2::Status::StreamEnd
+            || (consumed == input.len() && produced < scratch.len())
+            || (read == 0 && produced == 0)
+        {
+            break;
+        }
+    }
+    // The sync flush ends with an empty stored block; RFC 7692 removes it.
+    if out.ends_with(&[0x00, 0x00, 0xff, 0xff]) {
+        out.truncate(out.len() - 4);
+    }
+    out
+}
 
 /// The reason carried by the close frame a server sends when it is stopping. RFC 6455 §7.4.1.1
 /// defines status 1001 for exactly this: the endpoint is going away.
 const GOING_AWAY_REASON: &str = "server shutting down";
+
+/// Smallest data payload worth compressing; below this DEFLATE overhead can grow the frame.
+#[cfg(feature = "compression")]
+const COMPRESS_THRESHOLD: usize = 128;
 
 /// A complete application message. Control frames are handled by the driver and never
 /// surfaced here.
@@ -23,6 +149,77 @@ const GOING_AWAY_REASON: &str = "server shutting down";
 pub enum Message {
     Text(String),
     Binary(Vec<u8>),
+}
+
+/// A message prepared once for fan-out/broadcast across many WebSocket sessions.
+///
+/// Inspired by uWebSockets' `PreparedMessage`: when the `compression` feature is enabled and
+/// the payload is both large enough (`>= 128` bytes) and genuinely compressible, it is
+/// deflated once as an independent RFC 7692 block. Sessions that negotiated
+/// `permessage-deflate` with `server_no_context_takeover` write the pre-compressed bytes
+/// directly via [`WebSocket::send_prepared`] without paying per-client compression CPU;
+/// uncompressed peers receive the original payload unchanged.
+#[derive(Debug, Clone)]
+pub struct PreparedMessage {
+    opcode: WsOpcode,
+    original: bytes::Bytes,
+    #[cfg(feature = "compression")]
+    compressed: Option<bytes::Bytes>,
+}
+
+impl PreparedMessage {
+    /// Prepare a UTF-8 text message for broadcast.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::build(WsOpcode::Text, bytes::Bytes::from(text.into().into_bytes()))
+    }
+
+    /// Prepare a binary message for broadcast.
+    pub fn binary(payload: impl Into<Vec<u8>>) -> Self {
+        Self::build(WsOpcode::Binary, bytes::Bytes::from(payload.into()))
+    }
+
+    /// Prepare an existing [`Message`] for broadcast.
+    pub fn from_message(message: Message) -> Self {
+        match message {
+            Message::Text(text) => Self::text(text),
+            Message::Binary(payload) => Self::binary(payload),
+        }
+    }
+
+    fn build(opcode: WsOpcode, original: bytes::Bytes) -> Self {
+        #[cfg(feature = "compression")]
+        let compressed = if original.len() >= COMPRESS_THRESHOLD {
+            let mut deflater = flate2::Compress::new(flate2::Compression::fast(), false);
+            let out = deflate_raw(&mut deflater, &original);
+            // Keep the compressed form only when it actually saves wire bytes.
+            (out.len() < original.len()).then(|| bytes::Bytes::from(out))
+        } else {
+            None
+        };
+        Self {
+            opcode,
+            original,
+            #[cfg(feature = "compression")]
+            compressed,
+        }
+    }
+
+    /// The original uncompressed payload bytes.
+    pub fn original_bytes(&self) -> &[u8] {
+        &self.original
+    }
+
+    /// Whether a smaller pre-compressed representation was retained for compressed sessions.
+    pub fn is_compressed(&self) -> bool {
+        #[cfg(feature = "compression")]
+        {
+            self.compressed.is_some()
+        }
+        #[cfg(not(feature = "compression"))]
+        {
+            false
+        }
+    }
 }
 
 /// Resource bounds for a connection.
@@ -127,6 +324,10 @@ pub struct WebSocket<S> {
     fragment_opcode: Option<WsOpcode>,
     close_sent: bool,
     shutdown: Option<watch::Receiver<bool>>,
+    /// The first frame of the message being assembled carried RSV1.
+    message_compressed: bool,
+    #[cfg(feature = "compression")]
+    deflate: Option<Deflate>,
 }
 
 impl<S> WebSocket<S>
@@ -144,7 +345,20 @@ where
             fragment_opcode: None,
             close_sent: false,
             shutdown: None,
+            message_compressed: false,
+            #[cfg(feature = "compression")]
+            deflate: None,
         }
+    }
+
+    /// Negotiates `permessage-deflate` for this session (the handshake already accepted it).
+    ///
+    /// Memory is bounded: two fixed DEFLATE windows plus the message buffer the limits
+    /// already bound. Compression is applied only to data frames over a small threshold.
+    #[cfg(feature = "compression")]
+    pub fn with_compression(mut self, params: PerMessageDeflate) -> Self {
+        self.deflate = Some(Deflate::new(params));
+        self
     }
 
     /// Wraps an upgraded stream whose server is listening on `shutdown`.
@@ -185,7 +399,7 @@ where
         }
 
         loop {
-            let parsed = match parse_client_frame(&self.buffer) {
+            let parsed = match parse_client_frame_inner(&self.buffer, self.allows_rsv1()) {
                 Ok(result) => result,
                 Err(err) => {
                     let mapped = map_parse_error(err);
@@ -193,7 +407,7 @@ where
                 }
             };
 
-            let Some((frame, consumed)) = parsed else {
+            let Some((frame, rsv1, consumed)) = parsed else {
                 if let Err(err) = self.check_buffered_header() {
                     return Err(self.fail(err).await);
                 }
@@ -261,7 +475,7 @@ where
                     return Ok(None);
                 }
                 WsOpcode::Text | WsOpcode::Binary | WsOpcode::Continuation => {
-                    match self.accept_data_frame(frame) {
+                    match self.accept_data_frame(frame, rsv1) {
                         Ok(Some(message)) => return Ok(Some(message)),
                         Ok(None) => {}
                         Err(err) => return Err(self.fail(err).await),
@@ -287,6 +501,36 @@ where
     pub async fn send_binary(&mut self, payload: &[u8]) -> Result<(), WsError> {
         self.ensure_open(payload.len())?;
         self.write_frame(WsOpcode::Binary, payload, true).await
+    }
+
+    /// Sends a [`PreparedMessage`], reusing its pre-compressed payload when this session
+    /// negotiated `permessage-deflate` with `server_no_context_takeover`.
+    ///
+    /// Sessions that keep a sliding compression window (`server_no_context_takeover == false`)
+    /// compress through their own window to avoid corrupting the peer's decoder; uncompressed
+    /// sessions send the original bytes directly.
+    pub async fn send_prepared(&mut self, prepared: &PreparedMessage) -> Result<(), WsError> {
+        self.ensure_open(prepared.original.len())?;
+        #[cfg(feature = "compression")]
+        if let Some(deflate) = self.deflate.as_ref() {
+            if deflate.reset_deflater {
+                return match prepared.compressed.as_ref() {
+                    Some(compressed) => {
+                        self.write_raw_frame(prepared.opcode, compressed, true, true)
+                            .await
+                    }
+                    None => {
+                        self.write_raw_frame(prepared.opcode, &prepared.original, true, false)
+                            .await
+                    }
+                };
+            }
+            return self
+                .write_frame(prepared.opcode, &prepared.original, true)
+                .await;
+        }
+        self.write_raw_frame(prepared.opcode, &prepared.original, true, false)
+            .await
     }
 
     /// Sends an unsolicited ping. The peer's pong is consumed by [`Self::recv`].
@@ -337,10 +581,25 @@ where
     /// peer's notice, and shutting the write half down afterwards keeps that frame from being
     /// discarded by an RST that a bare close can earn while the receive buffer still holds
     /// unread bytes — the same reason every HTTP path in the server shuts the transport down
-    /// before returning. `Ok(None)` is the same "session over" the closing handshake reports.
+    /// before returning. Neither step can outlast `WebSocketLimits::write_timeout`: the frame is
+    /// bounded by [`Self::write_frame`], and the FIN gets one interval here, because on a TLS
+    /// transport it is a `close_notify` write and not a local syscall.
+    /// `Ok(None)` is the same "session over" the closing handshake reports.
     async fn going_away(&mut self) -> Result<Option<Message>, WsError> {
         let _ = self.close(1001, GOING_AWAY_REASON).await;
-        let _ = self.io.shutdown().await;
+        // The FIN is the same kind of write as the close frame above: on a TLS transport shutting
+        // the write half down means writing a `close_notify` record through the socket, so a peer
+        // that has stopped reading leaves it pending. The frame already drew on `write_timeout`;
+        // the FIN gets one interval of its own and is dropped rather than awaited with no
+        // deadline, which would park this session for as long as the peer stays silent.
+        match self.limits.write_timeout {
+            Some(limit) => {
+                let _ = tokio::time::timeout(limit, self.io.shutdown()).await;
+            }
+            None => {
+                let _ = self.io.shutdown().await;
+            }
+        }
         Ok(None)
     }
 
@@ -354,13 +613,32 @@ where
         Ok(())
     }
 
-    fn accept_data_frame(&mut self, frame: crate::ClientFrame) -> Result<Option<Message>, WsError> {
+    /// Whether RSV1 may mark a compressed message on this connection.
+    fn allows_rsv1(&self) -> bool {
+        #[cfg(feature = "compression")]
+        {
+            self.deflate.is_some()
+        }
+        #[cfg(not(feature = "compression"))]
+        {
+            false
+        }
+    }
+
+    fn accept_data_frame(
+        &mut self,
+        frame: crate::ClientFrame,
+        rsv1: bool,
+    ) -> Result<Option<Message>, WsError> {
         match frame.opcode {
             WsOpcode::Text | WsOpcode::Binary => {
                 if self.fragment_opcode.is_some() {
                     return Err(WsError::Protocol(
                         "new data frame while a fragmented message is in progress",
                     ));
+                }
+                if rsv1 {
+                    self.message_compressed = true;
                 }
                 if frame.fin {
                     return self.complete_message(frame.opcode, frame.payload);
@@ -373,6 +651,11 @@ where
                 Ok(None)
             }
             WsOpcode::Continuation => {
+                if rsv1 {
+                    return Err(WsError::Protocol(
+                        "RSV1 is only valid on the first frame of a message",
+                    ));
+                }
                 let Some(opcode) = self.fragment_opcode else {
                     return Err(WsError::Protocol(
                         "continuation frame without a start frame",
@@ -399,6 +682,21 @@ where
         opcode: WsOpcode,
         payload: Vec<u8>,
     ) -> Result<Option<Message>, WsError> {
+        let compressed = std::mem::take(&mut self.message_compressed);
+        let max = self.limits.max_message_bytes;
+        #[cfg(feature = "compression")]
+        let payload = if compressed {
+            let Some(deflate) = self.deflate.as_mut() else {
+                return Err(WsError::Protocol(
+                    "compressed message without negotiated extension",
+                ));
+            };
+            deflate.inflate(&payload, max)?
+        } else {
+            payload
+        };
+        #[cfg(not(feature = "compression"))]
+        let _ = (compressed, max);
         if payload.len() > self.limits.max_message_bytes {
             return Err(WsError::MessageTooLarge);
         }
@@ -448,8 +746,36 @@ where
             return Err(WsError::Protocol("control frame payload exceeds 125 bytes"));
         }
 
+        // Data frames over the threshold are compressed when the extension was
+        // negotiated; control frames never are (RFC 7692 §6.1).
+        #[cfg(feature = "compression")]
+        let compressed;
+        #[cfg(feature = "compression")]
+        let (payload, rsv1) = if !is_control
+            && payload.len() >= COMPRESS_THRESHOLD
+            && let Some(deflate) = self.deflate.as_mut()
+        {
+            compressed = deflate.deflate(payload);
+            (&compressed[..], true)
+        } else {
+            (payload, false)
+        };
+        #[cfg(not(feature = "compression"))]
+        let rsv1 = false;
+
+        self.write_raw_frame(opcode, payload, fin, rsv1).await
+    }
+
+    /// Writes a pre-encoded server frame payload with explicit RSV1 flag.
+    async fn write_raw_frame(
+        &mut self,
+        opcode: WsOpcode,
+        payload: &[u8],
+        fin: bool,
+        rsv1: bool,
+    ) -> Result<(), WsError> {
         let mut header = [0u8; 10];
-        header[0] = (if fin { 0x80 } else { 0 }) | opcode as u8;
+        header[0] = (if fin { 0x80 } else { 0 }) | (if rsv1 { 0x40 } else { 0 }) | opcode as u8;
         let header_len = if payload.len() <= 125 {
             header[1] = payload.len() as u8;
             2
@@ -680,8 +1006,14 @@ mod tests {
     }
 
     async fn read_frame(peer: &mut tokio::io::DuplexStream) -> (u8, Vec<u8>) {
+        let (_, opcode, payload) = read_frame_full(peer).await;
+        (opcode, payload)
+    }
+
+    async fn read_frame_full(peer: &mut tokio::io::DuplexStream) -> (bool, u8, Vec<u8>) {
         let mut head = [0u8; 2];
         peer.read_exact(&mut head).await.unwrap();
+        let rsv1 = head[0] & 0x40 != 0;
         let opcode = head[0] & 0x0f;
         let masked = head[1] & 0x80 != 0;
         assert!(!masked, "server frames must not be masked");
@@ -700,7 +1032,7 @@ mod tests {
         };
         let mut payload = vec![0u8; len];
         peer.read_exact(&mut payload).await.unwrap();
-        (opcode, payload)
+        (rsv1, opcode, payload)
     }
 
     #[tokio::test]
@@ -1156,5 +1488,303 @@ mod tests {
             matches!(sent, Err(WsError::WriteTimeout)),
             "the trickle peer was not shed on the write floor: {sent:?}"
         );
+    }
+
+    /// A transport that accepts no bytes and never finishes a shutdown: a peer that has stopped
+    /// reading, on the one write that cannot be measured for progress.
+    struct StuckWriter;
+
+    impl tokio::io::AsyncRead for StuckWriter {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for StuckWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// A peer that takes no bytes cannot hold the going-away close open.
+    ///
+    /// The close frame already draws on `write_timeout`; the FIN after it used to be awaited with
+    /// no deadline. On a TLS transport `shutdown` is a `close_notify` record written through the
+    /// socket, so that await is a write that waits — measured on `aether::transport::Stream`
+    /// 2026-11-13 as pending for the life of a peer that has stopped reading. A transport that
+    /// accepts nothing and never completes a shutdown is the same shape without a socket.
+    #[tokio::test]
+    async fn a_peer_that_takes_no_bytes_cannot_hold_the_going_away_close_open() {
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut ws = WebSocket::from_parts_with_shutdown(
+            StuckWriter,
+            Vec::new(),
+            WebSocketLimits {
+                write_timeout: Some(std::time::Duration::from_millis(50)),
+                ..WebSocketLimits::default()
+            },
+            shutdown_rx,
+        );
+
+        shutdown_tx.send(true).unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), ws.recv())
+            .await
+            .expect("the going-away close never returned: the FIN had no deadline");
+        assert_eq!(outcome.unwrap(), None);
+    }
+
+    #[cfg(feature = "compression")]
+    mod compression {
+        use super::*;
+
+        fn params() -> crate::handshake::PerMessageDeflate {
+            crate::handshake::negotiate_permessage_deflate(Some(
+                "permessage-deflate; client_no_context_takeover",
+            ))
+            .expect("negotiated")
+        }
+
+        fn compressed_frame(fin: bool, opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8> {
+            let mut frame = client_frame(fin, opcode, payload, mask);
+            frame[0] |= 0x40; // RSV1
+            frame
+        }
+
+        #[tokio::test]
+        async fn a_compressed_message_roundtrips() {
+            let (server, mut peer) = tokio::io::duplex(4096);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(params());
+
+            let text = "hello compressed world";
+            let compressed = Deflate::new(params()).deflate(text.as_bytes());
+            peer.write_all(&compressed_frame(true, 0x1, &compressed, [1, 2, 3, 4]))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                ws.recv().await.unwrap(),
+                Some(Message::Text(text.to_string()))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_fragmented_compressed_message_inflates_after_reassembly() {
+            let (server, mut peer) = tokio::io::duplex(4096);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(params());
+
+            let text = "fragmented compressed payload, long enough to split";
+            let compressed = Deflate::new(params()).deflate(text.as_bytes());
+            let (head, tail) = compressed.split_at(compressed.len() / 2);
+            peer.write_all(&compressed_frame(false, 0x1, head, [1, 2, 3, 4]))
+                .await
+                .unwrap();
+            peer.write_all(&client_frame(true, 0x0, tail, [5, 6, 7, 8]))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                ws.recv().await.unwrap(),
+                Some(Message::Text(text.to_string()))
+            );
+        }
+
+        #[tokio::test]
+        async fn an_inflate_bomb_is_refused_at_the_limit() {
+            let (server, mut peer) = tokio::io::duplex(4096);
+            let limits = WebSocketLimits {
+                max_message_bytes: 64,
+                ..WebSocketLimits::default()
+            };
+            let mut ws =
+                WebSocket::from_parts(server, Vec::new(), limits).with_compression(params());
+
+            // 4 KiB of zeros compresses to a few dozen bytes but inflates past 64.
+            let compressed = Deflate::new(params()).deflate(&[0u8; 4096]);
+            peer.write_all(&compressed_frame(true, 0x2, &compressed, [1, 2, 3, 4]))
+                .await
+                .unwrap();
+
+            assert!(matches!(ws.recv().await, Err(WsError::MessageTooLarge)));
+        }
+
+        #[tokio::test]
+        async fn outgoing_messages_over_the_threshold_are_compressed() {
+            let (server, mut peer) = tokio::io::duplex(4096);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(params());
+
+            let text = "x".repeat(256);
+            ws.send_text(&text).await.unwrap();
+            let (rsv1, opcode, payload) = read_frame_full(&mut peer).await;
+            assert!(rsv1, "a 256-byte message should be compressed");
+            assert_eq!(opcode, 0x1);
+            let inflated = Deflate::new(params()).inflate(&payload, 4096).unwrap();
+            assert_eq!(inflated, text.as_bytes());
+
+            // Below the threshold the frame goes out as-is.
+            ws.send_text("hi").await.unwrap();
+            let (rsv1, _, payload) = read_frame_full(&mut peer).await;
+            assert!(!rsv1);
+            assert_eq!(payload, b"hi");
+        }
+
+        #[tokio::test]
+        async fn rsv1_on_a_continuation_is_a_protocol_error() {
+            let (server, mut peer) = tokio::io::duplex(4096);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(params());
+
+            peer.write_all(&compressed_frame(false, 0x1, b"a", [1, 2, 3, 4]))
+                .await
+                .unwrap();
+            peer.write_all(&compressed_frame(true, 0x0, b"b", [5, 6, 7, 8]))
+                .await
+                .unwrap();
+
+            assert!(matches!(ws.recv().await, Err(WsError::Protocol(_))));
+        }
+
+        #[tokio::test]
+        async fn server_no_context_takeover_resets_deflater_between_messages() {
+            let negotiated = params();
+            assert!(negotiated.server_no_context_takeover);
+
+            let (server, mut peer) = tokio::io::duplex(8192);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(negotiated);
+
+            // Repeated shared phrase: without resetting the deflater, message 2 emits
+            // back-references into message 1's sliding window and a fresh inflater fails.
+            let msg1 = "shared broadcast vocabulary ".repeat(16) + "one";
+            let msg2 = "shared broadcast vocabulary ".repeat(16) + "two";
+            ws.send_text(&msg1).await.unwrap();
+            ws.send_text(&msg2).await.unwrap();
+
+            for expected in [&msg1, &msg2] {
+                let (rsv1, opcode, payload) = read_frame_full(&mut peer).await;
+                assert!(rsv1);
+                assert_eq!(opcode, 0x1);
+                let inflated = Deflate::new(negotiated).inflate(&payload, 8192).unwrap();
+                assert_eq!(inflated, expected.as_bytes());
+            }
+        }
+
+        #[tokio::test]
+        async fn prepared_message_broadcasts_precompressed_and_raw_peers() {
+            let payload = "live market tick BTC=100000 ETH=4000 ".repeat(10);
+            let prepared = PreparedMessage::text(payload.clone());
+            assert!(prepared.is_compressed());
+            assert_eq!(prepared.original_bytes(), payload.as_bytes());
+
+            // Compressed peer (server_no_context_takeover = true) receives RSV1 pre-compressed bytes.
+            let (s1, mut p1) = tokio::io::duplex(8192);
+            let mut ws1 = WebSocket::from_parts(s1, Vec::new(), WebSocketLimits::default())
+                .with_compression(params());
+            ws1.send_prepared(&prepared).await.unwrap();
+            let (rsv1, opcode, wire1) = read_frame_full(&mut p1).await;
+            assert!(rsv1);
+            assert_eq!(opcode, 0x1);
+            assert!(wire1.len() < payload.len());
+            assert_eq!(
+                Deflate::new(params()).inflate(&wire1, 8192).unwrap(),
+                payload.as_bytes()
+            );
+
+            // Plain peer receives the original bytes untouched with RSV1 clear.
+            let (s2, mut p2) = tokio::io::duplex(8192);
+            let mut ws2 = WebSocket::from_parts(s2, Vec::new(), WebSocketLimits::default());
+            ws2.send_prepared(&prepared).await.unwrap();
+            let (rsv1, opcode, wire2) = read_frame_full(&mut p2).await;
+            assert!(!rsv1);
+            assert_eq!(opcode, 0x1);
+            assert_eq!(wire2, payload.as_bytes());
+
+            // Short messages stay uncompressed.
+            let short = PreparedMessage::text("ping");
+            assert!(!short.is_compressed());
+
+            // Incompressible data does not retain a larger compressed representation.
+            let mut state = 0x1234_5678_9abc_def0u64;
+            let random: Vec<u8> = (0..512)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect();
+            let incompressible = PreparedMessage::binary(random.clone());
+            assert!(!incompressible.is_compressed());
+            ws1.send_prepared(&incompressible).await.unwrap();
+            let (rsv1, opcode, wire3) = read_frame_full(&mut p1).await;
+            assert!(!rsv1);
+            assert_eq!(opcode, 0x2);
+            assert_eq!(wire3, random);
+        }
+
+        #[tokio::test]
+        async fn prepared_message_respects_sliding_window_when_takeover_enabled() {
+            let mut takeover = params();
+            takeover.server_no_context_takeover = false;
+            takeover.client_no_context_takeover = false;
+
+            let (server, mut peer) = tokio::io::duplex(8192);
+            let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default())
+                .with_compression(takeover);
+
+            let first = PreparedMessage::text("takeover shared prefix ".repeat(12) + "first");
+            let second = PreparedMessage::text("takeover shared prefix ".repeat(12) + "second");
+            ws.send_prepared(&first).await.unwrap();
+            ws.send_prepared(&second).await.unwrap();
+
+            // A single persistent inflater decodes both frames cleanly.
+            let mut client_inflater = Deflate::new(takeover);
+            for expected in [&first, &second] {
+                let (rsv1, opcode, wire) = read_frame_full(&mut peer).await;
+                assert!(rsv1);
+                assert_eq!(opcode, 0x1);
+                assert_eq!(
+                    client_inflater.inflate(&wire, 8192).unwrap(),
+                    expected.original_bytes()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn prepared_message_sends_uncompressed_without_extension() {
+        let (server, mut peer) = tokio::io::duplex(4096);
+        let mut ws = WebSocket::from_parts(server, Vec::new(), WebSocketLimits::default());
+        let prepared = PreparedMessage::text("broadcast hello");
+        ws.send_prepared(&prepared).await.unwrap();
+
+        let (rsv1, opcode, payload) = read_frame_full(&mut peer).await;
+        assert!(!rsv1);
+        assert_eq!(opcode, 0x1);
+        assert_eq!(payload, b"broadcast hello");
     }
 }

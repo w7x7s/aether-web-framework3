@@ -5,11 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 aether-http = { path = "../http" }
 aether-router = { path = "../router" }
 aether-scheduler = { path = "../scheduler" }
 criterion.workspace = true
+# Measurement-only dependency: compares the scheduler lock against parking_lot.
+parking_lot = "0.12"
 
 [[bench]]
 name = "router_bench"
+harness = false
+
+[[bench]]
+name = "http_hotpath_bench"
+harness = false
+
+[[bench]]
+name = "alloc_bench"
 harness = false

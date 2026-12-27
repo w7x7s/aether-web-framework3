@@ -330,3 +330,59 @@ is more reps at one shape, or the same comparison with the generator on another 
 
 No throughput number in this section is a project result. The commands that remake every row are in
 `framework/tools/pgo.ps1` and `framework/tools/pgo_ab.ps1`; the owner runs them on his own machine.
+
+## 6. Isolated parser, response-writer, and router snapshot (2026-12-18)
+
+This is a short local snapshot of the Criterion benches in
+`framework/benchmarks/benches/`; it measures individual in-process operations, not a listening
+server. Environment: Windows 11 Pro, 4 cores / 8 logical processors, Rust 1.98.1,
+`release-fast`. Each benchmark used 10 samples, a 0.2 s warm-up, and a 0.5 s measurement window.
+
+| Benchmark | Estimate | 95% interval |
+|---|---:|---:|
+| `http1_parse_small_get` | 652 ns | 608–717 ns |
+| `http1_write_json_response` | 247 ns | 232–266 ns |
+| `router_lookup_static` | 185 ns | 143–219 ns |
+| `router_lookup_two_params` | 308 ns | 278–330 ns |
+
+Re-run from `framework/`:
+
+```powershell
+cargo bench --profile release-fast -p aether-benchmarks --bench http_hotpath_bench -- --sample-size 10 --warm-up-time 0.2 --measurement-time 0.5
+cargo bench --profile release-fast -p aether-benchmarks --bench router_bench -- --sample-size 10 --warm-up-time 0.2 --measurement-time 0.5
+```
+
+The first run's default Criterion `base` artifacts did not identify a source revision or profile,
+so those change percentages are **not** accepted as an A/B result. A second run compared the same
+source and machine with `LTO=false` as an explicitly named baseline against the normal thin-LTO
+`release-fast` profile, using 15 samples, a 0.5 s warm-up, and a 1.0 s measurement window for
+each benchmark:
+
+```powershell
+$env:CARGO_PROFILE_RELEASE_FAST_LTO = 'false'
+cargo bench --profile release-fast -p aether-benchmarks --bench http_hotpath_bench -- --sample-size 15 --warm-up-time 0.5 --measurement-time 1.0 --save-baseline no_lto_20261218
+cargo bench --profile release-fast -p aether-benchmarks --bench router_bench -- --sample-size 15 --warm-up-time 0.5 --measurement-time 1.0 --save-baseline no_lto_20261218
+Remove-Item Env:CARGO_PROFILE_RELEASE_FAST_LTO
+cargo bench --profile release-fast -p aether-benchmarks --bench http_hotpath_bench -- --sample-size 15 --warm-up-time 0.5 --measurement-time 1.0 --baseline no_lto_20261218
+cargo bench --profile release-fast -p aether-benchmarks --bench router_bench -- --sample-size 15 --warm-up-time 0.5 --measurement-time 1.0 --baseline no_lto_20261218
+```
+
+| Benchmark | Thin LTO change vs no LTO | p-value | Interpretation |
+|---|---:|---:|---|
+| `http1_parse_small_get` | +19.2% | 0.08 | No significant change |
+| `http1_write_json_response` | -15.8% | 0.03 | Faster with thin LTO; 4/15 outliers |
+| `router_lookup_static` | -18.0% | 0.03 | Faster with thin LTO; 2/15 outliers |
+| `router_lookup_two_params` | -14.2% | 0.13 | No significant change |
+
+Negative percentages mean less time with thin LTO. The response-writer and static-router wins
+are suggestive, not a reason to claim overall superiority: the sample is short, the first two
+comparisons have notable outliers, and these are isolated operations. The two measured
+`basic_api.exe` artifacts were 4,101,632 bytes (thin LTO) and 4,281,344 bytes (no LTO).
+A no-LTO framework-edit build took 20.7 s once, versus 44.2–69.6 s in two thin-LTO observations;
+the no-LTO dependency-graph setup was not measured from a clean target, so that build-time
+difference is indicative only.
+
+These results do not justify a parser, router, SIMD, or assembly rewrite, and say nothing about
+end-to-end latency, throughput, allocations, or memory use. Keep `dev` as the edit loop and use
+`release-fast` to validate optimized code; repeat the profile comparison with more independent
+rounds before changing the profile.

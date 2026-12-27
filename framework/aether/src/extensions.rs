@@ -15,13 +15,12 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use aether_scheduler::JobId;
-
-use crate::scheduling::{EXTENSION_ENTRY_MEMORY, SchedulingLayer};
+use crate::scheduling::{EXTENSION_ENTRY_MEMORY, JobId, SchedulingLayer};
 
 type Values = HashMap<TypeId, Entry>;
 
 /// One stored value, with what the budget was told to hold for it.
+#[allow(dead_code)]
 struct Entry {
     value: Box<dyn Any + Send + Sync>,
     /// What this entry is worth to the memory budget: the container cost plus the inline size of
@@ -229,6 +228,7 @@ impl Extensions {
     /// Point this map's charges at the registration of the request that is running. Called by the
     /// serving core once the handler job has been admitted; a map nobody attached keeps its prices
     /// to itself, which is what makes the type usable outside a request.
+    #[allow(dead_code)]
     pub(crate) fn attach_charge(&mut self, layer: Arc<SchedulingLayer>, id: JobId) {
         self.ticket = Some(Ticket { layer, id });
         // Values stored before the ticket existed are priced now, so a context built outside a
@@ -287,8 +287,11 @@ impl fmt::Debug for Extensions {
 #[cfg(test)]
 mod tests {
     use super::Extensions;
-    use crate::scheduling::{AdmissionGuard, EXTENSION_ENTRY_MEMORY, SchedulingLayer};
-    use aether_scheduler::{NewJob, ResourceConfig, SchedulingConfig};
+    #[cfg(feature = "scheduler")]
+    use crate::scheduling::{AdmissionGuard, EXTENSION_ENTRY_MEMORY, NewJob, SchedulingLayer};
+    #[cfg(feature = "scheduler")]
+    use crate::scheduling::{ResourceConfig, SchedulingConfig};
+    #[cfg(feature = "scheduler")]
     use std::sync::Arc;
 
     #[derive(Debug, PartialEq)]
@@ -369,6 +372,7 @@ mod tests {
         assert_send_sync::<Extensions>();
     }
 
+    #[cfg(feature = "scheduler")]
     /// One admitted handler job — the registration a running request's values are charged against —
     /// plus a map attached to it. `budget` is the whole ceiling, so a small one makes a grow refuse.
     struct Running {
@@ -377,6 +381,7 @@ mod tests {
         registered_at_admission: u64,
     }
 
+    #[cfg(feature = "scheduler")]
     impl Running {
         async fn with_budget(budget: u64) -> Self {
             let layer = SchedulingLayer::new(
@@ -417,6 +422,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "scheduler")]
     const TENANT_PRICE: u64 = EXTENSION_ENTRY_MEMORY + (std::mem::size_of::<Tenant>() as u64);
 
     /// The rule PROB-0016 asked for, tested on the registration rather than described: a value a
@@ -424,6 +430,7 @@ mod tests {
     /// goes back when that request's job ends — not when the map is dropped, which is the same
     /// moment today but is not the mechanism.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn an_inserted_value_is_registered_against_the_running_request() {
         let running = Running::with_budget(1024 * 1024).await;
         let mut map = running.map();
@@ -449,6 +456,7 @@ mod tests {
     /// is charged 24 bytes plus the container. This is the whole difference between the two entry
     /// points, and the reason the declaration is opt-in instead of derived.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn a_declared_heap_is_the_only_way_a_pointing_value_is_priced() {
         const HEAP: usize = 1024 * 1024;
         let running = Running::with_budget(8 * 1024 * 1024).await;
@@ -481,6 +489,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn removing_a_value_gives_its_charge_back() {
         const HEAP: usize = 256 * 1024;
         let running = Running::with_budget(4 * 1024 * 1024).await;
@@ -505,6 +514,7 @@ mod tests {
     /// Overwriting a type replaces its entry, so it must replace its charge: a middleware that runs
     /// twice per request cannot be allowed to register the same bytes twice.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn overwriting_a_type_replaces_rather_than_adds_its_charge() {
         let running = Running::with_budget(1024 * 1024).await;
         let mut map = running.map();
@@ -530,6 +540,7 @@ mod tests {
     /// value: the payload stays in the map, the answer is still served, and nothing is registered —
     /// the same best-effort shape `price_response_body` has, and the reason a refusal feeds the
     /// scheduler's pressure window instead of dropping the request.
+    #[cfg(feature = "scheduler")]
     #[tokio::test]
     async fn a_refused_grow_keeps_the_value_and_registers_nothing() {
         let running = Running::with_budget(TENANT_PRICE - 1).await;
@@ -553,6 +564,7 @@ mod tests {
     /// or held by a handler that runs past the response — must not keep registering bytes against a
     /// job that has ended, and must not panic doing it.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn a_ticket_whose_job_has_ended_prices_nothing_and_holds_the_value() {
         let running = Running::with_budget(4 * 1024 * 1024).await;
         let layer = Arc::clone(&running.layer);
@@ -578,6 +590,7 @@ mod tests {
     /// holds values — built before the request was admitted, then run inside one — is priced at
     /// attach, so the ordering cannot silently leave entries unpriced.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn entries_stored_before_the_ticket_exists_are_priced_at_attach() {
         let mut map = Extensions::new();
         map.insert(Tenant(1));
@@ -611,6 +624,7 @@ mod tests {
 
     /// The debug surface reports how much was registered and still refuses to print a value.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn debug_reports_the_registered_bytes_and_still_not_the_values() {
         let running = Running::with_budget(1024 * 1024).await;
         let mut map = running.map();

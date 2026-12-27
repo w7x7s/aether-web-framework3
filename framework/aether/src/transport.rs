@@ -20,12 +20,16 @@ use tokio::net::TcpStream;
 /// WebSocket handler is `WebSocket<Stream>`, so one signature serves plaintext, TLS, and
 /// (later) any other framing, instead of pinning the framework to `TcpStream` or pushing a
 /// box onto every connection.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing the TLS stream costs an allocation per connection, which this type's doc rule refuses"
+#[cfg_attr(
+    feature = "tls",
+    expect(
+        clippy::large_enum_variant,
+        reason = "boxing the TLS stream costs an allocation per connection, which this type's doc rule refuses"
+    )
 )]
 pub enum Stream {
     Plain(TcpStream),
+    #[cfg(feature = "tls")]
     Tls(tokio_rustls::server::TlsStream<TcpStream>),
 }
 
@@ -38,6 +42,7 @@ impl Stream {
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Stream::Plain(s) => s.peer_addr(),
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => s.get_ref().0.peer_addr(),
         }
     }
@@ -50,7 +55,30 @@ impl Stream {
     pub fn negotiated_alpn(&self) -> Option<&[u8]> {
         match self {
             Stream::Plain(_) => None,
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => s.get_ref().1.alpn_protocol(),
+        }
+    }
+
+    /// Close the write half, waiting at most `deadline` for the FIN or the TLS alert to leave.
+    ///
+    /// The plaintext arm cannot wait: `TcpStream::poll_shutdown` is one `shutdown(Write)`
+    /// syscall, and the kernel queues the FIN behind bytes it has already accepted and returns.
+    /// The TLS arm is a write — tokio-rustls sends the `close_notify` record through the socket's
+    /// `poll_write` — so a peer that has stopped reading leaves it pending once the send buffer is
+    /// full. Awaiting that with no deadline pins the connection task and its permit for as long as
+    /// the peer stays silent; `false` means the alert never left, and the caller should drop the
+    /// connection rather than keep waiting on a peer that is not taking its answer.
+    pub(crate) async fn shutdown_within(&mut self, deadline: Duration) -> bool {
+        #[cfg(not(feature = "tls"))]
+        let _ = deadline;
+        match self {
+            Stream::Plain(s) => matches!(s.shutdown().await, Ok(())),
+            #[cfg(feature = "tls")]
+            Stream::Tls(s) => matches!(
+                tokio::time::timeout(deadline, s.shutdown()).await,
+                Ok(Ok(()))
+            ),
         }
     }
 }
@@ -63,6 +91,7 @@ impl AsyncRead for Stream {
     ) -> Poll<io::Result<()>> {
         match &mut *self {
             Stream::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
@@ -76,6 +105,7 @@ impl AsyncWrite for Stream {
     ) -> Poll<io::Result<usize>> {
         match &mut *self {
             Stream::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => Pin::new(s).poll_write(cx, buf),
         }
     }
@@ -83,6 +113,7 @@ impl AsyncWrite for Stream {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut *self {
             Stream::Plain(s) => Pin::new(s).poll_flush(cx),
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => Pin::new(s).poll_flush(cx),
         }
     }
@@ -90,6 +121,7 @@ impl AsyncWrite for Stream {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut *self {
             Stream::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            #[cfg(feature = "tls")]
             Stream::Tls(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
@@ -128,6 +160,7 @@ pub enum Refused {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Frontend {
     Http1,
+    #[cfg(feature = "http2")]
     Http2,
 }
 
@@ -145,19 +178,27 @@ pub enum Frontend {
 /// catch the mistake.
 pub async fn establish(
     tcp: TcpStream,
-    tls: Option<&crate::tls::TlsAcceptor>,
+    #[cfg(feature = "tls")] tls: Option<&crate::tls::TlsAcceptor>,
     first_byte_timeout: Duration,
     handshake_timeout: Duration,
     allow_h2c: bool,
 ) -> Result<(Stream, Frontend), Refused> {
-    let greeting = match tokio::time::timeout(first_byte_timeout, classify(&tcp)).await {
+    let greeting = match tokio::time::timeout(first_byte_timeout, async {
+        let _wait = crate::fn_profile::enter(crate::fn_profile::Site::TransportWait);
+        classify(&tcp).await
+    })
+    .await
+    {
         Ok(Ok(g)) => g,
         Ok(Err(_)) => return refuse(tcp, Refused::Io).await,
         Err(_) => return refuse(tcp, Refused::TimedOut).await,
     };
     // The `requires_tls` gate is about *plaintext*, not about HTTP/1: whichever framing a
     // cleartext connection wants, an operator who required TLS refused to terminate it at all.
+    #[cfg(feature = "tls")]
     let plaintext_forbidden = tls.is_some_and(|acceptor| acceptor.requires_tls());
+    #[cfg(not(feature = "tls"))]
+    let plaintext_forbidden = false;
     match greeting {
         Greeting::Empty => refuse(tcp, Refused::Empty).await,
         Greeting::Http1 => {
@@ -167,32 +208,64 @@ pub async fn establish(
             Ok((Stream::Plain(tcp), Frontend::Http1))
         }
         Greeting::Tls => {
-            let Some(acceptor) = tls else {
-                return refuse(tcp, Refused::NoTlsConfigured).await;
-            };
-            match tokio::time::timeout(handshake_timeout, acceptor.accept(tcp)).await {
-                Ok(Ok(stream)) => {
-                    let stream = Stream::Tls(stream);
-                    let frontend = if stream.negotiated_alpn() == Some(b"h2".as_slice()) {
-                        Frontend::Http2
-                    } else {
-                        Frontend::Http1
-                    };
-                    Ok((stream, frontend))
+            #[cfg(feature = "tls")]
+            {
+                let Some(acceptor) = tls else {
+                    return refuse(tcp, Refused::NoTlsConfigured).await;
+                };
+                match tokio::time::timeout(handshake_timeout, async {
+                    let _hs = crate::fn_profile::enter(crate::fn_profile::Site::TlsHandshake);
+                    acceptor.accept(tcp).await
+                })
+                .await
+                {
+                    Ok(Ok(stream)) => {
+                        let stream = Stream::Tls(stream);
+                        // ALPN `h2` on a build without the HTTP/2 frontend has no loop to hand
+                        // the socket to; serving it as HTTP/1.1 would speak the wrong protocol
+                        // to a client that negotiated one. Refuse the connection instead.
+                        let frontend = match stream.negotiated_alpn() {
+                            Some(b"h2") => {
+                                #[cfg(feature = "http2")]
+                                {
+                                    Frontend::Http2
+                                }
+                                #[cfg(not(feature = "http2"))]
+                                {
+                                    return Err(Refused::Http2NotSupported);
+                                }
+                            }
+                            _ => Frontend::Http1,
+                        };
+                        Ok((stream, frontend))
+                    }
+                    // The socket went with the handshake attempt; there is nothing left to shut down.
+                    Ok(Err(_)) => Err(Refused::Handshake),
+                    Err(_) => Err(Refused::TimedOut),
                 }
-                // The socket went with the handshake attempt; there is nothing left to shut down.
-                Ok(Err(_)) => Err(Refused::Handshake),
-                Err(_) => Err(Refused::TimedOut),
+            }
+            #[cfg(not(feature = "tls"))]
+            {
+                let _ = handshake_timeout;
+                refuse(tcp, Refused::NoTlsConfigured).await
             }
         }
         Greeting::H2Preface => {
             if plaintext_forbidden {
                 return refuse(tcp, Refused::PlaintextRefused).await;
             }
-            if !allow_h2c {
-                return refuse(tcp, Refused::Http2NotSupported).await;
+            #[cfg(feature = "http2")]
+            {
+                if !allow_h2c {
+                    return refuse(tcp, Refused::Http2NotSupported).await;
+                }
+                Ok((Stream::Plain(tcp), Frontend::Http2))
             }
-            Ok((Stream::Plain(tcp), Frontend::Http2))
+            #[cfg(not(feature = "http2"))]
+            {
+                let _ = allow_h2c;
+                refuse(tcp, Refused::Http2NotSupported).await
+            }
         }
     }
 }
@@ -444,6 +517,189 @@ mod tests {
             &carried,
             H2_PREFACE.as_slice(),
             "the preface must still be in the socket"
+        );
+    }
+
+    /// A TLS server stream and the client that owns its other end, past the handshake.
+    ///
+    /// Certificates are minted per run (`rcgen`), so no fixture in the tree can expire and no key
+    /// material is committed. The client's receive buffer is set to 4 KiB before it connects: the
+    /// probes below need a window that closes after a few kilobytes instead of whatever the system
+    /// autotunes to, and the client stops reading as soon as the handshake is done.
+    #[cfg(feature = "tls")]
+    async fn tls_pair() -> (Stream, tokio_rustls::client::TlsStream<TcpStream>) {
+        use rcgen::{
+            BasicConstraints, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+            KeyUsagePurpose,
+        };
+
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "Aether transport probe CA");
+        ca_params.key_usages = vec![
+            KeyUsagePurpose::DigitalSignature,
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = KeyPair::generate().expect("ca key");
+        let ca_cert = ca_params.self_signed(&ca_key).expect("self-signed ca");
+        let issuer = Issuer::new(ca_params, ca_key);
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("leaf params");
+        leaf_params
+            .distinguished_name
+            .push(DnType::CommonName, "localhost".to_string());
+        leaf_params
+            .key_usages
+            .push(KeyUsagePurpose::DigitalSignature);
+        leaf_params
+            .extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ServerAuth);
+        let leaf_key = KeyPair::generate().expect("leaf key");
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("signed leaf");
+        let mut chain_pem = leaf.pem().into_bytes();
+        chain_pem.extend_from_slice(ca_cert.pem().as_bytes());
+        let key_pem = leaf_key.serialize_pem();
+
+        let acceptor = crate::tls::TlsAcceptor::new(
+            crate::tls::TlsCertSet::from_pem(&chain_pem, key_pem.as_bytes())
+                .expect("valid certificate material"),
+        )
+        .expect("acceptor");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .set_recv_buffer_size(4096)
+            .expect("set the client's receive buffer");
+        let client_tcp = socket.connect(addr).await.expect("connect");
+        let (server_tcp, _) = listener.accept().await.expect("accept");
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(ca_cert.der().clone()).expect("trust anchor");
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("dns name");
+        let (server, client) = tokio::join!(
+            acceptor.accept(server_tcp),
+            connector.connect(name, client_tcp),
+        );
+        (
+            Stream::Tls(server.expect("server handshake")),
+            client.expect("client handshake"),
+        )
+    }
+
+    /// Write until the peer's closed window stops the socket from taking more.
+    #[cfg(feature = "tls")]
+    async fn fill_until_blocked(stream: &mut Stream) -> usize {
+        let block = [0u8; 8192];
+        let mut written = 0usize;
+        loop {
+            match tokio::time::timeout(Duration::from_millis(300), stream.write_all(&block)).await {
+                Ok(Ok(())) => {
+                    written += block.len();
+                    assert!(
+                        written < 8 * 1024 * 1024,
+                        "the peer took {written} bytes without blocking; its receive window is not closing"
+                    );
+                }
+                Ok(Err(err)) => panic!("the socket failed while filling: {err}"),
+                Err(_) => return written,
+            }
+        }
+    }
+
+    /// A TLS shutdown is a write, so it waits for the peer.
+    ///
+    /// `poll_shutdown` on a rustls server stream sends a `close_notify` record through the
+    /// socket's `poll_write` (tokio-rustls 0.26 `server.rs`), so once the send buffer is full the
+    /// future is pending for as long as the peer stays silent. This pins the mechanism that every
+    /// close path in the serving loop has to bound. Measured on this tree 2026-11-13 with a 4 KiB
+    /// client receive window: the socket accepted 128 KiB and then took nothing more, and
+    /// `shutdown()` had not completed 2 s later. The plaintext arm is deliberately not
+    /// exercised: `TcpStream::poll_shutdown` is a single `shutdown(Write)` syscall that queues the
+    /// FIN and returns, which is why the production helper only bounds the TLS arm.
+    #[cfg(feature = "tls")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tls_shutdown_pends_while_the_peer_is_not_reading() {
+        let (mut server, client) = tls_pair().await;
+        let written = fill_until_blocked(&mut server).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), server.shutdown())
+                .await
+                .is_err(),
+            "shutdown completed after {written} bytes were left unread: the send buffer still had \
+             room for the close_notify, so this pair does not measure a full one"
+        );
+        drop(client);
+    }
+
+    /// The bounded close gives up on a peer that is not reading, inside its deadline.
+    ///
+    /// The outer timeout is the assertion that matters on the unchanged tree: a helper that
+    /// awaited the shutdown with no deadline never returns here. It is wider than the helper's
+    /// own deadline so a slow scheduler cannot turn this into a flake.
+    #[cfg(feature = "tls")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bounded_tls_shutdown_gives_up_on_a_peer_that_is_not_reading() {
+        let (mut server, _client) = tls_pair().await;
+        fill_until_blocked(&mut server).await;
+        let started = std::time::Instant::now();
+        let closed = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.shutdown_within(Duration::from_millis(200)),
+        )
+        .await
+        .expect("the close had no deadline: `shutdown_within` never returned");
+        assert!(
+            !closed,
+            "a full send buffer cannot have carried the close_notify"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the deadline is 200 ms, not {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// The bounded close still carries the close_notify when the peer is reading.
+    ///
+    /// Pins the other direction: a bound that gave up unconditionally would pass the test above
+    /// and fail this one. The client reads the plaintext that preceded the alert and then must see
+    /// a clean end of stream — rustls reports a TCP close without `close_notify` as an error, so
+    /// an `Ok` here is a delivered alert, not merely a closed socket.
+    #[cfg(feature = "tls")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bounded_tls_shutdown_delivers_the_close_notify_when_the_peer_is_reading() {
+        let (mut server, mut client) = tls_pair().await;
+        server.write_all(b"answered").await.expect("write");
+        server.flush().await.expect("flush");
+        let closed = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.shutdown_within(Duration::from_secs(2)),
+        )
+        .await
+        .expect("shutdown_within did not return");
+        assert!(closed, "an idle socket has room for the close_notify");
+        let mut seen = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut seen))
+            .await
+            .expect("the client never saw the end of the stream")
+            .expect("read");
+        assert_eq!(
+            seen, b"answered",
+            "the close must not truncate what preceded it"
         );
     }
 }

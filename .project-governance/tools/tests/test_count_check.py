@@ -715,15 +715,18 @@ class RepositoryPinsTest(unittest.TestCase):
                 "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
                 "framework/docs/BASELINE_MEASUREMENTS.md",
                 "framework/docs/PRODUCTION_READINESS_REPORT.md",
-                ".project-governance/OWNER_VISION.md",
             },
+            # OWNER_VISION.md is no longer a live count document: it was condensed to the
+            # principles on 2026-12-18 and carries no checked figure any more.
         )
 
     def test_the_documents_agree_with_the_last_gates_run(self):
         if not TESTS_LOG.is_file() or not CITE_LOG.is_file():
             self.skipTest("no `bash gates.sh` run yet; its tests and cite gates write these logs")
         scanned, findings = count_check.check(REPO, TESTS_LOG, CITE_LOG, require_fresh=False)
-        self.assertEqual(scanned, 6)
+        # Five live count documents: OWNER_VISION.md carries no pinned figure after the
+        # 2026-12-18 condensation.
+        self.assertEqual(scanned, 5)
         self.assertEqual(findings, [])
 
 

@@ -25,9 +25,15 @@ audit against Axum and Actix Web, including everything that is missing.
 - Radix routing with static > parameter > catch-all precedence, percent-decoded parameters,
   correct 404, and 405 with a complete `Allow` header.
 - Per-request panic isolation: a panicking handler returns 500 and the server keeps running
-  (release profile uses `panic = "unwind"`).
+  (release profile uses `panic = "unwind"`). A panicking `BodySource` is user code polled
+  after dispatch, outside that guard: on HTTP/1.1 its connection ends with the chunked body
+  unterminated and on HTTP/2 its stream is reset, while the server serves its next connection
+  and its other streams as usual (`a_panicking_body_source_ends_the_connection_and_not_the_server`
+  and `a_panicking_body_source_resets_one_stream_and_not_the_connection`).
 - CORS (allow-list, credentials, preflight, `Vary: Origin`), security headers, and
-  gzip/Brotli compression with q-value negotiation.
+  gzip/Brotli compression with q-value negotiation. `enable_compression()` is gzip-only by
+  default; Brotli needs `enable_compression_with(...)` with `enable_brotli: true` (as in
+  `compression_demo`).
 - Duplicate request header fields are preserved (`header_values`); `header()` still answers with
   the first line, and `headers()` enumerates one lowercase `(name, first line)` pair per field.
 - Multipart/form-data parsing (RFC 7578) with borrowed parts and strict size/boundary limits.
@@ -63,11 +69,11 @@ audit against Axum and Actix Web, including everything that is missing.
   port, sends real HTTP/1.1 requests, and offers request-builder, JSON/form, and graceful
   shutdown helpers.
 
-The regression suite includes 73 checked-in raw-socket end-to-end tests
-(`tests/tests/http_e2e.rs`), 12 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
-tests (`tests/tests/extensions_e2e.rs`) and 49 HTTP/2 wire tests
+The regression suite includes 109 checked-in raw-socket end-to-end tests
+(`tests/tests/http_e2e.rs`), 15 TLS wire tests (`tests/tests/tls_e2e.rs`), 8 request-extension wire
+tests (`tests/tests/extensions_e2e.rs`) and 90 HTTP/2 wire tests
 (`tests/tests/http2_e2e.rs`, counted from the test attributes — `grep -c '#\[\(tokio::\)\?test'`
-on 2026-10-30), which cover
+re-run on 2026-11-13), which cover
 TLS with ALPN `h2`, cleartext h2c through the `h2` client, and connections written as raw frames for
 the input a well-behaved client will not produce: the advertised concurrency cap, and a head that
 stops at the preface. Some of them hand-frame HEADERS/DATA/SETTINGS at the byte level, some also send
@@ -269,13 +275,56 @@ serde_json = "1"
 
 The workspace is Rust 2024 edition; the verified toolchain is rustc 1.98.1.
 
+## Optional features (off by default)
+
+The default build is lean: HTTP/1.1, JSON, routing, the runtime and the scheduler. Components
+that are not essential to serve the web are Cargo features, off by default — enable only what
+you use:
+
+| Feature | What it adds | Example |
+|---|---|---|
+| `tls` | HTTPS (rustls) + ALPN, cert reload, CRL/OCSP | `cargo run -p aether-examples --bin tls_https --features tls` |
+| `http2` | HTTP/2 + h2c prior knowledge (ALPN `h2` when combined with `tls`) | `cargo run -p aether-examples --bin http2_h2c --features http2` |
+| `websocket` | RFC 6455 WebSocket upgrades | `cargo run -p aether-examples --bin websocket_echo --features websocket` |
+| `security` | JWT/CSRF/signed cookies/sessions + CSP nonce | `cargo run -p aether-examples --bin security_basics --features security` |
+| `compression` | gzip default, Brotli opt-in via config + precompressed static files | `cargo run -p aether-examples --bin compression_demo --features compression` |
+| `openapi` | OpenAPI 3.1 generation from the route table | `cargo run -p aether-examples --bin openapi_export --features openapi` |
+| `full` | Everything above | `cargo build -p aether --features full` |
+
+Enable features in your dependency:
+
+```toml
+aether = { path = ".../aether", features = ["tls", "http2"] }
+```
+
+Inspect the resolved graph (what is actually compiled) and gate it:
+
+```powershell
+.\tools\build_features.ps1                 # defaults (lean)
+.\tools\build_features.ps1 -Features full
+.\tools\build_features.ps1 -Gate            # fails if a component is built without its gate
+```
+
+Run the feature-matrix regression gate (lean + full check/clippy/test + graph gate):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\feature_matrix_gate.ps1
+```
+
+Regenerate the gate logs and run the documentation gates (cite/evidence/count). This keeps the
+printed figures in the docs tied to a real run instead of a stale log:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\governance_gate.ps1
+```
+
 ## Configuration
 
 `AetherConfig::from_env()` reads:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AETHER_HOST` | `0.0.0.0` | Bind host (IPv6 literals are bracketed) |
+| `AETHER_HOST` | `0.0.0.0` | Bind host (IPv6 literals are bracketed). The startup banner prints the loopback address (`127.0.0.1`/`[::1]`) for a wildcard bind, since it is the address a person can open; the socket still listens on every interface |
 | `AETHER_PORT` | `3000` | Bind port |
 | `AETHER_ENV` | `development` | Environment name |
 | `AETHER_MAX_BODY_BYTES` | `2097152` | Decoded request body budget. HTTP/1.1 refuses a request whose **wire** bytes pass `AETHER_MAX_HEADER_BYTES + this`, so a chunked upload — framing costs 6 wire bytes per payload byte at 1-byte chunks — meets that bound first: on the defaults it is served to 350 879 payload bytes and refused at 350 880. HTTP/2 counts DATA payloads, so there the number is the decoded cap |
@@ -323,6 +372,8 @@ traversal, Windows alternate data streams, reserved device names, and trailing d
 rejected.
 
 ## WebSocket
+
+Requires the `websocket` feature (off by default). See [Optional features](#optional-features-off-by-default).
 
 ```rust
 app = app.ws("/ws", |_req, mut socket| async move {
@@ -427,13 +478,131 @@ cargo test --workspace          # see the count paragraph below; 0 failures
 cargo build --release --workspace
 cargo run --release --bin basic_api
 cargo run --release --bin scheduling_demo   # adaptive scheduling demo (see docs/SCHEDULING_COMPARISON.md)
+
+# Feature-matrix regression gate (lean + full check/clippy/test + graph gate)
+powershell -ExecutionPolicy Bypass -File .\tools\feature_matrix_gate.ps1
 ```
 
-The suite (re-measured 2026-11-07 on the track-163 tree) is **963 tests, 0 failures, 1 ignored** — 510 unit +
-432 integration + 21 doc tests over 64 `test result:` lines — with
-the integration half spread over 30 checked-in targets: 103 raw-socket end-to-end tests in
-`tests/tests/http_e2e.rs`, 87 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
-mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 12 TLS wire tests in
+### Build profiles
+
+- `release` (shipped): fat LTO, one codegen unit, stripped - the production profile; it trades
+  build time for whole-program optimization.
+- `release-fast`: inherits release settings but uses thin LTO, sixteen codegen units and
+  incremental compilation:
+  `cargo build --profile release-fast`.
+- `dev`/`test`: line tables only (`debug = 1`) - fast builds with readable backtraces; set
+  `debug = 2` temporarily for full variable-level debugging.
+
+Keep `target/`: the first build compiles every dependency once, and later builds are
+incremental. `cargo check` is the quickest feedback while iterating, and building only the
+crate or binary you need is faster than the whole workspace.
+
+Local build-time smoke measurement (2026-12-18; Windows 11 Pro, 4 cores/8 logical processors,
+Rust 1.98.1): after two comment-only edits to `aether/src/app.rs`, rebuilding
+`aether-examples/basic_api` took **6.7–12.9 s** with `dev` and **44.2–69.6 s** with
+`release-fast`. No-change builds took 0.4–1.2 s; those are not edit-build times. These are two
+warm observations per profile, not a controlled benchmark, and say nothing about request
+throughput. On this host, use `dev` for framework-code iteration; `release-fast` is a
+release-shaped validation profile, not the fastest edit loop. One warm source-edit build with an
+`LTO=false` override took 20.7 s, but its profile setup required rebuilding dependencies and was
+not measured from a clean baseline; it is not a controlled comparison with thin LTO. The
+microbenchmark comparison below found workload-dependent trade-offs, so the profile was left
+unchanged.
+
+On the same host, three warm comment-only edits in `examples/basic_api.rs` rebuilt
+`aether-examples/basic_api` in **5.1–6.4 s** (median **5.2 s**); three no-op Cargo invocations took
+**0.75–1.58 s** (median **0.81 s**). This example-only smoke measurement is not a clean build or a
+framework-crate edit benchmark.
+
+### Feature flags
+
+The library compiles only what a project asks for. HTTP/1.1, JSON, routing, the runtime and the
+adaptive scheduler are always present; every heavier component is an opt-in Cargo feature:
+
+| Feature | Brings in | What it enables |
+|---|---|---|
+| `tls` | rustls, tokio-rustls, rustls-pemfile, x509-parser, ring | HTTPS, HTTP/2 over TLS (ALPN), certificate reload, CRL/OCSP checks |
+| `http2` | h2 | HTTP/2 framing, `h2c` (cleartext prior knowledge), ALPN `h2` |
+| `websocket` | aether-websocket | WebSocket upgrade, sessions, subprotocol negotiation |
+| `security` | aether-security | JWT/bearer auth, CSRF, signed cookies, CSP nonce generation |
+| `compression` | flate2, brotli | gzip/Brotli response compression (gzip default, Brotli via `enable_compression_with`), pre-compressed static files |
+| `openapi` | aether-openapi | OpenAPI 3.1 derivation from the route table |
+| `full` | all of the above | The complete surface, for examples, tests and benchmarks |
+
+```toml
+# Plaintext HTTP/1.1 + JSON: nothing optional is compiled.
+aether = { version = "0.2" }
+
+# HTTPS with h2 over ALPN, no WebSocket or compression.
+aether = { version = "0.2", features = ["tls", "http2"] }
+```
+
+The choices are independent: TLS does not require HTTP/2 (and HTTP/2 can run as `h2c` without
+TLS), and an app that never registers a WebSocket route does not compile the WebSocket crate.
+A connection asking for a protocol the build does not contain (a TLS ClientHello without `tls`,
+ALPN `h2` without `http2`) is refused rather than served as the wrong protocol.
+
+`.\tools\build_features.ps1` prints what the resolved graph actually selected, per optional
+component: its gate feature, whether it is built, and whether its own gate is what pulled it in
+(no guessing from source text). `-Gate` exits non-zero when a component is built without its
+gating feature or a selected gate fails to bring its component; `-Features full` explains the
+full build.
+
+On Windows, `.\tools\dev.ps1` builds and runs `basic_api`, then watches Rust sources and Cargo
+manifests. A change triggers an incremental build of that binary and restarts it automatically:
+
+```powershell
+.\tools\dev.ps1
+.\tools\dev.ps1 -BuildProfile release-fast -Port 3001
+.\tools\dev.ps1 -BuildOnly
+```
+
+Available options:
+
+| Option | Default | Purpose |
+|---|---|---|
+| `-BuildProfile` | `dev` | Build with `dev` or `release-fast` |
+| `-Package` | `aether-examples` | Cargo package to build |
+| `-Binary` | `basic_api` | Binary target within the package |
+| `-Port` | `3000` | Port passed to the development server |
+| `-PollMilliseconds` | `500` | Source polling interval (100–10000 ms) |
+| `-BuildOnly` | off | Build the selected binary and exit |
+| `-Open` | off | Open `http://127.0.0.1:<port>/` once when the server starts |
+| `-LiveReload` | off | Serve a dev-only live-reload script; browser reloads after each successful restart |
+| `-LiveReloadPort` | `35729` | Port for the live-reload helper |
+| `-Audit` | off | Print Cargo metadata/features and time one warm build |
+
+This is build-and-restart, not in-process hot reload: compilation still happens and application
+state resets on restart. The first build may compile the dependency graph; no clean-build time is
+claimed. `release-fast` is a development trade-off, not a substitute for measuring the shipped
+`release` artifact.
+
+For browser auto-refresh during development, run with `-LiveReload` and add this to your dev HTML:
+
+```html
+<script src="http://127.0.0.1:35729/livereload.js"></script>
+```
+
+The helper is dev-only (local polling endpoint, no production code path). It reloads the page
+after a successful restart; it does not preserve in-process Rust state.
+
+The Windows watcher uses .NET filesystem enumeration for its polling snapshot. On the same
+checkout, scanning 150 candidate source/config files took a five-run median of **377 ms**, down
+from **834 ms** with the previous PowerShell object traversal (about 55% lower). This measures
+snapshot overhead only; it does not shorten Rust compilation or change Cargo's build decisions.
+
+A capability audit can report the existing Cargo/Rust feature graph and one warm build for the
+selected target without modifying project files:
+
+```powershell
+.\tools\dev.ps1 -Audit -BuildProfile dev -Package aether-examples -Binary basic_api
+```
+
+The suite (re-measured 2026-11-13 on the track-207 tree) is **991 tests, 0 failures, 1 ignored** — 518 unit +
+452 integration + 21 doc tests over 64 `test result:` lines — with
+the integration half spread over 30 checked-in targets: 109 raw-socket end-to-end tests in
+`tests/tests/http_e2e.rs`, 90 HTTP/2 wire tests in `tests/tests/http2_e2e.rs`, 14 nested-state and
+mounted-sub-app wire tests in `tests/tests/nested_routers.rs`, 15 TLS wire tests in
 `tests/tests/tls_e2e.rs`, 8 request-extension wire tests in `tests/tests/extensions_e2e.rs`, 8 wire
 tests in `tests/tests/openapi_derivation.rs` (the document an `AetherApp` derives from its own route
 table, tracked by track 108), 11 signed-cookie wire tests in `tests/tests/signed_cookies.rs` (what the
@@ -462,7 +631,7 @@ app comes from `build_app(None)`, which installs no middleware. The 13 this para
 `http_e2e.rs` is 15 under the rule: `per_route_middleware_wraps_the_upgrade_request_of_its_websocket_route`
 and `a_per_route_guard_refuses_a_websocket_upgrade_before_the_handover` register through `ws_with`
 rather than `use_middleware`, which is the call an eye-count looks for); 57 tests for the protocol-independent
-`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 18 scheduling wire tests in
+`aether-scheduler` crate (11 unit + 46 in `scheduler/tests/`), and 24 scheduling wire tests in
 `tests/tests/scheduling.rs`; no external harness is required to reproduce the server-level checks.
 Track 102 added the two property suites (`http/tests/parser_properties.rs` 4,
 `router/tests/router_properties.rs` 4 when it landed and 5 on this tree — track 108 put the listing
@@ -471,7 +640,14 @@ runner (deterministic mutation over the committed corpus, crash artifacts on dis
 **15 843 328 executions in 120.011 s** at seed 20261030 with 0 crashes — a runner that was proved
 to fire by catching a deliberately injected chunk-boundary panic at execution 6 507. Track 106 re-ran
 it over its own parser change: **16 089 088 executions in 120.006 s** (134 069/s), corpus 12 → 711,
-709 outcome buckets, 0 crashes.
+709 outcome buckets, 0 crashes. Track 207 gave the same runner the multipart body parser: both of
+its entry points run on every input, with the boundary recovered from the body's own opening
+delimiter line so a mutated form keeps reaching the part loop, from 17 committed seeds. A
+2026-11-13 run at seed 20261113 made **6 000 640 executions in 120.042 s** with 0 crashes (a second
+run at seed 9001 made 3 391 488 in 60.062 s, also 0), and the
+extension was proved load-bearing: removing the track-130 clamp makes the committed
+adjacent-delimiter seed panic at seed replay, and relaxing the empty-name guard makes the oracle's
+own assert fire.
 Earlier versions of this paragraph carried 468 / 45 / 29, then 513 / 50 / 34 from the 2026-10-26
 track-72/73 recount, then 540 from the 2026-10-27 track-86 tree, then the 736 / 63 / 26 reading of the
 track-103 tree — which six later tracks had already moved to 750, then 756, then 776, then 795, then

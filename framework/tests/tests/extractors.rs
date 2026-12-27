@@ -478,3 +478,249 @@ async fn extraction_failure_short_circuits_handler() {
     );
     client.shutdown().await;
 }
+
+// ---- Higher-arity handler impls (macro-generated) ----------------------------------
+//
+// The handwritten impls cover up to four arguments; `impl_handler_parts!` extends the
+// same rule (parts before the last, the last consumes the context) up to eight. These
+// zero-sized extractors exist only to count arguments and record the order.
+
+struct PartA;
+struct PartB;
+struct PartC;
+struct PartD;
+struct LastE;
+
+impl FromRequestParts for PartA {
+    fn from_parts(_ctx: &RequestContext) -> Result<Self, Response> {
+        Ok(PartA)
+    }
+}
+impl FromRequestParts for PartB {
+    fn from_parts(_ctx: &RequestContext) -> Result<Self, Response> {
+        Ok(PartB)
+    }
+}
+impl FromRequestParts for PartC {
+    fn from_parts(_ctx: &RequestContext) -> Result<Self, Response> {
+        Ok(PartC)
+    }
+}
+impl FromRequestParts for PartD {
+    fn from_parts(_ctx: &RequestContext) -> Result<Self, Response> {
+        Ok(PartD)
+    }
+}
+impl FromRequest for LastE {
+    fn from_request(_ctx: RequestContext) -> Result<Self, Response> {
+        Ok(LastE)
+    }
+}
+
+#[tokio::test]
+async fn five_argument_handler_runs_parts_then_last() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/five", |PartA, PartB, PartC, PartD, LastE| async move {
+        "five"
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/five").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "five");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn eight_argument_handler_compiles_and_runs() {
+    // Four more parts reuse the same zero-sized types: only the arity is under test.
+    let mut app = AetherApp::new();
+    app = app.get_async(
+        "/eight",
+        |PartA, PartB, PartC, PartD, PartA, PartB, PartC, LastE| async move { "eight" },
+    );
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/eight").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "eight");
+    client.shutdown().await;
+}
+
+// ---- Derive macros for custom extractors -------------------------------------------
+
+#[derive(FromRequestParts)]
+struct DerivedParts {
+    path: Path<String>,
+}
+
+#[derive(FromRequest)]
+struct DerivedRequest {
+    path: Path<String>,
+    ctx: RequestContext,
+}
+
+#[tokio::test]
+async fn derive_from_request_parts_extracts_each_field() {
+    let mut app = AetherApp::new();
+    app = app.get_async(
+        "/derive-parts/{id}",
+        |parts: DerivedParts, ctx: RequestContext| async move {
+            format!("{}:{}", parts.path.0, ctx.param("id").unwrap_or("?"))
+        },
+    );
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/derive-parts/abc").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "abc:abc");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn derive_from_request_extracts_parts_then_consumes() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/derive-request/{id}", |req: DerivedRequest| async move {
+        format!("{}:{}", req.path.0, req.ctx.param("id").unwrap_or("?"))
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/derive-request/xyz").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "xyz:xyz");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn sixteen_argument_handler_compiles_and_runs() {
+    // Fifteen borrowed parts (the same zero-sized types reused) plus the consuming last one.
+    let mut app = AetherApp::new();
+    app = app.get_async(
+        "/sixteen",
+        |PartA,
+         PartB,
+         PartC,
+         PartD,
+         PartA,
+         PartB,
+         PartC,
+         PartD,
+         PartA,
+         PartB,
+         PartC,
+         PartD,
+         PartA,
+         PartB,
+         PartC,
+         LastE| async move { "sixteen" },
+    );
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/sixteen").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "sixteen");
+    client.shutdown().await;
+}
+
+/// The borrowed/Cow decode path must keep the old semantics: `+` is a space and a
+/// repeated key keeps its last value.
+#[tokio::test]
+async fn query_decodes_plus_and_keeps_the_last_value() {
+    let client = TestClient::start(extractor_app()).await;
+    let res = client
+        .get("/search?page=1&page=2&filter=first+last")
+        .send()
+        .await;
+    assert_eq!(res.text(), "page=2 filter=first last");
+    client.shutdown().await;
+}
+
+// ---- Params (zero-copy view via RequestContext::params) ---------------------------
+
+#[tokio::test]
+async fn params_get_returns_borrowed_str() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/users/{id}", |ctx: RequestContext| async move {
+        let params = ctx.params();
+        match params.get("id") {
+            Some(id) => Response::text_dynamic(format!("user {id}")),
+            None => Response::status(404, "Not Found"),
+        }
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/users/42").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "user 42");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn params_missing_key_returns_none() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/users/{id}", |ctx: RequestContext| async move {
+        let params = ctx.params();
+        match params.get("missing") {
+            Some(_) => Response::status(200, "found"),
+            None => Response::status(404, "not found"),
+        }
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/users/42").send().await;
+    assert_eq!(res.status, 404);
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn params_len_and_is_empty() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/users/{id}/tabs/{tab}", |ctx: RequestContext| async move {
+        let params = ctx.params();
+        format!("len={} empty={}", params.len(), params.is_empty())
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/users/7/tabs/inbox").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "len=2 empty=false");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn params_iter_yields_pairs() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/users/{id}/tabs/{tab}", |ctx: RequestContext| async move {
+        let params = ctx.params();
+        let mut pairs: Vec<(&str, &str)> = params.iter().collect();
+        pairs.sort();
+        pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/users/7/tabs/inbox").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "id=7,tab=inbox");
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn params_matches_param_accessor() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/items/{sku}", |ctx: RequestContext| async move {
+        let params = ctx.params();
+        let by_params = params.get("sku").unwrap_or("?");
+        let by_param = ctx.param("sku").unwrap_or("?");
+        format!("params={by_params} param={by_param}")
+    });
+
+    let client = TestClient::start(app).await;
+    let res = client.get("/items/ABC-123").send().await;
+    assert_eq!(res.status, 200);
+    assert_eq!(res.text(), "params=ABC-123 param=ABC-123");
+    client.shutdown().await;
+}

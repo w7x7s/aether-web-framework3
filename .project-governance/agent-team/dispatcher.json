@@ -1,0 +1,136 @@
+{
+  "maxConcurrent": 3,
+  "routines": {
+    "gates": {
+      "help": "run gates.sh and print every gate line",
+      "steps": [
+        [
+          "bash",
+          "gates.sh"
+        ]
+      ],
+      "okExit": [
+        0,
+        1
+      ],
+      "summary": "gates"
+    },
+    "census": {
+      "help": "run the citation, evidence and count checks and print each finding count",
+      "steps": [
+        [
+          "{python}",
+          "-B",
+          ".project-governance/tools/cite_check.py"
+        ],
+        [
+          "{python}",
+          "-B",
+          ".project-governance/tools/evidence_check.py"
+        ],
+        [
+          "{python}",
+          "-B",
+          ".project-governance/tools/count_check.py"
+        ]
+      ],
+      "summary": "census"
+    },
+    "tests": {
+      "help": "run the workspace suite and print its totals",
+      "steps": [
+        [
+          "cargo",
+          "test",
+          "--workspace",
+          "--manifest-path",
+          "framework/Cargo.toml"
+        ]
+      ],
+      "summary": "tests"
+    },
+    "gov-check": {
+      "summary": "Deterministic governance health check (validate + status). No AI.",
+      "okExit": [
+        0
+      ],
+      "steps": [
+        [
+          "{python}",
+          "-B",
+          ".project-governance/routines/gov_check.py"
+        ]
+      ]
+    },
+    "encoding-check": {
+      "summary": "Deterministic UTF-8/mojibake scan for recurring Arabic encoding issues.",
+      "okExit": [
+        0
+      ],
+      "steps": [
+        [
+          "{python}",
+          "-B",
+          ".project-governance/routines/check_encoding.py"
+        ]
+      ]
+    },
+    "compression-report": {
+      "summary": "Deterministic report: big governance files/notes for DIKW compression pass (no AI).",
+      "okExit": [
+        0
+      ],
+      "steps": [
+        [
+          "{python}",
+          "-B",
+          ".project-governance/routines/compression_report.py"
+        ]
+      ]
+    }
+  },
+  "consult": {
+    "chair": "architect",
+    "roles": {
+      "architect": {
+        "engine": "",
+        "model": "",
+        "brief": "Design the approach that fits this code and these constraints best."
+      },
+      "critic": {
+        "engine": "",
+        "model": "",
+        "brief": "Attack the obvious plan: name its failure modes, hidden costs and missing evidence."
+      },
+      "pragmatist": {
+        "engine": "",
+        "model": "",
+        "brief": "Find the smallest reliable change that settles the question, and the cheapest evidence against it."
+      }
+    }
+  },
+  "engines": {
+    "qoder": {
+      "type": "qoder",
+      "bin": "qoder",
+      "model": "",
+      "timeoutSec": 1200,
+      "maxTurns": 40,
+      "permissionMode": "accept_edits"
+    },
+    "opencode": {
+      "type": "opencode",
+      "bin": "opencode-cli",
+      "model": "opencode/deepseek-v4.1-flash-free",
+      "timeoutSec": 1200,
+      "autoApprove": true
+    },
+    "kilo": {
+      "type": "kilo",
+      "bin": "kilo",
+      "model": "",
+      "timeoutSec": 1200,
+      "autoApprove": true
+    }
+  }
+}

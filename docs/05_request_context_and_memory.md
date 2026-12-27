@@ -20,9 +20,9 @@
 
 ## 2. بنية الـ `RequestContext`
 
-الكتلة أدناه هي `framework/aether/src/app.rs:601-635` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
-من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderStore` و`HeaderLines` كلاهما `pub(crate) struct` — المخزن عند `app.rs:347` وعرضُ السطور عند `app.rs:428`
-و`lines_for` دالة خاصة عند `app.rs:919`):
+الكتلة أدناه هي `framework/aether/src/app.rs:629-663` مع حذف التعليقات الطويلة، أي أنها مُقتطَفة
+من المصدر لتُقرأ لا لتُترجَم في مشروع القارئ (`HeaderStore` و`HeaderLines` كلاهما `pub(crate) struct` — المخزن عند `app.rs:371` وعرضُ السطور عند `app.rs:453`
+و`lines_for` دالة خاصة عند `app.rs:947`):
 
 ```rust
 pub struct RequestContext {
@@ -84,8 +84,8 @@ impl RequestContext {
 
 ## 3. تحسين تسلسل الاستجابة (Direct Buffer Serialization)
 
-عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس. الواجهة العامة ثلاث دوال (`framework/http/src/response.rs:394-424`)
-كلها يتفويض إلى جسم واحد `write_http1_response` عند `response.rs:426`:
+عند تجهيز الـ Response، تم استبدال استخدام الـ `format!()` والـ `String` الوسيطة بكتابة مباشرة إلى الـ `BytesMut` الخاص بالمقبس. الواجهة العامة ثلاث دوال (`framework/http/src/response.rs:403-433`)
+كلها تُفوِّض إلى جسم واحد `write_http1_response` عند `response.rs:435`:
 
 ```rust
 pub fn write_http1_to(&self, out: &mut BytesMut) {
@@ -130,13 +130,13 @@ fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool
 **الفائدة:** صفر Heap Allocations وسيطة لكتابة ترويسات الاستجابة.
 
 - السطر الأول يُصدر `HTTP/1.{minor}` حيث `minor` نسخة الطلب لا ثابت `1.1`:
-  `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:415-424`
+  `write_http1_to_for_request_version(&self, out, minor, include_body)` عند `response.rs:424-433`
   هو ما تستخدمه الاستجابات العادية، عبر المُصدِّر المشترك `write_http1_response`
-  (`framework/aether/src/app.rs:4228`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
-  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:3009`).
-  أما مخارج الأخطاء والرفض (`app.rs:2545` و`:4457` و`:3212` و`:4506`)
+  (`framework/aether/src/app.rs:4289-4291`)؛ وله نداء ثانٍ عند رفض ترقية WebSocket لتجاوز الميزانية،
+  وهو رفضٌ يُكتب أيضاً بنسخة الطلب (`app.rs:3169`).
+  أما مخارج الأخطاء والرفض (`app.rs:2585-2592` و`:4682` و`:3291` و`:4682`)
   فتمرّ عبر `write_http1_to`، أي `minor = 1` ثابت: تُكتب `HTTP/1.1` حتى لطلبٍ وصل بعنوان
   `HTTP/1.0`. الفرق مرئيّ لعميل 1.0 يقرأ نسخة الرد ليقرر بقاء الاتصال، والاتصال في هذه المسارات
   يُغلق بـ `Connection: close` على أي حال.
-- كل قيمة ترويسة تمرّ عبر `write_sanitized_field_value` (`response.rs:490`)، لأن RFC 9110 §5.5
+- كل قيمة ترويسة تمرّ عبر `sanitize_field_value` (`response.rs:524`)، لأن RFC 9110 §5.5
   يمنع CR وLF وNUL داخل قيمة الحقل — قيمة تحويها تسمح بحشو ترويسات كاملة في الرد.

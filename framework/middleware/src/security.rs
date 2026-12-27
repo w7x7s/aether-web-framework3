@@ -108,14 +108,15 @@ impl SecurityHeadersMiddleware {
             set_unless_present(response, "Permissions-Policy", v);
         }
         if let Some(policy) = self.content_security_policy {
-            let rendered: std::borrow::Cow<'_, str> = if policy.contains(CSP_NONCE_PLACEHOLDER) {
+            let rendered: std::borrow::Cow<'static, str> = if policy.contains(CSP_NONCE_PLACEHOLDER)
+            {
                 std::borrow::Cow::Owned(render_policy(policy, nonce))
             } else {
                 // No placeholder: the configured bytes go out unchanged, with no scan for a
                 // string the author did not write.
                 std::borrow::Cow::Borrowed(policy)
             };
-            set_unless_present(response, "Content-Security-Policy", &rendered);
+            set_unless_present(response, "Content-Security-Policy", rendered);
         }
         if let Some(v) = self.cross_origin_opener_policy {
             set_unless_present(response, "Cross-Origin-Opener-Policy", v);
@@ -160,7 +161,11 @@ fn render_policy(policy: &str, nonce: Option<&str>) -> String {
         .to_string()
 }
 
-fn set_unless_present(response: &mut Response, key: &'static str, value: &str) {
+fn set_unless_present(
+    response: &mut Response,
+    key: &'static str,
+    value: impl Into<std::borrow::Cow<'static, str>>,
+) {
     if response
         .headers
         .iter()
@@ -168,7 +173,7 @@ fn set_unless_present(response: &mut Response, key: &'static str, value: &str) {
     {
         return;
     }
-    response.add_header(key, value);
+    response.headers.push((key, value.into()));
 }
 
 #[cfg(test)]
@@ -179,7 +184,7 @@ mod tests {
         res.headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.as_ref().to_string())
             .collect()
     }
 

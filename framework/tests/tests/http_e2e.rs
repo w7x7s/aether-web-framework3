@@ -3125,6 +3125,59 @@ async fn websocket_upgrade_answers_101_with_request_logging_on() {
     assert_eq!(payload, b"logged");
 }
 
+/// The 101 answers the compression offer it accepted, and an uncompressed frame remains
+/// valid afterwards (compression is per message, not mandatory once negotiated).
+#[tokio::test]
+async fn websocket_upgrade_negotiates_permessage_deflate() {
+    let app = AetherApp::new().ws("/ws/deflate", |_req, mut socket| async move {
+        while let Ok(Some(message)) = socket.recv().await {
+            match message {
+                WsMessage::Text(text) => {
+                    if socket.send_text(&text).await.is_err() {
+                        break;
+                    }
+                }
+                WsMessage::Binary(bytes) => {
+                    if socket.send_binary(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let server = TestServer::start(app).await;
+    let mut client = Client::connect(server.addr).await;
+
+    client
+        .send(
+            b"GET /ws/deflate HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n\
+              Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+              Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let upgrade = client.response(false).await;
+    assert_eq!(upgrade.status, 101);
+    let extensions = upgrade
+        .header("Sec-WebSocket-Extensions")
+        .expect("the accepted extension must be named in the 101");
+    assert!(extensions.contains("permessage-deflate"), "{extensions}");
+    assert!(
+        extensions.contains("server_no_context_takeover"),
+        "{extensions}"
+    );
+
+    client
+        .send(&ws_client_frame(true, 0x1, b"plain", [1, 2, 3, 4]))
+        .await
+        .unwrap();
+    let (opcode, fin, payload) = client.read_ws_frame().await;
+    assert_eq!((opcode, fin), (0x1, true));
+    assert_eq!(payload, b"plain");
+}
+
 #[tokio::test]
 async fn websocket_upgrade_echo_fragmentation_ping_and_close() {
     let mut app = AetherApp::new();
@@ -3391,6 +3444,286 @@ async fn error_responses_survive_unread_pipelined_bytes() {
         }
         Ok(Err(err)) => panic!("connection was reset instead of closing with FIN: {err}"),
         Err(_) => panic!("no response and no close within timeout"),
+    }
+}
+
+/// The successful-response twin of `error_responses_survive_unread_pipelined_bytes`: a complete
+/// (non-streamed) `200` is written after the first request, then `Connection: close` ends the
+/// exchange while a second pipelined request is still arriving on the wire. Measured on the wire:
+/// does the already-written response survive the close, or do the bytes that land after the FIN
+/// draw an RST that discards it?
+///
+/// The handler holds its answer for 200 ms and the client keeps writing a pipelined tail across
+/// that hold, so the close always happens with part of the tail in the receive queue and more
+/// still to come - the condition under test. The client reads only after it has finished sending,
+/// so a reset is visible as a failed read rather than racing the queued response.
+#[tokio::test]
+async fn a_buffered_close_is_answered_over_unread_pipelined_bytes() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/closing", |_: RequestContext| async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        "closing"
+    });
+
+    let server = TestServer::start(app).await;
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+
+    // The request whose answer must arrive, then ~60 KiB of a second request delivered in
+    // 4 KiB pieces over 600 ms: the server answers and closes 200 ms in, with that write still
+    // in progress.
+    stream
+        .write_all(b"GET /closing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut chunk = b"GET /closing HTTP/1.1\r\nHost: x\r\nX-Pad: ".to_vec();
+    chunk.extend_from_slice(&[b'A'; 4 * 1024]);
+    chunk.extend_from_slice(b"\r\n\r\n");
+    for _ in 0..15 {
+        if stream.write_all(&chunk).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    // Half-close so a server that drains after its FIN reaches the end of what we sent.
+    let _ = stream.shutdown().await;
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
+    server.stop().await;
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            assert!(
+                text.starts_with("HTTP/1.1 200"),
+                "expected a 200 status line, got {:?}",
+                &text[..text.len().min(64)]
+            );
+            assert!(
+                text.contains("closing"),
+                "the complete body was not delivered: {:?}",
+                &text[..text.len().min(256)]
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the connection was reset instead of delivering the response the server had already \
+             written: {err}"
+        ),
+        Err(_) => panic!("no response and no close within timeout"),
+    }
+}
+
+/// The post-response discard keeps the socket open across a tail that is still arriving, so a
+/// byte written 300 ms after the FIN is consumed rather than left to draw an RST over the
+/// answer.
+///
+/// This is the lower bound of the discard's own quiet window: the grace must outlast the gap a
+/// paced tail can have, and the late-tail test above paces its pieces 40 ms apart. The answer is
+/// deliberately still unread when the tail goes out - an RST discards it, which is what would
+/// make this test fail if the socket were closed early.
+#[tokio::test]
+async fn a_close_drain_absorbs_a_tail_inside_its_window() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/closing", |_: RequestContext| async { "closing" });
+
+    let server = TestServer::start(app).await;
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    stream
+        .write_all(b"GET /closing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stream
+        .write_all(b"X")
+        .await
+        .expect("a tail inside the drain window is accepted");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stream
+        .write_all(b"Y")
+        .await
+        .expect("the drain did not close before its quiet window ran out");
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await;
+    drop(stream);
+    server.stop().await;
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 200"),
+                "expected a 200 status line, got {head:?}"
+            );
+            assert!(text.contains("closing"), "the answer was lost: {head:?}");
+        }
+        Ok(Err(err)) => panic!("the tail drew a reset over the answer: {err}"),
+        Err(_) => panic!("no response and no close within timeout"),
+    }
+}
+
+/// A peer that says nothing after the answer is not held for the whole `read_timeout`: the
+/// discard stops after its own quiet window and closes the socket, so a byte written 1.5 s
+/// after the FIN lands on a closed connection and the client observes the reset instead of a
+/// live drain.
+///
+/// The window matters because the connection was counted complete before the discard, so the
+/// connection limit no longer caps this class: an idle peer would otherwise pin a task and its
+/// fixed 8 KiB read buffer for the full 5 s session deadline. The answer is read and checked
+/// before the late write, so the reset that follows it cannot be a response that never arrived.
+#[tokio::test]
+async fn a_close_drain_releases_a_silent_peer_before_the_read_timeout() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/closing", |_: RequestContext| async { "closing" });
+
+    let server = TestServer::start(app).await;
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    stream
+        .write_all(b"GET /closing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+
+    let mut answer = Vec::new();
+    let mut piece = [0u8; 1024];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !String::from_utf8_lossy(&answer).contains("closing") {
+        match tokio::time::timeout_at(deadline, stream.read(&mut piece)).await {
+            Ok(Ok(0)) => panic!("the connection ended before the answer arrived"),
+            Ok(Ok(n)) => answer.extend_from_slice(&piece[..n]),
+            Ok(Err(err)) => panic!("the answer was lost: {err}"),
+            Err(_) => panic!("no answer within two seconds"),
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let first = stream.write_all(b"X").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let second = stream.write_all(b"Y").await;
+
+    let mut after = [0u8; 1024];
+    let read = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut after)).await;
+    drop(stream);
+    server.stop().await;
+
+    assert!(
+        matches!(read, Ok(Err(_))),
+        "the discard did not release the silent peer: the read after a 1.5 s gap returned \
+         {read:?} instead of a socket error (first write: {first:?}, second write: {second:?})"
+    );
+}
+
+/// A request head that overruns `max_header_bytes` is refused with `431` while the client is
+/// still sending the rest of that head, so the refusal goes out over a receive queue this side
+/// never read. The answer is a decision already made about the request; the client must be able
+/// to read it, which it cannot if the close resets the connection over those unread bytes.
+#[tokio::test]
+async fn a_header_overflow_refusal_is_read_over_a_head_still_arriving() {
+    let mut app = AetherApp::new();
+    app = app.get("/", |_| "ok");
+    let server = TestServer::start(app).await;
+
+    let stream = TcpStream::connect(server.addr).await.expect("connect");
+    let (mut reader, mut writer) = stream.into_split();
+    let flood = tokio::spawn(async move {
+        let mut wire = Vec::with_capacity(1024 * 1024);
+        wire.extend_from_slice(b"GET / HTTP/1.1\r\nHost: x\r\n");
+        for index in 0..20_000u32 {
+            wire.extend_from_slice(
+                format!("X-Pad-{index}: aaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n").as_bytes(),
+            );
+        }
+        // The head never terminates: the server refuses it at the byte budget, not at a blank
+        // line, so the tail of this write is what would be reset away.
+        let sent = writer.write_all(&wire).await;
+        let _ = writer.shutdown().await;
+        sent
+    });
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut buf)).await;
+    let sent = flood.await.expect("flood task did not panic");
+    server.stop().await;
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 431"),
+                "expected a 431 status line, got {head:?}"
+            );
+        }
+        Ok(Err(err)) => {
+            panic!("the 431 was reset away instead of delivered: {err} (head write: {sent:?})")
+        }
+        Err(_) => panic!("no response and no close within 5s"),
+    }
+}
+
+/// The receive budget expiring mid-upload is answered with `408` while the client is still
+/// pushing body bytes at the socket.
+///
+/// The shape is forced by the parser: a declared `Content-Length` above `max_body_bytes` is
+/// refused `413` when the head is parsed, so the body ceiling is 64 MiB and the declared length
+/// (16 MB) fits it. What does not fit the 300 ms receive budget is the transfer: 64 KiB per pass
+/// is ~13 MB/s, so at the deadline the client is still sending. The client then waits before
+/// reading - the shape that exposed the buffer, shed and WebSocket refusals - because a reader
+/// that is already waiting drains the answer before the close can race it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receive_timeout_is_answered_over_a_body_still_arriving() {
+    let config = AetherConfig {
+        max_receive_time: Duration::from_millis(300),
+        max_body_bytes: 64 * 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::with_config(config);
+    app = app.post_async("/ingest", |_: RequestContext| async { "never reached" });
+
+    let server = TestServer::start(app).await;
+    let stream = TcpStream::connect(server.addr).await.expect("connect");
+    let (mut reader, mut writer) = stream.into_split();
+
+    let flood = tokio::spawn(async move {
+        let head = b"POST /ingest HTTP/1.1\r\nHost: x\r\nContent-Length: 16000000\r\n\r\n";
+        if writer.write_all(head).await.is_err() {
+            return 0usize;
+        }
+        // Paced so the upload is still arriving when the 300 ms receive budget expires: the
+        // deadline must land on a client that is mid-transfer, not on one that already closed.
+        let chunk = [b'x'; 64 * 1024];
+        let mut written = 0usize;
+        for _ in 0..244 {
+            if writer.write_all(&chunk).await.is_err() {
+                break;
+            }
+            written += chunk.len();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let _ = writer.shutdown().await;
+        written
+    });
+
+    // The client is not reading while it uploads. The 408 and the close therefore land with a
+    // receive backlog still on this side, which is where a bare close resets the answer away.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut buf)).await;
+    let written = flood.await.expect("flood task did not panic");
+    server.stop().await;
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 408"),
+                "expected a 408 status line, got {head:?}"
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the 408 was reset away instead of delivered: {err} ({written} body bytes written)"
+        ),
+        Err(_) => panic!("no response and no close within 5s"),
     }
 }
 
@@ -5504,6 +5837,63 @@ async fn accept_encoding_reaches_compression_only_when_a_layer_is_configured() {
         "an app that never enabled compression must not answer with a coded body"
     );
     assert_eq!(resp.body.len(), 8_000);
+    server.stop().await;
+}
+
+/// Brotli lives in the compression dependency, but the serve path only sees a layer that
+/// `AetherApp` actually installed. `enable_compression()` uses the default config, whose
+/// `enable_brotli` is false; `enable_compression_with` is the caller-configured path. This
+/// wire pin stops either half from silently disappearing: Brotli must be reachable through
+/// the app API, and the default must stay gzip-only.
+#[tokio::test]
+async fn brotli_is_reachable_through_the_app_and_gzip_stays_the_default() {
+    let mut brotli_app = AetherApp::new();
+    brotli_app =
+        brotli_app.enable_compression_with(CompressionMiddleware::new(CompressionConfig {
+            enable_brotli: true,
+            ..CompressionConfig::default()
+        }));
+    brotli_app = brotli_app.get("/big", |_| "a".repeat(8_000));
+    let server = TestServer::start(brotli_app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: br\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let br = client.response(true).await;
+    assert_eq!(br.status, 200);
+    assert_eq!(
+        br.header("Content-Encoding"),
+        Some("br"),
+        "Brotli configured on the app never reached the wire: {:?}",
+        br.header("Content-Encoding")
+    );
+    assert!(
+        br.body.len() < 8_000,
+        "a Brotli answer must actually be coded"
+    );
+    server.stop().await;
+
+    let mut default_app = AetherApp::new();
+    default_app = default_app.enable_compression();
+    default_app = default_app.get("/big", |_| "a".repeat(8_000));
+    let server = TestServer::start(default_app).await;
+    let mut client = Client::connect(server.addr).await;
+    client
+        .send(
+            b"GET /big HTTP/1.1\r\nHost: test\r\nAccept-Encoding: br\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let plain = client.response(true).await;
+    assert_eq!(
+        plain.header("Content-Encoding"),
+        None,
+        "the default layer must stay gzip-only, not silently switch codings"
+    );
+    assert_eq!(plain.body.len(), 8_000);
     server.stop().await;
 }
 

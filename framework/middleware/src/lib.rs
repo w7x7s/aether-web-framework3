@@ -1,5 +1,6 @@
 //! # Aether Middleware Pipeline Crate
 
+#[cfg(feature = "compression")]
 pub mod compression;
 pub mod cors;
 pub mod forwarded;
@@ -8,6 +9,7 @@ pub mod logger;
 pub mod rate_limit;
 pub mod security;
 
+#[cfg(feature = "compression")]
 pub use compression::{CompressionConfig, CompressionMiddleware};
 pub use cors::{CorsConfig, CorsMiddleware};
 pub use forwarded::{ClientAddr, TrustedProxies};

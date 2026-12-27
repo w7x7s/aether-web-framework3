@@ -1,20 +1,19 @@
 //! # Aether WebSocket (RFC 6455)
 //!
-//! Opening handshake validation, subprotocol selection, strict structural frame parsing, and a
-//! bounded connection driver with fragmentation assembly, automatic pong replies, and the
-//! closing handshake.
-//!
-//! Extensions (permessage-deflate) are not implemented.
+//! Opening handshake validation, subprotocol and `permessage-deflate` negotiation and
+//! framing, strict structural frame parsing, and a bounded connection driver with fragmentation
+//! assembly, automatic pong replies, broadcast [`PreparedMessage`] support, and the closing
+//! handshake.
 
 use aether_core::error::AetherError;
 
 pub mod connection;
 pub mod handshake;
 
-pub use connection::{Message, WebSocket, WebSocketLimits, WsError};
+pub use connection::{Message, PreparedMessage, WebSocket, WebSocketLimits, WsError};
 pub use handshake::{
-    HandshakeError, ProtocolSelection, WS_GUID, accept_for_key, select_subprotocol,
-    validate_handshake,
+    HandshakeError, PerMessageDeflate, ProtocolSelection, WS_GUID, accept_for_key,
+    negotiate_permessage_deflate, select_subprotocol, validate_handshake,
 };
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -49,13 +48,28 @@ pub struct ClientFrame {
 /// bytes, and length encodings must be minimal. Returns `Ok(None)` when more bytes are
 /// needed.
 pub fn parse_frame(buf: &[u8]) -> Result<Option<(WsFrameView<'_>, usize)>, AetherError> {
+    match parse_frame_inner(buf, false)? {
+        Some((view, _, consumed)) => Ok(Some((view, consumed))),
+        None => Ok(None),
+    }
+}
+
+/// The shared frame parser. `allow_rsv1` is true only when permessage-deflate was
+/// negotiated; RSV1 is still refused on control and continuation frames (RFC 7692
+/// section 6.1: it marks the first frame of a compressed message).
+fn parse_frame_inner(
+    buf: &[u8],
+    allow_rsv1: bool,
+) -> Result<Option<(WsFrameView<'_>, bool, usize)>, AetherError> {
     if buf.len() < 2 {
         return Ok(None);
     }
     let b0 = buf[0];
     let b1 = buf[1];
 
-    if b0 & 0x70 != 0 {
+    let rsv1 = b0 & 0x40 != 0;
+    // RSV2/RSV3 are never negotiated here; RSV1 only when the extension was accepted.
+    if b0 & 0x30 != 0 || (rsv1 && !allow_rsv1) {
         return Err(AetherError::MalformedRequest);
     }
 
@@ -101,6 +115,9 @@ pub fn parse_frame(buf: &[u8]) -> Result<Option<(WsFrameView<'_>, usize)>, Aethe
     if is_control && (!fin || payload_len > 125) {
         return Err(AetherError::MalformedRequest);
     }
+    if rsv1 && (is_control || opcode == WsOpcode::Continuation) {
+        return Err(AetherError::MalformedRequest);
+    }
 
     if masked {
         offset += 4;
@@ -121,6 +138,7 @@ pub fn parse_frame(buf: &[u8]) -> Result<Option<(WsFrameView<'_>, usize)>, Aethe
             opcode,
             payload,
         },
+        rsv1,
         total_len,
     )))
 }
@@ -129,7 +147,21 @@ pub fn parse_frame(buf: &[u8]) -> Result<Option<(WsFrameView<'_>, usize)>, Aethe
 /// an unmasked payload. The caller must already know the frame is complete; partial frames
 /// return `Ok(None)`.
 pub fn parse_client_frame(buf: &[u8]) -> Result<Option<(ClientFrame, usize)>, AetherError> {
-    let Some((frame, consumed)) = parse_frame(buf)? else {
+    match parse_client_frame_inner(buf, false)? {
+        Some((frame, _, consumed)) => Ok(Some((frame, consumed))),
+        None => Ok(None),
+    }
+}
+
+/// [`parse_client_frame`] plus the RSV1 bit and an opt-in for it.
+///
+/// The connection driver calls this with `allow_rsv1` true only after
+/// permessage-deflate was negotiated; the public wrapper keeps the strict default.
+pub(crate) fn parse_client_frame_inner(
+    buf: &[u8],
+    allow_rsv1: bool,
+) -> Result<Option<(ClientFrame, bool, usize)>, AetherError> {
+    let Some((frame, rsv1, consumed)) = parse_frame_inner(buf, allow_rsv1)? else {
         return Ok(None);
     };
     // `parse_frame` leaves the direction unconstrained; clients must mask (§5.1).
@@ -151,6 +183,7 @@ pub fn parse_client_frame(buf: &[u8]) -> Result<Option<(ClientFrame, usize)>, Ae
             opcode: frame.opcode,
             payload,
         },
+        rsv1,
         consumed,
     )))
 }

@@ -4,6 +4,7 @@
 //! output bytes slices to eliminate temporary allocations.
 
 use bytes::{Bytes, BytesMut};
+use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -79,13 +80,23 @@ pub enum BodyFraming {
     UntilClose,
 }
 
+/// Inline capacity for the common response header pair (`Content-Type` plus the
+/// framework's `X-Request-ID`); a longer list spills to one heap block instead of
+/// reserving a six-entry `Vec` on every response.
+const INLINE_RESPONSE_HEADERS: usize = 2;
+
+/// The header list of a [`Response`]. Two entries live inside the response and the rest
+/// spill to the heap, so the common plain/JSON answer allocates nothing for its headers.
+pub type ResponseHeaders =
+    smallvec::SmallVec<[(&'static str, Cow<'static, str>); INLINE_RESPONSE_HEADERS]>;
+
 pub struct Response {
     pub status: u16,
     pub status_text: &'static str,
     /// A `Content-Length` here is read only as the declared length of an attached stream; a
     /// complete body's length is measured from `body` by the writers and never taken from a
     /// stored copy, so the body constructors do not store one.
-    pub headers: Vec<(&'static str, String)>,
+    pub headers: ResponseHeaders,
     pub body: Bytes,
     /// When set, the writers ignore `body` and drain this source instead. The constructors keep
     /// `body` empty whenever a stream is attached, and the head writer decides the framing from
@@ -126,12 +137,15 @@ fn encode_cookie_component(s: &str, is_value: bool) -> String {
                 )
         }
     }
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         if allowed(*b, is_value) {
             out.push(*b as char);
         } else {
-            out.push_str(&format!("%{:02X}", b));
+            out.push('%');
+            out.push(HEX_UPPER[(b >> 4) as usize] as char);
+            out.push(HEX_UPPER[(b & 0x0F) as usize] as char);
         }
     }
     out
@@ -142,7 +156,7 @@ impl Response {
         Self {
             status: 200,
             status_text: "OK",
-            headers: Vec::with_capacity(6),
+            headers: ResponseHeaders::new(),
             body: Bytes::new(),
             stream: None,
         }
@@ -150,10 +164,8 @@ impl Response {
 
     pub fn json(body: Bytes) -> Self {
         let mut r = Self::ok();
-        r.headers.push((
-            "Content-Type",
-            "application/json; charset=utf-8".to_string(),
-        ));
+        r.headers
+            .push(("Content-Type", "application/json; charset=utf-8".into()));
         r.body = body;
         r
     }
@@ -162,10 +174,8 @@ impl Response {
     pub fn json_status(status: u16, status_text: &'static str, body: impl Into<Bytes>) -> Self {
         let b = body.into();
         let mut r = Self::status(status, status_text);
-        r.headers.push((
-            "Content-Type",
-            "application/json; charset=utf-8".to_string(),
-        ));
+        r.headers
+            .push(("Content-Type", "application/json; charset=utf-8".into()));
         r.body = b;
         r
     }
@@ -173,7 +183,7 @@ impl Response {
     pub fn text(body: &'static str) -> Self {
         let mut r = Self::ok();
         r.headers
-            .push(("Content-Type", "text/plain; charset=utf-8".to_string()));
+            .push(("Content-Type", "text/plain; charset=utf-8".into()));
         r.body = Bytes::from_static(body.as_bytes());
         r
     }
@@ -181,7 +191,7 @@ impl Response {
     pub fn html(body: &'static str) -> Self {
         let mut r = Self::ok();
         r.headers
-            .push(("Content-Type", "text/html; charset=utf-8".to_string()));
+            .push(("Content-Type", "text/html; charset=utf-8".into()));
         r.body = Bytes::from_static(body.as_bytes());
         r
     }
@@ -214,7 +224,7 @@ impl Response {
 
     pub fn bytes(body: Bytes, content_type: &'static str) -> Self {
         let mut r = Self::ok();
-        r.headers.push(("Content-Type", content_type.to_string()));
+        r.headers.push(("Content-Type", content_type.into()));
         r.body = body;
         r
     }
@@ -223,7 +233,7 @@ impl Response {
         Self {
             status,
             status_text: msg,
-            headers: Vec::with_capacity(4),
+            headers: ResponseHeaders::new(),
             body: Bytes::new(),
             stream: None,
         }
@@ -232,7 +242,7 @@ impl Response {
     /// Creates an HTTP redirect response (301 Moved Permanently, 302 Found, 307 Temporary Redirect, or 308 Permanent Redirect)
     pub fn redirect(location: impl Into<String>, status: u16) -> Self {
         let mut r = Self::status(status, canonical_reason(status));
-        r.headers.push(("Location", location.into()));
+        r.headers.push(("Location", Cow::Owned(location.into())));
         r
     }
 
@@ -244,7 +254,7 @@ impl Response {
     /// what this response holds is one chunk plus what the wire has not drained.
     pub fn stream(source: impl BodySource, content_type: &'static str) -> Self {
         let mut r = Self::ok();
-        r.headers.push(("Content-Type", content_type.to_string()));
+        r.headers.push(("Content-Type", content_type.into()));
         r.stream = Some(BodyStream::new(source));
         r
     }
@@ -254,15 +264,18 @@ impl Response {
     /// `Content-Length` framing keeps the connection persistent and lets a client show progress.
     /// This is the only constructor that stores a `Content-Length`: it is the declared length of
     /// the stream, which no writer can measure until the source is drained. A source that ends
-    /// early or runs long cannot be repaired mid-body, so the writer closes the connection rather
-    /// than let the next response be read against the wrong boundary.
+    /// early or runs long cannot be repaired mid-body, so both writers treat the length as
+    /// framing: HTTP/1.1 closes the connection rather than let the next response be read against
+    /// the wrong boundary, and HTTP/2 cuts an overrunning chunk at the boundary and resets the
+    /// stream when the body ends short, since a clean end would present the shortfall as complete.
     pub fn stream_with_length(
         source: impl BodySource,
         content_type: &'static str,
         len: u64,
     ) -> Self {
         let mut r = Self::stream(source, content_type);
-        r.headers.push(("Content-Length", len.to_string()));
+        r.headers
+            .push(("Content-Length", Cow::Owned(len.to_string())));
         r
     }
 
@@ -303,7 +316,7 @@ impl Response {
     fn declared_content_length(&self) -> Option<u64> {
         self.headers.iter().find_map(|(name, value)| {
             name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<u64>().ok())
+                .then(|| value.as_ref().trim().parse::<u64>().ok())
                 .flatten()
         })
     }
@@ -362,18 +375,24 @@ impl Response {
         if let Some(age) = max_age_secs {
             cookie_str.push_str(&format!("; Max-Age={}", age));
         }
-        self.headers.push(("Set-Cookie", cookie_str));
+        self.headers.push(("Set-Cookie", Cow::Owned(cookie_str)));
     }
 
     /// Adds a custom header (builder pattern)
     pub fn header(mut self, key: &'static str, val: impl Into<String>) -> Self {
-        self.headers.push((key, val.into()));
+        self.headers.push((key, Cow::Owned(val.into())));
         self
     }
 
     /// Adds a custom header in-place
     pub fn add_header(&mut self, key: &'static str, val: impl Into<String>) {
-        self.headers.push((key, val.into()));
+        self.headers.push((key, Cow::Owned(val.into())));
+    }
+
+    /// Adds a header whose value is a compile-time constant. The value is borrowed, so the
+    /// common security/framing headers cost no allocation.
+    pub fn add_static_header(&mut self, key: &'static str, val: &'static str) {
+        self.headers.push((key, Cow::Borrowed(val)));
     }
 
     /// Formats the complete HTTP/1.1 payload into a reusable buffer with zero intermediate String allocations.
@@ -424,54 +443,61 @@ impl Response {
     }
 
     fn write_http1_response(&self, out: &mut BytesMut, minor: u8, include_body: bool) {
-        use std::io::Write;
-        {
-            let mut writer = bytes::BufMut::writer(&mut *out);
-            let _ = write!(
-                writer,
-                "HTTP/1.{} {} {}\r\n",
-                minor, self.status, self.status_text
-            );
+        // Hand-written bytes instead of `write!`: the head is built for every response, and
+        // the fmt machinery (trait dispatch, integer formatting) is the larger share of it.
+        // Every line below is pinned byte-for-byte by this module's wire tests.
+        out.extend_from_slice(b"HTTP/1.");
+        out.extend_from_slice(if minor == 0 { b"0" } else { b"1" });
+        out.extend_from_slice(b" ");
+        push_decimal(out, self.status as u64);
+        out.extend_from_slice(b" ");
+        out.extend_from_slice(self.status_text.as_bytes());
+        out.extend_from_slice(b"\r\n");
 
-            let mut has_date = false;
-            for (k, v) in &self.headers {
-                if k.eq_ignore_ascii_case("content-length") {
-                    continue;
-                }
-                // Framing is decided below, from the body shape: a caller-set
-                // `Transfer-Encoding` would either duplicate ours or contradict the framing the
-                // payload actually needs, and two framing fields put the client in
-                // TE.CL-desync territory.
-                if k.eq_ignore_ascii_case("transfer-encoding") {
-                    continue;
-                }
-                if k.eq_ignore_ascii_case("date") {
-                    has_date = true;
-                }
-                let _ = write!(writer, "{}: ", k);
-                let _ = write_sanitized_field_value(&mut writer, v);
-                let _ = write!(writer, "\r\n");
+        let mut has_date = false;
+        for (k, v) in &self.headers {
+            if k.eq_ignore_ascii_case("content-length") {
+                continue;
             }
-
-            if !has_date {
-                write_http_date_now(&mut writer);
+            // Framing is decided below, from the body shape: a caller-set
+            // `Transfer-Encoding` would either duplicate ours or contradict the framing the
+            // payload actually needs, and two framing fields put the client in
+            // TE.CL-desync territory.
+            if k.eq_ignore_ascii_case("transfer-encoding") {
+                continue;
             }
-
-            // RFC 9110 §15.3.5 (204) and §15.4.5 (304): these responses carry no body, so a
-            // Content-Length must not be emitted. Same for 1xx informational responses. A
-            // stream of unknown length is chunked on HTTP/1.1 and close-delimited on HTTP/1.0.
-            match self.body_framing(minor) {
-                BodyFraming::None | BodyFraming::UntilClose => {}
-                BodyFraming::ContentLength(len) => {
-                    let _ = write!(writer, "Content-Length: {}\r\n", len);
-                }
-                BodyFraming::Chunked => {
-                    let _ = write!(writer, "Transfer-Encoding: chunked\r\n");
-                }
+            if k.eq_ignore_ascii_case("date") {
+                has_date = true;
             }
-
-            let _ = write!(writer, "\r\n");
+            out.extend_from_slice(k.as_bytes());
+            out.extend_from_slice(b": ");
+            match sanitize_field_value(v.as_ref()) {
+                Cow::Borrowed(clean) => out.extend_from_slice(clean.as_bytes()),
+                Cow::Owned(clean) => out.extend_from_slice(clean.as_bytes()),
+            }
+            out.extend_from_slice(b"\r\n");
         }
+
+        if !has_date {
+            write_http_date_to(out);
+        }
+
+        // RFC 9110 §15.3.5 (204) and §15.4.5 (304): these responses carry no body, so a
+        // Content-Length must not be emitted. Same for 1xx informational responses. A
+        // stream of unknown length is chunked on HTTP/1.1 and close-delimited on HTTP/1.0.
+        match self.body_framing(minor) {
+            BodyFraming::None | BodyFraming::UntilClose => {}
+            BodyFraming::ContentLength(len) => {
+                out.extend_from_slice(b"Content-Length: ");
+                push_decimal(out, len);
+                out.extend_from_slice(b"\r\n");
+            }
+            BodyFraming::Chunked => {
+                out.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+            }
+        }
+
+        out.extend_from_slice(b"\r\n");
         // A status that forbids a body must drop the payload too, not just the
         // Content-Length header: stray bytes after the head would be parsed by the
         // client as the start of the next pipelined response, desynchronising the
@@ -485,13 +511,19 @@ impl Response {
     }
 }
 
-/// Writes a header field value, dropping the bytes that RFC 9110 §5.5 forbids inside one.
-/// The common case (a clean value) is a single `write_str` with no per-byte work.
-fn write_sanitized_field_value<W: std::io::Write>(w: &mut W, value: &str) -> std::io::Result<()> {
-    match sanitize_field_value(value) {
-        std::borrow::Cow::Borrowed(clean) => w.write_all(clean.as_bytes()),
-        std::borrow::Cow::Owned(clean) => w.write_all(clean.as_bytes()),
+/// Appends `n` in decimal without the `fmt` machinery the head writer used to pay for.
+fn push_decimal(out: &mut BytesMut, mut n: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
     }
+    out.extend_from_slice(&buf[i..]);
 }
 
 /// Strip the bytes RFC 9110 §5.5 forbids inside a field value: CR, LF and NUL.
@@ -525,14 +557,28 @@ pub fn status_forbids_body(status: u16) -> bool {
 /// encoded: a zero-length chunk *terminates* the body, so the writer's end-of-body signal is
 /// `None` from the source and never an empty chunk.
 pub fn encode_chunk(out: &mut BytesMut, chunk: &[u8]) {
-    use std::io::Write;
     if chunk.is_empty() {
         return;
     }
-    let mut writer = bytes::BufMut::writer(out);
-    let _ = write!(writer, "{:x}\r\n", chunk.len());
-    let _ = writer.write_all(chunk);
-    let _ = writer.write_all(b"\r\n");
+    push_hex(out, chunk.len() as u64);
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(chunk);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// Appends `n` in lowercase hex without the `fmt` machinery.
+fn push_hex(out: &mut BytesMut, mut n: u64) {
+    let mut buf = [0u8; 16];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b"0123456789abcdef"[(n & 0xF) as usize];
+        n >>= 4;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
 }
 
 /// The zero-length chunk that ends a chunked body (RFC 9112 §7.1).
@@ -704,9 +750,36 @@ fn write_http_date_now<W: std::io::Write>(writer: &mut W) {
     });
 }
 
-#[cfg(test)]
 fn write_http_date_to(out: &mut BytesMut) {
     write_http_date_now(&mut bytes::BufMut::writer(out));
+}
+
+/// Current date as an `HeaderValue`, cached per-thread per-second.
+///
+/// IMF-fixdate has one-second granularity (RFC 9110 §5.6.7), so every response in the same
+/// second gets the same `HeaderValue`. Caching removes a `format!` and a heap allocation from
+/// each HTTP/2 response that does not supply its own `Date`. The `HeaderValue` clone is cheap
+/// (internal `Bytes` is reference-counted), so a hit costs only an atomic refcount increment.
+pub fn http_date_header_value() -> Option<http::HeaderValue> {
+    use std::cell::RefCell;
+    thread_local! {
+        static CACHE: RefCell<Option<(u64, http::HeaderValue)>> = const { RefCell::new(None) };
+    }
+
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        if slot.as_ref().is_none_or(|(s, _)| *s != secs) {
+            let date = format_http_date(secs);
+            if let Ok(value) = http::HeaderValue::from_bytes(date.as_bytes()) {
+                *slot = Some((secs, value));
+            }
+        }
+        slot.as_ref().map(|(_, v)| v.clone())
+    })
 }
 
 #[cfg(test)]
@@ -880,8 +953,8 @@ mod tests {
         // A constructor or middleware that pushed its own stale Content-Length must not
         // be able to produce a second one: that is a response-splitting vector.
         let mut res = Response::json(Bytes::from_static(b"{\"ok\":true}"));
-        res.headers.push(("Content-Length", "9999".to_string()));
-        res.headers.push(("Content-Length", "0".to_string()));
+        res.headers.push(("Content-Length", "9999".into()));
+        res.headers.push(("Content-Length", "0".into()));
 
         let mut out = BytesMut::new();
         res.write_http1_to(&mut out);
@@ -1219,7 +1292,7 @@ mod tests {
             .find(|(k, _)| *k == "Set-Cookie")
             .expect("Set-Cookie present");
         assert_eq!(
-            value.as_str(),
+            &**value,
             "sid=a=b%3B%20Admin=1; SameSite=Lax; Path=/; HttpOnly; Secure"
         );
 
@@ -1231,7 +1304,7 @@ mod tests {
             .find(|(k, _)| *k == "Set-Cookie")
             .unwrap();
         assert_eq!(
-            value.as_str(),
+            &**value,
             "sid=abc-123~x; SameSite=Strict; Path=/; Max-Age=60"
         );
 

@@ -7,15 +7,19 @@ description = "High-performance, ergonomic Rust web framework"
 
 [dependencies]
 aether-core = { path = "../core" }
+aether-derive = { path = "../derive" }
 aether-http = { path = "../http" }
 aether-router = { path = "../router" }
 aether-middleware = { path = "../middleware" }
-aether-scheduler = { path = "../scheduler" }
-aether-security = { path = "../security" }
-aether-websocket = { path = "../websocket" }
-aether-openapi = { path = "../openapi" }
+aether-scheduler = { path = "../scheduler", optional = true }
+aether-security = { path = "../security", optional = true }
+aether-websocket = { path = "../websocket", optional = true }
+aether-openapi = { path = "../openapi", optional = true }
 bytes.workspace = true
 tokio.workspace = true
+# The `route_service` adapter speaks the Tower `Service` trait so middleware from
+# that ecosystem can wrap an Aether route without Aether adopting Tower internally.
+tower-service = "0.3"
 serde.workspace = true
 serde_json = "1.0"
 smallvec.workspace = true
@@ -23,31 +27,90 @@ smallvec.workspace = true
 # Windows cross-platform requirement depend on an external toolchain. `tls12` is enabled because
 # ALPN alone does not make a server accept TLS 1.2 clients, and Windows/macOS installs in the
 # field are not uniformly 1.3-only.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pemfile = "2"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-pemfile = { version = "2", optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 # Revocation material is ASN.1, and a hand-rolled parser for it is the class of code that fails
 # on the input nobody tested. The parser is already in the build graph through `rcgen` (test
 # certificate minting); naming it directly makes CRL parsing a declared dependency, and `verify`
 # checks CRL signatures on `ring`, the backend every TLS decision in this crate already uses.
-x509-parser = { version = "0.18", features = ["verify"] }
+x509-parser = { version = "0.18", features = ["verify"], optional = true }
 # OCSP CertId binds a response to its issuer by hashing the issuer's name and public key. RFC 6960
 # mandates SHA-1 there (newer responders use SHA-256), neither rustls nor x509-parser exposes a
 # digest, and inventing one is not an option — `ring` is already the crypto backend of every TLS
 # decision in this crate.
-ring = "0.17"
+ring = { workspace = true, optional = true }
 # 0.4.20 is the floor, not a preference: it carries the RUSTSEC-2026-0258 fix (excessive small
 # DATA frames, patched in 0.4.16) *and* the shutdown race that a GOAWAY-on-drop server hits, plus
 # duplicate-content-length rejection. Re-implementing HPACK, flow control and the stream state
 # machine here would mean shipping an unreviewed protocol parser as the framework's public face.
-h2 = "0.4.20"
+h2 = { version = "0.4.20", optional = true }
 # Named directly because it is the type vocabulary `h2` speaks (`HeaderMap`, `StatusCode`,
 # `Request`/`Response`). Depending on it transitively would make the frontend's types belong to a
 # crate the framework does not declare.
-http = "1"
+http = { version = "1", optional = true }
 
 [features]
-default = []
+# ---------------------------------------------------------------------------
+# Feature groups. Every feature below is opt-in; nothing is compiled by default.
+# A production binary that only needs HTTP/1.1 routing, JSON bodies and the
+# adaptive scheduler compiles zero optional code — no TLS, no WebSocket, no
+# compression, no security layer, no OpenAPI generation.
+#
+# Dependency rules:
+#   * `dep:X`        — enables the optional dependency `X` in this crate.
+#   * `dep:X?/feat`  — enables `feat` on optional dependency `X` only if `X`
+#                      is itself enabled (avoids enabling a crate just to turn
+#                      on one of its features).
+#   * `crate/feat`   — enables `feat` on another workspace crate.
+# ---------------------------------------------------------------------------
+
+# Per-function timing instrumentation for profiling builds (see `fn_profile`).
+# Off by default: it adds two clock reads and two atomics per instrumented call.
+fn-profile = ["aether-core/fn-profile"]
+
+# Adaptive scheduler: bounded connection admission, per-handler execution
+# budgets, and the divisible-work driver. Opt-in: without this feature the
+# scheduler crate is not compiled at all, and `AetherApp::with_scheduling`
+# and `AetherApp::scheduling()` are not available.
+scheduler = ["dep:aether-scheduler"]
+
+# Response body compression (gzip/brotli) via `aether-middleware` and WebSocket
+# permessage-deflate via `aether-websocket`. Pulls in `flate2` and `brotli`.
+compression = ["aether-middleware/compression", "aether-websocket?/compression"]
+
+# HTTP/2 (h2 over TLS ALPN and cleartext h2c). Pulls in the `h2` and `http`
+# crates. Independent of `tls`: h2c can be served without TLS.
+http2 = ["dep:h2", "dep:http"]
+
+# OpenAPI document generation (`aether-openapi`).
+openapi = ["dep:aether-openapi"]
+
+# Security layer: bearer auth, CSRF, signed cookies, CORS, security headers.
+# Pulls in `aether-security` (ring, serde_json).
+security = ["dep:aether-security"]
+
+# TLS termination via rustls (rustls, rustls-pemfile, tokio-rustls, x509-parser,
+# ring). Independent of `http2`: plaintext HTTP/1.1 can be served over TLS.
+tls = [
+    "dep:rustls",
+    "dep:rustls-pemfile",
+    "dep:tokio-rustls",
+    "dep:x509-parser",
+    "dep:ring",
+]
+
+# WebSocket upgrades (RFC 6455), with optional permessage-deflate.
+# Pulls in `aether-websocket`.
+websocket = ["dep:aether-websocket"]
+
+# Batteries-included build: every optional feature above. Intended for examples,
+# tests, benchmarks and anyone wanting the full surface in one flag.
+full = ["compression", "http2", "openapi", "scheduler", "security", "tls", "websocket"]
+
+[[bench]]
+name = "parts_bench"
+harness = false
 
 [dev-dependencies]
 # Test-only certificate minting (a CA and a leaf per run) so no key material is committed and

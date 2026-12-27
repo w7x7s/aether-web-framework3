@@ -350,7 +350,7 @@ async fn a_declared_extension_is_registered_for_the_live_request_and_released_wi
     app = app.use_middleware(move |mut req: RequestContext, next: Next| {
         let chained = chained.clone();
         async move {
-            if req.path == "/park/big" {
+            if &*req.path == "/park/big" {
                 req.insert_extension_sized(vec![7u8; HEAP], HEAP);
             }
             if req.path.starts_with("/park/") {
@@ -404,7 +404,7 @@ async fn an_undeclared_extension_is_charged_its_container_and_still_serves() {
         let chained = chained.clone();
         async move {
             if req.path.starts_with("/park/") {
-                if req.path == "/park/small" {
+                if &*req.path == "/park/small" {
                     req.insert_extension(vec![7u8; 4096]);
                 }
                 chained.park().await;

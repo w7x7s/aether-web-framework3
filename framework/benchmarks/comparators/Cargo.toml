@@ -1,0 +1,14 @@
+# An isolated workspace: the comparison arms are measurement infrastructure, never part of the
+# product build. The product workspace (`framework/Cargo.toml`) does not list them, and this file
+# makes cargo treat the directory as its own workspace root instead of looking upward.
+[workspace]
+resolver = "2"
+members = ["aether_arm", "aether_norm_arm", "actix_arm", "axum_arm", "null_arm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

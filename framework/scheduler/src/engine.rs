@@ -124,9 +124,19 @@ impl SchedulerState {
     /// All queued jobs, deterministically ordered by arrival sequence.
     #[must_use]
     pub fn queued_sorted(&self) -> Vec<JobId> {
-        let mut ids = self.tree.queued_ids();
-        ids.sort_by_key(|id| self.jobs.get(id).map(|j| j.seq).unwrap_or(u64::MAX));
+        let mut ids = Vec::new();
+        self.queued_sorted_into(&mut ids);
         ids
+    }
+
+    /// [`Self::queued_sorted`] into a reusable buffer: no allocation once `out` has
+    /// grown to the queue size.
+    pub fn queued_sorted_into(&self, out: &mut Vec<JobId>) {
+        out.clear();
+        self.tree.append_queued_ids(out);
+        // seq values are unique (monotonically increasing), so an unstable sort
+        // is safe and avoids the stability bookkeeping cost of sort_by_key.
+        out.sort_unstable_by_key(|id| self.jobs.get(id).map(|j| j.seq).unwrap_or(u64::MAX));
     }
 
     /// Oldest-not-yet-granted active divisible job (FIFO-style run-to-completion).
@@ -201,6 +211,8 @@ impl SchedulerState {
 /// Queued jobs one admission walk may examine. Bounds the policy work `pump` does
 /// per release; `SchedulerState::admission_cursor` rotates the window so a deep
 /// pile of unfittable jobs cannot hide the rest of the queue forever.
+/// `SchedulingConfig::admission_scan_window` overrides this per-engine; this
+/// constant is the documented default (32).
 pub const ADMISSION_SCAN_WINDOW: usize = 32;
 
 /// The engine: owns the tree, runs one deterministic traversal per `pump`, and is
@@ -210,6 +222,8 @@ pub struct SchedulerEngine {
     pub(crate) st: SchedulerState,
     policy: Box<dyn SchedulingPolicy>,
     rejected_in_window: usize,
+    /// Reused by every `pump` so the admission order costs no allocation per round.
+    admission_buf: Vec<JobId>,
 }
 
 impl SchedulerEngine {
@@ -220,6 +234,7 @@ impl SchedulerEngine {
             st: SchedulerState::new(cfg, rcfg),
             policy,
             rejected_in_window: 0,
+            admission_buf: Vec::new(),
         }
     }
 
@@ -233,6 +248,7 @@ impl SchedulerEngine {
             st: SchedulerState::new(cfg, rcfg),
             policy,
             rejected_in_window: 0,
+            admission_buf: Vec::new(),
         }
     }
 
@@ -404,11 +420,13 @@ impl SchedulerEngine {
         // release; `admission_cursor` rotates it, so an unfittable head cannot
         // permanently hide the tail, and a starved job is reached again within one
         // revolution.
-        let order = self.policy.admission_order(&mut self.st, now);
+        let mut order = std::mem::take(&mut self.admission_buf);
+        self.policy
+            .admission_order_into(&mut self.st, now, &mut order);
         let n = order.len();
         if n > 0 {
             let start = self.st.admission_cursor % n;
-            let window = ADMISSION_SCAN_WINDOW.min(n);
+            let window = self.st.cfg.admission_scan_window.min(n);
             let mut examined = 0usize;
             let mut skipped = 0usize;
             while examined < window {
@@ -457,6 +475,7 @@ impl SchedulerEngine {
                 self.st.admission_cursor = (start + examined) % n;
             }
         }
+        self.admission_buf = order;
 
         // Execution rotation for divisible jobs, bounded by the round budget.
         for i in 0..self.st.tree.divisible_len() {

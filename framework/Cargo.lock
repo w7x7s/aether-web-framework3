@@ -13,6 +13,7 @@ name = "aether"
 version = "0.2.0"
 dependencies = [
  "aether-core",
+ "aether-derive",
  "aether-http",
  "aether-middleware",
  "aether-openapi",
@@ -33,6 +34,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tower-service",
  "x509-parser",
  "yasna",
 ]
@@ -44,7 +46,9 @@ dependencies = [
  "aether-http",
  "aether-router",
  "aether-scheduler",
+ "bytes",
  "criterion",
+ "parking_lot",
 ]
 
 [[package]]
@@ -62,11 +66,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aether-derive"
+version = "0.2.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "aether-examples"
 version = "0.2.0"
 dependencies = [
  "aether",
  "bytes",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",
@@ -85,6 +99,7 @@ version = "0.2.0"
 dependencies = [
  "aether-core",
  "bytes",
+ "http",
  "httparse",
  "proptest",
  "smallvec",
@@ -150,6 +165,7 @@ dependencies = [
  "aether-core",
  "aether-http",
  "aether-router",
+ "aether-scheduler",
  "aether-validation",
  "bytes",
  "h2",
@@ -161,6 +177,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tower-service",
 ]
 
 [[package]]
@@ -176,6 +193,7 @@ version = "0.2.0"
 dependencies = [
  "aether-core",
  "bytes",
+ "flate2",
  "ring",
  "tokio",
 ]
@@ -1538,6 +1556,12 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "tower-service"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"

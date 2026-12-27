@@ -99,6 +99,13 @@ impl JobTree {
 
     #[must_use]
     pub fn queued_ids(&self) -> Vec<JobId> {
-        self.queued.iter().flatten().copied().collect()
+        let mut out = Vec::new();
+        self.append_queued_ids(&mut out);
+        out
+    }
+
+    /// Append every queued id to `out` without an intermediate collection.
+    pub fn append_queued_ids(&self, out: &mut Vec<JobId>) {
+        out.extend(self.queued.iter().flatten().copied());
     }
 }

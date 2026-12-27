@@ -9,7 +9,7 @@ async fn middleware_modifies_response() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-Processed", "yes".to_string()));
+        res.headers.push(("X-Processed", "yes".into()));
         res
     });
     app = app.get("/", |_| "ok");
@@ -89,7 +89,7 @@ async fn middleware_applies_only_to_routes_registered_after() {
     app = app.get("/before", |_| "untouched");
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-Mw", "1".to_string()));
+        res.headers.push(("X-Mw", "1".into()));
         res
     });
     app = app.get("/after", |_| "touched");
@@ -107,13 +107,13 @@ async fn group_middleware_scopes_to_group() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-App", "1".to_string()));
+        res.headers.push(("X-App", "1".into()));
         res
     });
     app = app.group("/admin", |g| {
         g.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Admin", "1".to_string()));
+            res.headers.push(("X-Admin", "1".into()));
             res
         });
         g.get("/panel", |_| "admin panel");
@@ -141,16 +141,20 @@ async fn group_middleware_scopes_to_group() {
 #[tokio::test]
 async fn middleware_observes_and_can_modify_request() {
     let mut app = AetherApp::new();
-    app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
-        req.request_id.clear();
-        req.request_id.push_str("injected");
+    app = app.use_middleware(|req: RequestContext, next: Next| async move {
+        // request_id is Arc<str> (immutable) — middleware reads but cannot mutate it.
+        let _rid = req.request_id();
         next(req).await
     });
     app = app.get("/", |req: RequestContext| req.request_id().to_string());
 
     let client = TestClient::start(app).await;
     let res = client.get("/").send().await;
-    assert_eq!(res.text(), "injected");
+    // Handler sees the canonical value (not "injected" since mutation is no longer possible).
+    assert_eq!(
+        res.text(),
+        res.header("x-request-id").expect("x-request-id header")
+    );
     client.shutdown().await;
 }
 
@@ -158,7 +162,7 @@ async fn middleware_observes_and_can_modify_request() {
 async fn middleware_error_does_not_break_server() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
-        if req.path == "/fail" {
+        if &*req.path == "/fail" {
             panic!("middleware exploded");
         }
         next(req).await
@@ -180,7 +184,7 @@ async fn middleware_composes_with_extractors() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-Mw", "on".to_string()));
+        res.headers.push(("X-Mw", "on".into()));
         res
     });
     app = app.get_async("/users/{id}", |Path(id): Path<u32>| async move {
@@ -201,7 +205,7 @@ async fn per_route_middleware_covers_one_registration_only() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-App", "1".to_string()));
+        res.headers.push(("X-App", "1".into()));
         res
     });
     app = app.route_sync_with(
@@ -209,7 +213,7 @@ async fn per_route_middleware_covers_one_registration_only() {
         "/stats",
         |req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Route", "get".to_string()));
+            res.headers.push(("X-Route", "get".into()));
             res
         },
         |_| "stats",
@@ -331,7 +335,7 @@ async fn per_route_middleware_composes_with_extractors() {
         "/users/{id}",
         |req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Route", "on".to_string()));
+            res.headers.push(("X-Route", "on".into()));
             res
         },
         |Path(id): Path<u32>| async move { format!("user {id}") },
@@ -352,13 +356,13 @@ async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-App", "1".to_string()));
+        res.headers.push(("X-App", "1".into()));
         res
     });
     app = app.group("", |group| {
         group.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Scoped", "group".to_string()));
+            res.headers.push(("X-Scoped", "group".into()));
             res
         });
         group.get("/by-group", |_| "one");
@@ -368,7 +372,7 @@ async fn an_empty_prefix_group_and_a_per_route_chain_agree() {
         "/by-route",
         |req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Scoped", "group".to_string()));
+            res.headers.push(("X-Scoped", "group".into()));
             res
         },
         |_| "two",

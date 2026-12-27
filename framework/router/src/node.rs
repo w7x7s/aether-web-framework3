@@ -7,8 +7,8 @@ pub type HandlerId = u32;
 #[derive(Clone, Debug)]
 pub enum NodeType {
     Static,
-    Param(String),
-    CatchAll(String),
+    Param(&'static str),
+    CatchAll(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -22,7 +22,7 @@ pub struct RouteNode {
     /// handler lives on its own leaf — `/users/{id}` on the `Param` node, `/users/{user}/edit` on
     /// its `edit` child — so the names a capture gets are read from the node that answered, not
     /// from the node that happened to be created first.
-    pub param_names: Vec<(Method, Vec<String>)>,
+    pub param_names: Vec<(Method, Vec<&'static str>)>,
     pub children: Vec<RouteNode>,
 }
 
@@ -60,13 +60,13 @@ impl RouteNode {
 
     /// Record the ordered dynamic names of the route `method` registered at this node.
     /// `reject_duplicate` guarantees at most one route per method per node, so this only appends.
-    pub fn set_param_names(&mut self, method: Method, names: Vec<String>) {
+    pub fn set_param_names(&mut self, method: Method, names: Vec<&'static str>) {
         self.param_names.push((method, names));
     }
 
     /// The names `method`'s route on this node declared, in path order — the same order the
     /// matcher pushes captures while descending toward this node.
-    pub fn param_names_for(&self, method: Method) -> Option<&[String]> {
+    pub fn param_names_for(&self, method: Method) -> Option<&[&'static str]> {
         self.param_names
             .iter()
             .find(|(m, _)| *m == method)

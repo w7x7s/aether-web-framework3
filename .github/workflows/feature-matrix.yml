@@ -1,0 +1,24 @@
+name: feature-matrix
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-feature-matrix:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: framework
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Feature matrix gate (lean + full)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/feature_matrix_gate.ps1
+      - name: Governance gates (fresh logs, then cite/evidence/count)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/governance_gate.ps1

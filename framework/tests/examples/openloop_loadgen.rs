@@ -20,6 +20,14 @@
 //!                  --connections 20 --expect '{"status":"healthy","engine":"Aether Rust"}'
 //! ```
 //!
+//! `--url` may be repeated, and request *k* then takes the *k*-th path in the list modulo its
+//! length, so the list expresses a request mix rather than a rotation the client invents: nine
+//! `--url .../tail` and one `--url .../tail-heavy` send every tenth scheduled request to the slow
+//! route. Every URL must name the same host and port, since one schedule is spread over one
+//! connection pool. The run's cost then belongs to the *request*, not to the instant it starts —
+//! the property an admission-order experiment needs, because a scheduler can change the order of
+//! jobs but cannot change the work each job is.
+//!
 //! `--connections` is a sizing decision, not a knob to leave at a default: with one in-flight
 //! request per connection the sustained rate is `connections / latency`, so it must be at least
 //! `rate × the latency you expect` — below that, `lag` grows, the achieved rate plateaus and the
@@ -125,7 +133,7 @@ struct Config {
     url: String,
     host: String,
     port: u16,
-    path: String,
+    paths: Vec<String>,
     rate: f64,
     duration: u64,
     connections: usize,
@@ -214,7 +222,7 @@ fn default_client_threads() -> usize {
 }
 
 fn parse_args() -> Result<Config, String> {
-    let mut url: Option<String> = None;
+    let mut urls: Vec<String> = Vec::new();
     let mut rate = 1000.0_f64;
     let mut duration = 10_u64;
     let mut connections = 8_usize;
@@ -225,7 +233,7 @@ fn parse_args() -> Result<Config, String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--url" => url = Some(value()?),
+            "--url" => urls.push(value()?),
             "--rate" => {
                 rate = value()?
                     .parse()
@@ -263,7 +271,9 @@ fn parse_args() -> Result<Config, String> {
         }
     }
 
-    let url = url.ok_or("--url is required")?;
+    if urls.is_empty() {
+        return Err("--url is required".into());
+    }
     if !(rate.is_finite() && rate > 0.0) {
         return Err("--rate must be a positive number".into());
     }
@@ -276,14 +286,29 @@ fn parse_args() -> Result<Config, String> {
     if client_threads == 0 {
         return Err("--client-threads must be at least 1".into());
     }
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or("--url must start with http:// (this generator has no TLS)")?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    let path = path.to_string();
+    let mut authority_seen: Option<String> = None;
+    let mut paths = Vec::with_capacity(urls.len());
+    for url in &urls {
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or("--url must start with http:// (this generator has no TLS)")?;
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/"),
+        };
+        match &authority_seen {
+            Some(first) if first != authority => {
+                return Err(format!(
+                    "--url {url} names {authority}, but this schedule runs on {first}: one \
+                     connection pool cannot serve two authorities"
+                ));
+            }
+            _ => authority_seen = Some(authority.to_string()),
+        }
+        paths.push(path.to_string());
+    }
+    let url = urls[0].clone();
+    let authority = authority_seen.expect("at least one URL was parsed");
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (
             h.to_string(),
@@ -300,7 +325,7 @@ fn parse_args() -> Result<Config, String> {
         url,
         host,
         port,
-        path,
+        paths,
         rate,
         duration,
         connections,
@@ -338,9 +363,10 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
         ));
     }
     println!(
-        "openloop-loadgen: target={} rate={}/s duration={}s connections={} per_conn={}/s \
+        "openloop-loadgen: target={} paths={} rate={}/s duration={}s connections={} per_conn={}/s \
          client_threads={} expect={}",
         cfg.url,
+        cfg.paths.len(),
         fmt_rate(cfg.rate),
         cfg.duration,
         cfg.connections,
@@ -349,11 +375,19 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
         if cfg.expect.is_some() { "yes" } else { "no" },
     );
 
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: keep-alive\r\n\r\n",
-        cfg.path, cfg.host, cfg.port
-    )
-    .into_bytes();
+    // One prepared request per path; slot k sends request k % paths.len(). The rotation is by
+    // global slot, so the mix is the same schedule on every arm that is offered it.
+    let requests: Vec<Vec<u8>> = cfg
+        .paths
+        .iter()
+        .map(|path| {
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: keep-alive\r\n\r\n",
+                cfg.host, cfg.port
+            )
+            .into_bytes()
+        })
+        .collect();
 
     // Every connection is established before t0 so connection setup is not charged to the run.
     let mut initial = Vec::with_capacity(cfg.connections);
@@ -370,7 +404,7 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
     for (i, first) in initial.into_iter().enumerate() {
         let host = cfg.host.clone();
         let port = cfg.port;
-        let request = request.clone();
+        let requests = requests.clone();
         let expect = cfg.expect.clone();
         let step = cfg.connections as u64;
         tasks.push(tokio::spawn(async move {
@@ -398,8 +432,9 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
                         }
                     }
                 }
+                let request = &requests[(k % requests.len() as u64) as usize];
                 let exchange = match conn.as_mut() {
-                    Some(c) => exchange(c, &request, &expect).await,
+                    Some(c) => exchange(c, request, &expect).await,
                     None => Exchange::Failed("no connection".into()),
                 };
                 stats.started += 1;
@@ -475,8 +510,13 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     // One late wakeup is Windows timer jitter; a median request later than its whole slot means
-    // the schedule was never caught up, so the offered load was never delivered. A run that
-    // delivered ≥99% of the rate is kept, with the lag percentiles printed as its own error bars.
+    // the schedule never caught up, so the offered schedule was never delivered even when the
+    // average rate looks close. Two bars apply and either one rejects the rep: the delivered rate
+    // must reach 99% of the target, and the median lag must fit inside one per-connection slot.
+    // The lag bar is a validity test on this generator, not a claim about the server: a rep can
+    // answer ≥99% of the offered rate with failed=0 and still be rejected because its median send
+    // was later than a whole slot, so its latency figures describe a schedule that was not
+    // delivered.
     let lag_p50_us = percentile(&total.lag_us, 50.0);
     let rate_short = achieved < cfg.rate * MIN_RATE_FRACTION;
     let lag_over_slot = u64::from(lag_p50_us) > worker_slot_us;
@@ -513,9 +553,13 @@ async fn run(cfg: Config) -> Result<ExitCode, String> {
         if pool_capacity >= cfg.rate {
             println!(
                 "  one in-flight request per connection at latency p50 {latency_p50_us}us caps this \
-                 pool at {cap} req/s — ABOVE the offered rate, so the pool size is ruled out and \
-                 this shortfall belongs to the server's own rate or to this generator running on \
-                 the same box. Read it as evidence about the server, not as a client artifact.",
+                 pool at {cap} req/s — ABOVE the offered rate, so the pool size is ruled out. The \
+                 shortfall is then the server's own rate or this co-located generator, and this row \
+                 alone does not say which. When every request still completed with failed=0, the \
+                 balance is pacing on this box rather than an answer the server failed to give. A \
+                 null arm at the same shape separates the two; on the null row that control is this \
+                 row, so a shortfall here means the harness floor, not any framework, sets the \
+                 limit at this shape.",
                 cap = fmt_rate(pool_capacity)
             );
         } else {

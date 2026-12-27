@@ -1,37 +1,62 @@
 //! # Aether Static Files Engine
 //!
-//! Zero-Copy static asset resolution with automatic MIME type detection,
-//! strong ETag hashing, Cache-Control headers, conditional HTTP 304 responses,
-//! and hardened path traversal protection.
+//! Low-level static-asset helpers and an in-memory serving API: MIME resolution,
+//! entity-tag generation and comparison, hardened path resolution, single-range
+//! parsing and conditional-request planning.
+//!
+//! Two callers share this module, with different jobs:
+//! * [`crate::static_files::plan_file`] is the metadata-only planner used by the
+//!   streaming filesystem path (`aether::static_dir`), which decides the answer
+//!   from file metadata and then streams the body in bounded chunks.
+//! * [`serve_static`] / [`serve_static_with_range`] build a complete response
+//!   from bytes already in memory. They are intended for small assets; serving
+//!   a file from disk should go through `aether::static_dir` so a large file
+//!   costs one chunk of memory instead of its whole size.
+//!
+//! Both paths must make the same range/conditional decisions (304 / 206 / 416 /
+//! 200). The `planner_and_in_memory_server_agree_on_range_decisions` test pins
+//! that agreement.
 
 use crate::response::Response;
 use bytes::Bytes;
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Determines MIME type from file extension without external runtime dependencies.
+/// MIME type for a file extension, case-insensitively.
+///
+/// A table rather than `match ext.to_ascii_lowercase()`: the lowercased `String` was one
+/// heap allocation on every static-file answer, and a linear scan of a short table of
+/// `&'static str` comparisons is cheaper than the allocation it removes.
 pub fn mime_from_extension(ext: &str) -> &'static str {
-    match ext.to_ascii_lowercase().as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "js" | "mjs" => "application/javascript; charset=utf-8",
-        "json" => "application/json; charset=utf-8",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "wasm" => "application/wasm",
-        "woff2" => "font/woff2",
-        "woff" => "font/woff",
-        "ttf" => "font/ttf",
-        "txt" => "text/plain; charset=utf-8",
-        "xml" => "application/xml; charset=utf-8",
-        "pdf" => "application/pdf",
-        "mp4" => "video/mp4",
-        _ => "application/octet-stream",
-    }
+    const MIME_BY_EXT: &[(&str, &str)] = &[
+        ("html", "text/html; charset=utf-8"),
+        ("htm", "text/html; charset=utf-8"),
+        ("css", "text/css; charset=utf-8"),
+        ("js", "application/javascript; charset=utf-8"),
+        ("mjs", "application/javascript; charset=utf-8"),
+        ("json", "application/json; charset=utf-8"),
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("gif", "image/gif"),
+        ("svg", "image/svg+xml"),
+        ("webp", "image/webp"),
+        ("ico", "image/x-icon"),
+        ("wasm", "application/wasm"),
+        ("woff2", "font/woff2"),
+        ("woff", "font/woff"),
+        ("ttf", "font/ttf"),
+        ("txt", "text/plain; charset=utf-8"),
+        ("xml", "application/xml; charset=utf-8"),
+        ("pdf", "application/pdf"),
+        ("mp4", "video/mp4"),
+    ];
+    MIME_BY_EXT
+        .iter()
+        .find(|(known, _)| ext.eq_ignore_ascii_case(known))
+        .map(|(_, mime)| *mime)
+        .unwrap_or("application/octet-stream")
 }
 
 /// Computes a strong ETag from a content hash and length.
@@ -401,11 +426,11 @@ pub fn serve_static_with_range(
         && etag_matches(req_etag, &etag)
     {
         let mut not_modified = Response::status(304, "Not Modified");
-        not_modified.headers.push(("ETag", etag));
-        not_modified.headers.push(("Cache-Control", cache_control));
+        not_modified.headers.push(("ETag", etag.into()));
         not_modified
             .headers
-            .push(("Accept-Ranges", "bytes".to_string()));
+            .push(("Cache-Control", cache_control.into()));
+        not_modified.headers.push(("Accept-Ranges", "bytes".into()));
         return not_modified;
     }
 
@@ -419,32 +444,36 @@ pub fn serve_static_with_range(
     match range_decision {
         RangeDecision::Unsatisfiable => {
             let mut res = Response::status(416, "Range Not Satisfiable");
-            res.headers
-                .push(("Content-Range", format!("bytes */{}", content.len())));
-            res.headers.push(("ETag", etag));
-            res.headers.push(("Cache-Control", cache_control));
-            res.headers.push(("Accept-Ranges", "bytes".to_string()));
+            res.headers.push((
+                "Content-Range",
+                Cow::Owned(format!("bytes */{}", content.len())),
+            ));
+            res.headers.push(("ETag", etag.into()));
+            res.headers.push(("Cache-Control", cache_control.into()));
+            res.headers.push(("Accept-Ranges", "bytes".into()));
             res
         }
         RangeDecision::Satisfiable { start, end } => {
             let len = content.len() as u64;
             let body = content.slice(start as usize..=end as usize);
             let mut res = Response::status(206, "Partial Content");
-            res.headers.push(("Content-Type", mime.to_string()));
-            res.headers
-                .push(("Content-Range", format!("bytes {}-{}/{}", start, end, len)));
-            res.headers.push(("ETag", etag));
-            res.headers.push(("Cache-Control", cache_control));
-            res.headers.push(("Accept-Ranges", "bytes".to_string()));
+            res.headers.push(("Content-Type", mime.into()));
+            res.headers.push((
+                "Content-Range",
+                Cow::Owned(format!("bytes {}-{}/{}", start, end, len)),
+            ));
+            res.headers.push(("ETag", etag.into()));
+            res.headers.push(("Cache-Control", cache_control.into()));
+            res.headers.push(("Accept-Ranges", "bytes".into()));
             res.body = body;
             res
         }
         RangeDecision::Ignore => {
             let mut res = Response::ok();
-            res.headers.push(("Content-Type", mime.to_string()));
-            res.headers.push(("ETag", etag));
-            res.headers.push(("Cache-Control", cache_control));
-            res.headers.push(("Accept-Ranges", "bytes".to_string()));
+            res.headers.push(("Content-Type", mime.into()));
+            res.headers.push(("ETag", etag.into()));
+            res.headers.push(("Cache-Control", cache_control.into()));
+            res.headers.push(("Accept-Ranges", "bytes".into()));
             res.body = content;
             res
         }
@@ -569,7 +598,7 @@ mod tests {
             res.headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.as_str())
+                .map(|(_, v)| &**v)
         };
         assert_eq!(header("Content-Range"), Some("bytes 2-5/10"));
         assert_eq!(header("Accept-Ranges"), Some("bytes"));
@@ -591,7 +620,7 @@ mod tests {
             res.headers
                 .iter()
                 .find(|(k, _)| *k == "Content-Range")
-                .map(|(_, v)| v.as_str()),
+                .map(|(_, v)| &**v),
             Some("bytes */10")
         );
     }
@@ -665,7 +694,7 @@ mod tests {
                 res.headers
                     .iter()
                     .find(|(k, _)| *k == "ETag")
-                    .map(|(_, v)| v.as_str()),
+                    .map(|(_, v)| &**v),
                 Some(etag.as_str())
             );
         }
@@ -677,7 +706,7 @@ mod tests {
             res.headers
                 .iter()
                 .find(|(k, _)| *k == "Cache-Control")
-                .map(|(_, v)| v.as_str()),
+                .map(|(_, v)| &**v),
             Some("public, max-age=60")
         );
     }
@@ -691,6 +720,68 @@ mod tests {
 
     fn file_time(secs: u64) -> SystemTime {
         UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    /// The planner (streaming path) and the in-memory server must reach the same
+    /// 200 / 206 / 304 / 416 decision for the same request, even though each
+    /// publishes its own validator (metadata hash vs content hash).
+    #[test]
+    fn planner_and_in_memory_server_agree_on_range_decisions() {
+        let content = Bytes::from_static(b"0123456789");
+        let modified = file_time(1_700_000_000);
+        let plan_etag = file_etag(content.len() as u64, Some(modified));
+        let mem_etag = generate_etag(&content);
+
+        let plan = |if_none_match: Option<&str>, if_range: Option<&str>, range: Option<&str>| {
+            plan_file(
+                "a.txt",
+                content.len() as u64,
+                Some(modified),
+                if_none_match,
+                if_range,
+                range,
+                60,
+            )
+        };
+        let mem = |if_none_match: Option<&str>, if_range: Option<&str>, range: Option<&str>| {
+            serve_static_with_range("a.txt", content.clone(), if_none_match, if_range, range, 60)
+        };
+        let content_range = |res: &Response| {
+            res.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-range"))
+                .map(|(_, v)| v.to_string())
+        };
+        let plan_content_range = |plan: &FilePlan| {
+            plan.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-range"))
+                .map(|(_, v)| v.clone())
+        };
+
+        for (label, none_match, if_range, range) in [
+            ("plain", None, None, None),
+            ("range", None, None, Some("bytes=2-5")),
+            ("suffix", None, None, Some("bytes=-3")),
+            ("unsatisfiable", None, None, Some("bytes=99-")),
+            ("malformed", None, None, Some("bytes=5-3")),
+        ] {
+            let p = plan(none_match, if_range, range);
+            let m = mem(none_match, if_range, range);
+            assert_eq!(p.status, m.status, "{label}: status");
+            assert_eq!(
+                plan_content_range(&p),
+                content_range(&m),
+                "{label}: content-range"
+            );
+        }
+
+        // Each path matches its own published validator for a 304 ...
+        assert_eq!(plan(Some(&plan_etag), None, None).status, 304);
+        assert_eq!(mem(Some(&mem_etag), None, None).status, 304);
+        // ... and a stale If-Range disables the range on both.
+        assert_eq!(plan(None, Some("\"stale\""), Some("bytes=0-1")).status, 200);
+        assert_eq!(mem(None, Some("\"stale\""), Some("bytes=0-1")).status, 200);
     }
 
     #[test]
@@ -820,5 +911,17 @@ mod tests {
         assert!(if_range_date_matches(&date, &date));
         assert!(!if_range_date_matches(&format!("W/{date}"), &date));
         assert!(!if_range_date_matches(&etag, &date));
+    }
+
+    #[test]
+    fn mime_lookup_is_case_insensitive_and_handles_unknown_extensions() {
+        assert_eq!(mime_from_extension("HTML"), "text/html; charset=utf-8");
+        assert_eq!(
+            mime_from_extension("Js"),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(mime_from_extension("woff2"), "font/woff2");
+        assert_eq!(mime_from_extension("unknown"), "application/octet-stream");
+        assert_eq!(mime_from_extension(""), "application/octet-stream");
     }
 }

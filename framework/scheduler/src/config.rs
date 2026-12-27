@@ -47,12 +47,31 @@ pub struct SchedulingConfig {
     pub round_factor: Work,
     /// Maximum queued (waiting) jobs; overflow arrivals are rejected.
     pub max_queue: usize,
+    /// How many queued jobs one admission walk may examine per pump. Bounds the
+    /// policy work `pump` does per release so a deep pile of unfittable jobs
+    /// cannot stall the engine; `admission_cursor` rotates the window so every
+    /// queued job is examined within one revolution. Larger values reduce tail
+    /// latency under load (fewer jobs deferred to later pumps) at the cost of
+    /// more work per pump. Default 32 matches the measured baseline.
+    ///
+    /// PROB-0037/PROB-0038: with queue bound 64 and a window of 32, p99 roughly
+    /// doubles vs an unbounded walk. Tune only after an owner-run A/B on
+    /// `framework/tools/admission_ab.ps1` confirms the new value improves the
+    /// serve path, not just the simulator.
+    pub admission_scan_window: usize,
     /// How long an admitted job may wait in the queue before the caller gives up
     /// and cancels it. Enforced by drivers (e.g. the Aether serve layer), not by
     /// the engine itself.
     pub max_queue_wait: Duration,
     /// Bounded decision log capacity for observability.
     pub decision_log_capacity: usize,
+    /// Optional deadline for one divisible slice (`run_slices`' `f`).
+    ///
+    /// `None` keeps the driver's contract: `f` must return quickly. When set, a
+    /// slice that overruns is dropped (cancelled) and its job cancelled, so a stuck
+    /// driver cannot hold a divisible slot forever. Enforced by drivers (the Aether
+    /// serve layer), not by the engine.
+    pub slice_timeout: Option<Duration>,
 }
 
 impl Default for SchedulingConfig {
@@ -73,8 +92,10 @@ impl Default for SchedulingConfig {
             starvation_guard: Duration::from_secs(2),
             round_factor: 4,
             max_queue: 1_024,
+            admission_scan_window: 32,
             max_queue_wait: Duration::from_secs(5),
             decision_log_capacity: 256,
+            slice_timeout: None,
         }
     }
 }

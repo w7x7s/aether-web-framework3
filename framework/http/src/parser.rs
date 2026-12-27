@@ -8,6 +8,7 @@ use crate::header::{HeaderMap, HeaderView};
 use crate::limits::ServerLimits;
 use crate::method::Method;
 use aether_core::error::AetherError;
+use aether_core::fn_profile::{Site, enter, timed};
 
 /// تمثيل مباشر وسريع لطلب HTTP يستعير شرائح الذاكرة (`&'req str`, `&'req [u8]`) مباشرة من بافر المقبس بدون أي نسخ (Zero-Copy).
 #[derive(Debug)]
@@ -343,9 +344,10 @@ fn parse_head_into<'req>(
     allow_transfer_encoding: bool,
     declared_body_ceiling: usize,
 ) -> Result<Attempt<'req>, AetherError> {
+    let _scope = enter(Site::HttpParse);
     let mut req = httparse::Request::new(slots);
 
-    let header_len = match req.parse(buf) {
+    let header_len = match timed(Site::Httparse, || req.parse(buf)) {
         Ok(status) => match status {
             httparse::Status::Complete(header_len) => header_len,
             httparse::Status::Partial => {
@@ -386,6 +388,7 @@ fn parse_head_into<'req>(
     let mut te_other = false;
     let mut host_count: usize = 0;
 
+    let _scan = enter(Site::HeaderScan);
     for h in req.headers.iter() {
         headers.push(HeaderView {
             name: h.name,
@@ -730,7 +733,7 @@ pub fn parse_request_head<'req>(
     let Some((head, header_len)) = RequestView::parse_head(buf, limits, true, usize::MAX)? else {
         return Ok(None);
     };
-    let framing = validate_framed_head(&head)?;
+    let framing = timed(Site::FramingValidate, || validate_framed_head(&head))?;
     Ok(Some(StreamingHead {
         view: RequestView::from_head(head, &[]),
         header_len,
@@ -755,7 +758,7 @@ pub fn parse_request_incremental<'req>(
     else {
         return Ok(None);
     };
-    let framing = validate_framed_head(&head)?;
+    let framing = timed(Site::FramingValidate, || validate_framed_head(&head))?;
 
     if framing == BodyFraming::None {
         return Ok(Some((RequestView::from_head(head, &[]), None, header_len)));

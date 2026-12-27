@@ -1,0 +1,2333 @@
+{
+  "tool": "digest_corpus.py",
+  "built": "2026-12-21T11:07:48Z",
+  "policy": "notes/2026-11-16-summarization-policy.md",
+  "scope": ".project-governance/digests/scope.json",
+  "sources": [
+    {
+      "path": "docs/00_framework_specification_ar.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "6565f73222a87cdf11a1985b1faec60c2dd4bb3e753534d3f5fae8386f8639fe",
+      "size": 22340.0
+    },
+    {
+      "path": "docs/00_framework_specification_en.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cfc30e49fa100b0609c1bd9be25c097074b3f38e6b164ee4ac0017bc3d8f8a35",
+      "size": 18079.0
+    },
+    {
+      "path": "docs/01_architecture_and_lifecycle.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cbf969494a82da0113a9adc9957222fe95aff801f613e87ee4991c79746edea5",
+      "size": 5404.0
+    },
+    {
+      "path": "docs/02_tcp_framing_and_buffering.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "dd70ccba623e6fbcbe1f5529c7a936edee14db7c5f5782722089674ef56449da",
+      "size": 5251.0
+    },
+    {
+      "path": "docs/03_routing_and_radix_trie.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "77357e10cc10251e0a293c84e86c7dc0a297f6551f36c2f8361c50523c85ce85",
+      "size": 3973.0
+    },
+    {
+      "path": "docs/04_security_and_rfc9112.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "9c81a3e6e6e4400cfe834e9f692e5b0936054ece4a26ce1232f6ac9910e16218",
+      "size": 17052.0
+    },
+    {
+      "path": "docs/05_request_context_and_memory.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "4a0f5ad18a635e958707f926f6b04a75e0dbb56099569be5182aa3166146a433",
+      "size": 8573.0
+    },
+    {
+      "path": "docs/06_middleware_and_performance.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "30c4bca9bfbf7074187e6fb11e6281798c626d1631cfef562a555a18209f6723",
+      "size": 2918.0
+    },
+    {
+      "path": "docs/07_limits_and_dos_mitigation.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "6babb0e1d9f6b72fec5792b8e12148316c316fa89c2d756e5ddfc1c98a1873de",
+      "size": 9425.0
+    },
+    {
+      "path": "docs/08_getting_started_and_examples.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "c436d6a8e2ca4b8d411215275e80a95d68029056f43e24f613c7ae4e6d8935b9",
+      "size": 5030.0
+    },
+    {
+      "path": "docs/09_api_reference.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1c3f320f07f4c39c1643ca60539b1375411028b8c5b707498deb8ac8117bd493",
+      "size": 45091.0
+    },
+    {
+      "path": "docs/10_competitive_engineering_report_ar.md",
+      "role": "docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "5f07a3b919d74d79715385fa9f89dd8afda6b2ddb02a58a886c1b6724cd5ac80",
+      "size": 4317.0
+    },
+    {
+      "path": "docs/10_competitive_engineering_report_en.md",
+      "role": "docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "9c32754f27e6cb6fcecc6b84f7e8f6a1a58b587d24d2fc7ccc9c2b66cda0b303",
+      "size": 2937.0
+    },
+    {
+      "path": "docs/11_migration_0_1_to_0_2.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "24dec6ef8ccf37a8a058ba93981de1970a6c58be3f8cc98f91926aaa87e6faef",
+      "size": 5650.0
+    },
+    {
+      "path": "docs/README.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "dec790a687a36a8b9a3d76c243c747952c56269cdf7bd13ef60db8006a686fe7",
+      "size": 3051.0
+    },
+    {
+      "path": "docs/USAGE_GUIDE_AR.md",
+      "role": "docs",
+      "external": false,
+      "status": "live",
+      "sha256": "bd2ebc151455015ebcacea56162a8f0e43ddaa72b3b4628c5407db6aca1d5856",
+      "size": 23010.0
+    },
+    {
+      "path": "framework/docs/ACTIX_FAIR_COMPARISON.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "e6723720fe76707965c725b59b402b9d719ab66f5665c9a1dffc8f03b19ab703",
+      "size": 14498.0
+    },
+    {
+      "path": "framework/docs/ACTIX_VS_AETHER_AXIS_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5d104b35fd5cd63bf69f24a1b367df95a2f1a6d600148425cdff3c1a57544eab",
+      "size": 11088.0
+    },
+    {
+      "path": "framework/docs/ADAPTIVE_TREE_SCHEDULING_DESIGN.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "9e2373117cb4fb69a5d5b8e6122a687d457ef2482f8140b7d0a87e962f5463e3",
+      "size": 13687.0
+    },
+    {
+      "path": "framework/docs/adr/ADR-001-algorithm-strategy.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "c2f6afee39b05090b1e41e431e32063f3d380baeffc3a59d1e94f9e81c330913",
+      "size": 6088.0
+    },
+    {
+      "path": "framework/docs/AETHER_CORE_CAPABILITIES.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "c4b28336cb2f6f09f5eceb4bff5346d9e990cd04f50bb2a9d897caab2a04ad45",
+      "size": 16484.0
+    },
+    {
+      "path": "framework/docs/ARCHITECTURAL_CHECK_AXUM_AETHER.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "65de2fe83115b8f5af637c78cdde7489a6a1241898d5df5db1eb0a4373fda292",
+      "size": 2533.0
+    },
+    {
+      "path": "framework/docs/ARCHITECTURE.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f21c419de9930fceb49dbecb4e6e8f94caf09f35e79a1f8f67a37704e6e9ad47",
+      "size": 15098.0
+    },
+    {
+      "path": "framework/docs/AXUM_ARCHITECTURAL_ANALYSIS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "4ea5e939d1b3760dccdf67b122f78547faa3213b236d3ea791ca2712b0ee65f7",
+      "size": 2123.0
+    },
+    {
+      "path": "framework/docs/BASELINE_MEASUREMENTS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "9c5f50865161e05907e67307d078794c3aa0d2f4e35051cdaf28cec4c08fe62e",
+      "size": 18620.0
+    },
+    {
+      "path": "framework/docs/BENCHMARKS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "63ccecdf7ffe54ae9ea944b2a388fc0be23ce5c35af011a14c22ed21d8c054c6",
+      "size": 27977.0
+    },
+    {
+      "path": "framework/docs/C_CPP_AND_INFRA_COMPARATIVE_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ec525341c477060244abb944a8cad80e9886407886b3ed9b5cff0829a313539f",
+      "size": 10964.0
+    },
+    {
+      "path": "framework/docs/CONSOLIDATED_FINAL_REPORT.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "a6c7a8f1b1321df67789ad1fbc1b700d8d62e6cb0030653e01ac1f28db0d784f",
+      "size": 10537.0
+    },
+    {
+      "path": "framework/docs/DEPLOYMENT.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "14708f060588cd33a81f5c579681c532b5cecac4360266fa485f503da18d01b0",
+      "size": 11112.0
+    },
+    {
+      "path": "framework/docs/DROGON_VS_AETHER_AXIS_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "bf598c744a47ab1dfb9e4f8f8ff092856891d84f0267fbb9fcb52f304eac57cf",
+      "size": 7904.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/BENCHMARK_METHODOLOGY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "d5b45c4e60608388262d197e47305927f79b5110f21d87ab99616bae3d7f183d",
+      "size": 5836.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/BENCHMARKS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "686ecad89c4358a3a8e7a857d577b1ad349d7fbc299c2d3556631bfcde0825e7",
+      "size": 4718.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/CROSS-LANGUAGE-EVALUATION.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "86f6300aff84cdb50a5cd1180f3910b62697e5f6a8157226ecf31bc58ffd8c59",
+      "size": 2954.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/DESIGN-ws-permessage-deflate.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5d0b27482b42702f7ed0b402fe14693cc4559653ff415b99dd2642c542101508",
+      "size": 5679.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/FN-PROFILE.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "0cbae66fae6e216e5fa7631accbd68e41b416db84b2f7256d9314e8eb06d5ce7",
+      "size": 5093.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/PROGRESS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "34f3013d4b2f2034cc07d01d445d42d42215069d07536806e9a498fe8fe73027",
+      "size": 77302.0
+    },
+    {
+      "path": "framework/docs/engineering-implementation/README.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "bf3ae39f373e59fca38ba227a1458275d8c706ba5ceee7cad1e594bcc73b5c34",
+      "size": 1169.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/architecture.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "92a85384f203ef697be616092cea38fa051919ac2c1790f99607ddbf735c280b",
+      "size": 2974.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/concurrency-and-scheduling.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f284202717381fac218b439ba80c23140457d763e7d89d3defda037b4b30976d",
+      "size": 1137.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/file-inventory.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8e7128457d7229c401c9a82eacbde24ad12cf25d64e85fde36c5e53d7f503721",
+      "size": 8684.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/memory-management.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "6370b887e5ecd6fd07ddef07e57014139cb6820374f359a5bfe8510b37bde0a2",
+      "size": 1675.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/middleware.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "fbeee03d0d25b4a68ec591494751ed062c69b84316fae9e1ebd57731447ae9fb",
+      "size": 992.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/networking-and-http.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ced1a9887d6f47e50d5bb8f20707e662f7f6d581f6fe214b876ec440e19b4d1a",
+      "size": 1046.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/performance-analysis.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cb213ebf5ffdd579820d437a2cc4df48b0209033b02a8cc4c1ce064a791b97fb",
+      "size": 1339.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/request-lifecycle.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e549ad4f1a732b586d61e342846b19611d250cfac1ec8fbdce71443a447a9591",
+      "size": 2257.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/routing.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "4eb64ee84fc1d8427d639cd969c2138657af6ead83acc1d2a4d084a819554fc1",
+      "size": 1116.0
+    },
+    {
+      "path": "framework/docs/engineering-research/aether/websocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "647f594efb41b04802d7873c1adf8f1a17cf0edbbf9e53c303731d03406c293b",
+      "size": 543.0
+    },
+    {
+      "path": "framework/docs/engineering-research/benchmarks/benchmark-audit.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "aa148dc0fd111d3348bfcc4ed22cb5617b2dd78da7f948364e517dc742399c13",
+      "size": 2242.0
+    },
+    {
+      "path": "framework/docs/engineering-research/benchmarks/benchmark-proposals.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "6065a41a3b972fd6624631eb5f163c0fa8f85c9161a98da1b73ee2f979903950",
+      "size": 177.0
+    },
+    {
+      "path": "framework/docs/engineering-research/benchmarks/benchmark-results.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "4ac99193f8a6df73fa2d4860f4d16ad9e6185a55a29a0212deb711047d42323b",
+      "size": 147.0
+    },
+    {
+      "path": "framework/docs/engineering-research/c-libraries/facil-cstl-08x.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f382b5cc98a59536d5d72bad19b699132c4cef218673602ef12c519414aa8876",
+      "size": 115.0
+    },
+    {
+      "path": "framework/docs/engineering-research/c-libraries/facil-io-07x.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "3233af92ce8b6c6e7411a81514c8a6eeee5ee8a1f517a9f14373eb97061802b8",
+      "size": 124.0
+    },
+    {
+      "path": "framework/docs/engineering-research/c-libraries/facil-io.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e17c74302e4f8914567087a37b8420b0133662724e56c6780342f17e45a17b42",
+      "size": 2424.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/architecture.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "a2cde31e8d20fb6d6092b4a1758eb7ebba554651fc9057facbb65fdd348c5517",
+      "size": 467.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/concurrency-and-scheduling.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8b926c0b866d71ca45ea1bac3fafc3570b8b8241b271ec6accb808e46aa317f0",
+      "size": 481.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/cross-framework-axis-comparison.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "238fd1a949e6d8d1142ec834768cb00231f0ae5410a83b0cd30151bf08bf63ce",
+      "size": 3502.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/developer-experience.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "18bedd35c194ce5074e2bde60044a01431fe6137c9ef60781f45c5ade21c582b",
+      "size": 475.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/hotpath-deep-dive-rust.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "39a730802ed0a45c50b6a0ac1eacf493368f866d7860e7f85f71895e72684a93",
+      "size": 3320.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/http-and-networking.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8396684b7b8d864fa407bee59aa74a842495b505b3ab70c9b0b9fa923d4d6af6",
+      "size": 474.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/memory-and-allocation.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "685fbf69aed8fc0687e33aa3b4241843548a5ed0288a9adbe976d7c21d857c5d",
+      "size": 476.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/middleware.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e1a00489284b4e13f1171996e3cdfd34ae3169a496864a9a9af7ca2ddb151f93",
+      "size": 465.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/routing.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "91dc926098d49d69c936459bbb070d294c83a2095ce89777279b4d7ff8ecf214",
+      "size": 462.0
+    },
+    {
+      "path": "framework/docs/engineering-research/comparisons/websocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "3d47b51bbae01184dffff836bff9064e6b925e2733620c48bada80354028a5c5",
+      "size": 464.0
+    },
+    {
+      "path": "framework/docs/engineering-research/cpp-frameworks/cinatra.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "d3aa868ceb95be85add3cdffcbdce58106f59d54efbfd630bbdfb2505206dee9",
+      "size": 3095.0
+    },
+    {
+      "path": "framework/docs/engineering-research/cpp-frameworks/drogon.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5e4a64a9700e75a3ce3a10bb3d23ad8203f3103c773288927a9d390d2b6f5ae5",
+      "size": 2964.0
+    },
+    {
+      "path": "framework/docs/engineering-research/cpp-frameworks/oatpp.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1813da3f04d26535740c6b480f84d5618c9b4826994793a12ceaa1eaecfd7ba1",
+      "size": 1846.0
+    },
+    {
+      "path": "framework/docs/engineering-research/cpp-frameworks/uwebsockets.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "a668c58489e07451f25324e1f977eb6cac89f209b21b602408057157ad35f09a",
+      "size": 2946.0
+    },
+    {
+      "path": "framework/docs/engineering-research/EXECUTIVE_SUMMARY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "521222034ff986302d06aecf69894c21eb6af990b7b3d1afea0bd073cea21d35",
+      "size": 2869.0
+    },
+    {
+      "path": "framework/docs/engineering-research/findings/confirmed-issues.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f22fbc0ea27c2b0de4acd353058e5372e1a1ade5d8d6849361e5782d3334fb8f",
+      "size": 1730.0
+    },
+    {
+      "path": "framework/docs/engineering-research/findings/cross-framework-insights.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "a9d2496833cee546f3426b08ec9191d25b2b3490e505c239e7ca06d93e6a9a27",
+      "size": 1425.0
+    },
+    {
+      "path": "framework/docs/engineering-research/findings/findings-register.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "6ebf1a44d18b116cc48cef8c09af1329cbaa394458963d06a81898b76c25e50b",
+      "size": 15481.0
+    },
+    {
+      "path": "framework/docs/engineering-research/findings/id-namespaces.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "922cb09b85f6cdec0723612fb46aca3e2456045fa2d897e778a1652282cb55ff",
+      "size": 2413.0
+    },
+    {
+      "path": "framework/docs/engineering-research/findings/potential-issues.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f29db3c1ec618ac7c76bb1a82be704922c7b80be0c7f7eb4469c12dd6024bd4a",
+      "size": 1150.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-architecture.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ddc5e4b992d9bc644376a45d6de930bc8aa353169508deae4ba2712de5df6505",
+      "size": 6124.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-concurrency-and-scheduling.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8b2d12d7f5a5ea37d72ffcdd52d7b604d4a0841e5cef3687a3fffb63716d0cf6",
+      "size": 4782.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-memory-management.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "0b29812088980fd5458656dd3d4f3e6215ae6c9e4e793832b71d2143a7b93153",
+      "size": 6530.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-middleware.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "b4bbf0b6ac03f1ff2db03fbe4f70caf32c0f792f39ea5b8e14b0e2b78edef463",
+      "size": 4648.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-networking-and-http.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "2e3d4bf6bfd279c3b0cf6cd0430d939f54015e8b16702af7d6181e85ffffd74c",
+      "size": 5641.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-performance-analysis.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "39ddeebb5a0be666165c27a0c0302f2775d0519018a3c3bf8f2e588f31cd2192",
+      "size": 3752.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-request-lifecycle.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "226aea9d548064e70abb182137206b121e336c8b7d3b3e5dfd5008ddb421b961",
+      "size": 8282.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-routing.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "d3d1cbc79d9a51f0d1f5614abc84b1486ffc075c44420e85512b75b911ce775a",
+      "size": 4795.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-aether-websocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8d55c8196561e267394c0b4f5b6843505f21f08c472af2c22a2c93dc5d9a5d90",
+      "size": 3197.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-benchmarks-benchmark-audit.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ff744c0610333c00c043d9d1da9e9a257e3561f86316f549a42f52f5b1923a6a",
+      "size": 3814.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-benchmarks-benchmark-proposals.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "32b15876e6639e8898adcd4b9c7ac23a4c83b5d32d9c3679239e54b093e2bf39",
+      "size": 7734.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-benchmarks-benchmark-results.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ff1f62ae0ebbb3a214862d0cf64faaceee6993a67422c06dac69b21f59925b1e",
+      "size": 2661.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-c-libraries-facil-cstl-08x.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "233cefed792b4e9a7d1ce9d2c05200c28ac5ecbeb7b3b55d77ebd013349a3c71",
+      "size": 3160.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-c-libraries-facil-io-07x.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "31298b81bf7c029581bb03c451bea3289119e98ae596e1d6fdabf832987ccbb3",
+      "size": 3074.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-c-libraries-facil-io.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "b5dd393761914f79a2e8715e5ab13041e9693af601f22dc1ff15b04d0643fbf1",
+      "size": 1414.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-common-architectures-across-frameworks.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "298872d111d076b37fc299e929c8f30bd336bb9ac8812744ed2709e4adea9521",
+      "size": 14765.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparison-gaps.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "84d0ace724fc8cf8f88f7c4c0dc8c198856c3ce0aa42eb2fdd329f001b5c71dd",
+      "size": 16337.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-architecture.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "806c9181a4d34e0af30441b27b520348249e81687a13b57ac26931444bf7f306",
+      "size": 4344.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-concurrency-and-scheduling.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "d9288a5c5b127c2f60f69d1c8699870398f3bec8cddf2a064aeb6fe95a6b54e0",
+      "size": 3623.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-developer-experience.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "4f2a01ad6e838b93b8afca27233a99ad647db5761e4655f24c995a450ba3d05b",
+      "size": 3068.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-http-and-networking.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "a78f3890a43ff374ea72c897c8ad49fc2649d7b8c65e9db802d7d955c6d1ff83",
+      "size": 3986.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-memory-and-allocation.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "d24212a35c4256df1b1ae3af3abe31c4bdf91a4c16977e48be255a6406612974",
+      "size": 3583.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-middleware.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "60f3b686d8cf02205011be5c00e1290fba176fe0aaa9e43ada40fe4d722a37f4",
+      "size": 2941.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-routing.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "fcaa905554be75484aa2ba806f8e2a5f8ddd59cbfc3df9852e9f74685c952086",
+      "size": 2494.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-comparisons-websocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "80a04f21deb2942c026891093dcadcf09678e540f06bb35c8142bd303b5e3faf",
+      "size": 2167.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-cpp-frameworks-cinatra.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "fcc8d772a7e6fb3f926ec0b183e956ecbd8b8766b61e84af88bb673094c4876e",
+      "size": 1547.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-cpp-frameworks-drogon.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cd64659bd6d01e161d1381a9a65448a937cfa636ee5d0121cc57c6bc59bb3d7d",
+      "size": 2718.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-cpp-frameworks-oatpp.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "9d8800e3e4e6990a973e6f2b5ad8c2af17e632a5e9c262cb368ef8dffcf231a7",
+      "size": 2142.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-cpp-frameworks-uwebsockets.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ca6ecd17e2259f12d79971a0537e146869e4c16b0c66cb0c490efbc8731b81ae",
+      "size": 2636.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-EXECUTIVE_SUMMARY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "419dca4319533bd515e5cdfbf62cef1c32349d03de6c9ad258adad79d46f3d4c",
+      "size": 5197.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-aether-confirmed.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e1a73cebaba89189b4844fa33e14d238c7d64be424def82e415f20b55962db89",
+      "size": 11868.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-confirmed-issues.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "837dae2c011ce1a99975239e75a52d5719f62d0794a2778ae4117e3435d8246d",
+      "size": 23189.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-cross-framework-insights.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1c406a0ca79c1df99085760c785519691dd2fa03bb2bb3e44ed7dc56f91d6f54",
+      "size": 7248.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-findings-register.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "0cffd3740966308ae1c940e11bd2303ead13b49a4083af6f3ae9ad1e1e73a5be",
+      "size": 4563.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-potential-issues.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "decabe1f91449fdcad37d23a7eb307c043f863bfd954bd4e6cb2e9ce48cd0cd8",
+      "size": 8983.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-findings-strong-confirmed.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "51430bbee61cb4c64a0292a55bd848bf5882a4afc51d87d93e592cbeaff9981a",
+      "size": 10313.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-learning-cross-framework.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "392d37cb41983db61b95d72a5041f229415f46930c117df7570441ebb74f9ccf",
+      "size": 15925.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-README.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1c912f4a4ed7a368f53a965b2d34b194cc154c230702801b31364b30b2e99711",
+      "size": 3213.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-recommendations-alternative-designs.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "edd3aaadd17fc3495ba28bf350beaf96a59f312e9286ac58340458068dcb6973",
+      "size": 7972.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-recommendations-improvement-roadmap.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e0de7f2811529d98f4647778c523aed1e2282305378db076afcceb23ea272e07",
+      "size": 11277.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-recommendations-prioritization.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5ff0bc731eaf59adec2ff6f511f0cfb692296351e86bc1c92ac21cbad78d2b89",
+      "size": 5074.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-recommendations-validation-strategy.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1b47bba834833a98d192b584a05b47b12e5ac0aceea643f4f0633ac432c068c4",
+      "size": 10518.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-RESEARCH_INDEX.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "abd67e3713412d25bc7c9bef3c00738bc81c0992fe9f810be56a2cfa8258dc16",
+      "size": 7318.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-RESEARCH_PROGRESS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "b0d1084e96e2173ab3af6a3691fd5072e1f50b9b07c06ca81c7e18f7929d8208",
+      "size": 8727.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-actix-web.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "18e716b623b4d46d734a15962b8a081d92ef460b18e15fb3f25788944682e75b",
+      "size": 4966.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-axum.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "b934b7352de2157cc09cae0d106274a77532f050581818ccf3a4f7a70de96607",
+      "size": 5027.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-hyper-tokio-tower.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "28d07cda19819dd0d767632aa3e1a1f848acebb1d6352301a2d8460ab0d9435e",
+      "size": 3369.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-ntex.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ce1b1413bfe63fb8701bc89701d5d248a27bd60c65dedeac47c9ece2865f3b4b",
+      "size": 2739.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-rocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5a934de0e9ccdccecd77522454e4d85995ef601178b00c1734696c486c3e6474",
+      "size": 2187.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-rust-frameworks-xitca-web.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e3caf86262331a98fea494b025065747ba243d6c47dd39c4a61b3118a75766d3",
+      "size": 3426.0
+    },
+    {
+      "path": "framework/docs/engineering-research/hamza-strategic-redesign-roadmap.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "dd79e7e378504f3913446fb3030c0bc830abea22939d812c1973f42144ca09d6",
+      "size": 14964.0
+    },
+    {
+      "path": "framework/docs/engineering-research/README.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5bb90bd1524df6db91591539db016dee2335da3e367b5019d8f656c5d7e6562d",
+      "size": 2325.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/alternative-designs.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "b5a11f5f330fa063246e52efe2477eb0ab10d6ce82ee224c25fdd614ec6182b4",
+      "size": 99.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/design-borrowed-params-gat.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1dbb9856a1cbfb96f87b6404290b0f8142598776f5a569eec2b0678e70e996da",
+      "size": 2717.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/design-perf-001-http-001.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "702e8cdd7c91485adaf27e4afef7b41eb94f75590c886fcdc48a7c23ff7b1ffe",
+      "size": 1626.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/design-perf-002-003-perf-004-arch-003.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "3bffaf5468ee0a3a0485c38b2f3c47c92b4b9e5a2af0c575603ef5dfd3c323dd",
+      "size": 2445.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/improvement-roadmap.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "de45ae39b4abfcd90692fe48936d027716d93228fe8c074e351906e29d9caede",
+      "size": 221.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/master-redesign-plan.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "973258e081287919ec70a9daad639b3805438308f61587a0d0225a604e2dd548",
+      "size": 6480.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/next-implementation-design.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "4f08932fa525c2b64cc99147f0fdf4e772db93c5946b2a05d489b74c79d7a306",
+      "size": 3009.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/prioritization.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "e50164c3e8151b265260fdf992e94e6e15add45761f5ffee8216f9e78315226f",
+      "size": 116.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/README.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1e3d2953ea3813c44fe8065e88a5ec13c2069e8ab3b7f2339219047e5a6ae5f2",
+      "size": 365.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/roadmap.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "12a64c1ed2592487d3039b737953ba5695055adcc6342419a12296a741b74ab7",
+      "size": 2931.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/strategic-redesign-roadmap.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cf8d2a269624cadd35d15e2b53f1d8c5cf7028b043e2ed088ec2861b563f5c1c",
+      "size": 10671.0
+    },
+    {
+      "path": "framework/docs/engineering-research/recommendations/validation-strategy.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "63dd0a4b83b9867331f704a9f754ab18152b39a5859fd9917ba72da034b0c7aa",
+      "size": 202.0
+    },
+    {
+      "path": "framework/docs/engineering-research/RESEARCH_INDEX.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5bf820af856d28f80e97bbad9139da9af6865aff00e0a21c4722c942d625c693",
+      "size": 4053.0
+    },
+    {
+      "path": "framework/docs/engineering-research/RESEARCH_PROGRESS.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "21ed665dda63710c0b04559bfb1ecc3abf5f0717b549f770502e5b6617ab5d36",
+      "size": 4856.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/actix-web.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "1a7e77637f6fdacfbd98bbde960d2f1fd60f5ccbd09d5c59827298182f9b4fc0",
+      "size": 4433.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/axum.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "64a3c79284ffd1d12f12491fe2feb777a7dae1d3f3fd7842dc5cc49c62fe1040",
+      "size": 2889.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/hyper-tokio-tower.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "603dae22102ad043c68df7c3ff8c00577f7efe12ad08ada4a628845aee7e7b08",
+      "size": 2119.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/ntex.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "a72e3f6ee8019b33fcd468db77a5a05538db55626d64d8280fab3e4e1a6911a3",
+      "size": 3540.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/rocket.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "8677afaa2af695d8b09497e0348806fff41f61b3e468e2eb48212a6ee61ccac6",
+      "size": 3248.0
+    },
+    {
+      "path": "framework/docs/engineering-research/rust-frameworks/xitca-web.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "a00345fe6abc27b17c930cf7dc59facf977eee573fb37a5d764aaa694a10787d",
+      "size": 2391.0
+    },
+    {
+      "path": "framework/docs/ERROR_HANDLING_GUIDE_AR.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "56044df25be8530b21139109078499ce5a37aec6db1254221d07c2abbf3f45c6",
+      "size": 20416.0
+    },
+    {
+      "path": "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cb503de2cd3c9843d437d6b6d1dfb528b05bf2979970b4295191d8bddf1c0ef2",
+      "size": 158861.0
+    },
+    {
+      "path": "framework/docs/FINAL_REPORT.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "1a6b433903a21cb980e52a1451c0056197f581223a19827373271554c6dffa32",
+      "size": 18092.0
+    },
+    {
+      "path": "framework/docs/FRAMEWORK_COMPARATIVE_STUDY_RUST.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "3f35cbd4da596a52877beee2f20d5e184620a57ee8a255ef76ac31ae3bab898d",
+      "size": 12512.0
+    },
+    {
+      "path": "framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "cd57d36c30028a18417624d3658d91d6aa16b21e81557fca0718ffe45f6ee6a2",
+      "size": 73009.0
+    },
+    {
+      "path": "framework/docs/GETTING_STARTED_AR.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "f8e2318ccfc8a0612464955e94e8419f92c9d412e33b16c946479400be57b6b9",
+      "size": 27087.0
+    },
+    {
+      "path": "framework/docs/NTEX_VS_AETHER_AXIS_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "c7461de2f1ce779569a4649ea6de800af0e47f89405c2ab516d6a4416fe3a6ba",
+      "size": 9807.0
+    },
+    {
+      "path": "framework/docs/OWNER_AB_MEASUREMENT_RUNBOOK.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "5df142d69ecf92b925ea4a93ce3e7c798ed8a154263ff49b13c93c77ce8ae926",
+      "size": 5404.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/BASELINE-2026-10-19.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "96453135ad39432ac8250b6c7d0a80d55aaa4ab9323ad1974369cb1948340572",
+      "size": 18042.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/BASELINE-2026-10-20-SCHED-ROTATION.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "2b184fe3883d03c444c93a568beefd1bc6cacda5e8f6d727e514b21bbd7a38a2",
+      "size": 9600.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/bench-accurate-2026-10-19-session5-healthy.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "c8bbfaabd0294ee512b3dff645322658f469be86b5ff888fa8c0f82e90d03fb4",
+      "size": 1741.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/bench-accurate-2026-10-19.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "6906ccf79ea7651201f54185872d2419bfd1c5aa92ebd696fbdcc8359e1663d5",
+      "size": 1749.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/bench-after-datecache-2026-10-19-session2-noisystate.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "5148d52109ff7634826f930f050ce31faf43e68be75df1be1b2d99575ac6d415",
+      "size": 1740.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/bench-stageA-2026-10-19-session3.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "ed5d78d3599753c0e22b113dd47b8aec1066893920a470e14ba373589b70d8c4",
+      "size": 1740.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/code-hashes-2026-10-19.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "7ac707206ba34af8bb2ae5cd62a3d7d0b4f8af8faa083c7b0e3ea05f7a39c8b5",
+      "size": 1842.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/code-hashes-2026-10-20.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "508dc083435673221c7d7bcf958acf4e077cf0b4aa14d2bdc06d059b3961b282",
+      "size": 591.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/after_ladder.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "5dc70f39be1db405b6198363deab5a63672834d6e23e2d2ad1cb5931ca6d6876",
+      "size": 2950.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/after_ladder_256x8.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "f2e2240371caae0ae5df51d6b153ac41b925d2face9d6fc3e6c2fe85bfeb0c03",
+      "size": 1234.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/after_ladder_tight.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "120b59470d372f7333bc578c9463406123bc3e75e7a5c1b38bf4a7c2d8c4b8bc",
+      "size": 1979.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/after_pump_cost.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "e432e4f635d1ded5fda9a4d238d6cece2797c69d6341db0b425feb0dea99d9f7",
+      "size": 1079.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/after_trace.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "f193305cfcee37e4892f902b1f777c7c18c6932f9df444707e6eb97904c789fe",
+      "size": 41718.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/before_pump_cost.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "501e66568fe8018c5c157efb697b06b6a0778c41c049f4cfdb164803d5b2628a",
+      "size": 1086.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/before_trace.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "8eaf0a3fcacb4c0e3e239e40ae7fe3842ac29c66c6a0d1891d6fd5e74c015e78",
+      "size": 41374.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run1.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "c47d3abf9fbbbdef837896347d44a518ee256ac3ea8c19d629503720c06717a3",
+      "size": 4497.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run2_controls.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "bbbcb8c41e5a4259fe38128a85dc54edbd52b66d1bc03d39f54087962451c420",
+      "size": 3302.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run3_sites.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "4cba44b58dc94589f69f171526a1fc5863d4ebaea65e802a5e3a9c2275da0cbc",
+      "size": 4065.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run4_pacer_control.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "d1f36165a475dfe0698dc1820c2dcb9affb6c674b12eba1912ce576ce13159b3",
+      "size": 5542.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run5_paced_fixed.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "89515a7236048414a19fb31c48fac88e87ac4a625df841cc599c5efffed80b97",
+      "size": 6001.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/run6_repeats.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "2d5a7dc4b39693d39b53862e1bf56aa1cde34d2522629e4c02f86d863d5258e9",
+      "size": 1937.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/suite-2026-10-20-precommit.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "7f0c06c83a03b74dede78ac270cf27f1e96139d8948cbc758205731caddfe0aa",
+      "size": 29406.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/lock-split-2026-10-20/SUMMARY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "89dfc298757251d05951ea925ca7b6eaf05dbb767fabf299103e96e2588fea38",
+      "size": 6991.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/sweep-concurrency-2026-10-19-session3.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "959abc22224ac0598e0dbe8ee11c2652d696bf05b415c08bb587af48c5ae49de",
+      "size": 608.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/sweep-concurrency-refined-2026-10-19-session4.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "9b174a2a3ac7cddb98c033c13e6687c1b0e8ecb9d0a68723abb8771181f66b99",
+      "size": 1200.0
+    },
+    {
+      "path": "framework/docs/perf-baseline/wire-diff-2026-10-19-session5.txt",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "19664034c7249cb8d45793fd7726fb1b24f319ba8f0494c524642f58edf40b7a",
+      "size": 3530.0
+    },
+    {
+      "path": "framework/docs/PRODUCTION_READINESS_REPORT.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "67d23c3d0d249ab2d71c145f4a7fe4564fcfca74bbc751ce6202ea4f4efbf156",
+      "size": 195015.0
+    },
+    {
+      "path": "framework/docs/ROCKET_VS_AETHER_AXIS_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ee04b051034753f42b189e1172f1169b711ffacbcfb2086856656f895498b0eb",
+      "size": 7634.0
+    },
+    {
+      "path": "framework/docs/SCHEDULING_COMPARISON.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "dated",
+      "sha256": "a63918f07286793ee00c73d776de9ec36027bec8fc7b963cad50f80a70fb55ac",
+      "size": 38562.0
+    },
+    {
+      "path": "framework/docs/USER_GUIDE_AR.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "7fff526938cf170af7dfc15d83f6ce30e1e94d15dfb68defb2687aefffe80265",
+      "size": 20556.0
+    },
+    {
+      "path": "framework/docs/XITCA_VS_AETHER_AXIS_STUDY.md",
+      "role": "framework-docs",
+      "external": false,
+      "status": "live",
+      "sha256": "ece4088a26d0886bc53a9eadb85f28e19dd03ef8df4dd5f7a0996b4bafd2e9bd",
+      "size": 9026.0
+    },
+    {
+      "path": "framework/README.md",
+      "role": "framework-readme",
+      "external": false,
+      "status": "live",
+      "sha256": "c44cf92d19b29fa53c4b3e2e53e26729f0f2f91e230766fe2ec9890ee633c5cc",
+      "size": 41503.0
+    },
+    {
+      "path": "AGENTS.md",
+      "role": "repo-root",
+      "external": false,
+      "status": "live",
+      "sha256": "5c08cf5833c768ed4d4fbcd69ac6d7543311a772c20301c0fa495037129ae145",
+      "size": 1968.0
+    },
+    {
+      "path": "README.md",
+      "role": "repo-root",
+      "external": false,
+      "status": "live",
+      "sha256": "d7610f029f121d604f6a485b1d23535247f2c08eb7c3980e7d27c5fe664b73b7",
+      "size": 4083.0
+    },
+    {
+      "path": ".project-governance/CHECKLISTS.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "ef5774b9badbc403c9ff6a0fe3f4a4894d82b8bf6bad6c6537b8885cdf620b3a",
+      "size": 1383.0
+    },
+    {
+      "path": ".project-governance/OWNER_PROFILE.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "63971fa7e03014e7418517e4320ad5e0be5d8cb509d29be6ffbfef68982f6f83",
+      "size": 971.0
+    },
+    {
+      "path": ".project-governance/OWNER_VISION.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "bc2d41bbf60a4b236b1750f64c0b780898dbfed2e55b6ad4055ff417802ae544",
+      "size": 17303.0
+    },
+    {
+      "path": ".project-governance/PROJECT_MAP.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "7652b190f1237b9bf3017b3ae86331be0cfadb58bf77119112a9ceb7a16e1132",
+      "size": 27164.0
+    },
+    {
+      "path": ".project-governance/SYSTEM_PROMPT.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "2305bed7f62190897748458c8fb2b66ce86755d3433531fab59b127099ee6973",
+      "size": 17024.0
+    },
+    {
+      "path": ".project-governance/TASK_SPLIT.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "1e2995cbc5f9700da361aa672a1ec4c82c251d8b6d0ea1e1dad68e7f3bf398bf",
+      "size": 1088.0
+    },
+    {
+      "path": ".project-governance/TRACK_INDEX.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "3cc674c8e39482d6780e72adf383a3852c14fd5349bb04dbbdccb2ff78e45a35",
+      "size": 64179.0
+    },
+    {
+      "path": ".project-governance/WISDOM.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "f246917e28646e5ef4b37888eee605173bddabded995b2e7292653bd5b509135",
+      "size": 12880.0
+    },
+    {
+      "path": ".project-governance/WORKING_CONTEXT.md",
+      "role": "governance",
+      "external": false,
+      "status": "live",
+      "sha256": "47c5357f8032eeb5f93b09bc86154107ac600443a7bd5098fe3db771d284cb94",
+      "size": 40405.0
+    },
+    {
+      "path": ".project-governance/notes/2026-10-20-chat-paste.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "322fc2ccaa6d9a5d24024976d48ed056893643591f8f80e8978bca2d6d205775",
+      "size": 32565.0
+    },
+    {
+      "path": ".project-governance/notes/2026-10-21-improvement-register.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "38fd9a597482109fde9550c81bef27c530d30550aefbb5dac71456eb7ed46539",
+      "size": 1267273.0
+    },
+    {
+      "path": ".project-governance/notes/2026-10-26-remediation-roadmap.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "67a58a585e19e8574ad27a57f9e3f74f97eed30542902fe5a8ed9b185ba9e65f",
+      "size": 145233.0
+    },
+    {
+      "path": ".project-governance/notes/2026-10-29-track-100-streaming-request-body-design.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "39122b7c6b1a30387f918924912456845ca185e66b1fadbc89612644ee12a961",
+      "size": 4688.0
+    },
+    {
+      "path": ".project-governance/notes/2026-10-29-track-98-threat-note.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "e133b04fdd044d6e4b6040667b07850745784ce45403cc9fc91f53d16d35378c",
+      "size": 9309.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-05-native-code-boundary-policy.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "74c647374554e7255b6a7afdeebdd1a6870c6210cbf38b6c5160df5f97f7d807",
+      "size": 3125.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-05-principal-directive-ranked-audit.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "ea0b3e6b8a2aa20b9663cb066105e2d6d18ccdffbba75fc58f58dc94d0c05eb5",
+      "size": 10007.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-13-doc-language-report.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "dated",
+      "sha256": "34f1c53454c34295ecd6a92829865ab9984f580899a19ebb98cc6c4022614368",
+      "size": 7585.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-14-cpu-sampling-protocol.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "ff05c51cbc2c439dc7498ac77acbc0ce01b20006aeb2a808e9c85481ab884bfc",
+      "size": 7770.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-16-census-and-retention.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "dated",
+      "sha256": "242282ade6ec74c0e89d3ff070be3999eb3edb53766d749daa2a9019543ff29d",
+      "size": 3527.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-16-summarization-policy.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "11b8da5e39b00ef5acd40379a73af3f7e7a44b461719a74010e2c0414b83799e",
+      "size": 13306.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-22-prob0012-linux-verification-checklist.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "dated",
+      "sha256": "cb1bb117641a524167310f3b14dba2b8b60fbd3903184be27ec41e65ae5730bd",
+      "size": 3370.0
+    },
+    {
+      "path": ".project-governance/notes/2026-11-22-prob0037-0038-owner-measurement-runbook.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "f0928c9975df9d3127805f36df92160d7c2a93340a1935cc371150146ad3c5aa",
+      "size": 7389.0
+    },
+    {
+      "path": ".project-governance/notes/2026-12-05-release-candidate-summary.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "622ada87e511a0cf856b7d2e52124bc86913cda1e1fbbd1a267ceaa074cf8e84",
+      "size": 24708.0
+    },
+    {
+      "path": ".project-governance/notes/2026-12-18-thread-per-core-experiment-design.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "b3698b08de402bb24e1169ec37f34d076ebee1e8c7b37b5da914bef2ff9dd60b",
+      "size": 3326.0
+    },
+    {
+      "path": ".project-governance/notes/2026-12-19-engineering-status.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "d8586234aa456d0f15d3bb248fe3f96fe3517aec58ea76a4fe9a99e5c685b5c5",
+      "size": 11305.0
+    },
+    {
+      "path": ".project-governance/notes/README.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "df32c619623d0c2f6f44147984e4d4fa3c64476b6fc22dc752b1e12d775d2d12",
+      "size": 482.0
+    },
+    {
+      "path": ".project-governance/notes/skills-recurring.md",
+      "role": "governance-notes",
+      "external": false,
+      "status": "live",
+      "sha256": "11b08abee83c3e5a3e95869cad0d46fd0242af32d2c3b9a21d2f001fdab938ea",
+      "size": 514.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/decision.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "6c2613e455b6f0084b8cc84b2c480156391ad9a7a558d6ec1fe8126b6476b4c0",
+      "size": 3488.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/opinions/architect.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "b1ae9dc56466704e36d333cec67b555bf96477bbcc7a1b13d60eb8f2917f9cc0",
+      "size": 8135.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/opinions/critic.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "4a9fa515027fe1ceb4ff1ee892f9e0d211131ff3672319f2c0928147eb557403",
+      "size": 5325.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/opinions/pragmatist.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "ec0e0202a8ef7ff3817679bcb3c95155d9e1d13990cbe74ee051a4497c5c4785",
+      "size": 7394.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/question.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "848ede3e6006448676de316f3a782ab76343f08075288109e4e5b0c1e8c78925",
+      "size": 1578.0
+    },
+    {
+      "path": ".project-governance/agent-team/consults/20261116-184723-ec8dc1/synthesis.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "fac1212e9251dc1f23b80728f4a8252f9852f019ee362fcaed01b354ac76302d",
+      "size": 8265.0
+    },
+    {
+      "path": ".project-governance/agent-team/HANDOFF.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "8761899dc7d3ddb2f4f43cd7f7028e691bc6210b1807c60566a75fb208747751",
+      "size": 14767.0
+    },
+    {
+      "path": ".project-governance/agent-team/README.md",
+      "role": "agent-team",
+      "external": false,
+      "status": "live",
+      "sha256": "7665c35ecd174e35c63d7b955f07694517934afe2854ac441a52669743dd4f28",
+      "size": 11916.0
+    },
+    {
+      "path": ".project-governance/agent-team/jobs/digest.md",
+      "role": "agent-team-digest",
+      "external": false,
+      "status": "live",
+      "sha256": "bf6b3775e4a9d4f38a7a04d7ae6172f473aa2cbdce62e1718716a4f860c7ad05",
+      "size": 4025.0
+    },
+    {
+      "path": "C:/tmp/profgen/_fz_v2_backup.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "f86f36ae661d49191b8f68fcb7548cbd32a895a1a6f7eff3a603ef30ff62b7b5",
+      "size": 17264.0
+    },
+    {
+      "path": "C:/tmp/profgen/_h.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "a0c3dd36c3386d8474fd8ae007861f235c7402cf23a80629a7328c687e76d197",
+      "size": 22.0
+    },
+    {
+      "path": "C:/tmp/profgen/_review_raw.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "ef2e58e5a0adc529304c730a3d2417a0c83c13cdf1442755646c9fac43e0af20",
+      "size": 14651.0
+    },
+    {
+      "path": "C:/tmp/profgen/_wtest.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "f2ca1bb6c7e907d06dafe4687e579fce76b37e4e93b7605022da52e6ccc26fd2",
+      "size": 5.0
+    },
+    {
+      "path": "C:/tmp/profgen/count.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "5904c93073387f898f4f339094d4bad7043b6440519debb01b2867939661ded2",
+      "size": 3.0
+    },
+    {
+      "path": "C:/tmp/profgen/design_noise_control.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "249c2c5fcfe505b5986941f21d9f93da9e6a7bdc041d4c290c36297fb64e64d6",
+      "size": 23092.0
+    },
+    {
+      "path": "C:/tmp/profgen/design_pair_round.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "757296d6479df70b01e5a9cbdd241c81718822813c0205275b0f27b22005756a",
+      "size": 19918.0
+    },
+    {
+      "path": "C:/tmp/profgen/expect.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "b808daea0f225957b3cddad9d5e33cb8dd4da1dbfc1d764e291f8d2e9fa4f857",
+      "size": 20.0
+    },
+    {
+      "path": "C:/tmp/profgen/FREEZE_PRERUN_2026-11-15.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "8f184d5200f93d8b6d4146ba5ced5064b0bfa9c78ed3f57416d5b1175ac28507",
+      "size": 21742.0
+    },
+    {
+      "path": "C:/tmp/profgen/MANIFEST.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "eaa7382b2da5cc5e0e68995258ee01e69001b22e80cf46170d8d4ced4d89c8d5",
+      "size": 16596.0
+    },
+    {
+      "path": "C:/tmp/profgen/PAIR_MANIFEST.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "15b02305360255433d8ce9ac877ee3a546ddcf4105ad1e752f87b29670eef620",
+      "size": 28021.0
+    },
+    {
+      "path": "C:/tmp/profgen/report_final.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "7dd6e9a16eb8beb4bda7436cd08b7f721034df0bac789f9a9928af44c0046998",
+      "size": 10847.0
+    },
+    {
+      "path": "C:/tmp/profgen/report_final_part1.txt",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "c200c10fa1d87add44b5d93c501b07c89260521ce6811b649fe09f72618b4177",
+      "size": 1686.0
+    },
+    {
+      "path": "C:/tmp/profgen/review_2026-11-15_design_and_provenance.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "540ee563592d774d4639778854b4e66c1f08d157e83bf5a4a595f3fcf89a76bb",
+      "size": 26746.0
+    },
+    {
+      "path": "C:/tmp/profgen/review_2026-11-15_tools_prerun.md",
+      "role": "external-profgen",
+      "external": true,
+      "status": "external",
+      "sha256": "3ddaf135afb1c3d5a619de0624f9407599d8c1cb5c7b7c19e06cad1b1e0cf0ad",
+      "size": 32401.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "5b6d1c6c4d28007db034ac2902d07276d4973937eaee054c56f7cc580e9c0956",
+      "size": 31608.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v2.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "8dc1e9f0c35a2c1f4d74518aa992b9c028461b7c22673cf3df086d11b38b1a6b",
+      "size": 65754.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v3.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "d46e4b85975d58d1f693e13d2afe6f1c515261f0ddfbf03303d6fbf599ab7a34",
+      "size": 81416.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v31.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "1f177d4c98e106553f4598e4b4521c1aa87321f76183eed40d2ad2332d7c8110",
+      "size": 97948.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v32.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "7c6f95a5fd0fddd5c58730f12b4734175c4406acc373a386be9b206be7cbb34c",
+      "size": 108773.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v33.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "37379f5cfdcf895ead4cc65c320f737d7dc490b706eaeeee22920af4b2958b3f",
+      "size": 112237.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/design_causal_364_v34.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "bafce148a2375a3930b8109761a678b901e70b0f12649bb8cd0e56df86b17425",
+      "size": 121135.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/review_causal_364.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "732f230890a5cdb16a54d7ea7120e9b2fcd1e66594791e52e4afca2e1e948f80",
+      "size": 25499.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/review_causal_364_v31.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "8af70f9a93239e8a3d70e8a0d679e022b4e44beff83f1c789d033b0242feee95",
+      "size": 22958.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/review_causal_364_v32.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "662e998b0426515cf2ce5f887d96203234786b4f13ec41a88e0caf54d4c334ce",
+      "size": 15072.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/review_causal_364_v33.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "e47dfdc14a47255dd1719c359af016620bc3ba7e09bd2e496b20c7e46c69da65",
+      "size": 20466.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v2.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "8cdbda7bcd0cc8b1918e88f2e8e89719103800d4e73f6e9b11548c3645e8906d",
+      "size": 17019.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v3.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "2640273666a813941a8ec71f2ac765ad8d4af6a7233b4ce4dee658be56390745",
+      "size": 24353.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v31.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "14a965f2d1a2f1f1f9e60a286e24f107c3c8e9970770f0a13d606a939d9454b8",
+      "size": 18742.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v32.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "afe87498108e2f837e2b5446ec762de65400f6c01d402f974f6ef95666242b95",
+      "size": 19344.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v33.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "3f70459cec27e2dc35a3ca502a272cd2cbd5909f26c247d14a0cb556ea47f043",
+      "size": 19613.0
+    },
+    {
+      "path": "C:/tmp/profgen/causal/verification_causal_364_v34.md",
+      "role": "external-profgen-causal",
+      "external": true,
+      "status": "external",
+      "sha256": "3b4ff34fcd0ceb9f4fb0b1d58317a126e3ac44e9b55651dde32d1b523d8bfe1c",
+      "size": 21111.0
+    },
+    {
+      "path": "C:/tmp/fnscan/functions.csv",
+      "role": "external-fnscan",
+      "external": true,
+      "status": "data",
+      "sha256": "0a42fb1d22b5bf14f3b6ac3bfa75bbed6ffb3226e9ddf752dcb491029f4629da",
+      "size": 197634.0
+    },
+    {
+      "path": "C:/tmp/fnscan/hot.csv",
+      "role": "external-fnscan",
+      "external": true,
+      "status": "data",
+      "sha256": "c8d188d37021efc4a6a98658bf14b1d9d0d24833fc813ab3537b62f905e2b5f6",
+      "size": 99680.0
+    },
+    {
+      "path": "C:/tmp/fnscan/reachable.csv",
+      "role": "external-fnscan",
+      "external": true,
+      "status": "data",
+      "sha256": "34b4dc41564087ff7004927417204eaffdd3ee9e99114dd726452a52b3889e1a",
+      "size": 13007.0
+    }
+  ],
+  "artifacts": {
+    "INDEX.md": "edbb4a403cd905e9efccb4aba09569665fc612786c78810f6c9c405174055730",
+    "FACTS.md": "2b40f21982f0e27186e236677468bc47dc9dc0075f635304e56d9afb31af7f03",
+    "SECTIONS.md": "3dd2a0fa0c8d7c302e1a9a5dbe5aa86198351a96f4285e307707e89eb3055744",
+    "sources.csv": "120c074f31dc49170b33b4f85e1dbbe9429c2bfa9ae5c8a1e59932d6e5df6f36",
+    "cards/agent-team-digest__.project-governance__agent-team__jobs__digest.md": "fc2cd3d52ff157051990aee155983d33e592f7e68c7318f45b09e22c87fc65cd",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__decision.md": "417bbb12be838f6d5462b735a0fb389b74a1039f9f7bf7e2649537ea3b29e2d8",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__opinions__architect.md": "f100c654bcefe50981c954dfc456ca425cf8b59d8ebb462483711edf617f898a",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__opinions__critic.md": "9a8a0dba000832af948f78d6d45f89928e9a51e4afcd874ebb6d98d1fcfe3d15",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__opinions__pragmatist.md": "385d5e3bff576c9a585c6164bb5fb53a7aa652038a68807363a5c2d6fb40d7f3",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__question.md": "a5ceb96147954db677570b31a0b250de2aa4e936721ceec9cad246674ad3b8b2",
+    "cards/agent-team__.project-governance__agent-team__consults__20261116-184723-ec8dc1__synthesis.md": "678172623d0bab0d8c647e725ff3b4debb1ebd03998f41001832936bcb2ed266",
+    "cards/agent-team__.project-governance__agent-team__HANDOFF.md": "bb0f0c50be69bc08583f1db53a74dca8c2925c12670ac8fce4f3eae449a2b93e",
+    "cards/agent-team__.project-governance__agent-team__README.md": "3f852fca97b4df69b2ae7265dc99f47a00d9c629ec07a6a7b7c7f1cd5e6928c2",
+    "cards/docs__docs__00_framework_specification_ar.md": "2816163e431f63c4eafa81747c5470186a30ef8a3610760c04894e1a3fd4e30e",
+    "cards/docs__docs__00_framework_specification_en.md": "39fb64895220add6632c770654f53f32ee007c351e72d66c1f8cbfb8b1c7b020",
+    "cards/docs__docs__01_architecture_and_lifecycle.md": "74b6a85de7de6591c011bc0d955e51dd5d0b298303f2849a32850691715a7178",
+    "cards/docs__docs__02_tcp_framing_and_buffering.md": "de13e3e16be6097d2ea07031362d009d37ad7726c75242697eee905ac5161efe",
+    "cards/docs__docs__03_routing_and_radix_trie.md": "90c78cd35e35814d8750be411281bb7faceea0653d8d16e9b4ce95a42c9db45e",
+    "cards/docs__docs__04_security_and_rfc9112.md": "202533e01c35d910cc8822bd284ad215d0bbd7fd7443eca44f189426b610af01",
+    "cards/docs__docs__05_request_context_and_memory.md": "223e6376df2f7d62ac6fa81b4420d2ecb46b6d66427445668df9d92bd7fd38fc",
+    "cards/docs__docs__06_middleware_and_performance.md": "cb7e92400ed8ee53727952c3be42abf103ab14af74a8baf15d8392287f2741c9",
+    "cards/docs__docs__07_limits_and_dos_mitigation.md": "5639263785dcc2ae70ab48efc3c9469fefde9aafa8c894667558996e8ff849c1",
+    "cards/docs__docs__08_getting_started_and_examples.md": "638c92f5d7bef34a355293319192a9fc73596b26b70e71e69afb7bea73d55f4b",
+    "cards/docs__docs__09_api_reference.md": "ddacddb30fcbe4835775827436f33bd04cb2fcc78b958f8c131fef848f8f4eda",
+    "cards/docs__docs__10_competitive_engineering_report_ar.md": "ae8de80ec36ab7361bd33c1152bfb02fcafd58b3b5326fb89b23e9ac1ac0400d",
+    "cards/docs__docs__10_competitive_engineering_report_en.md": "eccb761d5262a78f6741f1d28c00dffc469963253af7fd21da65bb69231d7f6b",
+    "cards/docs__docs__11_migration_0_1_to_0_2.md": "bfd7f1f6c2bad4469945b209164e7de2b983ea8ddda9597efc6fa0cc9e190984",
+    "cards/docs__docs__README.md": "e688e232bc5518ae566ce7f4377ee065bd0a847ee453ddb7856d3137ee9f1eff",
+    "cards/docs__docs__USAGE_GUIDE_AR.md": "8bdce63a01378af91b4d51ed0f18c1ab4e4fd217fccb1dcf35c657cc36b0e54c",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364.md": "0f8741dccacf8c0dab043a7d5090973362ed8af50c5a88e3440deb9beab8d1a6",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v2.md": "475aeb2f6f1cbcdb65c854317e2d71f3c57d7918b6c59780bfe6feda0d3e5b3a",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v3.md": "9ec34643cb9698a4e4de7446e0924b0e3b0731fcf91f7024085be77c8b7c8d09",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v31.md": "d076329ffeb5699a6e037774c4dab5fac7795923eca3fe6e745f6196406bec49",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v32.md": "20b7c646c6fce7c1fe88ebdd84ff49a43745b67b4dbd05d8e5714bde66d1c573",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v33.md": "13964dcfcc82d08f25b7b7e1e04691a0864ef46e82dcc7626e8b28e34372c66d",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__design_causal_364_v34.md": "8a7ab965512e5dc52b531febc48baa9ada346d5191441fab88cf9f023647b906",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__review_causal_364.md": "2af5307faaa7501abd369d806edae6d7d62eb2ba98e461d1a65c17f59561f4d5",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__review_causal_364_v31.md": "8bd7a7a3c08f07fe07d60e1463f947deb8f2617120b9b43e4565a9eeed25a29e",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__review_causal_364_v32.md": "662fafa3c33bf22611126c395d3335b6244e26851671e5a6ce4c3144a37e6333",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__review_causal_364_v33.md": "e4d3bb358df2d65875aa0dd46f8cb3d765c0c8021486d2aac562dbf6f471ef4a",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v2.md": "815da5abdf548a4d2e3620c493c5e069f50bee44364f6b5e2aa8903adf93cec1",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v3.md": "b363acf5ca1506b31b0a3c318253bc4fadce02bef8d7117646bae142d6036c5c",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v31.md": "22ceedc50e8457ab3cc83a6f54b398e3f51c2ba11999dfa71743177a6f23632a",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v32.md": "15529a51c17c0fa19d8bb099e926a32c5059042484e4cffe21d7d1762c8fd2cd",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v33.md": "2ca6214998accc5bfe2aefada44a3a5ad370a22fa93511ee0033147909f6bdce",
+    "cards/external-profgen-causal__C-tmp__profgen__causal__verification_causal_364_v34.md": "484cf7a79a58be8796cfdf900dd48b32579418080d1aa7807606c7840e723e1c",
+    "cards/external-profgen__C-tmp__profgen___fz_v2_backup.md": "981ee5461bc8b121d82cb8e7cc439b928d1d4daa60b50f01ade819ad092b910f",
+    "cards/external-profgen__C-tmp__profgen___h.md": "25a7d7167bec9fee0068c5496dbbae87023de0356af7f88fb1fc05264a531cbb",
+    "cards/external-profgen__C-tmp__profgen___review_raw.md": "8ba6519b7bb02007546437f627cec906da986a1a55c706c70e3f7c5314f82747",
+    "cards/external-profgen__C-tmp__profgen___wtest.md": "3d32d3e5f3b65193bd6a5beb6ca72f90c42405fcfe7dd25eb3cc9db5b51a3bc3",
+    "cards/external-profgen__C-tmp__profgen__count.md": "d4d5de982871435c1c9ca7bc235fc4246f2d38e38ae2428685537f03a47cf735",
+    "cards/external-profgen__C-tmp__profgen__design_noise_control.md": "1d9248ab9d41d13a4877d2cfa7b429b70b454103f529996ac047e31b52bbd589",
+    "cards/external-profgen__C-tmp__profgen__design_pair_round.md": "f7eaaea31b35e83e66c045316338677a9247dda689d75429ec59c3ed32769d2a",
+    "cards/external-profgen__C-tmp__profgen__expect.md": "0408ae3a3c9e32c10b5dec18ef4cdeba727cc16f0780b01e481fbf4f99c38b6f",
+    "cards/external-profgen__C-tmp__profgen__FREEZE_PRERUN_2026-11-15.md": "eb9568fa4d0e90864eb4a48b4d605d652a6d48e0239071fa9eaf686146192544",
+    "cards/external-profgen__C-tmp__profgen__MANIFEST.md": "be8c1c5e85627f6600c5c8784e397d9579ca1b28062e05d5e469e25398efd64e",
+    "cards/external-profgen__C-tmp__profgen__PAIR_MANIFEST.md": "3bcac0d715dc244071b059dfe3a6219a72d94cf95a5969c35023ede4160b802f",
+    "cards/external-profgen__C-tmp__profgen__report_final.md": "91f287e5dd8f1acb3306d09972ef95336e4655ffc616352dbd959fd4f60ec3d8",
+    "cards/external-profgen__C-tmp__profgen__report_final_part1.md": "8ff8e18faf0b8c7d1d83e63cb0beef1a0ffe45aa374d780900fef8c78e101a9d",
+    "cards/external-profgen__C-tmp__profgen__review_2026-11-15_design_and_provenance.md": "b1f3fe16ee29d0e6b2c19fe9a17183bca254eb5807bc39ac41d068edaff6f116",
+    "cards/external-profgen__C-tmp__profgen__review_2026-11-15_tools_prerun.md": "5ecaf0ea9fa37cebff109e04d9e39df1c1971eecd943af6c866810292a58717a",
+    "cards/framework-docs__framework__docs__ACTIX_FAIR_COMPARISON.md": "a3100abdb20b729d7e874776e4317c79653e68b2e05547f752ad59e3d87ee471",
+    "cards/framework-docs__framework__docs__ACTIX_VS_AETHER_AXIS_STUDY.md": "864deaec52be00ceedb70426c43f8f182286471b0e3f04c13a7bbbd503e9c6d2",
+    "cards/framework-docs__framework__docs__ADAPTIVE_TREE_SCHEDULING_DESIGN.md": "50c9c0ae43cb9c0a448a5a9f47eb67dbe3243775ae9e9e7cff366922199b107a",
+    "cards/framework-docs__framework__docs__adr__ADR-001-algorithm-strategy.md": "530b80260f55a45a736f366072bb079a79dbb7f2e8778d537340ec0007e2bfe6",
+    "cards/framework-docs__framework__docs__AETHER_CORE_CAPABILITIES.md": "721e412148421d8ef65a493312db8349a17f3230f737912d82b5d47379a1956d",
+    "cards/framework-docs__framework__docs__ARCHITECTURAL_CHECK_AXUM_AETHER.md": "c054922fd42c6fdefa1c168da84a615ff74d6723c08d0bca38b1a1cdea282e1b",
+    "cards/framework-docs__framework__docs__ARCHITECTURE.md": "6d5a3c097e5309ffc9503d11a361d96bc856316300dfa5f69c576710e11d2978",
+    "cards/framework-docs__framework__docs__AXUM_ARCHITECTURAL_ANALYSIS.md": "271e1398ac492216cb612a9391e17c8ba802df598e7b3d00a19f875d6143127e",
+    "cards/framework-docs__framework__docs__BASELINE_MEASUREMENTS.md": "a91d28663dd82d5b0492514ae7e89ed1aaf2cfa652ef069ba4765aa14b6dfa2a",
+    "cards/framework-docs__framework__docs__BENCHMARKS.md": "48b5e91bdd306bec6ebf3ce8ab997732ab7ff8051623d75ac48ff4e975a417af",
+    "cards/framework-docs__framework__docs__C_CPP_AND_INFRA_COMPARATIVE_STUDY.md": "4fc796ff24ea7b8a99f35265fee1da10d09694a8468e4fb3c8fe9ad49661f107",
+    "cards/framework-docs__framework__docs__CONSOLIDATED_FINAL_REPORT.md": "092adc6eea45d83ed142c7a839692453af6c0b6cf511d6ff98777814a365e3eb",
+    "cards/framework-docs__framework__docs__DEPLOYMENT.md": "634b68096aaa5a34cffcffbf99e071485713870e96940821b53cb9ee73c85e93",
+    "cards/framework-docs__framework__docs__DROGON_VS_AETHER_AXIS_STUDY.md": "9b419ed441568d4aeb89e858e9176686a1abcebd4e6c89632de8875a4744c22b",
+    "cards/framework-docs__framework__docs__engineering-implementation__BENCHMARK_METHODOLOGY.md": "ede05a4d4205118b77a8073246833c6887e8d9bccb908f376de1fad89d8ba8c4",
+    "cards/framework-docs__framework__docs__engineering-implementation__BENCHMARKS.md": "514c9474857f1c928e657a875332ac0c2d0963bd3b907003f7f26d6bf454d9ce",
+    "cards/framework-docs__framework__docs__engineering-implementation__CROSS-LANGUAGE-EVALUATION.md": "b6522151884f763f9010e1451f6f90d0829895a4b6f6a2f14390ce528867d0e4",
+    "cards/framework-docs__framework__docs__engineering-implementation__DESIGN-ws-permessage-deflate.md": "00a0a10f7005db0fb233c3f10514fcba5ea6569480753d5565e203f0dbb21c81",
+    "cards/framework-docs__framework__docs__engineering-implementation__FN-PROFILE.md": "aac1741bd2e31deaf757d55de6f667938cd565a794f916b7acfbfff43b4d14ab",
+    "cards/framework-docs__framework__docs__engineering-implementation__PROGRESS.md": "57c34861c3d8393ebc6f444cac75b41050dc895a9fa2af7c88c3d8776a4a6d89",
+    "cards/framework-docs__framework__docs__engineering-implementation__README.md": "7b8b915acde1de035cb02919d88173bb9301fc97c43971e0dc648527d9da31ab",
+    "cards/framework-docs__framework__docs__engineering-research__aether__architecture.md": "5dfb532f2616d06ad38c9deccd7b72f156446236013a2f6c884b3f4f1052211a",
+    "cards/framework-docs__framework__docs__engineering-research__aether__concurrency-and-scheduling.md": "8363cc8bec80bd3aa4aa97a506c954f98ed369702d1792ed295fadd695a24a56",
+    "cards/framework-docs__framework__docs__engineering-research__aether__file-inventory.md": "3d9dfe6d407b7d8cf17f73c115d95b4c252aa5da2da0e738c2cdf099ca6b6608",
+    "cards/framework-docs__framework__docs__engineering-research__aether__memory-management.md": "3a881789a9eef71eb1ce90930e718e80ddf1312063110143b254376527b7f72b",
+    "cards/framework-docs__framework__docs__engineering-research__aether__middleware.md": "03e85738cc08573d8a32f830b02685f63ee7497c264e9dad4c6b3997ae611286",
+    "cards/framework-docs__framework__docs__engineering-research__aether__networking-and-http.md": "0b4727d1be3623161079bc60cd802e7137f6c456eb812f65f4af0ba60dc067b2",
+    "cards/framework-docs__framework__docs__engineering-research__aether__performance-analysis.md": "4920390437311bb5ec32156e01adcae1751d42753714513ec828e67425dde521",
+    "cards/framework-docs__framework__docs__engineering-research__aether__request-lifecycle.md": "06ad8f013daf802aaf19a0f153b73a36a856cdc1fc87d80f3446a205401235be",
+    "cards/framework-docs__framework__docs__engineering-research__aether__routing.md": "74d095e57e6a84f1247cf71ae1b0574e1cdb6566b5214c325be52fbe04775e28",
+    "cards/framework-docs__framework__docs__engineering-research__aether__websocket.md": "3b68418e03ad8e11018d132ba0e0438917de718104569ed4c28635f0d52805e5",
+    "cards/framework-docs__framework__docs__engineering-research__benchmarks__benchmark-audit.md": "9a9a21135f1ba603c94e652356230a67964e9d9b4d4eb3bda400f85d70de0199",
+    "cards/framework-docs__framework__docs__engineering-research__benchmarks__benchmark-proposals.md": "91a1907beca90164560d09a07b12de189cad5f1aa2f868256cb2d7aadccd22eb",
+    "cards/framework-docs__framework__docs__engineering-research__benchmarks__benchmark-results.md": "eb04205c05dae69bce572cef09e33d14657442d22a49f6b61d12a7b6f3216780",
+    "cards/framework-docs__framework__docs__engineering-research__c-libraries__facil-cstl-08x.md": "b1ebddbbd543717c34dcd19e4943329a140b85dd065f27e8f1613085d895a173",
+    "cards/framework-docs__framework__docs__engineering-research__c-libraries__facil-io-07x.md": "2fcc2177457d0e6523e55574ff9ac95e0e8b040e2d447e019284b64c6c8341e1",
+    "cards/framework-docs__framework__docs__engineering-research__c-libraries__facil-io.md": "07fe84f845399a73b705de7928928d7d1f5c5d9e98b76f1116a4a2706fc3eed4",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__architecture.md": "edaa80ef253013a93cbe252ae53e6c37f59c41f90f0e5b78b48e73ed6774873a",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__concurrency-and-scheduling.md": "d6bb5a9aba9941319a4df5f1980baad0e6cc7d8ef49b37a7e9c682c2ac7054e9",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__cross-framework-axis-comparison.md": "74b64a680b5ae7849a1c8eb545c4f32dc8904320c74561a03a033815737f3374",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__developer-experience.md": "23808f26d3e158d0819ec3d2d8926736057441d3b0609e98a70567c551f62688",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__hotpath-deep-dive-rust.md": "c40e4ea196ae50a42cb509a0943742992a06c7782c5b66b6d81f3a7a2b3b527d",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__http-and-networking.md": "cf8638b323242750cd0c7fcd3904408bfad36e5408fe6f0e59eef8a85a4a1fcb",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__memory-and-allocation.md": "821125904b36886ba108bc6290f90aed1f0818dffa73d23f7b26133d64cd2bbd",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__middleware.md": "c089a5c27dabfaa9e070f1fe6222c594f27fda52194d02f774b6def6005358cb",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__routing.md": "6358ac5a9e36b71b958e477ff4e3464c8daabbd0aa74b5be2f2c1fcc3828876b",
+    "cards/framework-docs__framework__docs__engineering-research__comparisons__websocket.md": "405d10aef559a34881f900b2118cb529cb11809a4062630eb1f8114d1768b533",
+    "cards/framework-docs__framework__docs__engineering-research__cpp-frameworks__cinatra.md": "534073329b6b07c0d1a45b5398ffb8127f880b22695335704bd5f265bd200f9c",
+    "cards/framework-docs__framework__docs__engineering-research__cpp-frameworks__drogon.md": "71de6c641fcfd2b38c9dffc8d3632ebc0cfbe7f5a5ae6159a826263cec37a1fd",
+    "cards/framework-docs__framework__docs__engineering-research__cpp-frameworks__oatpp.md": "dd560c09a77ccf2d80023e4371b2a94f9d585eef7771e94052a3345ebbe17935",
+    "cards/framework-docs__framework__docs__engineering-research__cpp-frameworks__uwebsockets.md": "b472120ce5599481a76cbcb0d8c27c0d9d9837498b76e25c1c7e2d98afa8341e",
+    "cards/framework-docs__framework__docs__engineering-research__EXECUTIVE_SUMMARY.md": "81b42a4d28f2cfcbf26bab88915ae81306fd5a8f9f1aa784962301d234643c4d",
+    "cards/framework-docs__framework__docs__engineering-research__findings__confirmed-issues.md": "e782172b4daeaf0d6d0c68a7d4e3d2bf562b5db796ef4283619c41e2805865d6",
+    "cards/framework-docs__framework__docs__engineering-research__findings__cross-framework-insights.md": "6e338023bb6bb45c6285f15f22bf8d4235e0946d3e5230064dc7a30bef490700",
+    "cards/framework-docs__framework__docs__engineering-research__findings__findings-register.md": "9f1a80bad53ec6a2daf9ae919ef0f5f27be43e18ca4b5aa2427c8f550f937159",
+    "cards/framework-docs__framework__docs__engineering-research__findings__id-namespaces.md": "ec22bd049a409ae0228e82bb0e5c4e4118e6792e3d96e5eb0b5a02debaf30a7d",
+    "cards/framework-docs__framework__docs__engineering-research__findings__potential-issues.md": "0e01ca377a236325af578a539069cd5d38b01da5f896929893962c82dfa6126b",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-architecture.md": "da87297f11023a72a0faba64fc49fcb3840af9865e95f96c3e01c75b1329f5aa",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-concurrency-and-scheduling.md": "df0e5f84d0d33742890aaae4897254284b1275362f02864e6400832d47138253",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-memory-management.md": "22780494d5d8b8238c5219df2b87be5cd17f5761c426dbd1338bc075b9002046",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-middleware.md": "cd4aa107d7c2aaa1f4d9b42251f2abc152a0fe5c567504ea0e43fce63769aeee",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-networking-and-http.md": "ed8caa54bda8abb453eb882efa630af457bd2700251eae728c401aea4557ba6e",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-performance-analysis.md": "7ba6f2caa931ce9debef8b5650fbbfaf33282dc04c668447d1a7ef512f73220c",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-request-lifecycle.md": "11c8f73e3d47c097cd3441c3b3d885d061ece4d5fc9b7e0eb05a0a08d0effb58",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-routing.md": "14c717f1875b8ff860639d67bb772a5a6196439c9269c6a4b4a124ac52a49a3a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-aether-websocket.md": "a1d5cadea88a848c46554222a4ec8b70eaa3e77cb53535d739300e07c1d62a74",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-benchmarks-benchmark-audit.md": "b219a972990cc616dec219a0ab95dfc4d823707c8231ae3f564c57d65889d67a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-benchmarks-benchmark-proposals.md": "2c138d0980b6687c056f10b2efe8f3f1657c75074351d1ea26a100c50f7230fa",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-benchmarks-benchmark-results.md": "2d105e67018778406e83dc405397283261783483f3620cda32f0fd02b466510c",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-c-libraries-facil-cstl-08x.md": "cc719be3ddd95fc79cf1503b5688a35718083ddc18398eb608c5fc958e8ac500",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-c-libraries-facil-io-07x.md": "048bbcfe5f16ecbe803c81d13641ffff672147dcf130a9323dd5c21b3a72b217",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-c-libraries-facil-io.md": "201af871ebada69dd8282ca3fe7e7710b2b27f3914fb2644f22026faa9689df2",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-common-architectures-across-frameworks.md": "3fd070d91a785ae49f8a11f8a3a4dcfd22f57ef5633e4d71ba0e4deb4c3751a3",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparison-gaps.md": "48ce4d3efd93ba2be2b02638c82338386f3d73ba58e206f5c3a37c6d272fbb9e",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-architecture.md": "7b70e66ee4dbf757615132b3a8fc725bfe087b9c50882a876d7b3fa87174ffb4",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-concurrency-and-scheduling.md": "152e2efb7661b41847b2ad16cb3a99c69bfd9ce2d15e7e835fd4261b8fcacc4a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-developer-experience.md": "1d240bb3e24aea2ec8403dcc1b6ccde504ce72efb3fc0e6e8be1c5f741c8a12f",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-http-and-networking.md": "bf5424259f49cc655530ebf8b6969a852fab134b47f5ef57b2082e1a981a046a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-memory-and-allocation.md": "c0921597aafed6781c8bcc2e07ae2cb4f502dc17fe58967ed79228acf1013517",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-middleware.md": "2a1ddd63b1ad39b0757c185c646f545d22f03f195de176c2827763e241dc7254",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-routing.md": "8b66d130f5ac21dbfeaf65a6b5a609a098fcc54aaeb982c6ab76375783a461c7",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-comparisons-websocket.md": "2091791a56bdb4acea5a09dd6d647aafc9fb2d78d34cc0bfd9c327799d2b087a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-cpp-frameworks-cinatra.md": "f84a6d75d4e9ba6682e4f82a525597e84bb242c57a9569b6568af7af2eb1df50",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-cpp-frameworks-drogon.md": "92548938febb7cc10ec34127db6a2a321a70234fd3181e28c12e380a6e0bd78a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-cpp-frameworks-oatpp.md": "f0d13724b497fe29ff341bdfd8e2afe825a31e4540ba60127edc9db82a6b7505",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-cpp-frameworks-uwebsockets.md": "73453d527b26561f4e75094bb51984d6aac2b92d21dcb95ce00e978a86fcdb5b",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-EXECUTIVE_SUMMARY.md": "3811499b5002284e4763e93d44c63c92928ee3b3350fff9f0e5ecd1269c4553f",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-aether-confirmed.md": "c3208efe9c3cafff8d8bef6ee3a7f071b5c3ca154aa6e40bc6d6c7cc4982d6fd",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-confirmed-issues.md": "6e4024532ac14bf92475e962393d874451d2e51a4ffee73fa51f97cb0e08f429",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-cross-framework-insights.md": "1f6370833ffecc4808f0894e8f01d55769103ccf38708716a0997ca6a234b6cf",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-findings-register.md": "b0f4fc6e72514b6ebf57ed97ffd9ed9cc7fa722d8088297d40a716fc8d0d752d",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-potential-issues.md": "30d71ae2a768ee1aa5fc545f13dc44878686806d59017fbfabb7d647237bf318",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-findings-strong-confirmed.md": "616a9ce1a9547cfcbe2d0c7dda1ef97b700f335efaef07c43cc4b4514a74e0bd",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-learning-cross-framework.md": "51e800474fe8333300ba1436bf2435b1fdfd5a823f706450458bfe02a86e79db",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-README.md": "7a87bf40f6e58f5341754876e95089ea4c2dc8ab89d100ec14f6d4fb079f63a7",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-recommendations-alternative-designs.md": "6a8760fa1ff2a1e1f9d187730bec15b819e6d9c68f7a7d2a096404a8ed8de3f4",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-recommendations-improvement-roadmap.md": "4430252b4a91e64ce2a229fc22e5f034fc8dfbbe8788bbdbbef77826e736beae",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-recommendations-prioritization.md": "0b2f59cded36c3bb5dd4dec0c6489378fae48bf020a9a73c102554ae48e5504a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-recommendations-validation-strategy.md": "a2b547adbe9ea9f87c776f272c264b0833d2f2b74aad6020150abcb42386000a",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-RESEARCH_INDEX.md": "effba19cdaaabaf192b1108d67d41c3560bf28bb004df7c8e6f6a7c62b5c3bb0",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-RESEARCH_PROGRESS.md": "5d19dbada2e246081318836d7efb5159022744ec024d513e0e00e5fc83a9388e",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-actix-web.md": "528b722d074e86d6c2413c7482f7b1fc000d8f9d8fddeac21bcbcba666260250",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-axum.md": "1277a621eac2875a611e2d9d1f03f75bb163f82be714a1e223d64fac89aaf8e9",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-hyper-tokio-tower.md": "15af5487ea4999f7b796d8cdb0c83259d01f30874ef61fd136e83d5c14525a30",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-ntex.md": "91849e34d623a54f5e9f655ec68d26f689335464ab594024ba406ccc85a7363f",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-rocket.md": "20b8855b6c1a8c6415b3cf54e4a78cc32f90fa7ba3b6d0573d48249d2448f9d5",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-rust-frameworks-xitca-web.md": "87890f75280d2f8308d2a77f2c20adecbfc36b262b0f83bae33ec9f5a1d0a317",
+    "cards/framework-docs__framework__docs__engineering-research__hamza-strategic-redesign-roadmap.md": "b963e8139e2d7cb087f939e824c6084db73e59b4202e2fac3725231738d7cf46",
+    "cards/framework-docs__framework__docs__engineering-research__README.md": "dd23dd4e75242a484b30cf4d1bf7842fde2f82589bd6b8c6c2ffe8d9064f6dd1",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__alternative-designs.md": "ccdcbb4436358746c59d168921f89b39abd37e25613ceb934ce955e0a87a5ed5",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__design-borrowed-params-gat.md": "28ad6ae8e5120757f33c1572fe8c9289e83e704d180bb6e235c9e03e3cd040e0",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__design-perf-001-http-001.md": "2cad0afbd7160d968431f463a96c0682ea94284a75fada608cb55314de6637c2",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__design-perf-002-003-perf-004-arch-003.md": "79200eef79240638e0e6a2baabe10ec5cce045a43b1538dadf1ead25929d8228",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__improvement-roadmap.md": "17668e19a8a0b88a2a1234034934a4d5d4c4622bce00821d52dbbc5f1d3e78dc",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__master-redesign-plan.md": "406d09b917f2be5b01694e76ee52eabb3d46a0799719504baff9ce020ae86eea",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__next-implementation-design.md": "6e37469debeefefea410106ab41c952e10e107e330a6bd24a5ab9d2a6699b55f",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__prioritization.md": "821fa5d338528275245ed4c470fe25a8a13066334dcd78067f60745780050788",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__README.md": "b38d80416750084d4a4f65a9c77cd83910762a6132ac61559ec461ef2dd4bf91",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__roadmap.md": "f6a340e55245180c53a63011b9f505a0f3cc15ab4a945b78e41ae23b9859fda9",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__strategic-redesign-roadmap.md": "d09477e3875626246950aab921e70d34f723cef00c2ef8b92d1bbfe75c1312f5",
+    "cards/framework-docs__framework__docs__engineering-research__recommendations__validation-strategy.md": "556f9592639fcba0d5d09fc94c9d024d3fa975b4abeea231cc4bc046ce3db848",
+    "cards/framework-docs__framework__docs__engineering-research__RESEARCH_INDEX.md": "96074f613284dbf0ef62ec7ea8225d16dda8af29c3b5cd2da8c48f9efe0d65a0",
+    "cards/framework-docs__framework__docs__engineering-research__RESEARCH_PROGRESS.md": "dbd6e57a2c93963f2ac4021c0dd2ae7cde48c617bda54e06402d10d394f97218",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__actix-web.md": "51dff012392876fd88049555e1635c9b1644a01f54d675b30a1fd576fb04d533",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__axum.md": "3e15bdb54dab9048d4774e4f78170157368577c37ba7b4419169d02b7ca6e8e1",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__hyper-tokio-tower.md": "4dbd35d221b4f5fc035df810a5f613c7ac18bf052f910de87c9e9a77b405e9de",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__ntex.md": "72fd7a6a02363139e2ef9d482806bc3e640d2e2c16d03ff054d6a269aec25d2a",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__rocket.md": "54a13684bb11cc9236dd815afdeae39abf62c81f14ebed6581355a29caebee2e",
+    "cards/framework-docs__framework__docs__engineering-research__rust-frameworks__xitca-web.md": "d375a47626913e73ae3847f296df3c7db50e165ce4430c966ec40ba35729b2db",
+    "cards/framework-docs__framework__docs__ERROR_HANDLING_GUIDE_AR.md": "a563a8fa5f13634cf8bd110b8ea97a16aecb82348b8dae0078fde2de69238a9a",
+    "cards/framework-docs__framework__docs__FEATURE_COMPLETENESS_MATRIX.md": "274b861f39637f56f3b58094b40375c2936840ebab6d254f08c302b8fe5d99e6",
+    "cards/framework-docs__framework__docs__FINAL_REPORT.md": "cc41876394fa75b6d39333187f014e12395bf3c966506a7ed4fa8ab29ca95518",
+    "cards/framework-docs__framework__docs__FRAMEWORK_COMPARATIVE_STUDY_RUST.md": "209caa28ef29c85d9bde4e1e6c2a1155ec0466d88e99429292e60b9611dd6508",
+    "cards/framework-docs__framework__docs__FULL_FRAMEWORK_DOCUMENTATION_AR.md": "f797b1c71cfb4cdce1a62c0fd43193fbd62207981d3ebf161f447a35c8c7df5b",
+    "cards/framework-docs__framework__docs__GETTING_STARTED_AR.md": "6de62de984da688d8d784cb872cd960afc99daa40dd4b44376acbef01ddc8dfa",
+    "cards/framework-docs__framework__docs__NTEX_VS_AETHER_AXIS_STUDY.md": "430a22168d4f05912d9a7afb5f274020eaa47b4796bd8eee4b43ddbc594d94b3",
+    "cards/framework-docs__framework__docs__OWNER_AB_MEASUREMENT_RUNBOOK.md": "d9b6764f170f2af1f416b2030a054366ccfe2cede9415904db6ffbd6ee691ef7",
+    "cards/framework-docs__framework__docs__perf-baseline__BASELINE-2026-10-19.md": "4c5f6a8e3bcd8d2c41d170f8002d7f114c8d6103616b8ff1726a40e861728dc9",
+    "cards/framework-docs__framework__docs__perf-baseline__BASELINE-2026-10-20-SCHED-ROTATION.md": "d1fc55d53c1345961459c2e1a274c0edac835d1531eb8790214839b5dd2604b7",
+    "cards/framework-docs__framework__docs__perf-baseline__bench-accurate-2026-10-19-session5-healthy.md": "daaf6324d99ca57f5271c5e48051b2926d128c073914823e7830c92e76dd59b8",
+    "cards/framework-docs__framework__docs__perf-baseline__bench-accurate-2026-10-19.md": "13b4d784ca9a0b68f7b12bfb86bcdc82a83851868044ebb3c9c9fc49e5ed72b7",
+    "cards/framework-docs__framework__docs__perf-baseline__bench-after-datecache-2026-10-19-session2-noisystate.md": "d394294d1e67fd8e44081bb31b08631772f90bf392e202e667cf7f9b54d83e06",
+    "cards/framework-docs__framework__docs__perf-baseline__bench-stageA-2026-10-19-session3.md": "229992acec9c09659d7d72ec704d2590ac8dd78253eab5d9bc96616e2c050fd3",
+    "cards/framework-docs__framework__docs__perf-baseline__code-hashes-2026-10-19.md": "e5e08a74e3d9ac32c19e72ff4ea4d7605203b8cc4f3dcdb3ff4887f6b9c86872",
+    "cards/framework-docs__framework__docs__perf-baseline__code-hashes-2026-10-20.md": "772856d05c6eb72924a4ed785d0bcbcc6b99da404664ed0d0710ab85af85e628",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__after_ladder.md": "adb77e9ef4be5d6ebace625ff636b522b31a1a1c02e27ffc0e20fef96fad3874",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__after_ladder_256x8.md": "cfe25f074664264d872a1be9d28fa738c992da2e2fd381fed547393d769c37f8",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__after_ladder_tight.md": "ef324b74c89665166cbb650d83ea163f86598569b43c427e062d2691240a8acf",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__after_pump_cost.md": "82eaf6146e92357435130b769c046749c67ef328df5ae3d2137482103a8467e1",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__after_trace.md": "477f096abe14c3918ad15c28b09619f58fe5c69e466a2423c85431cd029cb55d",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__before_pump_cost.md": "c2c9aee3dfb4ed27e6124de65d950689ccac65ca301a1e75276194060a230ff2",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__before_trace.md": "ee4bf2907d31d5e7580ceea20878dde5736a06d50103fdc008b34babcb026a06",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run1.md": "f1c05373f4249cb1e0cfebe4f1160516c29bb114616f1fd91569aa6c8f02af44",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run2_controls.md": "c2d829808b634f34ff84a78f297888a647fc0c52ddf7f21fd84cf19c85de9024",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run3_sites.md": "e343c7f3876928840504e23ddeaae3f24b1838334f99a196e8db030fa1bf2f2f",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run4_pacer_control.md": "d16d8a87ab043a81bcb4ed0f5575eab88a9297333763a19180b8d897c5313ca5",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run5_paced_fixed.md": "506c7d843473a3eb480bf7fc2205738050e250e2c63a2a5b5d81d71b19d70d6c",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__run6_repeats.md": "d125e63656393aca8ada2019369e41fcf302a03ae8b688da1a0d54d00cc5f711",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__suite-2026-10-20-precommit.md": "8798e14928fbc6eb257bcfef3db9170921431f6994e76e7f253714c5927e57fa",
+    "cards/framework-docs__framework__docs__perf-baseline__lock-split-2026-10-20__SUMMARY.md": "2dd618e76ddd93ff1dc4517c12d051471ee76b6d7834f3e38d82d7dac0bc4e67",
+    "cards/framework-docs__framework__docs__perf-baseline__sweep-concurrency-2026-10-19-session3.md": "8e29f797c889aea7724b53bd7c3bddcd1ab3d61942e08bfcba039d968394d30b",
+    "cards/framework-docs__framework__docs__perf-baseline__sweep-concurrency-refined-2026-10-19-session4.md": "e35d9b87b811cf920ff082612f1e953344c29f41592718674e5b2eac59545b10",
+    "cards/framework-docs__framework__docs__perf-baseline__wire-diff-2026-10-19-session5.md": "552f35e66cb60ecb462510a13089ce9595c6b95d6615128e3c37c0a82a218581",
+    "cards/framework-docs__framework__docs__PRODUCTION_READINESS_REPORT.md": "58edeaa1a7b6c7da115be69f4f4edccbb37f755e44f6394ea254e60c239fdafd",
+    "cards/framework-docs__framework__docs__ROCKET_VS_AETHER_AXIS_STUDY.md": "03039ef15dd0dbb393d3d3ed44c4b33640ee8ec688bf44f20cc491da05945a77",
+    "cards/framework-docs__framework__docs__SCHEDULING_COMPARISON.md": "d7fa549efe50706e44208ac8c1d6a1f3738c63198d62b1cc26cd14c8eca0aec8",
+    "cards/framework-docs__framework__docs__USER_GUIDE_AR.md": "6559a43bb7d4b2fcd83fc663d86792ed2f0ba1ecb8f2eca9bcafd1eae7a347a3",
+    "cards/framework-docs__framework__docs__XITCA_VS_AETHER_AXIS_STUDY.md": "a434463a99b840646b1555d863ae812f62e9995e062fcbb987f4d80e5397d9e3",
+    "cards/framework-readme__framework__README.md": "b97331d8da5976fc3ab0afc14de61e0df3fba7e895dab120cc7f7847c9e14531",
+    "cards/governance-notes__.project-governance__notes__2026-10-20-chat-paste.md": "61455eb1199bedcc47b3857e9d74d0d920d842b3b9bb50aacd0c1a29a3d9e89a",
+    "cards/governance-notes__.project-governance__notes__2026-10-21-improvement-register.md": "0f8945ab579c72b439d49f014003bbb14b29358071fdc6338614cec42370b750",
+    "cards/governance-notes__.project-governance__notes__2026-10-26-remediation-roadmap.md": "bda4a138089e9525ea8a42696133c1f569e50dd13c3d12cc2cd15050d938a02f",
+    "cards/governance-notes__.project-governance__notes__2026-10-29-track-100-streaming-request-body-design.md": "6dc84eb80db3c9c5bd67821fe9ff39456516f635e90eb7f63a30fcc8c45c668f",
+    "cards/governance-notes__.project-governance__notes__2026-10-29-track-98-threat-note.md": "7c66e8a5cfa9320312c3dbc392324b7ae210a63b4e760ee7361361ce155cdbdb",
+    "cards/governance-notes__.project-governance__notes__2026-11-05-native-code-boundary-policy.md": "edd0fdde7e33d63a6205499e92d9e2451befec6cb0b8af2eaf2c4029a763c7d7",
+    "cards/governance-notes__.project-governance__notes__2026-11-05-principal-directive-ranked-audit.md": "7e8ba0df2f1c31b4fbfc54315a9e94f9e7c330d1de1fbc97318f2ea8972522c5",
+    "cards/governance-notes__.project-governance__notes__2026-11-13-doc-language-report.md": "2aad5e4e70babedd324e0573b80a9fc5fa7e5309c4900dd4a2020e48db1ea6b9",
+    "cards/governance-notes__.project-governance__notes__2026-11-14-cpu-sampling-protocol.md": "0416c872015ea9d61696613215d00686252e0f2fae9fec961fcac6e3d479421d",
+    "cards/governance-notes__.project-governance__notes__2026-11-16-census-and-retention.md": "ee948dd689aad0095b16add23a90d617f26141f6f8adfac7c5d4b20a3a7bc8cf",
+    "cards/governance-notes__.project-governance__notes__2026-11-16-summarization-policy.md": "b3931389101d1e3a7c9544c7e1845c72ef3f110a88f295ecdfd217bad04bf1b3",
+    "cards/governance-notes__.project-governance__notes__2026-11-22-prob0012-linux-verification-checklist.md": "4155ebf64a7965d4d8147fb714a724d7d504cb6c5a9e1ba549ddd87f29a2dbbb",
+    "cards/governance-notes__.project-governance__notes__2026-11-22-prob0037-0038-owner-measurement-runbook.md": "57bf2ee62c25b17e837d00f3c484b7aefee305e255d190ea2f4d3e3173ad4e14",
+    "cards/governance-notes__.project-governance__notes__2026-12-05-release-candidate-summary.md": "808c225b774a8dd6c4f97ab62f04ea8c4d033a31bcedacea688c61566aded571",
+    "cards/governance-notes__.project-governance__notes__2026-12-18-thread-per-core-experiment-design.md": "22887b8666b59e12d3d11fe158b82482b6281b0f85a4ee4748680ef2811fccbc",
+    "cards/governance-notes__.project-governance__notes__2026-12-19-engineering-status.md": "71547d2eeeac1658b14076fea992cfa4ca8aa7a28c036b3fd5ced1887771b201",
+    "cards/governance-notes__.project-governance__notes__README.md": "fe31444fd83ae1503901d65f6bcf5e0357608c27469cd3092d72ea70a594cfe2",
+    "cards/governance-notes__.project-governance__notes__skills-recurring.md": "22e01e8282632c117421990d05cfe3dcbde6ba36d3e9bc769d4f1491b1b20079",
+    "cards/governance__.project-governance__CHECKLISTS.md": "8454621d7c2e7db4caeccc157a43c99ff480faf21d262b4773cb94f455c5e54f",
+    "cards/governance__.project-governance__OWNER_PROFILE.md": "04e8f3f01353358ee4707b336bb4a12ccc17892fadef82833210c1b147f33512",
+    "cards/governance__.project-governance__OWNER_VISION.md": "b10136fa5074960406fa88bc0f732944c8781883edfe19f675d726e741146677",
+    "cards/governance__.project-governance__PROJECT_MAP.md": "c70d81e6bbf49fbf23633b57dc92d4f1ac2a2ecf263bc7bce6d279c299af546f",
+    "cards/governance__.project-governance__SYSTEM_PROMPT.md": "2371aaf14ab85447139484cc5acb91c630cd953f05ed6a8ad7c9e82d97b1b060",
+    "cards/governance__.project-governance__TASK_SPLIT.md": "aba255792170e1e20705aea1c2c3b70cfd045f70b73091dbd71dbe4657e9760b",
+    "cards/governance__.project-governance__TRACK_INDEX.md": "aba1567675cd8ddd8dbbc9eeff688ddedecbc713c59d5f323ff88328e77ecb13",
+    "cards/governance__.project-governance__WISDOM.md": "185d625d2009330cc435bc448e1fbff47f2d734270e2acc9331f9124506aea01",
+    "cards/governance__.project-governance__WORKING_CONTEXT.md": "2b4be25d809957f2abf81c086a63e32f9aa6719395a1423b04a4bf79f4622270",
+    "cards/repo-root__AGENTS.md": "f6d5a3dbbcf91b3693dddef54347097404046bd3da990d7992042ee3a315fa7f",
+    "cards/repo-root__README.md": "b505dd4e7394f1a6b1ce8d64df619bf6415d03b19bd2dfde106a632e6799a943"
+  }
+}

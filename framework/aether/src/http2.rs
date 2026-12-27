@@ -22,6 +22,7 @@
 //! reach the wire, and both frontends answer one request identically because they call one
 //! implementation.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -33,15 +34,15 @@ use h2::RecvStream;
 use h2::server::SendResponse;
 use http::{HeaderName, HeaderValue, StatusCode};
 
+use crate::scheduling::JobId;
 use aether_http::limits::ServerLimits;
 use aether_http::method::Method;
 use aether_http::parser::{Expectation, classify_expectation};
 use aether_http::response::Response as AetherResponse;
 use aether_http::response::{
-    BodyFraming, BodyStream, canonical_reason, http_date_now, sanitize_field_value,
+    BodyFraming, BodyStream, canonical_reason, http_date_header_value, sanitize_field_value,
     status_forbids_body,
 };
-use aether_scheduler::JobId;
 
 use crate::app::{HeaderStore, RequestParts};
 use crate::request_body::{BodyError, BodyWriter};
@@ -435,7 +436,7 @@ async fn serve_request(
         None => path.clone(),
     };
 
-    let (request_serial, request_id) = crate::app::next_request_id();
+    let (request_serial, request_id) = crate::app::next_request_id(true);
     let mut watch = ResetWatch {
         response: &mut response,
         settled: false,
@@ -444,15 +445,15 @@ async fn serve_request(
         .serve(
             Head {
                 parts: RequestParts {
-                    raw_uri,
-                    path,
+                    raw_uri: raw_uri.into(),
+                    path: path.into(),
                     query_str,
                     method,
-                    param_map: HashMap::new(),
+                    param_map: Vec::new(),
                     header_multi,
                     body: body_bytes,
                     body_stream: None,
-                    request_id,
+                    request_id: request_id.into(),
                     request_serial,
                     peer_addr: Some(peer),
                     extensions: crate::extensions::Extensions::new(),
@@ -481,6 +482,7 @@ async fn serve_request(
             )
             .await
         }
+        #[cfg(feature = "websocket")]
         ServeOutcome::WebSocketUpgrade { .. } => {
             // Unreachable by construction: `allows_upgrade: false` makes the core produce a 400
             // response. Landing here would mean the core changed underneath this frontend, and a
@@ -560,7 +562,7 @@ async fn serve_streamed(
         None => path.clone(),
     };
     let deadline = Instant::now() + limits.receive_timeout;
-    let (request_serial, request_id) = crate::app::next_request_id();
+    let (request_serial, request_id) = crate::app::next_request_id(true);
 
     let (reader, writer) = crate::request_body::lane();
     // Re-borrowed, not moved: the same registration prices the response once the pump is gone.
@@ -580,16 +582,16 @@ async fn serve_streamed(
         .serve(
             Head {
                 parts: RequestParts {
-                    raw_uri,
-                    path,
+                    raw_uri: raw_uri.into(),
+                    path: path.into(),
                     query_str,
                     method,
-                    param_map: HashMap::new(),
+                    param_map: Vec::new(),
                     header_multi,
                     // A streamed route reads the lane; the buffered copy is empty by contract.
                     body: Bytes::new(),
                     body_stream: Some(reader),
-                    request_id,
+                    request_id: request_id.into(),
                     request_serial,
                     peer_addr: Some(peer),
                     extensions: crate::extensions::Extensions::new(),
@@ -610,6 +612,7 @@ async fn serve_streamed(
         ServeOutcome::Response { response: out, .. } => out,
         // Unreachable by construction, as on the buffered path: `allows_upgrade: false` makes the
         // core answer 400 for a WebSocket route.
+        #[cfg(feature = "websocket")]
         ServeOutcome::WebSocketUpgrade { .. } => {
             AetherResponse::status(500, "Internal Server Error")
         }
@@ -945,7 +948,9 @@ fn header_store(parts: &http::request::Parts, limits: &ServerLimits) -> Option<H
             return None;
         }
         let key = crate::app::intern_field_name(name.as_str());
-        let value = String::from_utf8_lossy(value.as_bytes());
+        let value = std::str::from_utf8(value.as_bytes())
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|_| String::from_utf8_lossy(value.as_bytes()));
         header_multi.push_line(key, &value);
     }
 
@@ -1019,10 +1024,15 @@ async fn send(
     let mut builder = http::Response::builder().status(status);
 
     for (name, value) in &out.headers {
-        let lower = name.to_ascii_lowercase();
         // `content-length` is recomputed from the payload below; a connection-specific field
-        // would make `h2` reset the whole stream instead of dropping the one header.
-        if FORBIDDEN_FIELDS.contains(&lower.as_str()) || lower == "content-length" {
+        // would make `h2` reset the whole stream instead of dropping the one header. Compared
+        // case-insensitively in place: lowercasing every field name into a fresh `String` was
+        // one allocation per header per response on this path.
+        let forbidden = FORBIDDEN_FIELDS
+            .iter()
+            .any(|field| name.eq_ignore_ascii_case(field))
+            || name.eq_ignore_ascii_case("content-length");
+        if forbidden {
             continue;
         }
         let Some(name) = HeaderName::from_bytes(name.as_bytes()).ok() else {
@@ -1044,7 +1054,9 @@ async fn send(
     let streaming = out.is_streaming();
     // A streamed body's length was declared by its producer, if at all; every other response is
     // measured from `body`. HTTP/2 has no chunked coding to fall back on, so an undeclared stream
-    // simply sends no `content-length` and ends with an empty DATA frame.
+    // simply sends no `content-length` and ends with an empty DATA frame. A declared length is
+    // also handed to the writer as framing: the head and the frames must agree, and with no chunk
+    // terminator to withhold, a body that ends short is reset rather than ended.
     let declared_len = if streaming {
         match out.body_framing(1) {
             BodyFraming::ContentLength(len) => Some(len),
@@ -1070,7 +1082,7 @@ async fn send(
         Ok(res) => res.into_parts(),
         Err(_) => return,
     };
-    if !supplied_date && let Ok(value) = HeaderValue::from_bytes(http_date_now().as_bytes()) {
+    if !supplied_date && let Some(value) = http_date_header_value() {
         head.headers.insert("date", value);
     }
     if !forbids_body {
@@ -1102,7 +1114,7 @@ async fn send(
         };
     if let Some(stream) = stream {
         if carries_payload {
-            write_stream(&mut sender, stream, write_timeout, charge).await;
+            write_stream(&mut sender, stream, declared_len, write_timeout, charge).await;
         }
     } else if carries_payload {
         write_body(&mut sender, body, write_timeout).await;
@@ -1272,20 +1284,27 @@ async fn pump(
 /// between chunks holds no budget while it pauses. That is what makes a streamed response cost
 /// one chunk instead of its length.
 ///
-/// Every ending is visible. A source that ends sends an empty DATA frame with END_STREAM — the
-/// only way to end a response whose last payload frame was already queued. A source that fails, a
-/// budget that refuses a chunk, or a source that spins on empty chunks resets the stream: `h2`
-/// has no truncated-but-terminated body to offer, and a reset is how a client learns the payload
-/// is incomplete.
+/// A declared length is the framing, not a label. A chunk that would cross it is cut at the
+/// boundary, and the source is not polled again once the promise is met, so the message never
+/// carries more than its head promised — HTTP/1.1's cut at the same boundary, made without the
+/// connection cost it pays there because a stream is already the unit of reuse.
+///
+/// Every other ending is visible. A source that ends short of the declared length, fails, is
+/// refused by the budget, or spins on empty chunks resets the stream: `h2` has no
+/// truncated-but-terminated body to offer, and a reset is how a client learns the payload is
+/// incomplete. A source that ends on its own terms sends an empty DATA frame with END_STREAM —
+/// the only way to end a response whose last payload frame was already queued.
 async fn write_stream(
     sender: &mut h2::SendStream<Bytes>,
     mut body: BodyStream,
+    declared: Option<u64>,
     write_timeout: Duration,
     mut charge: Option<&mut StreamCharge>,
 ) {
     let mut deadline = Instant::now() + write_timeout;
     let mut earned = 0usize;
     let mut empty_polls = 0u32;
+    let mut sent = 0u64;
     loop {
         let chunk = match body.next_chunk().await {
             None => break,
@@ -1312,6 +1331,23 @@ async fn write_stream(
             sender.send_reset(h2::Reason::CANCEL);
             return;
         };
+        let chunk = match declared {
+            Some(len) => {
+                let room = len.saturating_sub(sent);
+                if room == 0 {
+                    // The promise is met; the chunk the source just produced is surplus, and this
+                    // message may not carry it.
+                    break;
+                }
+                if chunk.len() as u64 > room {
+                    chunk.slice(..room as usize)
+                } else {
+                    chunk
+                }
+            }
+            None => chunk,
+        };
+        sent += chunk.len() as u64;
         if pump(
             sender,
             chunk,
@@ -1329,6 +1365,15 @@ async fn write_stream(
         if let Some(charge) = charge.as_deref_mut() {
             let _ = charge.buffer_set(0);
         }
+        if declared.is_some_and(|len| sent >= len) {
+            break;
+        }
+    }
+    if declared.is_some_and(|len| sent < len) {
+        // The head promised bytes this source never produced. Ending the stream here would present
+        // the shortfall as a complete body; a reset is the only honest ending left.
+        sender.send_reset(h2::Reason::CANCEL);
+        return;
     }
     let _ = sender.send_data(Bytes::new(), true);
 }
@@ -1423,9 +1468,10 @@ mod tests {
     use crate::handler::HandlerEntry;
     use crate::scheduling::{CONN_BASE_MEMORY, SchedulingLayer};
 
+    use crate::scheduling::{NewJob, ResourceConfig, SchedulingConfig};
     use aether_middleware::LoggerMiddleware;
     use aether_router::trie::RadixRouter;
-    use aether_scheduler::{NewJob, ResourceConfig, SchedulingConfig};
+    #[cfg(feature = "websocket")]
     use aether_websocket::WebSocketLimits;
 
     /// A configured budget above the SETTINGS ceiling must clamp, never wrap: `4294967296 as u32`
@@ -1681,8 +1727,11 @@ mod tests {
         let core = Arc::new(ServiceCore {
             router,
             handlers,
+            #[cfg(feature = "websocket")]
             ws_handlers: HashMap::new(),
+            #[cfg(feature = "websocket")]
             ws_middleware: HashMap::new(),
+            #[cfg(feature = "websocket")]
             ws_subprotocols: HashMap::new(),
             streaming_routes: std::collections::HashSet::new(),
             state: Arc::new(AppStateContainer::default()),
@@ -1694,16 +1743,19 @@ mod tests {
                 ..ServerLimits::default()
             }),
             cors: None,
+            #[cfg(feature = "compression")]
             compression: None,
             security: None,
             host_validation: None,
             trusted_proxies: None,
             rate_limit: None,
+            #[cfg(feature = "security")]
             csrf: None,
             logger: Arc::new(LoggerMiddleware::default()),
             request_id: true,
             server_allow,
             scheduling: None,
+            #[cfg(feature = "websocket")]
             websocket_limits: WebSocketLimits::default(),
         });
 
@@ -1878,6 +1930,7 @@ mod tests {
 
     /// A core whose frontend and handler admissions share one scheduling layer, so every
     /// registration the test reads is the sum of the jobs actually running.
+    #[cfg(feature = "scheduler")]
     fn scheduled_core(
         layer: &Arc<SchedulingLayer>,
         router: RadixRouter,
@@ -1888,8 +1941,11 @@ mod tests {
         Arc::new(ServiceCore {
             router,
             handlers,
+            #[cfg(feature = "websocket")]
             ws_handlers: HashMap::new(),
+            #[cfg(feature = "websocket")]
             ws_middleware: HashMap::new(),
+            #[cfg(feature = "websocket")]
             ws_subprotocols: HashMap::new(),
             streaming_routes: std::collections::HashSet::new(),
             state: Arc::new(AppStateContainer::default()),
@@ -1901,21 +1957,25 @@ mod tests {
                 ..ServerLimits::default()
             }),
             cors: None,
+            #[cfg(feature = "compression")]
             compression: None,
             security: None,
             host_validation: None,
             trusted_proxies: None,
             rate_limit: None,
+            #[cfg(feature = "security")]
             csrf: None,
             logger: Arc::new(LoggerMiddleware::default()),
             request_id: true,
             server_allow,
             scheduling: Some(Arc::clone(layer)),
+            #[cfg(feature = "websocket")]
             websocket_limits: WebSocketLimits::default(),
         })
     }
 
     /// One served h2c connection, with the connection job registered on the test's layer.
+    #[cfg(feature = "scheduler")]
     struct ScheduledConn {
         addr: std::net::SocketAddr,
         send: h2::client::SendRequest<Bytes>,
@@ -1936,6 +1996,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "scheduler")]
     async fn scheduled_connection(core: Arc<ServiceCore>, job: JobId) -> ScheduledConn {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1972,6 +2033,7 @@ mod tests {
 
     /// Registration moves inside the stream task, so a just-ended stream can be seen a few
     /// scheduling points after its reset reaches the client.
+    #[cfg(feature = "scheduler")]
     async fn registered_until(layer: &SchedulingLayer, want: u64) -> u64 {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -2004,6 +2066,7 @@ mod tests {
     /// static bytes are not per-stream heap, and a block shared with another holder is not this
     /// stream's to charge; copying either into fresh memory just to have a block to register
     /// would allocate exactly what the charge exists to bound.
+    #[cfg(feature = "scheduler")]
     #[tokio::test]
     async fn a_response_body_is_registered_by_its_block_while_the_stream_holds_it() {
         const BODY: usize = 1024 * 1024;
@@ -2087,6 +2150,7 @@ mod tests {
     /// it, the exact registration below is equally produced by pricing that never ran), the
     /// registration proves the refused growth was not applied as phantom memory, and the full
     /// 512 KiB read proves the refusal was not treated as a reason to shed the answer.
+    #[cfg(feature = "scheduler")]
     #[tokio::test]
     async fn a_response_body_over_the_budget_is_sent_anyway() {
         const BODY: usize = 512 * 1024;
@@ -2164,6 +2228,7 @@ mod tests {
     /// produces for an admitted connection, built directly so the pricing step can be driven on a
     /// body of the test's choosing. Nothing else moves the registration while such a charge is
     /// alive, so every reading below is exact rather than polled.
+    #[cfg(feature = "scheduler")]
     fn stream_charge(layer: &Arc<SchedulingLayer>, job: JobId) -> StreamCharge {
         assert!(
             layer.adjust_memory(job, STREAM_BASE_MEMORY as i64),
@@ -2312,6 +2377,7 @@ mod tests {
     /// would have to copy it. So a handler that wraps its own 64 KiB in `from_owner` keeps heap
     /// this budget cannot see, and no zero-copy change to this function can price it.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn the_bodies_left_unpriced_are_the_static_shared_and_owner_backed_ones() {
         const ASSET: usize = 4 * 1024;
         const SHARED: usize = 64 * 1024;
@@ -2401,6 +2467,7 @@ mod tests {
     /// `Bytes::from_owner`" a rule about code in this repository rather than a hope about what a
     /// handler author chooses.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn every_body_this_framework_produces_is_a_block_the_budget_can_name() {
         const BODY: usize = 64 * 1024;
 
@@ -2477,6 +2544,7 @@ mod tests {
     /// wire test could sample it — the answers on that path carry no payload, so nothing parks the
     /// task. Driving the function itself, on a connection the test owns, is the only shape in which
     /// "the buffer was dropped, and so is its charge" is a reading rather than a race.
+    #[cfg(feature = "scheduler")]
     async fn duplex_upload(
         chunks: Vec<usize>,
         end_stream: bool,
@@ -2536,6 +2604,7 @@ mod tests {
     /// carries its block. Without the second half, a `buffer_set(0)` on every exit — which would
     /// leave every served upload unregistered — passes.
     #[tokio::test]
+    #[cfg(feature = "scheduler")]
     async fn a_refused_upload_stops_registering_the_buffer_it_dropped() {
         const UNDER: usize = 4 * 1024;
         const OVER: usize = 8 * 1024;

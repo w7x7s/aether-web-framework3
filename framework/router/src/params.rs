@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Param<'a> {
-    pub key: &'a str,
+    pub key: &'static str,
     pub value: &'a str,
 }
 

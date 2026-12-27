@@ -10,9 +10,13 @@ space.
 PROB-0026 is the other half of the same root cause, measured on a scratch copy of this repository the
 same day: `init` run *on top of an existing ledger* exits 0 and prints `[SUCCESS]` while replacing
 `AGENTS.md` and `SYSTEM_PROMPT.md` with the blank template - the files that hold the owner's rules.
+The first fix refused every existing ledger, so an incomplete tree could never be completed by the
+tool that made it. `init` now completes the ledger at its root - it writes only what is missing and
+never replaces a file that exists - and refuses only a ledger above the target, which would start a
+second ID space.
 
-These tests pin the two refusals (locate by walking up; never start or overwrite a ledger that exists)
-rather than a print statement. Run with `python -B -m unittest discover` from `tools/tests`, or:
+These tests pin the walk-up, the repair at the ledger root, and the one remaining refusal, rather
+than a print statement. Run with `python -B -m unittest discover` from `tools/tests`, or:
 
     python -B -m unittest discover -s .project-governance/tools/tests
 """
@@ -142,18 +146,27 @@ class LedgerLocationTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIn("done_and_deleted", (self.gov / "event_log.jsonl").read_text(encoding="utf-8"))
 
-    # --- the PROB-0026 refusal: init is only for a repository without a ledger ------------------
+    # --- init at the ledger root: repair what is missing, refuse only a nested second ledger ----
 
-    def test_init_refuses_on_top_of_an_existing_ledger(self):
+    def test_init_repairs_an_existing_ledger_and_keeps_owner_files(self):
+        # Track 184: an existing ledger is completed, not refused and not rewritten. The owner's
+        # files and the open items must survive byte for byte; only the gaps are filled.
         agents = self.root / "AGENTS.md"
         agents.write_text("# Project Governance Rules\nSENTINEL-OWNER-POLICY\n", encoding="utf-8")
         prompt = self.gov / "SYSTEM_PROMPT.md"
         prompt.write_text("# Owner prompt\nSENTINEL-OWNER-POLICY\n", encoding="utf-8")
-        with self.assertRaises(pgb.GovernanceError) as refused:
-            pgb.init_project(self.root)
-        self.assertIn("already exists", str(refused.exception))
-        self.assertIn("SENTINEL-OWNER-POLICY", agents.read_text(encoding="utf-8"))
-        self.assertIn("SENTINEL-OWNER-POLICY", prompt.read_text(encoding="utf-8"))
+        owner_vision = self.gov / "OWNER_VISION.md"
+        owner_vision.write_text("# Owner Vision\nSENTINEL-OWNER-POLICY\n", encoding="utf-8")
+        before = (self.gov / "problems.json").read_bytes()
+        self.assertEqual(pgb.init_project(self.root), 0)
+        for path in (agents, prompt, owner_vision):
+            self.assertIn("SENTINEL-OWNER-POLICY", path.read_text(encoding="utf-8"), path.name)
+        self.assertEqual((self.gov / "problems.json").read_bytes(), before,
+                         "repair rewrote an open ledger")
+        for name in ("requirements.json", "proposals.json", "criticisms.json",
+                     "WORKING_CONTEXT.md", "PROJECT_MAP.md"):
+            self.assertTrue((self.gov / name).is_file(), name)
+        self.assertTrue((self.gov / "tools" / "project_governance_bootstrap.py").is_file())
 
     def test_cli_init_from_a_subdirectory_refuses_and_starts_nothing(self):
         result = self.run_tool("init", cwd=self.deep)
@@ -168,9 +181,11 @@ class LedgerLocationTest(unittest.TestCase):
         self.assertEqual(pgb.init_project(fresh), 0)
         self.assertTrue((fresh / ".project-governance" / "problems.json").exists())
         self.assertTrue((fresh / "AGENTS.md").exists())
-        # And the second run of the same command is the refusal, not a silent re-write.
-        with self.assertRaises(pgb.GovernanceError):
-            pgb.init_project(fresh)
+        # The second run is a repair: exit 0, and a file the first run wrote is not replaced.
+        (fresh / "AGENTS.md").write_text("# Rules\nSENTINEL-OWNER-POLICY\n", encoding="utf-8")
+        self.assertEqual(pgb.init_project(fresh), 0)
+        self.assertIn("SENTINEL-OWNER-POLICY",
+                      (fresh / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_init_keeps_owner_files_when_it_has_no_ledger_to_refuse(self):
         # A tree can hold owner-written rules and only an empty `.project-governance/`: no ledger to

@@ -1,0 +1,13 @@
+[package]
+name = "aether_arm"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+# Feature parity with the Actix arm (actix-web defaults): the same capabilities are compiled
+# in, so a size or throughput difference is not just one arm carrying optional components the
+# other never built. TLS and OpenAPI stay out because actix-web has no equivalent in its
+# default feature set.
+aether = { path = "../../../aether", features = ["compression", "http2", "security", "websocket"] }
+bytes = "1.6"

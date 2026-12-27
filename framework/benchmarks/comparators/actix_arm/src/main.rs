@@ -1,0 +1,42 @@
+//! The Actix Web arm of the framework comparison.
+//!
+//! The canonical Actix idiom for a JSON handler (`web::Json`), worker count taken from the same
+//! `AETHER_WORKERS` variable the harness sets for every arm, and the banner shape `load_arm.ps1`
+//! requires. Actix's own headers are left untouched: the README records the `Content-Type` and
+//! `X-Request-ID` differences rather than normalizing them away.
+
+use actix_web::{get, web, App, HttpServer, Responder};
+
+#[get("/health")]
+async fn health() -> impl Responder {
+    // `serde_json` writes a single-field object back as `{"status":"healthy"}` — the same 20
+    // bytes the load generator compares against.
+    web::Json(serde_json::json!({ "status": "healthy" }))
+}
+
+fn workers() -> usize {
+    std::env::var("AETHER_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|count| *count > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+        })
+}
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let port: u16 = std::env::var("AETHER_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3000);
+    let workers = workers();
+    let server = HttpServer::new(|| App::new().service(health))
+        .workers(workers)
+        .bind(("0.0.0.0", port))?;
+    println!("http://0.0.0.0:{port}");
+    println!("Workers     : {workers} (configured; actix worker threads)");
+    server.run().await
+}

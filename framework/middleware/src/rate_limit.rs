@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -68,11 +68,37 @@ struct Slot {
 }
 
 /// Shared, thread-safe token bucket keyed by client address.
+///
+/// The buckets are sharded: one mutex for every client was a single serialization point
+/// for all requests on every connection. A client always hashes to the same shard, so its
+/// bucket is still read and updated under one lock; unrelated clients no longer contend.
+/// The total number of tracked clients stays globally bounded by `max_clients` through
+/// `tracked`, which is what keeps a spray of source addresses finite.
 pub struct RateLimiter {
     config: RateLimitConfig,
-    slots: Mutex<HashMap<IpAddr, Slot>>,
+    shards: Box<[Mutex<HashMap<IpAddr, Slot>>]>,
+    /// Entries currently held across all shards. Incremented when a first-sight client is
+    /// inserted, decremented when a sweep drops it, so the bound is global, not per shard.
+    tracked: AtomicUsize,
     limited: AtomicU64,
     failed_open: AtomicU64,
+}
+
+/// Power of two so the shard index is a mask. Sixteen keeps the per-shard map small and
+/// the lock mostly uncontended without multiplying the sweep cost.
+const SHARDS: usize = 16;
+
+/// The shard a client belongs to. Deterministic and cheap: v4 is its address, v6 folds
+/// the first eight octets, then a multiplicative hash spreads adjacent addresses.
+fn shard_index(client: IpAddr) -> usize {
+    let key = match client {
+        IpAddr::V4(v4) => u64::from(u32::from(v4)),
+        IpAddr::V6(v6) => {
+            let octets = v6.octets();
+            u64::from_be_bytes(octets[..8].try_into().expect("eight octets"))
+        }
+    };
+    (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - SHARDS.trailing_zeros())) as usize
 }
 
 impl RateLimiter {
@@ -80,7 +106,8 @@ impl RateLimiter {
         Self {
             config,
             // Sized lazily: an empty limiter must not reserve its client bound up front.
-            slots: Mutex::new(HashMap::new()),
+            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+            tracked: AtomicUsize::new(0),
             limited: AtomicU64::new(0),
             failed_open: AtomicU64::new(0),
         }
@@ -107,55 +134,117 @@ impl RateLimiter {
         // the limits rather than a panic in the request path.
         let per = self.config.per.max(Duration::from_micros(1));
         let burst = self.config.burst.max(1);
-        let mut slots = lock(&self.slots);
+        let index = shard_index(client);
 
-        if let Some(slot) = slots.get_mut(&client) {
-            let elapsed = now.saturating_duration_since(slot.last);
-            let periods = (elapsed.as_micros() / per.as_micros()).min(u64::MAX as u128) as u64;
-            if periods > 0 {
-                let projected = u64::from(slot.tokens).saturating_add(periods);
-                if projected >= u64::from(burst) {
-                    // Idle longer than a full refill: the surplus is not banked, so the
-                    // stamp resyncs and a long quiet period cannot pre-pay the next burst.
-                    slot.tokens = burst;
-                    slot.last = now;
-                } else {
-                    slot.tokens = projected as u32;
-                    slot.last = slot
-                        .last
-                        .checked_add(per.saturating_mul(periods as u32))
-                        .unwrap_or(now);
-                }
+        {
+            let mut shard = lock(&self.shards[index]);
+            if let Some(slot) = shard.get_mut(&client) {
+                return spend(slot, now, per, burst, &self.limited);
             }
-            if slot.tokens > 0 {
-                slot.tokens -= 1;
-                return RateLimitDecision::Allowed;
-            }
-            self.limited.fetch_add(1, Ordering::Relaxed);
-            return RateLimitDecision::Limited {
-                retry_after: per
-                    .saturating_sub(now.saturating_duration_since(slot.last))
-                    .max(Duration::from_micros(1)),
-            };
         }
 
-        // First sight of this client: this request spends one of its tokens.
-        if slots.len() >= self.config.max_clients {
-            let idle_for = per.saturating_mul(burst.saturating_mul(2));
-            slots.retain(|_, slot| now.saturating_duration_since(slot.last) < idle_for);
-            if slots.len() >= self.config.max_clients {
+        // First sight of this client: this request spends one of its tokens. Capacity is
+        // reserved globally before the insert, so sharding does not multiply the bound.
+        let mut swept = false;
+        loop {
+            let tracked = self.tracked.load(Ordering::Relaxed);
+            if tracked < self.config.max_clients {
+                if self
+                    .tracked
+                    .compare_exchange_weak(
+                        tracked,
+                        tracked + 1,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    let mut shard = lock(&self.shards[index]);
+                    if let Some(slot) = shard.get_mut(&client) {
+                        // Another task inserted the same client while this one was
+                        // unlocked; hand the reservation back and answer from the slot.
+                        self.tracked.fetch_sub(1, Ordering::Relaxed);
+                        return spend(slot, now, per, burst, &self.limited);
+                    }
+                    shard.insert(
+                        client,
+                        Slot {
+                            tokens: burst - 1,
+                            last: now,
+                        },
+                    );
+                    return RateLimitDecision::Allowed;
+                }
+                continue;
+            }
+
+            // At the bound: one global sweep of idle slots, then retry or fail open.
+            if swept {
+                self.failed_open.fetch_add(1, Ordering::Relaxed);
+                return RateLimitDecision::Allowed;
+            }
+            swept = true;
+            if self.sweep(now, per, burst) == 0 {
                 self.failed_open.fetch_add(1, Ordering::Relaxed);
                 return RateLimitDecision::Allowed;
             }
         }
-        slots.insert(
-            client,
-            Slot {
-                tokens: burst - 1,
-                last: now,
-            },
-        );
-        RateLimitDecision::Allowed
+    }
+
+    /// Drop buckets idle for a full burst cycle from every shard and return how many went.
+    ///
+    /// Global rather than shard-local: a shard-local sweep could leave an idle slot in
+    /// another shard and fail open while capacity was actually reclaimable.
+    fn sweep(&self, now: Instant, per: Duration, burst: u32) -> usize {
+        let idle_for = per.saturating_mul(burst.saturating_mul(2));
+        let mut removed = 0usize;
+        for shard in self.shards.iter() {
+            let mut map = lock(shard);
+            let before = map.len();
+            map.retain(|_, slot| now.saturating_duration_since(slot.last) < idle_for);
+            removed += before - map.len();
+        }
+        if removed > 0 {
+            self.tracked.fetch_sub(removed, Ordering::Relaxed);
+        }
+        removed
+    }
+}
+
+/// Refill one bucket to `now` and spend a token, or report how long until one exists.
+fn spend(
+    slot: &mut Slot,
+    now: Instant,
+    per: Duration,
+    burst: u32,
+    limited: &AtomicU64,
+) -> RateLimitDecision {
+    let elapsed = now.saturating_duration_since(slot.last);
+    let periods = (elapsed.as_micros() / per.as_micros()).min(u64::MAX as u128) as u64;
+    if periods > 0 {
+        let projected = u64::from(slot.tokens).saturating_add(periods);
+        if projected >= u64::from(burst) {
+            // Idle longer than a full refill: the surplus is not banked, so the
+            // stamp resyncs and a long quiet period cannot pre-pay the next burst.
+            slot.tokens = burst;
+            slot.last = now;
+        } else {
+            slot.tokens = projected as u32;
+            slot.last = slot
+                .last
+                .checked_add(per.saturating_mul(periods as u32))
+                .unwrap_or(now);
+        }
+    }
+    if slot.tokens > 0 {
+        slot.tokens -= 1;
+        return RateLimitDecision::Allowed;
+    }
+    limited.fetch_add(1, Ordering::Relaxed);
+    RateLimitDecision::Limited {
+        retry_after: per
+            .saturating_sub(now.saturating_duration_since(slot.last))
+            .max(Duration::from_micros(1)),
     }
 }
 
@@ -167,7 +256,7 @@ impl std::fmt::Debug for RateLimiter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RateLimiter")
             .field("config", &self.config)
-            .field("tracked_clients", &lock(&self.slots).len())
+            .field("tracked_clients", &self.tracked.load(Ordering::Relaxed))
             .field("counters", &self.counters())
             .finish()
     }
@@ -369,20 +458,14 @@ mod tests {
         let l = limiter(2, 1000, 4);
         let t0 = Instant::now();
         assert_eq!(l.check(ip(12), t0), RateLimitDecision::Allowed);
+        let index = shard_index(ip(12));
         drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || {
-                let mut guard = lock(&l.slots);
-                guard.insert(
-                    ip(13),
-                    Slot {
-                        tokens: 1,
-                        last: t0,
-                    },
-                );
+                let _guard = lock(&l.shards[index]);
                 panic!("poison it");
             },
         )));
         assert_eq!(l.check(ip(12), t0), RateLimitDecision::Allowed);
-        assert!(lock(&l.slots).contains_key(&ip(13)));
+        assert!(lock(&l.shards[index]).contains_key(&ip(12)));
     }
 }

@@ -275,6 +275,104 @@ than "fixed" on the strength of a tail-latency number alone (owner policy: a per
 change needs an owner-run measurement). If it is confirmed and the window changes, the tables
 above are regenerated with the command in "How to reproduce".
 
+### The serve-path A/B for PROB-0037
+
+The measurement the ruling waits for is `framework/tools/admission_ab.ps1`. It exports the
+workspace twice to the directory given as `-ExportDir` (outside the repository, per the isolation
+rule), replaces `ADMISSION_SCAN_WINDOW` with `usize::MAX / 2` in the second copy only, refuses to
+continue unless the trees hash equal everywhere except that one file and the two binaries then
+report the constants they were built with, and runs both arms under one open-loop load with the
+arm order rotated per rep. The serving binary is
+`framework/tests/examples/sched_serve.rs` — the shipped serve path plus `/ping`, `/tail` and
+`/sched-stats`, with `PolicyKind::AdaptiveTree` and a fixed handler-slot count on both arms — and
+`load_arm.ps1` records host CPU and the server's RSS around each rep. The run is refused unless
+each bounded rep records a scan-window halt with its own peak queue above the window, and the
+unbounded arm records no halt: on a queue that never reaches the window the two arms are the same
+schedule, and their percentiles answer nothing.
+The probe also carries the walk's own work count: a live position the walk examines makes one
+`try_admit`, a refusal is `skipped_unfit`, so `(skipped_unfit + admitted) / admitted` is the
+admission work per admitted request — the quantity the constant bounds, counted rather than
+sampled, and printed beside the cpu/req the harness samples. A stale index entry (the order
+snapshot names a job that is gone) is examined without an attempt and counted in neither, so this
+is attempts per admission, a lower bound on examinations per admission. The count is exact inside
+one rep but not across two: the queue depth and the arrival phase differ between runs, so it is
+read against the `-Self` work column exactly as the percentiles are read against theirs.
+
+Two load shapes are supported. At `-HeavyMs 0` (the default) the stall is the only source of
+handler cost, so every queued request costs the same once it starts. `-HeavyMs 30 -HeavyEvery 20`
+adds a heavier class as a property of the *request*: the generator is handed twenty URLs per cycle,
+nineteen `/tail` and one `/tail?slow=1`, and the slow one holds its slot for 30 ms whenever it runs,
+at `max` against any stall already in effect. The class is carried by the URL rather than decided at
+the handler's start instant, because a cost that depends on when a job starts cannot be compared
+across admission orders: every job queued at one moment would receive the same hold, leaving the
+queue one cost to permute, and the same request would cost differently in the two arms, so the
+schedule itself — not only its order — would depend on the scheduler under test. With the class in
+the URL both arms are served the same work in the same order, and only admission order varies.
+`/sched-stats` reports how many heavy requests each arm served; a per-rep gate refuses a rep whose
+count falls more than `ceil(connections / HeavyEvery)` requests plus 1% of the schedule below its
+own `scheduled=` line divided by `-HeavyEvery` — one request per connection may still be in flight
+when the server stops, and 1% of sends may fail under the generator's delivery bar — and a per-rep
+gate refuses a pair whose two arms differ by more than 3% of the larger; otherwise the delta would
+price the mix rather than the admission order.
+
+The frequency and the size of the heavy class are not free: both raise the mean hold a request
+costs its slot, and the tool refuses a shape whose modelled occupancy exceeds 0.6. A request holds
+its slot for the handler's own service time — 0.31 ms, bracketed on 2026-11-09 by a stall-free run
+at 2000/s over 128 connections, arm p50 328-401 µs with 213-272 µs of server CPU per request — plus
+the stall it lands in, plus its share of the heavy class. On the defaults that puts one in twenty at
+30 ms at 0.51 of the eight slots busy at 1200/s, with the stall-only queue depth unchanged, and one
+in ten at 0.73; an agent pilot at that mix lost delivery on one unbounded rep on 2026-11-09. The
+handler term was absent until the same day, and its absence let a 3000/s two-slot shape through at a
+modelled 0.60 when the corrected model holds 1.07 — that shape then lost one rep of four to a
+saturated queue (PROB-0038). The bar was lowered from 0.8 rather than moved to the edge of the model,
+and the walk's own per-pump work is still outside it: a shape above the bar is refused before two
+release builds are spent on a block that would be a saturation experiment.
+
+```powershell
+# noise floor at the heavy shape: nothing is patched, one binary serves both arms
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\admission_ab.ps1 -Self -Reps 3 -HeavyMs 30 -HeavyEvery 20
+# the A/B itself at the shape whose queue holds work of differing cost
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\admission_ab.ps1 -Reps 5 -HeavyMs 30 -HeavyEvery 20 -ExportDir $env:TEMP\admission-ab-heavy-1 -OutDir framework\target\admission-ab-heavy-2026-11-09
+# the stall-only control: uniform handler cost, and the run that should print a null
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\admission_ab.ps1 -Reps 5 -ExportDir $env:TEMP\admission-ab-control-1 -OutDir framework\target\admission-ab-control-2026-11-09
+```
+
+What that experiment can show is decided by the code, not by the run. The serving path admits
+handler jobs, indivisible by contract (`framework/aether/src/serve.rs:990-1001`,
+`framework/scheduler/src/job.rs:12`), and on the stall-only shape every one of them costs the
+same — so the bounded and unbounded walks differ only in which of several identical jobs a pump
+admits first, and the queue they share is blocked by the handler slots rather than by admission
+order. The sweep above is the opposite case: it admits divisible jobs only
+(`framework/scheduler/src/sim.rs:210`), with cost spanning roughly 0.2 ms to 600 ms across three
+slots and a 64-job queue (`framework/scheduler/src/sim.rs:100`,
+`framework/scheduler/src/sim.rs:165`), so a job the rotating cursor skips waits behind hundreds of
+milliseconds of other work. A null on the stall-only shape therefore says the served shape never
+reached the regime the table above prices; it is not a refutation of that table, and it is not a
+confirmation of the window either.
+
+The heavy shape reaches the queue's regime but not the simulator's scale, and that bound is also
+in the code. The walk examines `ADMISSION_SCAN_WINDOW` positions from a rotating cursor and
+advances the cursor by exactly the positions it examined
+(`framework/scheduler/src/engine.rs:410-411`, `framework/scheduler/src/engine.rs:457`), so a
+queued job is examined again within
+`ceil(n / 32)` pumps for a queue of depth `n`. The generator keeps one request in flight per
+connection, which caps `n` at `connections - slots` — 120 at the defaults — so no served request
+can be deferred by more than three pumps' admissions. The simulator's cost comes from a 64-job
+queue behind three divisible slots, where a skipped job waits for a whole pass of jobs. Reaching
+that many passes on the serve path would need far more admissions per pump than the eight slots or
+a queue far deeper than 128 connections can hold; lengthening the stall to deepen the queue costs
+occupancy quadratically and the tool refuses a shape whose mean occupancy exceeds 0.6. The heavy
+class therefore prices the mechanism — one queued job in twenty costs 30 ms while the rest cost only
+the handler's own service time, so a turn is worth waiting for — without claiming to reproduce the
+simulator's magnitude.
+Its own gate is the same one the regime needs: a rep whose `peak_queue` never exceeded 32 and whose
+walk never halted at the bound is refused, because connection admission walks the same queue and a
+halt it produced alone would say nothing about the load this shape builds.
+
+No serve-path result is recorded on this page: the confirm/refute criteria were declared before
+the run and the ruling is the owner's. Once an owner-run result exists it is recorded in the
+governance track records, and this section is corrected to point at it.
+
 ## Limitations (read before drawing conclusions)
 
 - **Virtual, divisible-only simulation.** These numbers characterize scheduling logic, not the
@@ -284,8 +382,9 @@ above are regenerated with the command in "How to reproduce".
   cancellation and drain, but they produce no percentile tables.
 - **CPU and memory usage were not measured by the simulator.** The engine reports
   `peak_queue`, grants and slice counts; OS-level CPU/RSS comparison would require running the
-  real server under load per policy, which has not been done (listed under unfinished work in
-  the final report).
+  real server under load per policy. The serve path is measured for the admission-window A/B
+  (`framework/tools/admission_ab.ps1` records host CPU and the server's RSS around each rep),
+  but per-policy CPU/RSS under live load is still not measured.
 - **`cap. changes` is 0 everywhere by design**: the divisible-slot pool is a static budget
   (design §6 trade-off) and the simulated handler floor equals the pool, so the adaptive
   resource manager never acts. Its shrink/grow hysteresis is instead verified by the

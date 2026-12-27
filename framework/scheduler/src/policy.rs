@@ -19,6 +19,21 @@ pub trait SchedulingPolicy: Send {
         st.queued_sorted()
     }
 
+    /// [`admission_order`](Self::admission_order) into a reusable buffer.
+    ///
+    /// The engine passes its own `Vec`, so a policy that can fill a buffer avoids one
+    /// allocation per `pump`. The default keeps every existing policy working: it just
+    /// delegates to the allocating method above.
+    fn admission_order_into(
+        &mut self,
+        st: &mut SchedulerState,
+        now: Duration,
+        out: &mut Vec<JobId>,
+    ) {
+        out.clear();
+        out.extend(self.admission_order(st, now));
+    }
+
     /// Next active divisible job due one slice this round (`None` ⇒ no rotation).
     fn pick_execution(&mut self, st: &mut SchedulerState, now: Duration) -> Option<JobId>;
 
@@ -189,17 +204,36 @@ impl SchedulingPolicy for AdaptiveTree {
     }
 
     fn admission_order(&mut self, st: &mut SchedulerState, now: Duration) -> Vec<JobId> {
+        let mut queued = Vec::new();
+        self.admission_order_into(st, now, &mut queued);
+        queued
+    }
+
+    fn admission_order_into(
+        &mut self,
+        st: &mut SchedulerState,
+        now: Duration,
+        out: &mut Vec<JobId>,
+    ) {
+        st.queued_sorted_into(out);
         let guard = st.cfg.starvation_guard;
-        let mut queued = st.queued_sorted();
         // Starvation guard: the oldest over-protected job leads regardless of class;
         // it takes first refusal on capacity that frees, but it never vetoes the
         // walk (a veto is what turned one unfittable connection into a full stall).
-        queued.sort_by_key(|id| {
-            let protected = st.job(*id).is_some_and(|j| j.queue_wait(now) >= guard);
-            let seq = st.job(*id).map(|j| j.seq).unwrap_or(u64::MAX);
-            (!protected, seq)
-        });
-        queued
+        // `out` is already sorted by seq, so a stable partition (protected first,
+        // then the rest) preserves seq order within each group — O(n) instead of a
+        // second O(n log n) sort.
+        let mut protected: Vec<JobId> = Vec::with_capacity(out.len());
+        let mut rest: Vec<JobId> = Vec::with_capacity(out.len());
+        for id in out.drain(..) {
+            if st.job(id).is_some_and(|j| j.queue_wait(now) >= guard) {
+                protected.push(id);
+            } else {
+                rest.push(id);
+            }
+        }
+        out.extend(protected);
+        out.extend(rest);
     }
 
     fn pick_execution(&mut self, st: &mut SchedulerState, _now: Duration) -> Option<JobId> {

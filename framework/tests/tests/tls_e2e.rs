@@ -11,6 +11,7 @@
 
 use aether::prelude::*;
 use aether::tls::{TlsAcceptor, TlsCertSet, TlsIdentity};
+use bytes::Bytes;
 use rustls::pki_types::CertificateDer;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -123,6 +124,19 @@ fn cert_set(pki: &Pki) -> TlsCertSet {
 /// The bytes of a `GET` that must be answered as HTTP/1.1 on this connection.
 const PING: &[u8] = b"GET /ping HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 
+/// The rustls client configuration every test connects with: the given anchors, HTTP/1.1 ALPN.
+fn client_config(anchors: &[&CertificateDer<'static>]) -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    for anchor in anchors {
+        roots.add((*anchor).clone()).expect("trust anchor");
+    }
+    let mut config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(config)
+}
+
 /// A rustls client that trusts `anchors`, with ALPN set to HTTP/1.1.
 ///
 /// Failures come back as the message the client saw, because that message — `UnknownIssuer`,
@@ -132,17 +146,29 @@ async fn tls_connect(
     domain: &str,
     anchors: &[&CertificateDer<'static>],
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    for anchor in anchors {
-        roots.add((*anchor).clone()).expect("trust anchor");
-    }
-    let mut config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-
     let tcp = TcpStream::connect(addr).await.expect("connect");
-    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+    let connector = tokio_rustls::TlsConnector::from(client_config(anchors));
+    let name =
+        rustls::pki_types::ServerName::try_from(domain.to_string()).expect("domain is a dns name");
+    connector
+        .connect(name, tcp)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// A TLS client whose advertised receive window is `window` bytes. A peer that then stops
+/// reading leaves the server's write able to carry only what this window and the send buffer
+/// hold, which is how a real slow peer makes the write path block.
+async fn tls_connect_with_window(
+    addr: SocketAddr,
+    domain: &str,
+    anchors: &[&CertificateDer<'static>],
+    window: u32,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_recv_buffer_size(window).expect("receive window");
+    let tcp = socket.connect(addr).await.expect("connect");
+    let connector = tokio_rustls::TlsConnector::from(client_config(anchors));
     let name =
         rustls::pki_types::ServerName::try_from(domain.to_string()).expect("domain is a dns name");
     connector
@@ -187,6 +213,24 @@ fn app_with_ping() -> AetherApp {
     let mut app = AetherApp::new();
     app = app.get("/ping", |_| "pong");
     app
+}
+
+/// Every decrypted byte until the connection ends, bounded so a server that keeps it open fails
+/// the test instead of hanging it. A read error ends the stream the same way a `close_notify`
+/// does: rustls reports one only after handing over every plaintext byte it decrypted, so an
+/// error cannot hide bytes that arrived.
+async fn read_until_close<R: tokio::io::AsyncRead + Unpin>(io: &mut R) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut chunk = [0u8; 1024];
+        let read = tokio::time::timeout(Duration::from_secs(5), io.read(&mut chunk))
+            .await
+            .expect("the server kept the connection open after the response");
+        match read {
+            Ok(0) | Err(_) => return bytes,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+        }
+    }
 }
 
 #[tokio::test]
@@ -702,4 +746,181 @@ async fn a_tls_client_that_half_closes_still_gets_its_response() {
         "the handler must run to completion for a client that is still reading"
     );
     server.stop().await;
+}
+
+/// CONTRACT: the chunked framing and the close belong to the HTTP/1.1 writer, and the TLS record
+/// layer must change neither. A client that decrypts the stream sees the same head and the same
+/// chunked bytes the plaintext suite pins for `/closing-stream`, then the end of the connection
+/// with nothing after the terminating chunk.
+#[tokio::test]
+async fn a_streamed_response_over_tls_is_chunked_and_closed() {
+    let mut app = AetherApp::new();
+    app = app.get_async("/closing-stream", |_req: RequestContext| async {
+        let mut response = Response::stream(
+            BodyStream::from_chunks([Bytes::from_static(b"abc")]),
+            "text/plain",
+        );
+        response.add_header("Connection", "close");
+        response
+    });
+
+    let pki = pki("localhost");
+    let acceptor = TlsAcceptor::new(cert_set(&pki)).expect("acceptor");
+    let server = TestServer::start(app.tls(acceptor)).await;
+
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(b"GET /closing-stream HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("send over tls");
+
+    // Reading to the end of the connection is what proves the body was terminated by the chunked
+    // terminator rather than by the close, and that no byte follows it.
+    let raw = read_until_close(&mut tls).await;
+    let head_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a response head")
+        + 4;
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let lower = head.to_ascii_lowercase();
+
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    assert!(
+        lower.contains("\r\ntransfer-encoding: chunked\r\n"),
+        "an undeclared stream over TLS must be chunked: {head}"
+    );
+    assert!(
+        !lower.contains("\r\ncontent-length:"),
+        "a chunked response must not also declare a length: {head}"
+    );
+    assert!(
+        lower.contains("\r\nconnection: close\r\n"),
+        "the handler's `Connection: close` must survive the TLS writer: {head}"
+    );
+    assert_eq!(
+        &raw[head_end..],
+        b"3\r\nabc\r\n0\r\n\r\n",
+        "the decrypted body must be the chunked form of `abc` with nothing after it, got {:?}",
+        String::from_utf8_lossy(&raw[head_end..])
+    );
+
+    server.stop().await;
+}
+
+/// CONTRACT: a completed `Connection: close` response over TLS ends with a `close_notify`. A
+/// bare FIN there reads as a truncated record, indistinguishable from a server that dropped the
+/// connection mid-response, so a read after the last body byte must report end-of-stream rather
+/// than an error. The 408 test pins the same ending for a refusal; this pins it for the answer
+/// every client receives.
+#[tokio::test]
+async fn a_complete_response_over_tls_ends_with_close_notify() {
+    let pki = pki("localhost");
+    let server =
+        TestServer::start(app_with_ping().tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor")))
+            .await;
+
+    let mut tls = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake");
+    tls.write_all(PING).await.expect("send");
+    let response = read_response(&mut tls).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response:?}");
+    assert!(response.ends_with("pong"), "{response:?}");
+
+    let mut rest = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(2), tls.read(&mut rest))
+        .await
+        .expect("the server left a completed `Connection: close` connection open")
+        .expect("a completed response must end with a close_notify, not a truncated record");
+    assert_eq!(
+        n, 0,
+        "bytes arrived after the declared body of a `Connection: close` answer"
+    );
+
+    server.stop().await;
+}
+
+/// CONTRACT: a peer that stops reading is bounded by `write_timeout` (= `max_response_time`) on
+/// the listener, not only inside the shutdown helper. The client shrinks its receive window and
+/// never reads, so the server's write blocks; the listener must still answer another client, and
+/// the stalled connection task must end on its own.
+///
+/// The release is observed through the server's own graceful drain, which joins every connection
+/// task and gives up only after `min(keep_alive_timeout, 30s)`; this harness allows it 10 s. A
+/// write path with no deadline keeps that task alive for as long as the peer refuses to read, so
+/// the drain never finishes and `stop` fails. Reading the stalled socket to check it instead
+/// would let the server make progress and hide exactly the defect this pins.
+///
+/// The body has to outgrow what the loopback stack absorbs without a reader: on this box 8 MiB
+/// still fit in the send and receive buffers, so a mutant that deleted the deadline finished the
+/// write and went green; 64 MiB stays far past that. What the client cannot see is how much of
+/// the budget was spent, so the deadline's mechanics are pinned separately at the transport level
+/// (`a_bounded_tls_shutdown_gives_up_on_a_peer_that_is_not_reading`).
+#[tokio::test]
+async fn a_peer_that_stops_reading_is_released_within_the_write_budget() {
+    const BUDGET: Duration = Duration::from_millis(600);
+    const BODY: usize = 64 * 1024 * 1024;
+
+    let config = AetherConfig {
+        max_response_time: BUDGET,
+        ..AetherConfig::default()
+    };
+    let body = Bytes::from(vec![b'x'; BODY]);
+    let mut app = AetherApp::with_config(config);
+    app = app.get("/big", move |_| {
+        Response::bytes(body.clone(), "application/octet-stream")
+    });
+    app = app.get("/ping", |_| "pong");
+
+    let pki = pki("localhost");
+    let server =
+        TestServer::start(app.tls(TlsAcceptor::new(cert_set(&pki)).expect("acceptor"))).await;
+
+    let mut stalled = tls_connect_with_window(server.addr, "localhost", &[&pki.ca_der], 4096)
+        .await
+        .expect("handshake");
+    stalled
+        .write_all(b"GET /big HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("send");
+
+    // While the `/big` write is inside its budget, a second client is answered.
+    let mut healthy = tls_connect(server.addr, "localhost", &[&pki.ca_der])
+        .await
+        .expect("handshake while stalled");
+    healthy.write_all(PING).await.expect("send");
+    assert!(
+        read_response(&mut healthy).await.ends_with("pong"),
+        "a stalled reader held the listener hostage"
+    );
+    drop(healthy);
+
+    // The drain joins the connection task, so this only returns once the write path gave the
+    // stalled peer up.
+    server.stop().await;
+
+    // The socket the server abandoned carried less than the declared body.
+    let mut received = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let mut chunk = [0u8; 4096];
+            match stalled.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => received.extend_from_slice(&chunk[..n]),
+            }
+        }
+    })
+    .await
+    .expect("the abandoned socket did not end after the server stopped");
+
+    assert!(
+        !received.is_empty(),
+        "nothing arrived before the release, so the peer was never made to block"
+    );
+    assert!(
+        received.len() < BODY,
+        "the stalled reader received the whole {BODY}-byte body, so nothing was abandoned"
+    );
 }

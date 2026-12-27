@@ -9,3 +9,9 @@ aether-core = { path = "../core" }
 bytes.workspace = true
 ring.workspace = true
 tokio.workspace = true
+# `permessage-deflate` only; off unless the embedding application asks for it.
+flate2 = { workspace = true, optional = true }
+
+[features]
+default = []
+compression = ["dep:flate2"]

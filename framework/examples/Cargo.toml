@@ -1,8 +1,17 @@
-[package]
+﻿[package]
 name = "aether-examples"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[features]
+tls = ["aether/tls", "dep:rcgen"]
+http2 = ["aether/http2"]
+websocket = ["aether/websocket"]
+security = ["aether/security"]
+compression = ["aether/compression"]
+openapi = ["aether/openapi"]
+full = ["aether/full", "tls", "http2", "websocket", "security", "compression", "openapi"]
 
 [dependencies]
 aether = { path = "../aether" }
@@ -10,6 +19,7 @@ tokio.workspace = true
 bytes.workspace = true
 serde.workspace = true
 serde_json = "1.0"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
 
 [[bin]]
 name = "basic_api"
@@ -22,3 +32,33 @@ path = "full_async_api.rs"
 [[bin]]
 name = "scheduling_demo"
 path = "scheduling_demo.rs"
+
+[[bin]]
+name = "tls_https"
+path = "tls_https.rs"
+required-features = ["tls"]
+
+[[bin]]
+name = "http2_h2c"
+path = "http2_h2c.rs"
+required-features = ["http2"]
+
+[[bin]]
+name = "websocket_echo"
+path = "websocket_echo.rs"
+required-features = ["websocket"]
+
+[[bin]]
+name = "security_basics"
+path = "security_basics.rs"
+required-features = ["security"]
+
+[[bin]]
+name = "compression_demo"
+path = "compression_demo.rs"
+required-features = ["compression"]
+
+[[bin]]
+name = "openapi_export"
+path = "openapi_export.rs"
+required-features = ["openapi"]

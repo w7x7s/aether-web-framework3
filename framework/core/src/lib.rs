@@ -9,3 +9,5 @@ pub use bitset::Bitset64;
 pub use ccb::{ConnectionControlBlock, ConnectionState};
 pub use diagnostic::{Diagnostic, ErrorCode, ServerBanner};
 pub use error::AetherError;
+
+pub mod fn_profile;

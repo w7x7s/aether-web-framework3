@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gates.sh — run every gate this repository has, and exit with the truth.
 #
-#   bash gates.sh          # run all eight, print one line each, exit 0 or 1
+#   bash gates.sh          # run all nine, print one line each, exit 0 or 1
 #
 # The gates, in the order a reviewer wants them:
 #   fmt       cargo fmt --all -- --check
@@ -14,7 +14,12 @@
 #             against the three logs and the manifest this run just read; it runs after `tests`,
 #             `cite` and `evidence` so all three are this run's
 #   govtests  the governance tool's own unit tests (after `cite`, so the count gate's own
-#             repository test compares the documents with the citation log this run wrote)
+#             repository test compares the documents with the citation log this run wrote),
+#             plus the agent-team dispatcher's tests: data-loss-proof cleanup, verified stop,
+#             a normalized seed and a patch that lands with the lead's own line endings
+#   harness   the harnesses' own bars, pinned by fixtures: the comparison checker's acceptance
+#             rules (synthetic rounds) and the admission experiment's pre-build shape guards
+#             (runs under Windows PowerShell 5.1; SKIP, not PASS, where there is none)
 #   validate  the ledger validator
 #
 # `validate` exits 1 by design: four findings are permanent history (two
@@ -96,7 +101,34 @@ report evidence $? "$LOG_DIR/evidence.log"
 report counts $? "$LOG_DIR/counts.log"
 
 "$PY" -B -m unittest discover -s .project-governance/tools/tests >"$LOG_DIR/govtests.log" 2>&1
-report govtests $? "$LOG_DIR/govtests.log"
+govtests_status=$?
+"$PY" -B -m unittest discover -s .project-governance/agent-team/tests >>"$LOG_DIR/govtests.log" 2>&1
+dispatch_status=$?
+# Both suites write one log, so the reported status is the first failure of either: a later
+# pass must not mask an earlier one.
+if [ "$govtests_status" -eq 0 ]; then govtests_status=$dispatch_status; fi
+report govtests "$govtests_status" "$LOG_DIR/govtests.log"
+
+# A bar that stops biting looks exactly like a bar that passed, so the harnesses' fixtures run here
+# on every ladder: the comparison checker's acceptance rules, and the admission experiment's
+# pre-build shape guards (the occupancy bar among them). Windows PowerShell 5.1 is what both target,
+# and each suite launches that host for every case, so pwsh is not a substitute: a host without
+# powershell.exe cannot run these bars, and SKIP says so rather than a PASS (or a FAIL) that was never
+# the bar's.
+if command -v powershell.exe >/dev/null 2>&1; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass \
+    -File framework/tools/tests/check_arms_run_fixtures.ps1 >"$LOG_DIR/harness.log" 2>&1
+  harness_status=$?
+  powershell.exe -NoProfile -ExecutionPolicy Bypass \
+    -File framework/tools/tests/admission_shape_fixtures.ps1 >>"$LOG_DIR/harness.log" 2>&1
+  shape_status=$?
+  # The log holds both runs, so the reported status is the first failure of either: a later pass must
+  # not mask an earlier one.
+  if [ "$harness_status" -eq 0 ]; then harness_status=$shape_status; fi
+  report harness "$harness_status" "$LOG_DIR/harness.log"
+else
+  printf 'SKIP  %-9s (no powershell.exe on PATH; both harnesses target Windows PowerShell 5.1)\n' harness
+fi
 
 "$PY" -B .project-governance/tools/project_governance_bootstrap.py validate \
   >"$LOG_DIR/validate.log" 2>"$LOG_DIR/validate.err"

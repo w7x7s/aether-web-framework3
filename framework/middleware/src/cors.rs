@@ -300,7 +300,7 @@ mod tests {
         res.headers
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.as_ref().to_string())
             .collect()
     }
 

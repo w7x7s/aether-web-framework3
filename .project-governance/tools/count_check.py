@@ -433,34 +433,10 @@ PINS: tuple[Pin, ...] = (
         STATUS_ORDER,
         "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
     ),
-    # The vision's live paragraph repeats the same figures, so it is held to the same run: a copy
-    # of a checked number with no reader of its own is the drift this gate exists to catch.
-    Pin(
-        ".project-governance/OWNER_VISION.md",
-        r"The suite is \*\*(\d+) passed / (\d+) failed / (\d+) ignored\*\* over (\d+)\s+"
-        r"`test result:` lines",
-        "field",
-        ("passed", "failed", "ignored", "result_lines"),
-    ),
-    Pin(
-        ".project-governance/OWNER_VISION.md",
-        r"The citation gate reads (\d+) citations in (\d+) live documents, (\d+) distinct spans",
-        "field",
-        ("citations", "citation_docs", "spans"),
-    ),
-    Pin(
-        ".project-governance/OWNER_VISION.md",
-        r"resolves (\d+) qualified and (\d+) bare names",
-        "field",
-        ("qualified", "bare"),
-    ),
-    Pin(
-        ".project-governance/OWNER_VISION.md",
-        r"is \*\*(\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) / (\d+) = (\d+) rows\*\*",
-        "status_reading",
-        MATRIX_STATUS_ORDER,
-        "framework/docs/FEATURE_COMPLETENESS_MATRIX.md",
-    ),
+    # The vision's live paragraph used to repeat the same figures. It was condensed on
+    # 2026-12-18 and no longer carries those sentences, so pins that check them would check
+    # nothing; they are removed rather than pointed at text that does not exist. The matrix
+    # remains the source every one of them was compared against.
     # The figures around the figures: the crate count two documents print, the corpus size the
     # document gates read, and the cross-check that sits beside the suite total. Each has a source
     # a reader can open, and none of them was read by any gate.
@@ -478,12 +454,6 @@ PINS: tuple[Pin, ...] = (
     Pin(
         "framework/docs/PRODUCTION_READINESS_REPORT.md",
         r"lines sum to \*\*(\d+)\*\*, which is (\d+) plus the\s+single ignored test",
-        "field",
-        ("running", "passed"),
-    ),
-    Pin(
-        ".project-governance/OWNER_VISION.md",
-        r"`running N tests` lines sum to (\d+), which is (\d+) plus the one ignored test",
         "field",
         ("running", "passed"),
     ),

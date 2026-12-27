@@ -308,10 +308,10 @@ pub fn add_vary(response: &mut Response) {
             .split(',')
             .any(|t| t.trim().eq_ignore_ascii_case("accept-encoding"));
         if !already {
-            existing.push_str(", Accept-Encoding");
+            existing.to_mut().push_str(", Accept-Encoding");
         }
     } else {
-        response.add_header("Vary", "Accept-Encoding");
+        response.add_static_header("Vary", "Accept-Encoding");
     }
 }
 
@@ -549,7 +549,7 @@ mod tests {
             .headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("vary"))
-            .map(|(_, v)| v.as_str());
+            .map(|(_, v)| &**v);
         assert_eq!(vary, Some("Accept-Encoding"));
     }
 
@@ -855,7 +855,7 @@ mod tests {
             .headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
-            .map(|(_, v)| v.as_str())
+            .map(|(_, v)| &**v)
     }
 
     fn gunzip(body: &[u8]) -> Vec<u8> {
@@ -1223,7 +1223,7 @@ mod tests {
                 .headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
-                .map(|(_, v)| v.as_str()),
+                .map(|(_, v)| &**v),
             Some("\"v2\""),
             "a body that was not rewritten lost the validator that describes it"
         );

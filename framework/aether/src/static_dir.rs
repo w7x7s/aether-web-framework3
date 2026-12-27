@@ -9,14 +9,19 @@
 //! listing for a folder with no `index.html`, and selection of a pre-compressed `.br`/`.gz`
 //! sibling when the client's `Accept-Encoding` allows it.
 
+use aether_http::method::Method;
 use aether_http::response::{BodySource, BodyStream, Chunk, Response, status_forbids_body};
 use aether_http::static_files::{plan_file, safe_resolve_path};
+#[cfg(feature = "compression")]
 use aether_middleware::compression::{accepts_identity, add_vary, select_encoding};
 use bytes::Bytes;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use crate::app::RequestContext;
 
 /// How much of a file one read hands the writer.
 ///
@@ -72,6 +77,7 @@ pub(crate) struct StaticRequest<'a> {
     pub if_none_match: Option<&'a str>,
     pub if_range: Option<&'a str>,
     pub range: Option<&'a str>,
+    #[cfg(feature = "compression")]
     pub accept_encoding: Option<&'a str>,
 }
 
@@ -147,7 +153,7 @@ async fn serve_directory(
     let mut response = Response::html_dynamic(render_listing(&display, &listing, at_root));
     // A listing is a directory read, not a representation of a file: it must be revalidated on
     // every use, and it has no entity-tag of its own to be conditional on.
-    response.add_header("Cache-Control", "no-cache");
+    response.add_static_header("Cache-Control", "no-cache");
     response
 }
 
@@ -162,12 +168,18 @@ async fn serve_file(
         .and_then(|name| name.to_str())
         .unwrap_or(request.relative);
 
+    #[cfg(not(feature = "compression"))]
+    let _ = root;
+    #[cfg(feature = "compression")]
     let accept = request.accept_encoding.unwrap_or("");
+    #[cfg(feature = "compression")]
     let variant = if options.precompressed {
         select_variant(root, path, request.accept_encoding).await
     } else {
         None
     };
+    #[cfg(not(feature = "compression"))]
+    let variant: Option<(PathBuf, &'static str)> = None;
 
     let (serve_path, coding) = match variant {
         Some((variant_path, coding)) => (variant_path, Some(coding)),
@@ -175,6 +187,7 @@ async fn serve_file(
             // Refusing identity is a statement about this request, and only a route that reads
             // `Accept-Encoding` can honour it. `Vary` belongs on this refusal too: a cache that
             // stored it must not replay it to a client that never excluded identity.
+            #[cfg(feature = "compression")]
             if options.precompressed && !accepts_identity(accept) {
                 let mut refusal = Response::status(406, "Not Acceptable");
                 add_vary(&mut refusal);
@@ -201,7 +214,11 @@ async fn serve_file(
     );
 
     let mut response = Response::status(plan.status, plan.status_text);
-    response.headers = plan.headers;
+    response.headers = plan
+        .headers
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
     if let Some((offset, len)) = plan.body {
         match FileBody::open(&serve_path, offset, len).await {
             Ok(body) => response.stream = Some(BodyStream::new(body)),
@@ -214,6 +231,7 @@ async fn serve_file(
         response.add_header("Content-Encoding", coding);
     }
 
+    #[cfg(feature = "compression")]
     if options.precompressed {
         // On every answer, the plain file included: a cache that stored the uncompressed body
         // must not hand it to a client that asked for Brotli, and the other way round.
@@ -295,6 +313,10 @@ impl BodySource for FileBody {
 }
 
 /// The pre-compressed sibling to serve, if the client accepts one and it is inside the root.
+///
+/// Only the `compression` feature negotiates an encoding; without it every file is served as it
+/// sits on disk and `precompressed` has no effect.
+#[cfg(feature = "compression")]
 async fn select_variant(
     root: &Path,
     path: &Path,
@@ -318,6 +340,7 @@ async fn select_variant(
 /// The suffix is appended to the *file name*, so `a.js` looks for `a.js.br`. The containment
 /// re-check is not redundant: the base file was resolved and canonicalised, but its sibling is a
 /// different inode, and a symlink named `a.js.br` can point anywhere on the machine.
+#[cfg(feature = "compression")]
 async fn contained_sibling(root: &Path, path: &Path, suffix: &str) -> Option<PathBuf> {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -658,5 +681,40 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// One `static_dir` registration, shared by the catch-all route and the tree's root route.
+#[allow(clippy::items_after_test_module)]
+pub(crate) struct StaticTree {
+    pub(crate) root: Arc<std::path::PathBuf>,
+    pub(crate) prefix: Arc<str>,
+    pub(crate) options: StaticDirOptions,
+}
+
+#[allow(clippy::items_after_test_module)]
+impl StaticTree {
+    pub(crate) async fn answer(&self, req: RequestContext, relative: String) -> Response {
+        let if_none_match = req.header("if-none-match").map(str::to_string);
+        let if_range = req.header("if-range").map(str::to_string);
+        let range = req.header("range").filter(|_| req.method == Method::Get);
+        #[cfg(feature = "compression")]
+        let accept_encoding = req.header("accept-encoding").map(str::to_string);
+        crate::static_dir::serve_from_dir(
+            &self.root,
+            &self.prefix,
+            &StaticRequest {
+                relative: &relative,
+                path: &req.path,
+                query: req.query_str.as_deref(),
+                if_none_match: if_none_match.as_deref(),
+                if_range: if_range.as_deref(),
+                range,
+                #[cfg(feature = "compression")]
+                accept_encoding: accept_encoding.as_deref(),
+            },
+            self.options,
+        )
+        .await
     }
 }

@@ -8,10 +8,10 @@
 //!   wired yet, so [`TlsAcceptorBuilder::advertise_h2`] is off by default and a TLS client
 //!   negotiates `http/1.1` and gets it. Offering `h2` before that would let a browser select a
 //!   framing the server cannot speak, and what it reports is a corrupt stream, not a missing
-//!   capability — the worst kind of failure to debug.
+//!   capability â€” the worst kind of failure to debug.
 //! - **Reloading certificates is an atomic `Arc` swap** ([`TlsAcceptor::replace_certificates`]).
 //!   A cert renewed by a cron job must not require a restart, and a failed reload must leave
-//!   the live certificate running rather than half-applied — so a new set is fully parsed and
+//!   the live certificate running rather than half-applied â€” so a new set is fully parsed and
 //!   key-validated first, and only a complete, named-consistent set replaces the old one.
 //!
 //! Certificate *validation* (chain of trust, names, expiry) is the client's job, as it is for
@@ -25,7 +25,7 @@
 
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use rustls::ServerConfig;
 use rustls::crypto::{CryptoProvider, ring as rustls_ring};
@@ -177,15 +177,15 @@ impl TlsCertSet {
     /// Validate an OCSP response for this set's certificate and staple it alongside the chain.
     ///
     /// The response must be a *basic* OCSP response whose state is `successful` and which carries
-    /// a `SingleResponse` naming this leaf — same serial, and both issuer hashes recomputed from
-    /// this chain — with a `good` status and a current validity window (`thisUpdate` not in the
+    /// a `SingleResponse` naming this leaf â€” same serial, and both issuer hashes recomputed from
+    /// this chain â€” with a `good` status and a current validity window (`thisUpdate` not in the
     /// future, `nextUpdate` still ahead). Its signature is checked against the chain's issuer or,
     /// when the response names and includes a responder certificate, against that certificate
     /// after proving the issuer signed it and granted it `id-kp-OCSPSigning`.
     ///
     /// A staple that fails any of these is refused at load time rather than sent: a client that
     /// trusts a stale, foreign or unsigned staple is worse off than one that receives none, and
-    /// RFC 6066 §8 leaves the client free to hard-fail on a stapled response it rejects.
+    /// RFC 6066 Â§8 leaves the client free to hard-fail on a stapled response it rejects.
     ///
     /// Refresh follows [`Self::with_crl`]: reload the certificate set with a fresh staple through
     /// [`TlsAcceptor::replace_certificates`]. Nothing here contacts a responder.
@@ -200,7 +200,7 @@ impl TlsCertSet {
     /// Enforce a certificate revocation list against this set before it can be served.
     ///
     /// The list is parsed (PEM or DER), its signature is verified with the issuing certificate's
-    /// key — the second certificate in the chain, or the leaf itself when the set is self-signed —
+    /// key â€” the second certificate in the chain, or the leaf itself when the set is self-signed â€”
     /// and its own validity window is checked against the clock. A leaf whose serial appears in the
     /// list is refused *here*, at load or reload time, so a revoked certificate cannot be
     /// installed and then kept serving by an acceptor that never asks again. A list that is stale,
@@ -646,7 +646,7 @@ fn classify_key_error(e: rustls::Error) -> TlsError {
         rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch) => {
             TlsError::KeyMismatch
         }
-        // Anything else — an unparseable key, an unsupported algorithm — is rustls' own
+        // Anything else â€” an unparseable key, an unsupported algorithm â€” is rustls' own
         // diagnosis, and paraphrasing it by string-matching its messages would rot on the next
         // rustls upgrade.
         other => TlsError::Config(other),
@@ -708,13 +708,17 @@ fn normalize_sni(name: &str) -> Option<String> {
 /// pointer swap rather than an in-place edit a concurrent handshake could read half-done.
 #[derive(Debug)]
 struct SharedCerts {
-    by_name: Vec<(String, Arc<CertifiedKey>)>,
+    /// SNI name (already normalized to lowercase, no trailing dot) to its certificate set.
+    /// A map, not a list: resolution runs once per handshake, and a deployment with many
+    /// names should not pay a linear scan for each one.
+    by_name: std::collections::HashMap<String, Arc<CertifiedKey>>,
     default: Arc<CertifiedKey>,
 }
 
 impl SharedCerts {
     fn from_identities(identities: Vec<TlsIdentity>) -> Result<Arc<Self>, TlsError> {
-        let mut by_name: Vec<(String, Arc<CertifiedKey>)> = Vec::with_capacity(identities.len());
+        let mut by_name: std::collections::HashMap<String, Arc<CertifiedKey>> =
+            std::collections::HashMap::with_capacity(identities.len());
         let mut default: Option<Arc<CertifiedKey>> = None;
         for identity in identities {
             match identity.server_name {
@@ -727,10 +731,12 @@ impl SharedCerts {
                     default = Some(identity.certs.certified);
                 }
                 Some(name) => {
-                    if by_name.iter().any(|(existing, _)| *existing == name) {
+                    if by_name
+                        .insert(name.clone(), identity.certs.certified)
+                        .is_some()
+                    {
                         return Err(TlsError::InvalidServerName(name));
                     }
-                    by_name.push((name, identity.certs.certified));
                 }
             }
         }
@@ -743,9 +749,8 @@ impl SharedCerts {
         match server_name {
             Some(wanted) => self
                 .by_name
-                .iter()
-                .find(|(name, _)| name == wanted)
-                .map(|(_, key)| key.clone())
+                .get(wanted)
+                .cloned()
                 .unwrap_or_else(|| self.default.clone()),
             None => self.default.clone(),
         }
@@ -755,14 +760,14 @@ impl SharedCerts {
 /// SNI-aware certificate resolution with an atomic reload path.
 #[derive(Debug)]
 struct AetherResolves {
-    live: Mutex<Arc<SharedCerts>>,
+    live: RwLock<Arc<SharedCerts>>,
 }
 
 impl ResolvesServerCert for AetherResolves {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        // One lock, one Arc clone: the snapshot cannot change underneath this handshake, and a
-        // reload that lands while it runs applies to the next connection instead.
-        let shared = self.live.lock().ok()?;
+        // One read lock, one Arc clone: handshakes resolve concurrently, and a reload that
+        // lands while one runs applies to the next connection instead.
+        let shared = self.live.read().ok()?;
         Some(shared.pick(client_hello.server_name()))
     }
 }
@@ -800,7 +805,7 @@ impl TlsAcceptor {
         let mut guard = self
             .resolver
             .live
-            .lock()
+            .write()
             .map_err(|_| TlsError::Config(rustls::Error::General("lock poisoned".into())))?;
         *guard = shared;
         Ok(())
@@ -857,7 +862,7 @@ impl Default for TlsAcceptorBuilder {
 
 impl TlsAcceptorBuilder {
     /// Add one identity (named or catch-all). Validation happens when the acceptor is built,
-    /// because that is where the whole set — names, catch-all, duplicates — is visible at once.
+    /// because that is where the whole set â€” names, catch-all, duplicates â€” is visible at once.
     pub fn insert(mut self, identity: TlsIdentity) -> Self {
         self.identities.push(identity);
         self
@@ -883,7 +888,7 @@ impl TlsAcceptorBuilder {
     pub fn build(self) -> Result<TlsAcceptor, TlsError> {
         let shared = SharedCerts::from_identities(self.identities)?;
         let resolver = Arc::new(AetherResolves {
-            live: Mutex::new(shared),
+            live: RwLock::new(shared),
         });
         let mut alpn_protocols = Vec::new();
         if self.advertise_h2 {
@@ -1100,8 +1105,8 @@ mod tests {
         out
     }
 
-    /// The derived `Debug` on the TLS types renders the certificate chain — public data, and the
-    /// positive control below insists it is still there — plus rustls' signing key, whose `Debug`
+    /// The derived `Debug` on the TLS types renders the certificate chain â€” public data, and the
+    /// positive control below insists it is still there â€” plus rustls' signing key, whose `Debug`
     /// prints the algorithm only. This pins the whole rendering: no window of the private key
     /// appears, in the PEM's base64 text, in DER hex, or in the decimal byte-array shape a
     /// `Vec<u8>` field would produce. A `Debug` that gained the key, or a rustls upgrade whose
@@ -1118,8 +1123,8 @@ mod tests {
         let key_der = private_key_der(&pki.key_pem);
         // Both the key's DER and the PEM bytes the operator supplied: a field that kept either one
         // would print it as decimal numbers in a derived `Debug`. A window that also occurs in the
-        // public chain cannot tell a key leak apart from the certificate rendering — the shared
-        // ASN.1 algorithm identifiers do exactly that — so only key-unique windows are probes.
+        // public chain cannot tell a key leak apart from the certificate rendering â€” the shared
+        // ASN.1 algorithm identifiers do exactly that â€” so only key-unique windows are probes.
         let secret: Vec<u8> = [key_der.as_slice(), pki.key_pem.as_slice()].concat();
         let public: Vec<u8> = set
             .certified
@@ -1155,7 +1160,7 @@ mod tests {
                 "the private key's PEM text must not be rendered: {rendered}"
             );
             for window in &probes {
-                // A byte slice renders as `[45, 45, …]`, so a leaked window is surrounded by
+                // A byte slice renders as `[45, 45, â€¦]`, so a leaked window is surrounded by
                 // `[`/`]` or `, ` on each side. Anchoring on those boundaries is what keeps the
                 // probe honest: searching for the bare digits would match inside a longer number.
                 let digits = window
@@ -1301,11 +1306,11 @@ mod tests {
         assert!(acceptor.requires_tls());
 
         let replacement = TlsCertSet::from_pem(&second.cert_pem, &second.key_pem).expect("loaded");
-        let before = acceptor.resolver.live.lock().unwrap().clone();
+        let before = acceptor.resolver.live.read().unwrap().clone();
         acceptor
             .replace_certificates(vec![TlsIdentity::default_identity(replacement)])
             .expect("reload");
-        let after = acceptor.resolver.live.lock().unwrap().clone();
+        let after = acceptor.resolver.live.read().unwrap().clone();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after.default.cert.len(), 2);
         // `before` still holds the old chain: a handshake that read it before the swap keeps the
@@ -1322,14 +1327,14 @@ mod tests {
         let acceptor =
             TlsAcceptor::new(TlsCertSet::from_pem(&good.cert_pem, &good.key_pem).expect("loaded"))
                 .expect("configured");
-        let before = acceptor.resolver.live.lock().unwrap().clone();
+        let before = acceptor.resolver.live.read().unwrap().clone();
         let err = acceptor
             .replace_certificates(Vec::new())
             .expect_err("empty reload");
         assert!(matches!(err, TlsError::NoDefaultIdentity), "{err}");
         assert!(Arc::ptr_eq(
             &before,
-            &acceptor.resolver.live.lock().unwrap().clone()
+            &acceptor.resolver.live.read().unwrap().clone()
         ));
     }
 
@@ -1481,7 +1486,7 @@ mod tests {
 
     /// Who claims to have signed a fixture response.
     ///
-    /// `ForeignKey` keeps the issuer's identity — its CertId and responder id — but signs with
+    /// `ForeignKey` keeps the issuer's identity â€” its CertId and responder id â€” but signs with
     /// another key, which is the forgery a staple validator has to catch. `Delegated` names and
     /// includes a responder certificate by its own subject instead.
     enum OcspSigner<'a> {

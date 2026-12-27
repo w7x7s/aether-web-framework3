@@ -13,7 +13,7 @@
 5. [سياق الطلب وإدارة الذاكرة (`RequestContext`)](#5-سياق-الطلب-وإدارة-الذاكرة-requestcontext)
 6. [بناء الاستجابات والتسلسل المباشر للذاكرة (`Response`)](#6-بناء-الاستجابات-والتسلسل-المباشر-للذاكرة-response)
 7. [حقن التبعيات وإدارة الحالة المشتركة (`AppStateContainer` / DI DAG)](#7-حقن-التبعيات-وإدارة-الحالة-المشتركة-appstatecontainer--di-dag)
-8. [منظومة البرمجيات الوسيطة (CORS، ترويسات الأمان، وتتبع الطلبات)](#8-منظومة-البرمجيات-الوسيطة-cors-ترويسات-الأمان-وتتبع-الطلبات)
+8. [منظومة البرمجيات الوسيطة (CORS، ترويسات الأمان، وتتبع الطلبات)](#8-منظومة-البرمجيات-الوسيطة-middleware)
 9. [حدود الخادم ومكافحة هجمات Slowloris وحجب الخدمة (`ServerLimits`)](#9-حدود-الخادم-ومكافحة-هجمات-slowloris-وحجب-الخدمة-serverlimits)
 10. [منظومة إدارة الأخطاء ورموز الحالة (`AetherError`)](#10-منظومة-إدارة-الأخطاء-ورموز-الحالة-aethererror)
 11. [أمثلة برمجية شاملة للمطورين (Production Examples)](#11-أمثلة-برمجية-شاملة-للمطورين-production-examples)
@@ -70,7 +70,7 @@
 
 ### الحل الهندسي المعتمد:
 - **المسار السريع (Fast-Path Stack Buffer):** قراءة سريعة في مصفوفة 8KB على الـ Stack.
-- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2841` لموضع النداء، و`app.rs:3248-3261` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
+- **البافر التراكمي المستمر (`BytesMut`):** إذا رجّعت `parse_request_incremental` قيمة `Ok(None)` (طلب جزئي)، تُحفظ البايتات في `conn_buf` وتُنتظر الحزمة التالية (`app.rs:2987` لموضع النداء، و`app.rs:3376` للمهلة — وهي `keep_alive_timeout` ما إن يصبح المقبس ساكناً بين طلبين، لا `read_timeout`).
 - **الاقتطاع الذري (`split_to`):** عند اكتمال طلب بحجم $N$ بايت، يتم اقتطاع الحجم بدقة $O(1)$ دون نسخ، وإعادة فحص الباقي فوراً للطلبات التالية في وضع Keep-Alive.
 
 ---
@@ -196,18 +196,18 @@ pub struct ServerLimits {
 
 ## 10. منظومة إدارة الأخطاء ورموز الحالة (`AetherError`)
 
-أصناف العدّاد هي `HeaderTooLarge` و`BodyLimitExceeded` و`MalformedRequest` و`RouteNotFound` و
+أصناف التعداد هي `HeaderTooLarge` و`BodyLimitExceeded` و`MalformedRequest` و`RouteNotFound` و
 `MethodNotAllowed` و`ValidationFailed(String)` و`DependencyCycleDetected(String)` و`Timeout` و`Io`
 و`Serialization(String)` و`Custom(String)` (`framework/core/src/error.rs:5-19`)، ولا وجود لصنف
 `PayloadTooLarge`. أما ما تفعله حلقة التحليل بها فهو مطابق بثلاثة فروع في
-`framework/aether/src/app.rs:3201-3209`:
+`framework/aether/src/app.rs:3291`:
 
 - `AetherError::HeaderTooLarge` -> ينتج `431 Request Header Fields Too Large`.
 - `AetherError::BodyLimitExceeded` -> ينتج `413 Content Too Large`.
 - أي خطأ تحليل آخر -> ينتج `400 Bad Request`.
-- الثلاثة تُكتب مع `Connection: close` (`app.rs:3210`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
+- الثلاثة تُكتب مع `Connection: close` (`app.rs:3291`) فلا يُعاد استخدام المقبس بعد خطأ تأطير.
 - `AetherError::Timeout` لا يمرّ عبر هذا المطابقة: المعالج الذي يتجاوز `request_timeout` يُجاب
-  `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:982-986`)
+  `504 Gateway Timeout` مع `Connection: close` من طبقة الخدمة (`framework/aether/src/serve.rs:990-1001`)
   ويُسقَط مستقبل المعالج فيتوقف عمله عند نقطة انتظاره التالية.
 
 ---

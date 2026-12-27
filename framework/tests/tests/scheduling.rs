@@ -367,6 +367,80 @@ async fn aborting_a_queued_admit_leaves_no_stranded_job() {
     next.complete();
 }
 
+/// The other half of `admit`'s cancellation contract: a wait that expires is a `TimedOut`
+/// *after* `max_queue_wait`, and the job it abandoned leaves the queue. The abort test above
+/// covers only the drop path (`QueueToken`); this one covers the deadline branch, which cancels
+/// the job itself and then disarms the token. A cancel that silently stopped happening would
+/// leave a `Queued` record that the next pump promotes with nobody holding a guard — capacity
+/// held for the life of the server — and the configured wait is the only thing bounding how long
+/// a client is left waiting, so a default hard-coded over it would pass a test that only checked
+/// the variant. Both are asserted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_queue_wait_cancels_the_job_and_frees_its_place() {
+    let scfg = SchedulingConfig {
+        max_queue_wait: Duration::from_millis(150),
+        ..base_cfg(PolicyKind::AdaptiveTree)
+    };
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(1),
+        min_slots: 1,
+        ..Default::default()
+    };
+    let layer = SchedulingLayer::new(scfg, rcfg);
+
+    // Take the only slot and hold it for the whole wait.
+    let held = layer
+        .admit(NewJob::handler(0))
+        .await
+        .expect("first handler must be admitted");
+
+    let started = std::time::Instant::now();
+    // `err()` rather than the whole `Result`: the success arm holds a guard with no `Debug`.
+    let expired = layer.admit(NewJob::handler(0)).await.err();
+    let waited = started.elapsed();
+    assert_eq!(
+        expired,
+        Some(aether::AdmitFailure::TimedOut),
+        "a full slot with the wait expired must answer TimedOut"
+    );
+    assert!(
+        waited >= Duration::from_millis(100),
+        "TimedOut came back after {waited:?}, before the 150 ms the config asks for"
+    );
+    // The default is 5 s: a deadline read from the default instead of the config shows up here.
+    assert!(
+        waited < Duration::from_secs(2),
+        "the wait ignored max_queue_wait and ran {waited:?}"
+    );
+
+    assert_eq!(
+        layer.queue_diag().queued,
+        0,
+        "the expired job is still queued: the next pump would promote it with no guard"
+    );
+    assert_eq!(
+        layer.metrics().cancelled,
+        1,
+        "the expired job must be cancelled exactly once: {:?}",
+        layer.metrics()
+    );
+    assert_eq!(
+        layer.resources().active_handlers,
+        1,
+        "only the held guard may be active"
+    );
+
+    // The abandoned place is reusable: the held slot still releases normally and a new
+    // arrival is admitted rather than stuck behind the expired job.
+    drop(held);
+    let next = layer
+        .admit(NewJob::handler(0))
+        .await
+        .expect("capacity must be reusable after the wait expired");
+    assert_eq!(layer.resources().active_handlers, 1);
+    next.complete();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn client_disconnect_frees_connection_capacity() {
     let mut app = AetherApp::new();
@@ -405,6 +479,125 @@ async fn client_disconnect_frees_connection_capacity() {
     assert_eq!(
         res.registered_memory_bytes, 0,
         "disconnected client leaked memory registration"
+    );
+    let _ = server.stop().await;
+}
+
+/// Below `CONN_BASE_MEMORY` (32 KiB), so admission refuses every socket outright: the
+/// refusal itself is the shape under test, not an effect of load.
+fn refusing_rcfg() -> SchedulingResourceConfig {
+    SchedulingResourceConfig {
+        memory_budget_bytes: 16 * 1024,
+        ..Default::default()
+    }
+}
+
+/// A connection the scheduler refuses still has to be answered, not silently dropped: a
+/// client that spoke HTTP/1 gets a protocol-valid 503 before the socket closes. Nothing in
+/// this target drove that answer — `handler_queue_overflow_returns_503` covers the
+/// handler-admission site, which is a different branch of `dispatch`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_connection_that_speaks_http_is_answered_503() {
+    let mut app = AetherApp::new();
+    app = app.get("/ping", |_| "pong");
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), refusing_rcfg()).await;
+
+    let resp = get_raw(server.addr, "/ping").await;
+    assert!(
+        resp.starts_with("HTTP/1.1 503"),
+        "a refused connection must be answered over HTTP, got: {resp}"
+    );
+    assert!(
+        resp.contains("Retry-After"),
+        "503 must advertise Retry-After: {resp}"
+    );
+    assert!(
+        resp.contains("Connection: close"),
+        "the refusal must close the socket: {resp}"
+    );
+    assert!(
+        !resp.contains("pong"),
+        "the handler must not run for a refused connection: {resp}"
+    );
+    let _ = server.stop().await;
+}
+
+/// The refusal's peek must not inherit `read_timeout`, and it must not be shortened below the
+/// classifier's own retry window either. To answer only a connection that is really HTTP/1 (a
+/// TLS ClientHello in plaintext would be garbage), the shed path waits for the peer's first
+/// bytes; with the session deadline (5 s) as that wait, every silent socket pins a task for
+/// 5 s. These sockets are bounded by neither the connection semaphore — under scheduling it is
+/// `1 << 30` so the scheduler is the ceiling — nor by admission, which just refused them, so
+/// the class had no cap at all. A quarter-second grace keeps the answer for clients whose
+/// bytes are in flight and closes the rest promptly.
+///
+/// A silent socket waits out the whole grace, so the elapsed time *is* the constant, and the
+/// window below pins it from both sides. The floor is the invariant the constant's own comment
+/// states — "more than twice the classifier's own 100 ms bound" — because a grace at or under
+/// that bound would close a client whose greeting arrives in two segments instead of answering
+/// it. The ceiling rejects a grace moved to, say, 900 ms. Measured on this box under a debug
+/// build: 255.5-313.5 ms over seven runs, so both bounds carry room for host jitter and still
+/// fail a wrong constant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_connection_that_says_nothing_is_closed_inside_the_shed_grace() {
+    let mut app = AetherApp::new();
+    app = app.get("/ping", |_| "pong");
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), refusing_rcfg()).await;
+
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 64];
+    // Two seconds is above the grace and well under the 5 s read deadline, so a socket held
+    // for the session deadline cannot pass by waiting.
+    let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf)).await;
+    let waited = started.elapsed();
+    assert!(
+        matches!(read, Ok(Ok(0))),
+        "a silent refused socket must be closed, got {read:?} after {waited:?}"
+    );
+    assert!(
+        waited >= Duration::from_millis(200),
+        "the refusal closed after {waited:?}; the shed grace must stay above twice the \
+         classifier's 100 ms bound, or a split greeting is closed instead of answered"
+    );
+    assert!(
+        waited < Duration::from_millis(700),
+        "the refusal held the socket for {waited:?}; the shed grace is 250 ms, not a longer \
+         deadline"
+    );
+    let _ = server.stop().await;
+}
+
+/// The refusal must not pre-empt the classifier's own fallback. A lone `P` cannot be told from a
+/// method token or from the h2c preface, so `transport::classify` waits out its 100 ms retry
+/// budget and then answers HTTP/1 from the prefix it has; a grace shorter than that budget would
+/// close a client whose discriminator is split across segments instead of refusing it. Neither
+/// sibling covers this shape: a complete request decides on its first byte, and a silent socket
+/// never sends one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_connection_that_pauses_mid_discriminator_is_still_answered_503() {
+    let mut app = AetherApp::new();
+    app = app.get("/ping", |_| "pong");
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), refusing_rcfg()).await;
+
+    let mut stream = TcpStream::connect(server.addr).await.expect("connect");
+    let started = std::time::Instant::now();
+    stream
+        .write_all(b"P")
+        .await
+        .expect("write one ambiguous byte");
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf)).await;
+    let waited = started.elapsed();
+    let resp = String::from_utf8_lossy(&buf).into_owned();
+    assert!(
+        matches!(read, Ok(Ok(_))) && resp.starts_with("HTTP/1.1 503"),
+        "a paused discriminator must still be answered, got {read:?} after {waited:?}: {resp:?}"
+    );
+    assert!(
+        waited >= Duration::from_millis(80),
+        "the refusal answered in {waited:?}; the classifier's fallback costs about 100 ms, so an \
+         immediate answer means the shed path skipped it"
     );
     let _ = server.stop().await;
 }
@@ -1223,5 +1416,149 @@ async fn a_large_answer_is_priced_against_the_memory_budget_without_being_withhe
         0,
         "the whole reservation must come back with the connection: {metrics:?}"
     );
+    let _ = server.stop().await;
+}
+
+/// A connection shed at admission carries a `503` the client must be able to read, and the
+/// request head that triggered admission is still unread when that answer is written. A client
+/// that writes its request and then waits a moment before reading - the shape a client that
+/// keeps pipelining produces - must still find the refusal, not a reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shed_connection_reads_its_503_over_unread_request_bytes() {
+    let mut app = AetherApp::new();
+    app = app.get("/ping", |_| "pong");
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), refusing_rcfg()).await;
+
+    let stream = TcpStream::connect(server.addr).await.expect("connect");
+    let (mut shed, mut writer) = stream.into_split();
+    let flood = tokio::spawn(async move {
+        let mut wire: Vec<u8> = b"GET /ping HTTP/1.1\r\nHost: t\r\n\r\n".to_vec();
+        wire.resize(512 * 1024, b'x');
+        let sent = writer.write_all(&wire).await;
+        let _ = writer.shutdown().await;
+        sent
+    });
+    // A client that writes and then waits before reading: the refusal must survive the close
+    // that lands while its request head is still in the receive queue.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), shed.read_to_end(&mut buf)).await;
+    let sent = flood.await.expect("flood task did not panic");
+    let _ = server.stop().await;
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 503"),
+                "expected the shed 503, got {head:?}"
+            );
+            assert!(
+                text.to_ascii_lowercase().contains("retry-after"),
+                "a shed answer must say when to retry: {head:?}"
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the shed 503 was reset away instead of delivered: {err} (flood write: {sent:?})"
+        ),
+        Err(_) => panic!("no response and no close within 2s"),
+    }
+}
+
+/// A WebSocket upgrade the memory budget cannot cover is refused with `503` before any protocol
+/// switch, and that refusal goes out while the client is still pushing bytes at a queue nobody
+/// read. The 503 is the last word on the socket, so it has to survive the close.
+///
+/// The client writes and then waits before reading, as in the shed probe: a reader that is
+/// already waiting wins the race often enough to make the observable flaky, and what is being
+/// pinned is a client that is not looking yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_refused_for_memory_is_still_answered_over_unread_bytes() {
+    // The default session headroom is ~32 MiB (16 MiB message + 16 MiB frame + 16 KiB), so a
+    // 1 MiB budget cannot cover an upgrade and the re-price refuses it deterministically.
+    let rcfg = SchedulingResourceConfig {
+        memory_budget_bytes: 1024 * 1024,
+        ..Default::default()
+    };
+    let mut app = AetherApp::new();
+    app = app.ws("/ws", |_req, _socket| async move {});
+    let server = SchedServer::start(app, base_cfg(PolicyKind::AdaptiveTree), rcfg).await;
+
+    let stream = TcpStream::connect(server.addr).await.expect("connect");
+    let (mut reader, mut writer) = stream.into_split();
+    let flood = tokio::spawn(async move {
+        let mut wire: Vec<u8> = b"GET /ws HTTP/1.1\r\nHost: t\r\nUpgrade: websocket\r\n\
+                                  Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            .to_vec();
+        wire.resize(512 * 1024, b'x');
+        let sent = writer.write_all(&wire).await;
+        let _ = writer.shutdown().await;
+        sent
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut buf)).await;
+    let sent = flood.await.expect("flood task did not panic");
+    let _ = server.stop().await;
+
+    match read {
+        Ok(Ok(_)) => {
+            let text = String::from_utf8_lossy(&buf);
+            let head = &text[..text.len().min(64)];
+            assert!(
+                text.starts_with("HTTP/1.1 503"),
+                "expected a 503 status line, got {head:?}"
+            );
+            assert!(
+                text.to_ascii_lowercase().contains("retry-after"),
+                "a refusal must say when to retry: {head:?}"
+            );
+        }
+        Ok(Err(err)) => panic!(
+            "the WebSocket refusal was reset away instead of delivered: {err} \
+             (flood write: {sent:?})"
+        ),
+        Err(_) => panic!("no response and no close within 5s"),
+    }
+}
+
+/// A slice that never returns must not hold a divisible slot for the life of the
+/// process: the configured deadline drops it, the job is cancelled, and the slot is
+/// available to the next job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stuck_slice_is_cut_by_its_deadline_and_releases_the_slot() {
+    let rcfg = SchedulingResourceConfig {
+        max_active_handlers: Some(1),
+        min_slots: 1,
+        max_active_divisible: Some(1),
+        ..Default::default()
+    };
+    let mut cfg = base_cfg(PolicyKind::AdaptiveTree);
+    cfg.slice_timeout = Some(Duration::from_millis(50));
+
+    let app = AetherApp::new();
+    let server = SchedServer::start(app, cfg, rcfg).await;
+    let layer = Arc::clone(&server.layer);
+
+    let started = std::time::Instant::now();
+    let stuck: Result<u64, aether::AdmitFailure> = layer
+        .run_slices(Some(1_000), 0, |_quota| async {
+            std::future::pending::<SliceProgress>().await
+        })
+        .await;
+    assert!(matches!(stuck, Err(aether::AdmitFailure::TimedOut)));
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // The cancelled job's slot is back: a normal job completes.
+    let ok = layer
+        .run_slices(Some(10), 0, |quota| async move {
+            SliceProgress::finished(quota)
+        })
+        .await;
+    assert!(ok.is_ok(), "slot was not released: {ok:?}");
     let _ = server.stop().await;
 }

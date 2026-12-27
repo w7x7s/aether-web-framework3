@@ -14,6 +14,10 @@
 //! An artifact replays as a seed: copy it into `fuzz/corpus/http_parse/` and the campaign
 //! exercises every seed before it mutates anything.
 //!
+//! Every parser that takes untrusted bytes is driven, including the `multipart/form-data`
+//! body parser: both of its entry points run on the same bytes, with the boundary recovered
+//! from the body's own opening delimiter line so a mutated form keeps reaching the part loop.
+//!
 //! Two limits are stated rather than implied. First, there is no coverage instrumentation:
 //! a "bucket" is a hash of the parse outcomes (found / incomplete / refused, consumed length,
 //! message length), so this is outcome-guided fuzzing, not coverage-guided fuzzing. Second,
@@ -25,6 +29,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use aether_http::limits::ServerLimits;
+use aether_http::multipart::{
+    MAX_BOUNDARY_LEN, MAX_PART_HEADERS, MAX_PARTS, MultipartError, MultipartForm,
+};
 use aether_http::parser::{
     ChunkedBodyDecoder, RequestView, awaits_100_continue, parse_request, parse_request_head,
 };
@@ -79,6 +86,12 @@ impl Rng {
 /// The asserts here are the fuzz oracle: they state relationships the parser promises for
 /// *any* input, and a violated one aborts the campaign with the input saved.
 pub fn exercise(data: &[u8]) -> u64 {
+    exercise_with_outcome(data).0
+}
+
+/// [`exercise`], plus the multipart answers, so a test can assert that the branch reached the
+/// parser's part loop for a given input instead of only trusting the hash.
+pub(crate) fn exercise_with_outcome(data: &[u8]) -> (u64, MultipartOutcome) {
     let limits = ServerLimits::default();
     let mut hash = FNV_OFFSET;
 
@@ -165,8 +178,193 @@ pub fn exercise(data: &[u8]) -> u64 {
     mix(&mut hash, scale(out.len()));
     mix(&mut hash, decoder.is_complete() as u64);
 
+    // The multipart parser sees the same bytes as a request body. Its answers are folded into
+    // the same outcome hash, so a new multipart shape becomes a corpus bucket like any other.
+    let multipart = exercise_multipart(data);
+    mix_multipart(&mut hash, multipart);
+
     mix(&mut hash, scale(data.len()));
-    hash
+    (hash, multipart)
+}
+
+fn mix_multipart(hash: &mut u64, multipart: MultipartOutcome) {
+    mix(hash, 40 + u64::from(multipart.boundary_from_body));
+    mix(hash, scale(multipart.boundary_len));
+    mix(
+        hash,
+        match multipart.deep {
+            Ok(parts) => 1 + scale(parts),
+            Err(error) => 20 + error_code(error),
+        },
+    );
+    mix(
+        hash,
+        match multipart.content_type {
+            Ok(parts) => 40 + scale(parts),
+            Err(error) => 60 + error_code(error),
+        },
+    );
+}
+
+/// What the multipart entry points answered for one input.
+///
+/// Kept as data rather than folded straight into the hash so a test can assert the branch
+/// reached the parser's part loop instead of stopping at the preamble scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultipartOutcome {
+    pub boundary_len: usize,
+    /// Whether the boundary was recovered from the body's own first delimiter line.
+    pub boundary_from_body: bool,
+    /// `MultipartForm::parse_with_boundary`: the part count, or the refusal.
+    pub deep: Result<usize, MultipartError>,
+    /// `MultipartForm::parse`, with its boundary taken from a synthesized `Content-Type`.
+    pub content_type: Result<usize, MultipartError>,
+}
+
+/// Drive both multipart entry points over `data`.
+pub fn exercise_multipart(data: &[u8]) -> MultipartOutcome {
+    let recovered = boundary_from_body(data);
+    let boundary_from_body = recovered.is_some();
+    let boundary = recovered.unwrap_or_else(|| derived_boundary(data));
+
+    let deep = match MultipartForm::parse_with_boundary(&boundary, data) {
+        Ok(form) => {
+            check_parts(&form, "parse_with_boundary");
+            Ok(form.parts().len())
+        }
+        Err(error) => Err(error),
+    };
+
+    // The documented entry point, with the boundary quoted the way a client with a boundary
+    // outside the token charset would have to send it.
+    let content_type = format!(
+        "multipart/form-data; boundary=\"{}\"",
+        quote_parameter(&String::from_utf8_lossy(&boundary))
+    );
+    let content_type = match MultipartForm::parse(&content_type, data) {
+        Ok(form) => {
+            check_parts(&form, "MultipartForm::parse");
+            Ok(form.parts().len())
+        }
+        Err(error) => Err(error),
+    };
+
+    // A fixed parameter carrying a two-byte escape. Before the track-130 fix `\é` advanced
+    // `pos` one byte into a UTF-8 sequence and the next slice panicked, so this shape is kept
+    // under every campaign rather than only under the unit test that pinned it. An empty body
+    // makes the cost one parameter scan, and the parse must then stop at the body scan.
+    assert_eq!(
+        MultipartForm::parse("multipart/form-data; boundary=b; name=\"x\\é\"", &[]).unwrap_err(),
+        MultipartError::MalformedBody,
+        "an escaped multi-byte parameter must parse and then stop at the empty body"
+    );
+
+    MultipartOutcome {
+        boundary_len: boundary.len(),
+        boundary_from_body,
+        deep,
+        content_type,
+    }
+}
+
+/// The boundary a client would have announced for `body`, if the body opens with a delimiter
+/// line: the bytes between the leading `--` and the line's CRLF, minus transport padding.
+///
+/// Recovering it from the body keeps a mutated well-formed form reaching the part loop;
+/// without it every mutated form would stop at the preamble scan.
+fn boundary_from_body(body: &[u8]) -> Option<Vec<u8>> {
+    let rest = body.strip_prefix(b"--")?;
+    let end = rest
+        .iter()
+        .position(|&b| b == b'\r' || b == b'\n')
+        .unwrap_or(rest.len());
+    let mut line = &rest[..end];
+    while let Some((&last, head)) = line.split_last() {
+        if last == b' ' || last == b'\t' {
+            line = head;
+        } else {
+            break;
+        }
+    }
+    if line.is_empty() || line.len() > MAX_BOUNDARY_LEN {
+        return None;
+    }
+    if line
+        .iter()
+        .any(|&b| b == b'\r' || b == b'\n' || b == b'\0' || b >= 0x80)
+    {
+        return None;
+    }
+    Some(line.to_vec())
+}
+
+/// A boundary the body is unlikely to contain: deterministic in the input, and inside the
+/// charset the parser accepts, so the call still exercises boundary validation and the
+/// preamble scan instead of skipping multipart entirely.
+fn derived_boundary(data: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let len = 1 + data.len() % 8;
+    let mut out = Vec::with_capacity(len);
+    for index in 0..len {
+        let byte = data.get(index).copied().unwrap_or(0);
+        out.push(ALPHABET[((byte as usize) + index * 7) % ALPHABET.len()]);
+    }
+    out
+}
+
+fn quote_parameter(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    for ch in text.chars() {
+        if ch == '"' || ch == '\\' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The promises a successful parse makes that the borrow type does not already enforce: the
+/// documented ceilings on parts and part headers, and a `name` that is reported only when it
+/// carries content. Payload containment needs no assert — `Part<'a>` borrows from `body`.
+fn check_parts(form: &MultipartForm<'_>, entry: &str) {
+    assert!(
+        form.parts().len() <= MAX_PARTS,
+        "{entry}: more parts than MAX_PARTS"
+    );
+    for part in form.parts() {
+        assert!(
+            part.headers.len() <= MAX_PART_HEADERS,
+            "{entry}: more part headers than MAX_PART_HEADERS"
+        );
+        assert!(
+            part.name.as_ref().is_none_or(|name| !name.is_empty()),
+            "{entry}: an empty part name was reported as present"
+        );
+        for (name, _) in &part.headers {
+            assert!(!name.is_empty(), "{entry}: an empty part header name");
+        }
+        let _ = part.text();
+        let _ = part.header("content-disposition");
+        let _ = part.header("content-type");
+        let _ = &part.filename;
+    }
+}
+
+fn error_code(error: MultipartError) -> u64 {
+    match error {
+        MultipartError::UnsupportedContentType => 1,
+        MultipartError::InvalidContentType => 2,
+        MultipartError::MissingBoundary => 3,
+        MultipartError::InvalidBoundary => 4,
+        MultipartError::MalformedBody => 5,
+        MultipartError::TooManyParts => 6,
+        MultipartError::MissingPartHeaders => 7,
+        MultipartError::PartHeaderTooLarge => 8,
+        MultipartError::TooManyPartHeaders => 9,
+        MultipartError::InvalidPartHeader => 10,
+        MultipartError::MissingContentDisposition => 11,
+        MultipartError::InvalidContentDisposition => 12,
+    }
 }
 
 /// The documented single-input entry point.
@@ -473,5 +671,95 @@ mod tests {
         assert_eq!(report.iterations, 2000);
         assert!(report.crashes.is_empty());
         assert!(report.buckets >= 1);
+    }
+
+    #[test]
+    fn the_boundary_is_recovered_from_the_body_only_when_it_can_be() {
+        assert_eq!(
+            boundary_from_body(b"--b\r\nrest").as_deref(),
+            Some(b"b".as_slice())
+        );
+        assert_eq!(
+            boundary_from_body(b"--b \t\r\nrest").as_deref(),
+            Some(b"b".as_slice()),
+            "transport padding is not part of the boundary"
+        );
+        assert_eq!(boundary_from_body(b"--b"), Some(b"b".to_vec()));
+        assert_eq!(boundary_from_body(b"GET / HTTP/1.1\r\n"), None);
+        assert_eq!(boundary_from_body(b"--\r\n"), None);
+        assert_eq!(boundary_from_body(b"--a\xffb\r\n"), None);
+        let mut too_long = b"--".to_vec();
+        too_long.extend(std::iter::repeat_n(b'a', MAX_BOUNDARY_LEN + 1));
+        assert_eq!(boundary_from_body(&too_long), None);
+    }
+
+    #[test]
+    fn the_multipart_branch_reaches_the_part_loop() {
+        let body = b"--b\r\n\
+Content-Disposition: form-data; name=\"x\"\r\n\r\nv\r\n\
+--b\r\nContent-Disposition: form-data; name=\"y\"\r\n\r\nw\r\n\
+--b--\r\n";
+        let (_, multipart) = exercise_with_outcome(body);
+        assert!(multipart.boundary_from_body);
+        assert_eq!(
+            multipart.deep,
+            Ok(2),
+            "parse_with_boundary must return both parts"
+        );
+        assert_eq!(
+            multipart.content_type,
+            Ok(2),
+            "the documented entry point must return both parts"
+        );
+
+        let (_, multipart) = exercise_with_outcome(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert!(!multipart.boundary_from_body);
+        assert_eq!(multipart.deep, Err(MultipartError::MalformedBody));
+    }
+
+    #[test]
+    fn an_empty_name_is_refused_rather_than_reported_as_present() {
+        // `check_parts` asserts the same contract (`name` is present only with content), so a
+        // parser that relaxed it would be caught by the oracle under the committed seed too.
+        let body = b"--b\r\nContent-Disposition: form-data; name=\"\"\r\n\r\nv\r\n--b--\r\n";
+        assert_eq!(
+            MultipartForm::parse_with_boundary(b"b", body).unwrap_err(),
+            MultipartError::InvalidContentDisposition
+        );
+    }
+
+    #[test]
+    fn the_multipart_outcome_feeds_the_campaign_hash() {
+        let outcome = MultipartOutcome {
+            boundary_len: 1,
+            boundary_from_body: true,
+            deep: Ok(1),
+            content_type: Ok(1),
+        };
+        let mut first = FNV_OFFSET;
+        let mut again = FNV_OFFSET;
+        mix_multipart(&mut first, outcome);
+        mix_multipart(&mut again, outcome);
+        assert_eq!(first, again, "the fold must be deterministic");
+
+        let mut more_parts = FNV_OFFSET;
+        mix_multipart(
+            &mut more_parts,
+            MultipartOutcome {
+                deep: Ok(2),
+                ..outcome
+            },
+        );
+        assert_ne!(first, more_parts, "a new part count must be a new bucket");
+
+        let mut refused = FNV_OFFSET;
+        mix_multipart(
+            &mut refused,
+            MultipartOutcome {
+                deep: Err(MultipartError::MissingPartHeaders),
+                ..outcome
+            },
+        );
+        assert_ne!(first, refused, "a new refusal must be a new bucket");
     }
 }

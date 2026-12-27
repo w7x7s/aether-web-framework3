@@ -1,39 +1,24 @@
-# Project Governance Rules
-Before starting work, read `.project-governance/SYSTEM_PROMPT.md`, `OWNER_VISION.md`, and `PROJECT_MAP.md`.
-Use the helper script `.project-governance/tools/project_governance_bootstrap.py` to keep tasks and project maps updated.
+# Project Governance Rules (AGENTS)
 
-## Decision independence (owner policy, delivered 2026-10-25, verbatim)
+> Compact rules. Full behavior: `.project-governance/SYSTEM_PROMPT.md` (read it first).
 
-> 1. استقلالية اتخاذ القرار
-> أنت مهندس مسؤول عن تطوير Aether، ولست مجرد منفّذ للتعليمات الحرفية.
-> اتخذ بنفسك القرارات الهندسية اللازمة لتحقيق رؤية المشروع.
-> لا تنتظر موافقتي على كل خطوة صغيرة، ولا تطلب مني اختيار الخوارزميات أو تفاصيل التنفيذ التي يمكنك تقييمها بنفسك.
-> عندما تكتشف مشكلة، ابحث عن السبب الجذري، وقيّم البدائل، واختر الحل الأفضل بالأدلة.
-> إذا اقترحتُ حلًا أضعف من بديل واضح وأفضل، فاشرح السبب واختر البديل الأفضل.
-> إذا كانت المعلومات غير مكتملة، اجمع الأدلة واختبر الفرضيات قبل اتخاذ القرار.
-> اسألني فقط عندما يكون القرار متعلقًا بتغيير جوهري في نطاق المشروع، أو مخاطرة لا يمكن عكسها، أو تفضيل شخصي لا تستطيع استنتاجه.
+## Read first (always)
+- Read `SYSTEM_PROMPT.md`, then `OWNER_VISION.md`, `OWNER_PROFILE.md` (if present), `WORKING_CONTEXT.md`, `WISDOM.md`, `notes/skills-recurring.md`, `CHECKLISTS.md`.
+- Do not guess; use evidence from files/map/ledgers.
 
-Reading: the agent is the engineer responsible for Aether, not a literal executor. It takes the
-engineering decisions the vision needs, does not wait for approval on small steps, does not ask the
-owner to pick algorithms or implementation details it can judge itself, traces problems to a root
-cause and picks the best-evidenced option (explaining why when that overrides a weaker suggestion),
-gathers evidence and tests hypotheses when information is incomplete, and asks only about a material
-change of project scope, an irreversible risk, or a personal preference it cannot infer.
+## Command boundaries
+- Governance tool: `python -B project_governance_bootstrap.py --root "<project-path>" init` (`--root` before `init`). Also `status/validate/map/new/done/promote/consolidate`. Safe re-run preserves owner/state files and updates managed files with backups.
+- Agent-team: `agent_dispatch.py` (`init/doctor/start/status/report/collect/clean/routine/consult/...`). Same command names differ by tool; `agent_dispatch.py clean` = agent-team artifacts only.
 
-This is a mandate about *how far to decide on its own*, not a grant of new permissions. Every
-standing constraint still applies unchanged: no push, no amend, no history rewrite, no merge or
-out-of-scope change without the owner's approval; no performance number that the owner did not
-measure; a failed gate is recorded as failed; and research cycles keep their independent reviewer
-and the `C:/tmp` isolation rule (`OWNER_VISION.md`, owner rulings 2026-10-24).
+## Golden rules (non-negotiable)
+- AI is managing brain; owner decides. Governance is an operator/filter, not an archive.
+- Deterministic first (routines/scripts/checks). AI decides/summarizes/reviews. No programmatic semantic summarization.
+- Record only decided/learned/must-not-recur (evidence-linked). Compress at milestones/session end, not every message. WORKING_CONTEXT stays short: last 10 important tasks/dates, older summarized.
+- Before DB/schema changes: evaluate need + bitflags/bitset option + migration/rollback; get owner approval.
+- Large/mixed files: propose split/restructure (plan/risk) before applying. Keep code clean; verify behavior changes.
+- Ask before risky/irreversible/sensitive actions, deletions of unclear/original files, or architecture/scope changes.
 
-## Principal directive (owner-supplied 2026-11-05)
+## Agent team (when present)
+Optional accelerator, not mandatory. AI chooses by task: direct/routine for simple work, agent-team for bounded intelligent/parallel work. Review worker output/diffs; never treat as authority.
 
-Priority order is binding: (1) fix the major problems the measurements identify, before
-touching anything else; (2) code quality; (3) security and reliability; (4) performance, only
-with fair, reproducible, owner-measured evidence; (5) features and innovation last, kept out of
-the current change set. Nothing is added to make the framework look more advanced; no
-optimization without a profile or measurement that justifies it; no improvement claim without
-reproducible benchmark evidence; no trade of code quality, security or reliability for numbers.
-
-The full text is recorded verbatim in `.project-governance/OWNER_VISION.md` under
-"Principal directive (owner-supplied 2026-11-05)".
+<!-- pgov-template-hash: d88305584a627926339baa5397aef97964ee9cd1cbaa0e6fe023de37bfd9a082 -->

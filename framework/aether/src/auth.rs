@@ -85,8 +85,12 @@ mod tests {
         let response = refusal();
         assert_eq!(response.status, 401);
         assert_eq!(
-            response.headers,
-            vec![("WWW-Authenticate", "Bearer error=\"invalid_token\"".into())]
+            response
+                .headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_ref()))
+                .collect::<Vec<_>>(),
+            vec![("WWW-Authenticate", "Bearer error=\"invalid_token\"")]
         );
         assert!(response.body.is_empty());
     }

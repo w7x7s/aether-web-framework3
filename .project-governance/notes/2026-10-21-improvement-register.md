@@ -6681,11 +6681,11 @@ record does not recommend it.
 **Two documented commands that were false.** `BENCHMARKS.md` §4 told the reader to run
 `openloop_loadgen --url …` after `cargo build --example`, but `--example` writes an artifact and
 installs nothing: the binary is `framework/target/release/examples/openloop_loadgen.exe`, under
-`examples\` and not on `PATH`. §4 now gives the path form *and* the
+`examples` and not on `PATH`. §4 now gives the path form *and* the
 `cargo run --release -p aether-tests --example openloop_loadgen -- …` form, verified by cargo's own
 `Running target\release\examples\openloop_loadgen.exe` line followed by the generator's usage text.
 The other path lives in the dated track-62 entry of `WORKING_CONTEXT.md`, which recipes
-`framework\target\release\openloop_loadgen.exe` — no `examples\` segment. It was left as written: a
+`framework\target\release\openloop_loadgen.exe` — no `examples` segment. It was left as written: a
 dated record corrected in place stops being evidence of what was believed then. The true path is in
 the live document, which is where a reader goes to run something.
 
@@ -9681,3 +9681,2176 @@ or push; evidence-tool production and test files remain untouched.
 **Scratch.** Harness output and re-run in C:/tmp/t171-sched; bisect trees, unbounded aggregate and fixed-seed reproduction in C:/tmp/t171-bisect. Nothing outside the repository is cited as evidence in the document beyond the commands that regenerate it.
 
 **Gates.** Full ladder after this record: all gates PASS, validate at its four pinned historical findings. Remaining open problems: PROB-0012 (Linux, environment-blocked) and PROB-0037 (owner measurement). No commit, push or merge.
+
+## Track 172 - Build the serve-path A/B for the bounded admission walk (2026-11-09)
+
+**Scope.** PROB-0037 asks whether the bounded admission walk (`ADMISSION_SCAN_WINDOW = 32`, `framework/scheduler/src/engine.rs:204`) buys anything on the real serve path; its CONFIRM/REFUTE criteria were declared before any change. The simulator that measured the cost cannot price the benefit (policy work per pump is a real-time property of a virtual-clock model), so this track builds the off-simulator experiment and proves its mechanics. No production path changed, the constant did not move, and no serve-path result is recorded: the ruling needs an owner run.
+
+**Tool.** `framework/tools/admission_ab.ps1` exports the workspace twice under `-ExportDir` (robocopy, build output and `.git` excluded), replaces `ADMISSION_SCAN_WINDOW` with `usize::MAX / 2` in the second copy only, builds both trees with the release profile (`lto = "fat"`, `codegen-units = 1`) and runs them under one open-loop load with the arm order rotated per rep. The serving binary is new: `framework/tests/examples/sched_serve.rs` is the shipped serve path (`AetherConfig::from_env`, `AetherApp::run`) plus `GET /ping` (200 `pong`), `GET /sched-stats` (live counters plus the constant the binary was built with, read back from `aether_scheduler::ADMISSION_SCAN_WINDOW`) and `GET /tail` (the load shape below), with `PolicyKind::AdaptiveTree` and `AETHER_SCHED_SLOTS` handler slots on both arms. `framework/tests/Cargo.toml` gained a direct `aether-scheduler` dependency for that read-back; `framework/tools/load_arm.ps1` gained an optional `-ProbeUrl` that is read after its CPU/RSS counters and before the stop, so the probe request cannot enter cpu/req.
+
+**Guards, each refusing the run instead of producing a silently invalid comparison.** The declaration must appear exactly once and still say the expected `-Window` before the copy, and the patch is checked after it. Both trees are hashed: they must differ in exactly `scheduler\src\engine.rs` (`-Self` copies one tree and expects no difference). The two binaries must have different SHA-256s, and each arm's own `/sched-stats` answer must name the constant it was built with -- a hash is an identity, not a behaviour. The shape is checked arithmetically: `connections - slots > window` (one request in flight per connection caps queue depth), `stall < connections / rate` (a stalled connection must not miss its slot), `rate * stall_ms / 1000 > window + slots` (each stall window must collect more than the window can clear), and `Test-LoadShape` caps `rate / connections` at the generator's 500/s timer floor.
+
+**Load shape, and why it is not `/ping`.** A queue deeper than the window needs more work waiting than the window bounds. Pacing above handler capacity builds that queue and gets the rep rejected as NOT-DELIVERED (the generator keeps one request in flight per connection and refuses a run that answers less than 99% of its schedule or whose median send lag exceeds one per-connection slot); pacing below leaves the queue near zero (a `/ping` self-run recorded no scan-window halt at all). `/tail` holds every handler that starts inside a 40 ms freeze until the window ends, every 500 ms, so the schedule stays deliverable between windows and each window fills the queue past 32. Defaults: 1200/s, 128 connections, 8 slots, 8 workers, 10 s, with a 40 ms freeze every 500 ms. Handler jobs are one FIFO class, so the window changes which queued jobs a pump admits (it walks from a rotating cursor) and how much policy work each pump does, not fitness ordering; the document states this so a result is read for what it is.
+
+**Why the defaults are not the smallest arithmetic solution.** The first default shape (1500/s, 64 connections, 2 slots, a 25 ms freeze, 8 s) satisfied every precondition on paper and sat on the server's capacity edge instead: with one request in flight per connection and two handler slots, a 1500/s offer was at what those two slots could answer, so the queue grew to its structural ceiling (connections − slots = 62) rather than draining between stalls, and reps were rejected for delivery (every scheduled request completed; the rate measured against wall time was short). The delivered default keeps the server clear of that edge: 8 handler slots against a 1200/s offer, so the stall, not saturation, is what fills the queue (1200/s × 40 ms = 48 arrivals against a 32-job window and 8 slots), and the per-connection slot at 128 connections is 106.7 ms, far above the 40 ms freeze.
+
+**Regime gate, in both directions.** `scan_window_halts` counts walks that ended at the window bound with jobs unexamined. If the bounded arm records none, the queue never reached the window, the two arms could not have admitted different jobs, and the run exits 1 rather than summarising percentiles. If the patched arm records any halt, or still reports `scan_window = 32`, the patch did not reach the running code and the run exits 2.
+
+**Verification (agent-run pilots on this box, non-citable; the rows are in `framework/target/admission-ab-*-2026-11-09`).** A first pilot at 3000/s with 20 ms windows was rejected by the generator on both arms as NOT-DELIVERED and is kept as a diagnostic block, not averaged. The first default shape (1500/s, 64 connections, 2 slots, a 25 ms freeze, 8 s) failed the same way: 3 of 6 `-Self` reps and 3 of 10 A/B reps were rejected, the queue sat at the 62-connection ceiling, and every scheduled request had completed — the rate against wall time was what fell short. Those rows are not a comparison; the tool now refuses a block with more than one rejected rep in either arm, the bar the comparison driver already applies, and the defaults were re-derived (above) before any number was recorded.
+
+On the delivered files at those defaults the two-build A/B (five reps per arm) exited 0: ten of ten reps delivered (1194.8-1199.9/s against a 1200/s offer, box 30-62%), the tree diff exactly `scheduler\src\engine.rs`, distinct binary SHA-256s, and each arm's own read-back — window32 reported `scan_window` 32 with peak queue 42-44 and 1149-2057 halts (median 1593), windowfull reported exactly 9223372036854775807 with 0 halts in every rep. The `-Self` block (three reps at the same shape, one binary serving both arms, box 62-76%) exited 0 with six delivered reps, halts in every rep, and printed per-pair deltas. Medians over the five usable reps: window32 p95 19097 µs, p99 38140 µs, 166.7 µs cpu/req; windowfull p95 19101 µs, p99 37464 µs, 187.5 µs cpu/req — p95 0.0%, p99 -1.8%, cpu/req +12.5%. Per rep the p99 delta was negative in all five pairs (-3.1% to +0.9%), while p95 ranged -11.8% to +6.5% and cpu/req -48% to +41%.
+
+The same-binary floor at this shape is p95 -12.8% to +10.9% and p99 -10.3% to +3.0% over three pairs. The measured A/B latency delta is inside that spread, so under the declared criteria nothing here confirms the gain: the five-out-of-five negative p99 sign is suggestive and not evidence, and the cpu/req delta is unmeasurable at this shape. This corrects the earlier wording — the previous record said a one-rep A/B delta "sat inside" a same-binary pair, which was read off a median-only `-Self` print. The floor is the pairwise spread, it is wider than the effect at this shape on this box, and no delta is quoted from the rejected shape.
+
+**Why the simulator's cost does not transfer, read from the code rather than assumed.** The sweep isolates the window on a workload the serve path does not produce. The simulator admits only divisible jobs (`framework/scheduler/src/sim.rs:210`), and its module doc says so: indivisible HTTP traffic is deliberately not simulated there (`framework/scheduler/src/sim.rs:5`). It runs them on three divisible slots against a queue bound of 64 (`framework/scheduler/src/sim.rs:165`), with arrival gaps averaging 6 ms (`framework/scheduler/src/sim.rs:90`) and job cost spanning about 0.2 ms to 600 ms -- work 5-4800 units at 8-30 units/ms (`framework/scheduler/src/sim.rs:100`). The offered arrivals are close to what three slots can serve, so the queue, not admission order, sets the scale of TAT: p99 is hundreds of milliseconds because jobs wait behind other jobs of very different size.
+
+The serve path admits handler jobs, which are indivisible by contract (`framework/scheduler/src/job.rs:12`, admitted at `framework/aether/src/serve.rs:888`), and in this run every one of them cost the same p50 229-316 us. Eight slots therefore free one admission at a time, and the queue is blocked by slots, not by order: in all ten delivered rows unfittable examinations outnumbered admissions by about ten to one (116293-160340 against 12131 in every rep), `rejected_queue_full` and `starvation_promotions` stayed 0, and both arms admitted exactly 12131 jobs and completed 12129 -- the walk almost always had one admissible job and never a choice between two. The window cannot decide anything there.
+
+What the window changes in both is where the walk starts. `admission_order` is arrival order with starved jobs first (`framework/scheduler/src/engine.rs:126`, `framework/scheduler/src/policy.rs:191`), and the cursor advances only when the walk was truncated (`framework/scheduler/src/engine.rs:457`). The unbounded arm therefore always takes the oldest job, while the bounded arm takes the one at the rotating cursor, and a job the walk skips pays whatever is admitted between its two examinations -- one cursor revolution. On the serve path a revolution is a handful of pumps of uniform 0.3 ms handlers; in the simulator it is up to 64 jobs of differing size across three slots, hundreds of milliseconds. That is the size of the p99 the sweep attributes to the window, which is why the effect the simulator measures has nowhere to appear in this shape.
+
+The consequence for the ruling: this null is a statement about uniform handler cost with a slot-blocked queue. It neither refutes the simulator nor confirms the window -- under the declared criteria it is not a REFUTE, because the regime that produces the cost was never reached. A shape that does reach it needs handler cost to vary behind one clock (some handlers holding a slot for far longer than others while the rest stay instant); `/tail` reaches slot exhaustion only. That shape does not exist in the serve example, and building it is the next design step if the owner wants PROB-0037 settled rather than scoped.
+
+Changes made to the tool after the independent review, all before these runs: the re-derived default shape; the per-arm re-run bar; the window and slot columns printed as the identities the arms reported instead of as medians (a median sends `usize::MAX / 2` through a double and printed ...780000); and both generator bars named in its refusal text. Both runs cited here ran on the final files.
+
+PROB-0038 stays open. This run holds a 42-44-deep queue on a 1200/s offer and delivers the whole schedule, so depth alone does not put the serve path below its offer; but its attribution criteria (client off-box, then a variant that re-reads job state instead of re-pumping) were declared before this run and none of them is met here, so no cause is named.
+
+**What this does not do.** It does not change `ADMISSION_SCAN_WINDOW`, does not settle PROB-0037, and publishes no serve-path number. The one observation from the rejected pilot -- a 62-job queue at 64 connections put both arms below a 3000/s offer -- is recorded as PROB-0038 because the run does not attribute it: the pump path re-notifies every waiter on each release and every waiter re-pumps, but the co-located generator and the 2-slot shape are equally plausible on one 8-core box.
+
+**Document.** `framework/docs/SCHEDULING_COMPARISON.md` gains a subsection under the regime change naming the tool, its two commands and the criteria; its limitations bullet no longer claims OS-level CPU/RSS "has not been done", because the admission A/B records host CPU and the server's RSS per rep, while per-policy CPU/RSS under live load is still not measured.
+
+**Governance.** PROB-0037 stays open with its criteria unchanged. PROB-0038 opened for the unattributed deep-queue shortfall, with attribution criteria declared before any change.
+
+**Scratch.** Pilot trees and logs in `C:/tmp/admission-ab-pilot2` and `C:/tmp/admission-ab-self`; the rejected 3000/s pilot in `C:/tmp/admission-ab-pilot1`. Nothing outside the repository is cited as evidence beyond the commands that regenerate it.
+
+**Independent review (2026-11-09, separate agent, no-write, one verdict).** The tool, the serve example and this record were reviewed before any owner run. Verdict: **SHOULD-FIX** - nothing fabricated, and the serving binary was confirmed to be the shipped path (`AetherConfig::from_env` -> `AetherApp::run`, with `/tail` admitted through `NewJob::handler` at `framework/aether/src/serve.rs:888` before the handler runs), but two defects would have wasted the run and three sentences here claimed more than the code and the pilots support. Fixed in the delivered files: (1) an `-ExportDir` whose own path contains a `\target` segment made `Get-TreeMap` drop every file, so `-Self` compared nothing against nothing and passed - an empty map is now refused; (2) the patched arm only had to report a window other than 32, so a finite window wider than the peak queue could pass as unbounded - it must now report exactly 9223372036854775807; (3) the regime gate used the median halt count, which refused a run where two of five reps reached the regime and accepted one where three did - the bar is now per rep; (4) a held port was only reported after both fat-LTO builds - checked before the export; (5) a setup `throw` exited 1, the same code as the scientific refusal - now exit 2 with no `rows.csv` written; (6) the `-Self` summary called its printed line "zero" and now states it is one median-to-median comparison, prints the per-rep pairs and their spread, and says the spread is the floor; (7) both generator bars are named (99% of schedule answered, median send lag within one per-connection slot); (8) the probe fetch asked Windows PowerShell to route 127.0.0.1 through the system proxy - now a null-proxy WebRequest. Also corrected here: the "byte-identical builds" message drew the wrong inference (the two copies have different absolute roots, so a hash collision cannot happen once the patch reached the build; unequal hashes prove nothing either, and the read-back is the real check), and the halt counter is documented as lifetime, since connection admission pumps the same queue. Refused as optional: a sentence in the JSON noting that `metrics()` and `resources()` are two lock acquisitions (every field the gate reads comes from the one metrics clone, so the caveat prices nothing here), and clearing `AETHER_SCHED_*` at the end (the script runs in its own process under `-File`; nothing leaks to the caller's shell).
+
+**Gates.** The first full ladder after this record was **not** green, and the cause was this track's own edits, not the tool: the evidence gate rejected the two scratch paths this section had left in `SCHEDULING_COMPARISON.md`, and the counts gate rejected the name-pass figures this section's new document text had shifted (390/1457 printed against 391/1458 measured). Both were corrected in the documents and in the tool's help, and the ladder was re-run from scratch: fmt, clippy, tests, cite, evidence, counts, govtests and harness all PASS, validate exits 1 with exactly the four pinned historical findings, ladder exit 0. Suite 963 passed / 0 failed / 1 ignored; cite 116 citations in 17 live documents over 80 spans with 0 findings, name pass 391 qualified and 1458 bare (36 sheltered, 30 in the table, 10 other-crate, 1 proposal-exempt); evidence 36 documents / 0 findings; counts 6 documents / 0 findings; govtests 175 tests OK; harness 25 PASS / 0 FAIL. After the delivered-run corrections above (this record's three corrected paragraphs, the re-derived defaults, the tool changes, and roadmap row 172 plus this file's index row) the same ladder was re-run from scratch: every gate PASS, validate exit 1 with exactly the four pinned findings, ladder exit 0. Suite 963 passed / 0 failed / 1 ignored; cite 116 citations in 17 live documents over 80 spans with 0 findings, name pass 391 qualified and 1458 bare (36 sheltered, 30 in the table, 10 other-crate, 1 proposal-exempt); evidence 36 documents / 0 findings; counts 6 documents / 0 findings; govtests 175 tests OK; harness 28 case(s), all passing. Open problems: PROB-0012 (Linux, environment-blocked), PROB-0037 (owner measurement) and PROB-0038 (attribution of the deep-queue shortfall). No commit, push or merge.
+
+
+A third ladder followed the mechanism record above, and failed on that record's own edits before it passed: the five citations into `serve.rs`, `job.rs` and `sim.rs` were unpinned (the pins are now in `cite_check.py`), and two documents still printed the pre-run census (116 citations / 80 spans against a measured 121/85), so cite, counts and the governance-test suite failed together. Both were corrected - the pins added, and the two sentences re-derived from the run rather than the total adjusted - and the ladder was re-run from scratch: every gate PASS, validate exit 1 with exactly the four pinned findings, ladder exit 0. Suite 963 passed / 0 failed / 1 ignored; cite 121 citations in 17 live documents over 85 spans with 0 findings, name pass 391 qualified and 1458 bare (36 sheltered, 30 in the table, 10 other-crate, 1 proposal-exempt); evidence 36 documents / 0 findings; counts 6 documents / 0 findings; govtests 175 tests OK; harness 28 case(s), all passing.
+
+## Track 173 - Make handler cost a property of the request, so the admission window has something to choose between (2026-11-09)
+
+**Scope.** The independent review of Track 172 returned SHOULD-FIX with one blocker: the heavy class that had been added to the serve fixture was classified by the wall-clock phase in which a handler *started*, so every job queued at one instant received the same hold - the queue still held one cost and a rotated admission order still permuted identical work - and, worse, the same request cost differently in the two arms, so the schedule itself, not only its order, would have depended on the scheduler under test. The review's instruction was explicit: do not run or record the `-HeavyMs 30` arm until that is resolved. This track resolves it end to end (fixture, generator, tool, document), closes the review's other findings, refuses the shape its occupancy model had let through, and hands the owner a certified pair of commands. No production path changed, `ADMISSION_SCAN_WINDOW` did not move, and no serve-path result is published.
+
+**The class is the request.** `framework/tests/examples/sched_serve.rs` now selects the heavy class from the request's own query (`/tail?slow=1`), holds that handler slot for `AETHER_SCHED_HEAVY_MS` at `max` against any stall in effect, and counts what it served (`HEAVY_SERVED`, reported by `/sched-stats` as `heavy_served` beside `heavy_ms`). Because the class travels with the job, the same request costs the same whenever it runs and in either arm; and because the generator is handed a repeated URL list, both arms are offered the same work in the same order, leaving admission order as the only variable. `framework/tests/examples/openloop_loadgen.rs` accepts repeated `--url` (same authority required) and chooses each request by global slot `k % paths.len()`; `framework/tools/load_arm.ps1` takes `$Path` as a list and passes one `--url` per element, so a list is a request mix both arms receive. `-HeavyMs 0` remains the uniform-cost control.
+
+**The mix, and the defect that hid in it.** The tool builds a URL cycle of `-HeavyEvery` entries. The first version appended the cycle to a list that already held the base path, making it `HeavyEvery + 1` entries long; the 1-in-10 pilot therefore ran a 1-in-11 schedule (1090 served of 1200 scheduled). That block was refused earlier for an unrelated reason, so the count gate never saw it. The first clean floor (`-HeavyEvery 20`) served 571 where the schedule carried 600 - 4.8% short, just inside the flat 5% band - and `setup.txt` printing `urls=21` is what exposed it. Fixed: the cycle is rebuilt with exactly `HeavyEvery - 1` light entries plus the slow one, an invariant check refuses a cycle of the wrong length, and the count tolerance is derived rather than a band - `ceil(connections / HeavyEvery)` heavies may still be in flight when the server stops, plus 1% of the schedule for the generator's own delivery bar (587 of 600 at this shape, and the 1-in-21 rows would have been refused). The 1-in-21 block is kept as a diagnostic, not as a floor.
+
+**The shape that lost delivery.** The occupancy model (mean hold per slot) let a one-in-ten class at 1200/s through at 0.685. An agent pilot at that shape delivered one unbounded rep and rejected the next as NOT-DELIVERED (1149.6/s against a 1200/s offer), leaving that bounded rep with no counterpart; the `-Self` pairing gate refused the block (exit 1) instead of averaging over the survivors. The model excludes the walk's own per-pump work (PROB-0038a), so the bar was lowered to 0.6 - a 1.67x capacity margin - and the certified shape became one heavy in twenty at 30 ms: modelled occupancy 0.46, the stall-only queue depth unchanged, 600 heavies in the schedule. The pairing rule now applies to `-Self` only; the two-build A/B keeps the declared bar (more than one rejected rep per arm re-runs the block whole), because its tables are per arm and no pair is consumed.
+
+**Review findings closed in the same pass.** The regime gate now requires each rep's own `peak_queue` above the window and not only a halt, because connection admission pumps the same queue and a halt it produced says nothing about the load. An unpaired usable rep in `-Self` is a refusal instead of a silent drop from the floor, and `-Self` with fewer than two reps is refused because one pair has no spread. The work column is printed and documented as `try_admit` attempts per admitted request: a stale order entry is examined without an attempt and counted in neither, so it is a lower bound on examinations per admission, not the "one attempt at every examined position" the earlier text claimed. `-HeavyEvery` below 4 is refused so the class stays a minority, the occupancy comment's conservatism is stated in the right direction (the model omits the walk's work and the handler's own 0.3 ms, so it understates), and the `-Self` summary refuses rather than returns when a pair is missing after the gate.
+
+**Pilots (agent-run on this box, non-citable; rows in `framework/target/admission-ab-self-r4` and `framework/target/admission-ab-heavy-r5`).** Both blocks below ran on the final files, at 1200/s, 128 connections, 8 slots, 8 workers, 10 s, a 40 ms stall every 500 ms and one `/tail?slow=1` in twenty holding 30 ms. Floor (`-Self -Reps 3`): six of six reps delivered, `urls=20`, 600 heavies in every rep, peak queue 52-59 against the 32-job window, 2067-7093 scan-window halts in every rep, both arms admitting 12131 jobs. Its same-binary spread over three pairs: p95 -13.4..+1.5%, p99 -5.1..+9.9%, cpu/req -13.9..+86.4%, work -24.2..+26.1% - that is the floor each delta below is read against. The A/B (`-Reps 5`) exited 0: ten of ten reps delivered, tree diff exactly `scheduler\src\engine.rs`, distinct binary SHA-256s, and each arm reporting its own constant (window32 32 with 3657-6278 halts, windowfull exactly 9223372036854775807 with 0 in every rep), 600 heavies and 12131 admitted in every rep, peak queue 50-63. Arm medians: window32 p95 34113 us, p99 51811 us, 248.7 us cpu/req, 23.7 attempts per admission; windowfull p95 34100 us, p99 47944 us, 227.9 us cpu/req, 19.6 attempts. Pairwise, p99 was negative in all five pairs (-4.2% to -14.5%), p95 ranged -3.6% to +1.7%, cpu/req -29.9% to +40.0%, and counted work -36.9% to +7.7%.
+
+Read against the floor: p95 and both cost columns are inside it, and the p99 sign is consistent while three of five pairs reach beyond the most negative same-binary pair. Under the declared criteria that is not a CONFIRM - the latency delta does not clear the floor by a margin this harness can defend, and neither cost column is measurable at this shape - and it is not a REFUTE either, which needs the gain not to reproduce or the cost to be unmeasurable or larger: an unreadable cost beside an effect inside the floor is neither. The ruling is the owner's. The honest scope of the pilot: the shape now reaches the queue regime the simulator prices, and the measured p99 movement there is a few percent to about fifteen, not the doubling the sweep reports, which is consistent with the deferral bound computed from `engine.rs` (a queued job is examined again within `ceil(n / 32)` pumps at a queue depth of about 55, not after a whole pass of hundreds of milliseconds of work).
+
+**Owner commands.** The floor first, because it is the band each delta is read against, then the A/B; both write under `framework/target`, and the export directory must be fresh because the tool never deletes one:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\admission_ab.ps1 -Self -Reps 3 -HeavyMs 30 -HeavyEvery 20
+powershell -NoProfile -ExecutionPolicy Bypass -File framework\tools\admission_ab.ps1 -Reps 5 -HeavyMs 30 -HeavyEvery 20 -ExportDir $env:TEMP\admission-ab-heavy-1 -OutDir framework\target\admission-ab-heavy-2026-11-09
+```
+Two release builds of the workspace (`lto = "fat"`, `codegen-units = 1`) are part of the second command's cost.
+
+**Document.** `framework/docs/SCHEDULING_COMPARISON.md` states the heavy shape as one in twenty, states why the class must be carried by the URL (a start-instant class leaves the queue one cost and makes the schedule depend on the scheduler), states the derived count tolerance, and states the 0.6 occupancy bar with the pilot that set it. No serve-path result is recorded there; the criteria and the ruling stay the owner's.
+
+**Governance.** PROB-0037's criteria are unchanged. Its description's closing sentence - that applying them needs an owner-run shape whose handler cost varies behind one clock - is corrected: the shape now exists, its cost is carried by the request rather than by a clock, and the pending step is the owner's floor and A/B. PROB-0038 stays open on its own declared criteria; this track adds one consistent observation (a 0.685-occupancy shape lost delivery on one unbounded rep) and names no cause.
+
+**Independent review (2026-11-09, separate agent, no-write, one verdict).** Verdict: SHOULD-FIX, on one blocker - the new heavy class could not do the scientific job it was added for, and the document asserted that it did; do not run or record the `-HeavyMs 30` arm until the class is request-carried. The same review confirmed the fixture is the shipped serve path and found: the regime gate could pass on connection-admission halts alone; an unpaired `-Self` rep was silently dropped from the floor; `-Self` accepted a single rep; the work column's prose claimed an attempt at every examined position; and the occupancy comment's conservatism was reversed. The blocker is closed by the first paragraph above and the other findings by the fourth and fifth; the heavy shape was not run as an A/B until they were.
+
+**Scratch.** Pilot trees and logs in `C:/tmp/admission-ab-r1` .. `C:/tmp/admission-ab-r5`; the 1-in-10 refused block in `r1`, the 1-in-21 diagnostic floor in `r3`, the floor and A/B cited above in `r4` and `r5`. Nothing outside the repository is cited as evidence beyond the commands that regenerate it.
+
+**Gates (2026-11-09, from scratch after the last edit).** The first ladder was not green and is recorded as it ran: seven passed, `counts` failed with six findings - `framework/docs/FEATURE_COMPLETENESS_MATRIX.md:480` and `.project-governance/OWNER_VISION.md:238-239` printed 121 citations, 85 spans and 1458 bare names where this run measured 123, 86 and 1461 - and `govtests` failed on its own repository test, which reads the same `cite.log` and reproduced the identical six. The three deltas come from this track's own document edit (`SCHEDULING_COMPARISON.md` now names two more code coordinates and a third name), so both documents were re-derived from that run, the matrix's sentence now reads "re-counted 2026-11-09 on the track-173 tree", and the ladder was re-run whole: nine green - fmt, clippy, tests (963 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; the name pass resolved 391 qualified and 1461 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts, govtests (175 tests), harness, and validate (exit 1, the four pinned findings only). `PROB-0037`'s description in `.project-governance/problems.json` carries the correction the Governance paragraph above describes.
+
+
+**Register recovery.** The gates paragraph above was appended by a script that opened this file for writing before its byte concatenation raised; `open(..., 'wb')` truncated the 1,037,638-byte register to zero before the exception fired, and the next check found a 1,370-byte file holding only that paragraph. It was rebuilt byte-exactly - the committed blob with the working tree's CRLF line endings, Track 172's final text taken from the last full read of lines 9684-9729, Track 173 from the same `C:/tmp/track173.md` the append used - and verified at 1,039,008 bytes with 9,763 CRLF and 0 bare line feeds: the destroyed size plus the paragraph above, exactly. The ladder was then run again from scratch on the repaired file and stayed nine-green. The rule this earns: compose the bytes, verify the length, and only then open the destination for writing.
+
+
+## Track 174 - Name the PROB-0038 shortfall's cause: the shape's capacity, and the term the occupancy model was missing (2026-11-09)
+
+**Scope.** PROB-0038 recorded a 3000/s, 64-connection, 2-slot pilot with a 20 ms stall every 500 ms in which the queue reached 62 and both arms answered below the offered schedule, leaving three equal candidates: (a) the per-release admission walk scaling with waiters, (b) the generator and server sharing eight cores, (c) the shape's own capacity. The problem declared an off-box re-run before any scheduler change. This track changes no scheduler code. It measures the term the tool's occupancy model had left out - every request's own service time - and that is enough to name the cause for this shape: the schedule is above the box's capacity, the tool had approved it at a modelled 0.60, and the corrected model holds 1.07. PROB-0038 stays open because a shape at capacity cannot separate candidate (a) from a saturated queue; its declared off-box test was not run, and the record says why it was not needed here.
+
+**The missing term.** The model summed the mean stall a request lands in and its share of the heavy class, then divided by the slots. Every request also occupies a slot while its handler runs - the earlier text mentioned that only as an omission. Measured without a queue (`-StallMs 0`, 2000/s, 128 connections, 8 slots, 8 workers, 10 s, four reps of one binary, `admission-diag-service`): all four delivered 20000 of 20000 at 1999.5-1999.9/s, p50 328/352/401/345 us, p99 949-1257 us, peak queue 1, window halts 0, 30067 admitted at 1.0 attempt per admission, and 213.3/214.8/271.9/260.9 us of CPU per request. With nothing queued ahead, the hold on a slot is above the CPU a request costs and below its client-observed p50, which also carries the round trip; 0.31 ms sits between the two, and that is the value the tool now adds.
+
+**What the term does.** At 3000/s over 2 slots the stall mean is 20^2/(2*500) = 0.4 ms, so the mean hold is 0.71 ms and the occupancy is 3000*0.71/1000/2 = 1.07: the schedule asks for about 2130 ms of handler time per second from 2000 ms of slots, before the walk does any work. The certified heavy shape recomputes to 0.51 (one heavy in twenty at 30 ms, 1200/s, 8 slots), its one-in-ten variant to 0.73, and the stall-only default to 0.29. The 3000/s shape is now refused at startup - `this shape holds a slot 1.07 of the time on average (0.71ms per request over 2 slots at 3000/s)`, exit 2 before any build - and the certified heavy shape still passes every guard and reaches the next refusal (`-Path` carrying a query) without building, which is how the pass was verified rather than by spending two release builds on it.
+
+**The re-run.** Same shape, same tree, one binary serving both arms (`admission-diag-p38-64`: window 32 and unbounded, 8 workers, 64 connections, 2 slots, 20 ms every 500 ms, 3000/s, 10 s, four reps). Three reps delivered at 2993.1, 2993.1 and 2999.6/s with p50 311/307/317 us, p99 30653/30236/30999 us and 160.9-257.3 us of CPU per request; one (window 32, rep 1) was rejected as NOT-DELIVERED at 2483.5/s with p50 1501 us, p99 116160 us and 538.5 us of CPU per request. Every rep admitted 30067 and completed 30000, so the difference is not which jobs were admitted. Candidate (b) is ruled out by the three delivered reps: the generator ran on the same eight cores there, so client/server contention cannot be what differed. Candidate (a) is visible only as an amplifier: the rejected rep examined 13548593 unfittable jobs for its 30067 admissions (451.6 attempts per admission) against 1.6-1.7 million (55.9-57.8) in the delivered ones, because a full queue is what turns each admission into hundreds of unfittable examinations, not the reverse. One rep in four rejected, where the original pilot rejected both arms in the same rep, is what an at-capacity shape looks like when rep timing decides which window misses.
+
+**What changed.** `framework/tools/admission_ab.ps1` carries `$handlerMs = 0.31` beside the stall mean, with the measurement, the bracket that justifies the number and the omission it closes in the comment; the comment now names the walk's own per-pump work as the one term still outside the model. `framework/docs/SCHEDULING_COMPARISON.md` restates the model with the handler term, corrects the two figures it printed (0.46 to 0.51 and 0.69 to 0.73 at the defaults), dates the measurement, and records that the 3000/s shape was approved at a modelled 0.60 and then lost one rep of four at a corrected 1.07. No other file changed; the scheduler is untouched, so no engine code and no constant moved.
+
+**Governance.** PROB-0038's description now carries the dated attribution, the numbers above, the ruling out of (b), the reading of (a) as an amplifier, and the statement that its declared off-box test was not needed for this shape; the item stays open on the test that would separate (a) at a shape under capacity. PROB-0037 is untouched: its shape did not change and its ruling remains the owner's. No scheduler change shipped and none is proposed on this evidence; the only code touched is the harness's shape guard.
+
+**Pilots.** Both runs are agent-run on this box and non-citable; their rows are in `framework/target/admission-diag-service` and `framework/target/admission-diag-p38-64`, which the repository keeps. The figures above exist to attribute the shortfall and to justify a guard; no throughput claim is made about this shape anywhere, and the shape can no longer be run through this tool at all.
+
+
+**Gates (2026-11-09, from scratch after the last edit).** Nine green on the first ladder after the edits: fmt, clippy, tests (963 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; the name pass resolved 391 qualified and 1461 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted - the same census Track 173 measured, because the document edit added prose and no citation or name), evidence (36 documents, 0 findings), counts, govtests (175 tests), harness (28 cases) and validate (exit 1, the four pinned findings only). `PROB-0038`'s description in `.project-governance/problems.json` still parses as valid JSON with its 26 CRLF line endings intact, and the register, roadmap and index were appended in binary with explicit CRLF and 0 bare line feeds.
+
+## Track 175 - Make the occupancy bar bite: a fixture seam for the shape guards, and the model in every run's evidence (2026-11-09)
+
+**Scope.** Track 174 corrected the occupancy model and left two gaps of the same kind. The guards live in a script whose next step is two release builds, so nothing exercised them: a bar that stops biting prints nothing and exits 0, which is exactly what a bar that passed prints. And an accepted run recorded no trace of the model that admitted it, so "why was this shape allowed" had to be re-derived from literals in the tool after any constant or bar moved. This track closes both without touching the scheduler, a constant or a measurement.
+
+**The seam.** `framework/tools/admission_ab.ps1` gained `-CheckShape`. It skips the load-generator existence check - that check only, and only under the switch - and stops after the last shape guard, before the machine is read (port, previous run directory, exported trees, the tree's own ADMISSION_SCAN_WINDOW declaration) and before anything is built or loaded. An accepted shape prints `modelled occupancy X.XX (Y.YYms per request over N slots at R/s, bar 0.60, handler 0.31ms)` and exits 0; a refused shape exits 2 with the same message a real run prints. The same line prints in every run's banner, and `setup.txt` gained `handler_ms`, `mean_hold_ms`, `occupancy` and `occupancy_bar`, so a run's own evidence names the model that admitted it. The help block documents the switch and carries one example.
+
+**The suite.** `framework/tools/tests/admission_shape_fixtures.ps1` runs 17 cases, one declared answer per shape, in a table that declares its own length so a deleted case is a failure rather than a shorter green run: the stall-only default accepted at 0.29, the accepted line naming `bar 0.60`, one heavy in twenty accepted at 0.51, one in ten refused at 0.73, a shape at 0.62 refused - the pin on the bar itself, because a comparison moved to 0.65 under a printed 0.60 passed every other case - the Track-174 shape refused at 1.07; a heavy class on a query-carrying path, a class denser than one in four, a class under 200 scheduled requests, a queue that cannot pass the window (40 connections - 8 slots = 32), a stall longer than one generator slot (200 ms against 106.7 ms at 1200/s over 128 connections), a heavy hold longer than one (which the occupancy figure would refuse anyway, so without this case the guard could be deleted), a stall that does not fit inside its own period, a stall that collects 6 arrivals against the 40 jobs to clear it, and a stall that collects 36 - above the 32-job window but not above window + slots, so a guard thinned to `-le $Window` would accept it - all refused with their own reasons. The last two cases are a pair: `-CheckShape` with a deliberately absent load generator is accepted, and the same invocation without `-CheckShape` is refused for the missing generator, so the bypass is scoped rather than a hole. Every case also fails if the tool reaches its banner, so a verdict is about the shape and not the machine. The suite refuses a host whose culture would print 0,29 rather than reporting seventeen broken guards, because the figures are `{0:0.00}`. Nothing is built, loaded or written; there is no `-WorkDir` because there is nothing to write.
+
+**Sensitivity.** Five injections on the tool, each restored from a saved copy with its SHA-256 verified: removing the handler term from the mean hold fails five cases (the two accepted figures move to 0.24 and 0.46, the 0.73 case prints 0.68, and the Track-174 shape becomes acceptable at exactly 0.60 - exit 0 where the case wants 2); raising the bar comparison to 0.9 fails the 0.73 case; to 1.2 fails both refusal figures; leaving the comparison alone and printing `bar 0.80` fails the accepted-line case; and dropping `-not $CheckShape` from the generator check fails exactly the no-generator case. Not injected: deleting the `exit 0` itself, which would spend two release builds before failing, and whose termination is already pinned by every accepted case asserting exit 0 with no banner in its output.
+
+**Independent review (2026-11-09).** A separate reviewer read the suite rather than the tool and returned SHOULD-FIX with five confirmed defects, all of them cases that would have stayed green under a wrong tool. The printed bar and the compared bar were separate literals, so a comparison at 0.65 printed as 0.60 passed all 13 cases: both now read one `$occupancyBar = 0.6`, and the 0.62 case makes the value itself, not only its neighbourhood, a pinned fact. The heavy-hold-versus-slot guard had no case and could be deleted, because the heavy hold alone models an occupancy of 21.75 and the shape was still refused for that reason. The arrival case pinned its message at 5 ms, which survives a guard thinned to `-le $Window`, so a 30 ms case (36 arrivals, above the window but not above window + slots) now separates the two forms. `-CheckShape`'s help and the seam comment claimed every pre-build guard while the tree's `ADMISSION_SCAN_WINDOW` declaration is checked after the seam; the wording was corrected to shape guards rather than the check moved, since a declaration about the tree is not a fact about the shape. Each fix was re-proved by injection: a comparison at 0.65 fails exactly the 0.62 case, deleting the heavy-hold guard fails exactly its case, and thinning the arrival guard to `-le $Window` fails exactly the 36-arrival case; each tool was restored from a saved copy with its SHA-256 verified. Three optional recommendations were taken as well: the suite declares its own case count so a deleted case fails the run, `Set-StrictMode -Version 2` turns a misspelled case key into a named failure instead of a silent default-shape run, and the child invocation is wrapped so a launch failure is reported as that case's failure.
+
+**Gates integration.** `gates.sh`'s harness gate now runs both suites into one log and reports the first failure of either, and its header names the harnesses' fixtures rather than the comparison checker's bars alone. The gate stays SKIP where `powershell.exe` is absent, and the two-case pair above is what keeps `-CheckShape` from becoming a way to skip a real check.
+
+**What this does not claim.** No engine change and no constant moved; the bar is still 0.6 and the model still leaves the walk's own per-pump work out (PROB-0038a), with the handler term still the measured 0.31 ms bracket. The suite pins the model as written, not its accuracy: the cheapest evidence for the bar - a shape at 0.6 that delivers - was not produced here and remains the open item. `framework/docs/SCHEDULING_COMPARISON.md` was left unchanged because nothing it claims moved, and editing it would shift coordinates this change has no reason to touch. Nothing is committed; the harness files were already uncommitted.
+
+**Gates (2026-11-09, from scratch after the last edit).** Nine green: fmt, clippy, tests (963 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1461 bare names over 28 live documents, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted - the census Track 173 and 174 measured, unchanged because no live document moved), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and this track's 17) and validate (exit 1, the four pinned findings only). The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` is untouched by this track.
+
+## Track 176 - The queue-wait expiry was advertised and never driven: pin it, and prove the release it performs (2026-11-09)
+
+**Scope.** Track 175 closed the last shape-guard gap in the admission tool. With every measured problem now gated on someone else - PROB-0012 needs a Linux host, PROB-0037 and PROB-0038 need owner-run or off-box measurements - the directive's next priority is reliability, and `SchedulingLayer::admit` advertises three exits: queue overflow fails fast, a wait that outlives `max_queue_wait` returns `AdmitFailure::TimedOut`, and dropping the future while still queued cancels the job. The third was pinned by `aborting_a_queued_admit_leaves_no_stranded_job`, the first by `handler_queue_overflow_returns_503`; the middle one, the only timer-driven exit, had no test at all. Deleting its cancel, or reading the deadline from the wrong field, would have left the whole suite green.
+
+**The audit.** Reading `framework/aether/src/scheduling.rs` beside `framework/scheduler/src/engine.rs` confirmed the branch is correct and answered the one question the missing test could have hidden: the expiry path cancels without pumping, and that leaks nothing, because a queued job holds no slot and no memory registration - memory is charged in `try_admit`, at activation - so a cancelled queued job frees exactly its queue place. No production change was made; the file's SHA-256 was restored and verified.
+
+**The test.** `an_expired_queue_wait_cancels_the_job_and_frees_its_place` in `framework/tests/tests/scheduling.rs` (target `scheduling`, 18 -> 19) runs the engine directly, without a socket: one handler slot is held by a live guard, `max_queue_wait` is 150 ms, and a second admission can only park in the queue. The wait must answer `AdmitFailure::TimedOut`, and both sides of the contract are pinned - at least 100 ms (it really waited) and under 2 s (it read the configured field, not the 5 s default). After expiry the queue count must be 0, `cancelled` must be exactly 1, the only active handler must still be the held guard, and dropping that guard must make the place reusable for a fresh admission.
+
+**Sensitivity.** Two injections into `framework/aether/src/scheduling.rs`, each restored from a saved copy whose SHA-256 was re-checked (`f016f8a8f3a790d0d4f1533c4d76471bd6c1223045e4831b41e573d7a1c0d83b`): removing the expiry `cancel` fails on the queue count - "the expired job is still queued: the next pump would promote it with no guard", 1 against the required 0 - and replacing the configured deadline with a fixed 5 s fails the upper bound at "the wait ignored max_queue_wait and ran 5.0020027s". Both mutants die on the assertion that names the contract, and the restored file re-runs green.
+
+**Census.** The one test moved the suite from 963 to **964 passed / 0 failed / 1 ignored** over 64 `test result:` lines, integration **433** across 30 targets (`scheduling` 18 -> 19), and the `running N tests` cross-check to **965**. Its own names moved the citation pass by two qualified and one bare name - 393 and 1462 over 28 live documents - so six documents were re-derived from the run: both READMEs, `FEATURE_COMPLETENESS_MATRIX.md`, `BASELINE_MEASUREMENTS.md`, `PRODUCTION_READINESS_REPORT.md` (a fifty-first reading that names the expiry test and what breaks it) and `OWNER_VISION.md`.
+
+**Gates (2026-11-09, from scratch after the last edit).** The first two ladders were not green and are recorded as they ran. The first failed `counts` with 22 findings in six documents - the suite figures above had not yet been re-derived - and `govtests`, which mirrors the same log. The second failed `counts` with four findings: this test's own names had moved the citation pass to 393 qualified and 1462 bare, where two documents still printed 391 and 1461. Both were re-derived from the run rather than the totals adjusted, and the third ladder was nine green: fmt, clippy, tests (964 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 393 qualified and 1462 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). The register, roadmap and index were appended in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production line changed and no defect was found: this track buys a guard on an advertised behaviour, not a fix. It is an engine-level test, not a wire test, and it makes no performance claim. PROB-0012, PROB-0037 and PROB-0038 stay open and stay the owner's.
+
+## Track 177 - A refused connection could pin a task for five seconds: bound the shed classify wait and pin both answers (2026-11-09)
+
+**Scope.** Track 176 closed the last untested exit of `SchedulingLayer::admit`. The branch that runs when that admission *refuses* a connection lives under overload by definition, and it was the one path in the accept loop with no bound on how long it could hold a task. After `l.admit(NewJob::connection(CONN_BASE_MEMORY))` returns `Err`, `framework/aether/src/app.rs` peeks at the peer's first bytes through `transport::classify` to decide its answer: a connection already known to be plaintext HTTP/1.x gets a protocol-valid `503`, and everything else is closed, because completing a TLS handshake in order to refuse is the work shedding exists to avoid. That peek ran inside `tokio::time::timeout(limits_clone.read_timeout, ...)` - the session deadline, 5 s by default. On the default path `limits.max_connections` bounds how many such tasks may exist; under scheduling `conn_semaphore` is `Semaphore::new(1 << 30)` and the scheduler is the intended ceiling, but admission has just refused this socket, so it holds no admission place, no handler slot and no memory registration. Nothing bounded the class: a peer that opened sockets and said nothing pinned one uncapped task per socket for five seconds each, which is exactly the cost a shed path exists to refuse.
+
+**The fix.** One constant, `SHED_CLASSIFY_GRACE = 250 ms` at `framework/aether/src/app.rs:55`, applied at the wait (`app.rs:2549`): `limits_clone.read_timeout.min(SHED_CLASSIFY_GRACE)`. The `min` keeps the configuration authoritative - a host whose `read_timeout` is shorter still waits its own shorter deadline - while no host can hold a refused socket past the grace. The figure is chosen against the classifier's own bound, not measured: `CLASSIFY_RETRY_LIMIT` (4) times `CLASSIFY_RETRY_SLACK` (25 ms) is the 100 ms a split discriminator can take, so the grace is more than twice that and covers one retransmitted first segment; a client slower than that is closed instead of held. The branch's comment now says the wait is the shed grace rather than the session deadline, and why these tasks are uncapped.
+
+**The tests.** `framework/tests/tests/scheduling.rs` gained a fixture and two wire tests that make refusal deterministic instead of loading the server. `refusing_rcfg()` (line 488) sets `memory_budget_bytes` to 16 KiB, below the 32 KiB `CONN_BASE_MEMORY` a connection is charged, so every socket is refused with no traffic. `a_refused_connection_that_speaks_http_is_answered_503` (line 500) sends a request on a refused connection and requires a `503` carrying `Retry-After` and `Connection: close`, with no handler output; `a_refused_connection_that_says_nothing_is_closed_inside_the_shed_grace` (line 533) opens a socket, sends nothing, and requires EOF as `Ok(0)` with the server's hold under 1 s - a window above the grace and well under the 5 s deadline, so it separates the two in both directions. The `scheduling` target moved 19 -> 21.
+
+**Red-first and sensitivity.** The silent test was run before the fix and failed as required: `Err(Elapsed(()))` after the client's own 2.0015301 s read timeout, because the server was still holding. Four mutants, each restored from a saved copy whose SHA-256 was re-checked (`cbe436f893c296a1fab15ecbadb9d4d926cf8130309be38468572caeb6191af7`): restoring the pre-fix `timeout(read_timeout, classify)` and widening the silent window to 7 s fails with "the refusal held the socket for 5.0027532s"; dropping `Retry-After` fails with "503 must advertise Retry-After: HTTP/1.1 503 Service Unavailable"; dropping `Connection: close` fails with "the refusal must close the socket"; and closing every refused socket without classifying fails with "a silent refused socket must be closed, got Ok(Ok(64)) after 294µs". Each mutant dies on the assertion that names its contract. The fixed tree was then measured once with a temporary eprintln, removed before the file was restored: the silent socket is closed after 251.7684 ms here, which is the 250 ms grace plus the first poll and is not a tuned figure.
+
+**Census.** The suite moved from 964 to **966 passed / 0 failed / 1 ignored** over 64 `test result:` lines, integration from 433 to **435** across 30 targets, and the `running N tests` cross-check from 965 to **967**; unit (510 over 19 runs) and doc (21 over 15 runs) totals held, and no target entered or left the census. The constant and its 11-line comment shifted every `app.rs` coordinate after line 43: old 44-2533 by +13, old 2534 unused at 2548, old 2535 and later by +18. That moved **52 citations across 10 live documents** (both 00 specifications, the framing, request-context and limits teaching documents, the API reference, the Arabic error-handling guide, the completeness matrix, the full Arabic documentation and the readiness report) and **35 keys in `cite_check.py`'s `PINS` table**; the gate went from 52 findings to 0 without a coordinate being guessed. Six documents were then re-derived from the counts gate's own census: both READMEs, `FEATURE_COMPLETENESS_MATRIX.md` (964 -> 966, 433 -> 435, 490 -> 492 tests added, the integration row and its per-target list), `BASELINE_MEASUREMENTS.md`, `PRODUCTION_READINESS_REPORT.md` (a fifty-second reading) and `OWNER_VISION.md`. The readiness paragraph was rewritten rather than padded, and the rewrite stopped naming `SchedulingLayer::admit`, `AdmitFailure::TimedOut` and `max_queue_wait`, which are live-document names the name pass counts: the census fell to **391 qualified and 1460 bare** names, and both documents that print it were re-derived to that figure rather than the sentence being propped back up. Citation totals are unchanged: 123 citations in 17 live documents, 86 distinct spans, 0 findings.
+
+**Gates (2026-11-09).** The ladders are recorded as they ran. The first after the fix was not green: `cite` reported the 52 moved `app.rs` citations, `counts` 22 findings across six documents, and `govtests` mirrored both in its repository tests. The coordinates and the counts were re-derived mechanically, and the second ladder ran fmt, clippy, tests, cite, evidence, harness and validate green but `counts` red with four findings - `FEATURE_COMPLETENESS_MATRIX.md:480` and `OWNER_VISION.md:239` printed 393 qualified and 1462 bare where the run measured 391 and 1460 - and `govtests` red on the same census through its repository test. Only then was the census re-derived, and the third ladder ran from scratch after the last edit: nine green - fmt, clippy, tests (966 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1460 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). A second ladder was then run from scratch and reproduced the same nine green results. The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** The 250 ms is a chosen bound argued from the classifier's own 100 ms, not a measured optimum, and no performance claim is made: the change bounds how long a refused socket may be held, it does not admit more load or serve faster. The two tests are wire tests against a scheduler-configured server with a memory budget that refuses everything; they pin the shed path's answers, not a load shape. PROB-0012 (a Linux host), PROB-0037 and PROB-0038 (owner-run or off-box measurements) remain open and are still the owner's.
+
+## Track 178 - The shed-grace test accepted any wait under a second: pin the constant from both sides (2026-11-09)
+
+**Scope.** Track 177 bounded the shed path's classify wait with `SHED_CLASSIFY_GRACE` (250 ms) and added `a_refused_connection_that_says_nothing_is_closed_inside_the_shed_grace`. That test asserted the socket closes with `Ok(0)` and that the wait is under one second. Nothing pinned the other end, so the constant it exists to guard could be moved in either direction without a failure: to 100 ms, which is at the classifier's own 100 ms retry bound and would close a client whose greeting arrives in two segments instead of answering it, or to 900 ms, nearly four times the value the comment argues for. Only the 5 s mutant died, because the client's own 2 s read timeout caught it. A test that names a constant while accepting a 9x range around it is the gap track 175's review named in the admission fixtures - a printed bar and a compared bar that are separate facts.
+
+**The evidence the bounds were chosen from.** A silent socket waits out the whole grace, so the elapsed time from connect to EOF *is* the constant plus scheduling overhead. With a temporary eprintln in the test (removed before the file was saved), seven runs of the test measured 313.5, 266.8, 258.9, 255.5, 284.6, 261.4 and 258.0 ms - a debug-build range of 255.5-313.5 ms on this box. Both bounds are set outside that range with room for host jitter: a floor of 200 ms and a ceiling of 700 ms.
+
+**The change.** `framework/tests/tests/scheduling.rs` now asserts `waited >= 200 ms` and `waited < 700 ms` in place of the single upper bound, and the test's comment states what each side is for: the floor is the invariant the constant's own comment claims - more than twice the classifier's 100 ms bound - and the ceiling rejects a grace moved to 900 ms. No production line changed: `app.rs` was restored from its saved copy and its SHA-256 re-checked at `cbe436f893c296a1fab15ecbadb9d4d926cf8130309be38468572caeb6191af7`; the test file's SHA-256 is `e0e444284cbd498f72cc1f9b923efdc5d06126d32ead587f572689b27ec49a0c`. The `scheduling` target is still 21 tests, so no census figure moved.
+
+**Sensitivity.** Two injections into the constant, each restored from the saved copy with the SHA-256 re-checked before the next step. `Duration::from_millis(100)` fails the floor: "the refusal closed after 101.86ms; the shed grace must stay above twice the classifier's 100 ms bound, or a split greeting is closed instead of answered". `Duration::from_millis(900)` fails the ceiling: "the refusal held the socket for 901.2367ms; the shed grace is 250 ms, not a longer deadline". The 5 s case is the existing proof from track 177 and still dies on the read, not on a bound. After restoration the whole target ran 21 green.
+
+**Gates (2026-11-09, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (966 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1460 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). No document needed re-derivation: this track changes one test's assertions and adds no test, so every pinned figure held exactly as track 177 left it. The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production change and no behaviour change: this track makes an existing test reject the constants it was written to reject. The 200/700 ms window is selected from seven debug-build runs with jitter room, not derived from a distribution, and it does not prove 250 ms is optimal - it proves the test would notice a wrong value. The split-greeting hazard is named in the assertion and in the constant's comment, not exercised by a wire test that splits a discriminator across two segments; that remains the honest limit of this pin. PROB-0012, PROB-0037 and PROB-0038 stay open and stay the owner's.
+
+## Track 179 - The shed path was never tested against a classifier that must wait (2026-11-10)
+
+**Scope.** Tracks 177 and 178 pinned the shed path's two decided shapes: a complete plaintext request, classified on its first byte, and a socket that says nothing, closed at the grace. Neither reaches the classifier's retry fallback. `transport::classify` decides TLS on `0x16 0x03`, HTTP/2 on the 24-byte preface, and HTTP/1 immediately for any first byte that is neither `0x16` nor `P`; a lone `P` is the one ambiguous start, because it begins both a method token and the cleartext preface, so `decide_final` polls for up to 100 ms (`CLASSIFY_RETRY_LIMIT` 4 x `CLASSIFY_RETRY_SLACK` 25 ms) and then answers HTTP/1 from the prefix it has. A shed grace shorter than that budget would close a client whose discriminator is split across segments, and a shed path that skipped classification would answer before anything could have arrived. No wire test observed either.
+
+**The change.** `framework/tests/tests/scheduling.rs` gained `a_refused_connection_that_pauses_mid_discriminator_is_still_answered_503`: on a server whose 16 KiB memory budget refuses every socket, the client writes one `P`, sends nothing else, and reads to EOF; the test requires an `HTTP/1.1 503` answer after at least 80 ms - under the classifier's own 100 ms bound and far above an immediate answer, so it separates "waited for the fallback" from "did not classify". No production line changed; the target moved 21 -> 22.
+
+**Sensitivity.** Two injections into `app.rs`, each restored from the saved copy and verified at SHA-256 `cbe436f893c296a1fab15ecbadb9d4d926cf8130309be38468572caeb6191af7`. `SHED_CLASSIFY_GRACE` at 60 ms, below the classifier's budget, closes the connection with a reset after 61.3068 ms and an empty body - the request byte is unread, so the close becomes an RST - failing the test's answer assertion. `let plaintext = true || matches!(...)` in the shed branch answers `503` in 450.5 µs, failing the 80 ms floor with "the refusal answered in 450.5µs; the classifier's fallback costs about 100 ms, so an immediate answer means the shed path skipped it". After restoration the target ran 22 green. The test file's SHA-256 is `d148135283a3974bf5bee083cbb970776e6def765d0f510456a4f3927f460d55`.
+
+**Census.** The suite moved from 966 to **967 passed / 0 failed / 1 ignored** over 64 `test result:` lines, integration from 435 to **436** across 30 targets (`scheduling` 21 -> 22), and the `running N tests` cross-check from 967 to **968**; unit (510 over 19 runs) and doc (21 over 15 runs) held, and no target entered or left the census. Six documents were re-derived from this run: both READMEs, `FEATURE_COMPLETENESS_MATRIX.md` (966 -> 967, 435 -> 436, 492 -> 493 tests added, the integration row and the `scheduling` figure in its per-target list, and the 966 / 0 / 1 in its README-accuracy row), `BASELINE_MEASUREMENTS.md`, `PRODUCTION_READINESS_REPORT.md` (a fifty-third reading that names the paused test and both injections, with the fifty-second kept as a superseded reading) and `OWNER_VISION.md`. The citation census did not move: 123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1460 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted. The matrix's citation sentence was re-dated to this run because that pass re-ran and produced the same figures.
+
+**Gates (2026-11-10, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (967 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1460 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production line changed and no defect was found: the shed path already did the right thing, and this track makes the test suite say so. The 80 ms floor is chosen against the classifier's 100 ms bound, not measured; the two failures are injections, so they prove the test can reject a wrong shed path, not that a real client behaves this way. It is a wire test against a scheduler-configured server whose budget refuses everything, not a load shape, and it makes no performance claim. PROB-0012 (a Linux host), PROB-0037 and PROB-0038 (owner-run or off-box measurements) remain open and are still the owner's.
+
+## Track 180 - A user body source is the one callback polled outside the panic guard (2026-11-10)
+
+**Scope.** `Response::stream` and `Response::stream_with_length` take a user `BodySource`, and both frontends poll it after dispatch has returned: HTTP/1 inline in the connection task (each chunk is written before the next poll) and HTTP/2 inside that stream's own task. The `catch_unwind` that turns a handler panic into a `500` wraps the handler run and nothing else, so a panic in a body source was the one public extension point whose cost no test stated. Track 169's panic-site audit is unchanged and was not repeated: no request-reachable panic exists in framework code; what was missing is what the documented contract costs when user code panics.
+
+**The change.** Two wire tests and no production line. `framework/tests/tests/streaming.rs` gained `a_panicking_body_source_ends_the_connection_and_not_the_server` and `framework/tests/tests/http2_e2e.rs` gained `a_panicking_body_source_resets_one_stream_and_not_the_connection`, both against a source that answers one chunk and then panics. Over HTTP/1 the head is `200` with `Transfer-Encoding: chunked`, the wire carries exactly `3\r\nabc\r\n` and then the connection ends - no `0\r\n\r\n` terminator, because a terminator would tell the client the payload is complete - and a fresh connection is served `200 pong`. Over HTTP/2 the head is `200`, the stream ends with a reset rather than `END_STREAM`, every byte it carried is a prefix of `abc`, and the same connection serves `/fast` with `200 fast`. The census moved `streaming` 11 -> 12 and `http2_e2e` 87 -> 88.
+
+**Sensitivity.** Four injections into the frontends, each restored from the saved copy and hash-verified, run against the formatted test files that ship. `h1-swallow` (mutant `app.rs` SHA-256 `a56cfb9b9eda1eb26f09911287eb236488f1fc882cd753568a0ecc0eb1f56224`) catches the panic around the poll and treats it as the source ending: the writer sends the chunked terminator and keeps the connection, and the test fails at `streaming.rs:701` with `3\r\nabc\r\n0\r\n\r\n` received. `h1-propagate` (mutant SHA-256 `c1b1f56bfbde3efcc75c487815533a873da878024f7c163f2a89dd260f183193`) reaps the dead connection with `joined.expect("connection task")`: the accept loop panics at `app.rs:2483` and the fresh connection is reset (`ConnectionReset`, `streaming.rs:127`). `h2-swallow` (mutant SHA-256 `efa7a5d8a3498513d16a6c5f962e0aecf4a069f51ddab9f6dba91a32d9fb8851`) catches the panic inside `write_stream`: the stream ends cleanly and the test fails at `http2_e2e.rs:5305` on "the panicked body ended with END_STREAM; a client would read it as complete". `h2-propagate` (mutant SHA-256 `f818299ef964f79722a1371d1b234eed522790e29c142c4eb4f5d5c7ef97224a`) reaps the panicked stream task with `expect`: the connection loop panics at `http2.rs:151` and the neighbour's head fails with `UnexpectedEof` at `http2_e2e.rs:5268`. Both production files were restored and verified at `app.rs` `cbe436f893c296a1fab15ecbadb9d4d926cf8130309be38468572caeb6191af7` and `http2.rs` `d0399857052bc9c132581991a952d6b4cb957ddd5298c759ee9d59a3bc4a2d14`. The first swallow mutant as written did not compile - `BodyStream::next_chunk` is an `async fn`, so its future had to be pinned before `poll` could take it (`error[E0599]` at `app.rs:4317`) - and that exit-101 compile failure is recorded here as what it was, a mutant-construction bug, not a killed mutant; the four results above are from the corrected mutants, re-run after `rustfmt` so their coordinates name the files that ship. The test files' SHA-256 are `b83d6e4072536e0dca253ffc9a7665378be2dd679cdf91f6d12f5ffb4441c5ae` (`streaming.rs`) and `9978376af30c248aa0d86708a0ac076a7bb6c6d731714170d7fbba3e5b2a7f00` (`http2_e2e.rs`).
+
+**Census.** The suite moved from 967 to **969 passed / 0 failed / 1 ignored** over 64 `test result:` lines, integration from 436 to **438** across 30 targets (`http2_e2e` 87 -> 88 and `streaming` 11 -> 12), and the `running N tests` cross-check from 968 to **970**; unit (510 over 19 runs) and doc (21 over 15 runs) held, and no target entered or left the census. Six documents were re-derived from this run: both READMEs, `FEATURE_COMPLETENESS_MATRIX.md` (967 -> 969, 436 -> 438, 493 -> 495 tests added, the integration row and the `http2_e2e` figure in its per-target list, the streaming row's wire-test count, and the 967 / 0 / 1 in its README-accuracy row), `BASELINE_MEASUREMENTS.md` (header, target list and total row), `PRODUCTION_READINESS_REPORT.md` (a fifty-fourth reading that names both tests and all four injections, with the fifty-third kept as a superseded reading) and `OWNER_VISION.md`; `framework/README.md`'s panic-isolation bullet now states the body-source contract and names both pins. The citation census did not move: 123 citations in 17 live documents, 86 distinct spans, 0 findings, and 36 documents for the evidence gate. The name pass moved 1460 -> 1464 bare names (391 qualified, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted) because the new prose names `BodySource` and both tests; the counts gate read that movement from this run and the two documents that print it were re-derived rather than the prose trimmed to hold the old figure.
+
+**Gates (2026-11-10, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (969 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 391 qualified and 1464 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). The first ladder after the document edits was not green and is not counted: `fmt` found the two new tests unformatted, and `counts`/`govtests` found the bare-name figure still at 1460 from before the prose landed; both were corrected against that run's own logs and the two ladders recorded here followed. The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production line changed and no defect was found: the frontends already ended the body honestly and kept serving, and this track makes the suite say so. The ending observed is "connection over" on HTTP/1 - a reset and a FIN both satisfy the test - and the HTTP/2 pin requires a reset only because a clean `END_STREAM` would present a truncated payload as complete. Both pins are wire tests against a handler that returns a streaming response, not a load shape, and they make no performance claim. PROB-0012 (a Linux host), PROB-0037 and PROB-0038 (owner-run or off-box measurements) remain open and are still the owner's.
+
+## Track 181 - A streamed response's declared length was framing on HTTP/1 and a label on HTTP/2 (2026-11-10)
+
+**Scope.** `Response::stream_with_length(source, content_type, len)` writes a `content-length` head and then streams. The HTTP/1 writer treats that length as framing: it cuts the chunk that crosses the boundary, closes the connection when the source overruns or fails, and leaves a short body's chunked framing unterminated (tracks 99 and 180 pin those endings). The HTTP/2 writer passed the length to the head and then wrote whatever the source produced. An overrunning source therefore put bytes on the wire past the length the peer had been promised, and the client's own library reported `Reset(.., PROTOCOL_ERROR, Library)` - a malformed response, attributed to the wire rather than to this server - while a short source ended the stream with `END_STREAM`, presenting a truncated payload as complete. Both frontends advertised the same contract; only one enforced it.
+
+**The change.** `framework/aether/src/http2.rs:1287` `write_stream` now takes `declared: Option<u64>` and makes it framing. A chunk that would cross the boundary is sliced to what is left of the promise (line 1326) and the loop stops once the promise is met, so an overrunning source puts no byte past it and the stream still ends with the empty `END_STREAM` frame. A source that ends short is answered with `RST_STREAM(CANCEL)` (line 1365) instead of an ending, because `h2` has no truncated-but-terminated body to offer and a clean ending would present the shortfall as complete. The function's doc comment now states the contract for every ending (ends on its own terms, ends short, fails, is refused by the budget, spins on empty chunks). `Response::stream_with_length`'s doc in `framework/http/src/response.rs` names both frontends instead of the HTTP/1-only closing rule, and the API reference sentence that had generalised that HTTP/1 rule to both frontends was corrected.
+
+Both pins are wire tests in `framework/tests/tests/http2_e2e.rs`. `a_streamed_h2_body_that_ends_early_of_its_declared_length_resets_the_stream` serves `/streamed-short`: a 6-byte promise and a source that yields `abc` and then waits for the test's `Notify` signal before returning `None`. The test reads the `200` head with `content-length: 6` and the `abc` DATA frame first, signals the source only then, and asserts the ending afterwards (a remote reset: `is_remote()` and `reason() == CANCEL`). That ordering is an observation rather than a clock: `h2` drops a reset stream's queued frames, so a reset queued in the same burst as the head would cost the peer the head and its bytes, and this pin's first version bought the ordering with a 200 ms sleep in the source - a race a loaded box can lose, of the kind track 135 removed from the graceful-drain test. `a_streamed_h2_body_that_overruns_its_declared_length_is_cut_at_the_boundary` serves `/streamed-long`: a 3-byte promise and a source that yields `abcdef`; it asserts a clean ending first, then `200` with `content-length: 3` and exactly `abc`. Both close by asserting a neighbour route still answers `200 fast`. The target moved 88 -> 90.
+
+**Sensitivity.** Three injections into the writer, each restored from the saved copy and verified at SHA-256 `856f8550c9b41473e7a125c6ce94e70499053bcaf23f19c1a8cd4eaa1d574fde`. `A-no-cap` (mutant SHA-256 `ccd1c5b1e6aea76be1e4e07893b613e7f02a63188830936cc84464258ce18bb4`) drops the boundary slice: `/streamed-long` fails at `http2_e2e.rs:3876` with "the promised bytes were all delivered, so the stream must end cleanly: Some(Error { kind: Reset(StreamId(1), PROTOCOL_ERROR, Library) })". `B-short-ends-clean` (mutant SHA-256 `222a06faaf960d041ae8328c51ee63734273d16ee9dc7f625f7d461fa1da4323`) ends a short body cleanly: `/streamed-short` fails at `http2_e2e.rs:3836` with "the server must reset the stream itself; this reset was raised by the client's own library after reading a malformed response: Error { kind: Reset(StreamId(1), PROTOCOL_ERROR, Library) }". `C-overrun-resets` (mutant SHA-256 `df701466c64b9cad8e03d75506275d9fe18280021e5b7a3d34569ab60534bdae`) resets an overrunning stream: `/streamed-long` fails at the same line with `Some(Error { kind: Reset(StreamId(1), CANCEL, Remote) })`. `C` was first caught on the head assertion rather than on the ending, so the overrun test was reordered to assert the ending before the head; the short pin reads its head first by construction, because the signal that lets the source end is sent only after those bytes are in hand. All three mutants were re-run against the final files after the sleep was replaced by the handshake, and again after the review's comment correction below; each time every mutant kills exactly one pin, on the assertion that names it, with the same message (2 passed / 1 failed per run, the third test under the filter unaffected). The test file's SHA-256 is `b174f14a57f124dde925aa76d88606de314e95400f1c3f887fab9b4936d9331b`; `response.rs` is `61b59d39511a3d91af0238daa28748d668fc8b22e00dab6b6b059b58b8241f67`; `app.rs` was not touched and still hashes `cbe436f893c296a1fab15ecbadb9d4d926cf8130309be38468572caeb6191af7`.
+
+**Census.** The suite moved from 969 to **971 passed / 0 failed / 1 ignored** over 64 `test result:` lines, integration from 438 to **440** across 30 targets (`http2_e2e` 88 -> 90), and the `running N tests` cross-check from 970 to **972**; unit (510 over 19 runs) and doc (21 over 15 runs) held, and no target entered or left the census. Six documents were re-derived from this run: both READMEs, `FEATURE_COMPLETENESS_MATRIX.md` (969 -> 971, 438 -> 440, 495 -> 497 tests added, the streaming row now states the HTTP/2 side and names both new pins, the integration row and the `http2_e2e` figure in its per-target list, the `price_response_body` coordinate, and the 969 / 0 / 1 in its README-accuracy row), `BASELINE_MEASUREMENTS.md` (header, target list and total row), `PRODUCTION_READINESS_REPORT.md` (a fifty-fifth reading that names both tests and all three injections, with the fifty-fourth kept as a superseded reading) and `OWNER_VISION.md`. `docs/09_api_reference.md` was corrected where it generalised the HTTP/1 closing rule to both frontends. `docs/05_request_context_and_memory.md`'s four `response.rs` coordinates moved by two lines because the `stream_with_length` doc grew, and the same four were re-pinned in `cite_check.py`'s `PINS` table. The citation census held at 123 citations in 17 live documents and 86 distinct spans (0 findings); the name pass moved 391 -> 392 qualified and 1464 -> 1468 bare, because this track's prose names a client constructor and two tests the live set did not mention before, and the two documents that print the figures were re-derived from this run rather than the prose trimmed. The readiness report's HTTP/2 bullet carried a connection-shape breakdown ("30 / 26 / 12") that could not be reproduced from the file; it now states the call sites it was recounted from (40 `H2Client::connect`, 40 `connect_plain`, 4 `handframed`, 6 `TcpStream::connect` inside tests) and says they are set-ups, not a per-test split.
+
+**Gates (2026-11-10, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 tests), harness (45 cases: the comparison checker's 28 and track 175's 17) and validate (exit 1, the four pinned findings only). Six earlier runs are not counted. The first ladder of this slice ran before the document edits and was red on three gates: cite, counts and govtests. They share one cause - the documents still printed the pre-track census and the four `response.rs` coordinates the doc growth had moved - and govtests was red because its `test_the_documents_agree_with_the_last_gates_run` runs `count_check` over this repository against the logs that same ladder had just written; fmt, clippy, tests, evidence, harness and validate were green on it, and its govtests log was overwritten by a later run, so that finding is read from the gate's own source rather than from a preserved log. A diagnostic ladder after the document edits was nine green. Two consecutive ladders were then nine green on the tree whose short-body pin still bought its ordering with a 200 ms sleep, and two more were nine green after the handshake replaced that sleep; the review's comment correction came after both pairs, so those four describe trees this record no longer does and the two counted here ran after it. The register, roadmap and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**Independent review.** A separate read-only reviewer took the rewritten short-body pin adversarially, on five questions - can it pass while the server violates the contract, can it fail or hang while the server honours it, is the drop ordering load-bearing, did the handshake weaken the pin, and is anything in it dead or misleading - and returned **SOUND**. It found a named catcher for every violation (a clean end arrives as the client library's own `PROTOCOL_ERROR` and fails `is_remote()`, a wrong reason fails the `CANCEL` assertion, surplus bytes fail the payload and the post-ending assertions, and a killed connection fails the neighbour route), no lost wakeup (`notify_one` stores a permit when no waiter is parked, and this source has one consumer), and no server deadline that fires while the source waits for the signal. It also judged the handshake stronger than the sleep it replaced: the head and the bytes are now required deliveries rather than optional ones, and only the non-contract race between a reset and unread frames stopped being exercised.
+
+One finding was confirmed and fixed. The comment above the request said the reset asserted could not be "one this client asked for by dropping its sender". Checked against the `h2` 0.4.20 source this workspace builds against, that mechanism does not hold: a stream is cancelled only once every handle to it is gone, so dropping the send handle while the recv handle is still held sends no reset at all. The attribution rests on `is_remote()`, which the test asserts. The comment was rewritten in place, two lines for two, so no coordinate moved and no assertion changed.
+
+Two observations were refused, with reasons. `polls` is unused by this test but required by `streamed_app`'s signature, which four other tests share; dropping it would change a helper this track does not own. And the `Option` guard's message describes an `END_STREAM` ending that `h2`'s own content-length enforcement preempts - the guard has to handle the `Option` regardless, and its message is accurate for the condition it names, so it stays as the defensive half of the pair.
+
+**What this does not claim.** No HTTP/1 line changed and no HTTP/2 request path changed: this is one writer taking its head's promise seriously. The ending a short body produces is observed as a remote `CANCEL` reset and nothing more - whether a given peer treats a truncated-then-terminated body as better or worse is a protocol judgement, not something measured here. The handshake belongs to the test, not to the contract: it exists so the head and its bytes can be examined at all, since a reset queued in the same burst discards them, and it now waits on an observation instead of a sleep. Releasing the client's recv handle before closing the connection is also the test's own requirement - held open, it kept the client driver from finishing and the close timed out at 10 s - not a server behaviour this track measured. An overrunning source's surplus is dropped rather than sent, and a source is not polled again once the promise is met, so a handler that declares a length and then produces more has its remaining output silently unused - the same outcome HTTP/1 reaches by closing. Both pins are wire tests against a handler that returns a streaming response, not a load shape, and they make no performance claim. PROB-0012 (a Linux host), PROB-0037 and PROB-0038 (owner-run or off-box measurements) remain open and are still the owner's.
+
+## Track 182 - The background dispatcher could kill a live worker, delete its only copy, and leak the lead's line endings (2026-11-11)
+
+**Scope.** `.project-governance/agent-team/agent_dispatch.py` is the manager-neutral dispatcher the owner asked for on 2026-11-11: the lead stays in Qoder and hands bounded jobs to Qoder, OpenCode or Kilo workers that run detached, while deterministic checks (`gates`, `census`, `tests`) run as plain Python steps that spend no AI credit. The first version started a worker and collected its text; an adversarial read of it found that several of its guards failed in the direction that loses work, so this track is about making the folder trustworthy automation rather than a launcher that looks like one.
+
+**The defects, and what each is now.**
+- **Liveness.** `refresh_job_state` used `os.kill(pid, 0)`, which on Windows is `TerminateProcess` with exit code 0, not an existence probe: `status` and `start` killed the worker they were checking. Proved live with a child process (dead after the probe at exit code 3221225794, alive in a control run) and replaced with `OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)` + `WaitForSingleObject(handle, 0)`, which also reads the creation time as a token. Access denied (5) is reported as "unknown", never "stopped", so a live worker's worktree is not removed on a false negative.
+- **Stop and pid reuse.** `stop` now compares the recorded creation token with the one read now and refuses to signal a pid that was reused; a timeout path kills the whole tree and waits for it to be gone before the state is written.
+- **Cleanup and the only copy.** `cleanup` gated on `git status --porcelain`, which is clean after a worker commits - exactly the case where the worktree holds the only copy. It now diffs content against the seeded tree and checks whether HEAD moved, and refuses while either holds work unless `--discard`.
+- **Seeding.** A worktree was created from the lead's HEAD, so the lead's uncommitted work was absent. A private-index capture (`GIT_INDEX_FILE` + `read-tree` + `add -A` + `write-tree`) now turns the lead's current tree into a git tree without touching the lead's own index. The worktree is checked out from that tree with `core.autocrlf=false`, so it is LF whatever the machine-wide setting says. An earlier attempt that copied the disk byte-for-byte with the filters forced off was rejected: the captured blobs then carried the checkout's CRLF and every later diff would have reported the whole tree as rewritten.
+- **The patch.** `collect` printed a plain `git diff`, which drops a binary change as "Binary files differ"; it now emits `--binary` with the matching `apply --binary`. A worker's CRLF text write is still comparable because the diff runs with the default filters against the normalized tree, and the patch applies into a CRLF lead tree preserving CRLF, including new files, while untouched files stay unmodified.
+- **Status files.** `atomic_json` used a fixed temporary name, so two writers could replace each other's partial file, and `os.replace` raises `PermissionError` on Windows when a reader holds the destination. It now uses a unique temporary name with a short retry, and a terminal state is no longer overwritten by a stale "running" write.
+- **The manager surface.** `report` prints every job as one table (state, engine, changed files, exit code, message) and `routine` runs the deterministic checks with no model, which is the split the owner asked for: plain Python where the answer is mechanical, AI only where judgement is needed. The documented `routine --list` form was rejected by the argument parser when the command was first run; it now parses, prints the three names, and a parser test pins it.
+
+**The tests.** Twelve tests in `.project-governance/agent-team/tests/test_dispatch.py` pin the above: the tri-state liveness result (own process, exited child, access denied read from PID 4, a reused token), a valid file under eight concurrent writers with no temporary leftover, the terminal-state guard, a normalized seed whose diff holds only the worker's change, cleanup refusing a committed change and `--discard` removing it, the printed patch landing in a CRLF tree with a binary change and untouched files unchanged, the routine table, and the documented `routine --list` form parsing. The suite is wired into the `govtests` gate as a second discovery, and the gate reports the first failure of either.
+
+**Sensitivity.** Five injections into a scratch copy of the tool, each restored from the saved copy and re-run green afterwards: cleanup via `git status`, liveness via `os.kill(pid, 0)`, no atomic-write retry, a seed captured with the filters off, and a patch without `--binary`. Each made its matching test fail (`SENSITIVITY PASS`), and the restored copy ran 11/11.
+
+**Live proof.** Two `opencode` jobs started back to back with `--worktree` ran concurrently (36 s and 18 s, 18 s of overlap, 37.7 s of wall time against 54 s summed), `status` during the run did not disturb either, and both diffs applied with `git apply --check`. That round used the earlier byte-identical seed; the normalized-tree model was proved separately on a scratch repository, where a worker's CRLF text edit and a binary edit applied into a CRLF lead tree with untouched files unchanged, and it is now pinned by the tests.
+
+**Census.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and 440 integration tests across 30 targets, so the six live documents that print those figures did not change. The citation census did not move either (123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names), because this track's prose lives in the tool's own folder, which neither checker scans. The `govtests` gate now runs 187 tests (175 governance + 12 dispatcher). `jobs/` and `routine/` are gitignored.
+
+**Gates (2026-11-11, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (175 + 12 = 187), harness (17/17) and validate (exit 1, the four pinned findings only). The register and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched. One earlier ladder is not counted: it was started before the `routine --list` fix and ran while a second copy of the same tests was going, one Rust target died at process start with `0xC0000142` (`STATUS_DLL_INIT_FAILED`), and the counts and govtests gates then compared the documents with that short run (890 passed over 45 `test result:` lines). It is process pressure, not a failed test, which is why the routine docs now say not to run a suite beside a ladder.
+
+**What this does not claim.** No production line changed; this is a tool the team runs, not a change to the framework. It is not a sandbox: `--scope` is a label, and a worker keeps the repository's full filesystem and network access, so the worktree isolates edits and not privileges. The concurrency figure is one run of two jobs on this laptop, not a benchmark, and no performance claim is made. The whole `agent-team` folder is still untracked; committing it, like every other commit, needs the owner's explicit approval. `kilo` is not installed here, so that engine path is unexercised. No roadmap row: this is unplanned tooling, recorded here like tracks 69-78.
+## Track 183 - The governance starter carried one project's routines and could not create the agent team (2026-11-11)
+
+**Scope.** `project_governance_bootstrap.py` is the tool the owner runs to put governance into a repository: `init` writes the tree, and every later command acts on the ledger it leaves behind. On 2026-11-11 the owner asked for it to carry no data from this project, to create everything for any project (the `agent-team` folder included), and for a copy to live in Downloads. Two things stood in the way. `init` did not create the agent team at all, so a new project received the ledger and not the parallel automation this repository had just built. And the dispatcher a starter ships ran three routine presets compiled into its code - this project's `gates.sh`, the three governance checkers and `framework/Cargo.toml`, with a special case that read exit 1 as "the gates answered"; a project without those paths would inherit commands that cannot run, and `routine --list` would advertise them.
+
+**The bootstrap.** `init` now installs the team before it generates the map, so `PROJECT_MAP.md` lists it. `find_team_source` looks for `agent_dispatch.py` beside the tool, in `agent-team/`, in `../agent-team` and in the project's own `.project-governance/agent-team`, so the same file works from a downloads folder and from inside an initialised project; `--team-source FOLDER` names a folder explicitly and `--no-agent-team` skips the step. `install_agent_team` copies the dispatcher (a copy, not a reference), writes a neutral `agent-team/README.md` when none exists, and runs the copied `init`, whose non-zero exit becomes a `GovernanceError`. `ensure_team_ignores` appends `__pycache__/`, `jobs/` and `routine/` to `.gitignore` once, leaving an owner's lines alone; a second call returns `already ignored`. The generated map gained an agent-team table, and the SYSTEM_PROMPT and AGENTS templates gained a short parallel-work paragraph. No file the tool writes names a project: `grep -i aether` over the tool and over a freshly scaffolded tree returns nothing.
+
+**The dispatcher.** The presets moved out of the code into each project's config. `dispatcher.json` may declare `"routines": {"<name>": {"steps": [["argv", ...]], "okExit": [0], "summary": "gates"}}`; a step part written `{python}` expands to the interpreter running the dispatcher; `summary` picks a line filter (`gates`, `census` or `tests`) and otherwise the last eight non-empty lines are printed; a return code in `okExit` (default `[0]`) is the check's answer and any other code is a failure. `ROUTINES` is gone, the empty default is replaced rather than merged by a project's map, and a project that declares nothing is told so instead of inheriting another project's commands. This repository's `dispatcher.json` now carries the three presets it had, with `okExit [0, 1]` for `gates.sh`, so its behaviour is unchanged. Two names that leaked the project into every scaffolded tree were neutralized: worktrees live under `.governance-worktrees/` beside the project, and the seed's private index is a `governance-seed-` temporary file.
+
+**Tests.** Eight tests in `tools/tests/test_agent_team_scaffold.py` pin the scaffold (dispatcher byte copy, `dispatcher.json`, `HANDOFF.md`, `README.md`, the map row), the copied dispatcher running on its own and declaring no routines, the ignore block written once around an owner's line, `agent_team=False`, the `[SKIP]` path with no dispatcher, and both command-line forms. The dispatcher suite grew 12 -> 15 with a config-declared routine that prints through `{python}`, an `okExit [0, 3]` that turns exit 3 into success, and a project with no presets that says so. Five injections on a scratch copy - ignore block never written, no dispatcher ever found, the flag ignored, project routines ignored, declared `okExit` ignored - each failed its matching test (one, four, two, three and one tests respectively), and the restored copy ran green with the pre-injection SHA-256 restored.
+
+**Live.** `init` on a scratch repository under `C:\tmp` produced the full tree, and the copies of `status`, `routine --list` and `doctor` ran from it (qoder and opencode OK, kilo MISSING; `routine --list` printed that the project declares none). A copy of the tool and the dispatcher placed in the owner's Downloads folder was then run against a second scratch repository and produced the same tree, with `grep -i aether` silent.
+
+**Census.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and 440 integration tests over 30 targets, so the six live documents did not change. The citation census did not move either: 123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted. Evidence 36 documents / 0 findings; counts 6 documents / 0 findings. `govtests` now runs 198 tests (183 governance + 15 dispatcher). `PROJECT_MAP.md` was regenerated by `map`; it is a data file neither checker scans.
+
+**Gates (2026-11-11, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings), counts (6 documents, 0 findings), govtests (183 + 15 = 198), harness (17/17) and validate (exit 1, the four pinned findings only). The register and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production line changed; this is the tool that creates governance, not a change to the framework. The scaffold is not a sandbox: `--scope` is a label, and a worker keeps the repository's full filesystem and network access. The starter folder in Downloads is outside the repository, so no gate reads it and it is not part of the tree; it holds byte copies of the two files here. `kilo` is not installed on this machine, so that engine path remains unexercised. The whole `agent-team` folder is still untracked; committing it, like every other commit, needs the owner's explicit approval. No roadmap row: this is unplanned tooling, recorded here like tracks 69-78.
+
+## Track 184 - The governance starter repairs an incomplete tree and asks for the folder (2026-11-11)
+
+**Scope.** `project_governance_bootstrap.py` is the file the owner runs to put governance into a repository, and the copy under `C:\Users\hamza\Downloads\project-governance-starter` is the one he actually runs. On 2026-11-11 he asked two things of it: when `.project-governance/` already exists it must add the missing pieces instead of stopping, and run with no command it must ask for the project folder instead of printing argparse's `the following arguments are required: cmd`. The first conflict came from the PROB-0026 fix, which made `init` refuse every existing ledger so it could never wipe the owner's rules: right for a completed tree, wrong for an incomplete one, which the tool then could not repair. The second was measured live: `py project_governance_bootstrap.py` in the starter folder exited 2 in argparse before any code ran, and the starter still held the pre-184 file from track 183.
+
+**The bootstrap.** `init` is now create-or-complete. At the ledger root it fills only what is absent and keeps every existing file byte for byte: `OWNER_VISION.md`, `AGENTS.md`, `SYSTEM_PROMPT.md`, `WORKING_CONTEXT.md`, the four ledger JSONs, the project's own `tools/project_governance_bootstrap.py` and its `agent-team/agent_dispatch.py`. `install_self_copy` returns "already in place (kept)" instead of replacing a copy that may be the version which wrote the ledger; `install_agent_team` copies the dispatcher and README only when missing and counts `dispatcher.json` and `HANDOFF.md` as added only when the dispatcher's own `init` had to create them; `PROJECT_MAP.md` stays generated and is refreshed. The output says `[SUCCESS] Governance repaired` or `initialized`, then lists `added:` and `kept:`. The one refusal that remains is a ledger in a parent directory (PROB-0025): completing a nested tree would start a second ID space. `interactive_init` is the no-command path: it prints `Project folder to create or repair governance in [<resolved cwd>]: `, keeps the shown folder on Enter or EOF, strips one pair of surrounding quotes, expands `~`, and sends a path that is not an existing directory to `[ERROR]`/exit 2 through the same handler as every other refusal. The subparsers are optional, so argparse no longer rejects the bare command.
+
+**Tests.** Two ledger tests were replaced to the new contract: a repair that must keep an owner sentinel and an open item and create the missing files, and a second `init` on a fresh repository that must exit 0 instead of raising. Four scaffold tests are new - a repair that deletes five files and edits the installed dispatcher and tool (both edits must survive and every deleted file must return), the prompt creating a tree from a typed path, Enter using the current directory, and a missing path exiting 2 with nothing written - and that repair test also pins the kept tool copy. The bootstrap suite is 187 tests and the dispatcher's is 15, so `govtests` is 202.
+
+**Sensitivity.** Seven injections on a scratch copy, each restored with a SHA-256 check and re-run green: refusing any existing ledger again (3 tests fail), repair overwriting existing files (3), repair overwriting the project's tool copy (1), repair overwriting the dispatcher (1), no command exiting without asking (3), the prompt accepting a missing folder (1), and ignoring the typed folder (2). The restored ledger and scaffold files ran 11/11 and 12/12.
+
+**Live.** On a scratch tree under `C:\tmp\track184-live`, `init` produced the full tree; a repair then kept an `OWNER_VISION` sentinel, an open problem, a local fix appended to the installed tool and one appended to the installed dispatcher, and restored five deleted files. The prompt path created a tree from a typed path, from a blank answer (the current directory), and from a quoted path containing a space; a missing path printed `[ERROR]` and wrote nothing. A nested target under a repaired ledger still refused with the PROB-0025 message, and `status`, `validate` and the installed dispatcher's `routine --list` answered from the repaired tree. The starter in Downloads was then synced (its bootstrap is byte-identical, SHA-256 `0b27bb43e46503a7642dc7ffe8644d269f794a3251931378a3ac42ed4e2c9c6a`) and run as the owner runs it, `py project_governance_bootstrap.py` with a typed path, producing the same full tree. Running `init` on this repository itself printed `Governance repaired`, added only `.project-governance/agent-team/README.md` and kept eight existing files.
+
+**Census.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and 440 integration tests over 30 targets, so the six live documents did not change. `PROJECT_MAP.md` was regenerated by 4.3-clean-en (148 executable/config files). The citation census (123 citations in 17 live documents, 86 distinct spans, 0 findings; 392 qualified and 1468 bare names, 36 sheltered by 30 per-document reasons, 10 attributed to another crate, 1 proposal exempted), evidence (36 documents, 0 findings) and counts (6 documents, 0 findings) report the same figures as before the edit; this track's prose lives in the register and the tool's own folder, which none of them scans.
+
+**Gates (2026-11-11, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123/17/86), evidence (36 documents, 0 findings), counts (0 findings), govtests (187 + 15 = 202), harness (17/17) and validate (exit 1, the four pinned findings only). The register and index were written in binary with explicit CRLF and 0 bare line feeds; `problems.json` was untouched.
+
+**What this does not claim.** No production line changed; this is the tool that creates governance. Repair never merges, deletes or reorders content, so a project that wants a newer starter must replace its own copy deliberately - the tool cannot tell a local fix from an old version, which is why it keeps what is there. The Downloads starter is outside the repository, so no gate reads it; it holds byte copies of the tool and the dispatcher, and a README that now documents the prompt and the repair. The whole `agent-team` folder is still untracked; committing it needs the owner's explicit approval. No roadmap row: this is unplanned tooling, recorded here like tracks 69-78.
+## Track 185 - The live governance prompt still refused the repair its own tool performs (2026-11-11)
+
+**Scope.** Track 184 made `init` create-or-complete: at the ledger root it writes only what is missing, keeps every existing file byte for byte, and refuses only a ledger in a parent directory (PROB-0025). The tool's template says so and a new project receives it, but `init` never overwrites a file that already has content - by design (PROB-0026) - so this repository kept step 7 of `.project-governance/SYSTEM_PROMPT.md` as written before the change: "`init` is only for a repository that has no ledger yet: it refuses with `[ERROR]` and exit 2 where a ledger exists". That prompt is the first file every worker reads, so the automation was instructed to refuse the repair its own tool now performs. No gate reads prose, so nothing was red.
+
+**The edit.** Step 7's tail now reads: "`init` completes a ledger that is missing files without replacing one that exists, and refuses only when a ledger lives in a parent directory, because that would start a second ID space. It never replaces an existing `AGENTS.md` or `SYSTEM_PROMPT.md` with its template (PROB-0026)." Both citations stay, the wording matches the tool template (`project_governance_bootstrap.py:534-536`) and `init --help` ("Create or complete the governance structure; refuses only a parent ledger"), and the rest of the file is untouched: 36 lines, 36 CRLF, no bare LF, 2602 -> 2669 bytes.
+
+**Executed by the team.** The edit was a bounded job for an `opencode` worker with `--worktree` (job `20261111-184445-028f3f`, seeded with 61 changes from the lead tree). The worker replaced exactly three lines, kept CRLF (reported `CRLF 36 / LF 36 / bare LF 0`), ran `init --help` itself, and returned a 3/3 patch. `cleanup` first refused the worktree because its content differed from the seeded tree; that is the documented guard, not a failure. The lead applied the patch with `git apply --binary` after verifying the target content, `cleanup --discard` then removed the worktree (the change already in the lead tree), and the job's transcript stays under `agent-team/jobs/`.
+
+**Live.** `python -B .project-governance/tools/project_governance_bootstrap.py --root C:/tmp/t185 init` on a tree holding only a sentinel `SYSTEM_PROMPT.md` exited 0, printed `kept: .project-governance/SYSTEM_PROMPT.md`, kept the sentinel, and created the remaining eleven governance files, the tool copy and the agent team - the contract the edited sentence states. The scratch tree was removed.
+
+**Gates.** Two consecutive nine-gate ladders on the final tree (records included): fmt, clippy, tests, cite, evidence, counts, govtests, harness and validate. Readings: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines, govtests 187 + 15 = 202, harness 17/17, validate exit 1 with only the four pinned findings (PROB-0007, PROB-0017, REQ-0001 recycled IDs, REQ-0001 open).
+
+**What this does not claim.** No test pins the prose: a future edit can drift again, and only a reader or a new sentence-level check would catch it. The ledger gained no problem - this is a documentation finding recorded here, like register items B1-B22. No roadmap row: unplanned tooling.
+
+## Track 186 - The team was hard to use, and its own cleanup could delete unapplied work (2026-11-11)
+
+**Scope.** On 2026-11-11 the owner said the team must improve the work rather than disturb it: using it while building a project must not be hard, must not require reading hard files, and talking to the workers must not be hard. It must stay on what it was built for - handing out tasks, running them, receiving results, coordinating - and it must also be the means to delete files that are not needed. Measured against that, four things stood in the way. `start` required `--engine` and `--worktree`, so the easy path was the long one and a forgotten flag silently changed isolation. `status` told the state but not what to do next, and an empty job list did not say how to begin. Nothing removed finished job folders or worktrees at all: only `cleanup <job>` existed, one job at a time. And the cleanup that did exist was wrong in a way no test covered: `worktree_changes` compared the worktree with the seeded tree through `git diff <tree>`, which never lists a file the worker has not added, so a brand-new file read as "nothing to apply" and its only copy could be swept away.
+
+**The easy path.** `start --prompt "<task>"` is now the whole command. `--engine` is optional and `choose_engine` picks the first installed of opencode, qoder, kilo (a configured engine that is not on PATH is skipped, so `start` never hands the job to a CLI this machine cannot run); `--worktree` defaults to on inside a git repository (`--no-worktree` opts out). The printed line says what was chosen and why, names the worktree, and ends with the `status` and `collect` commands. `status` ends every row with the next command - wait, `collect`, or `collect` for the reason - and an empty list prints a ready `start` line naming an installed engine. `report` says it is the management surface instead of printing nothing.
+
+**Deleting what is not needed.** `clean` is one command. With no job id it only lists what it would delete: finished job folders, their worktrees and the routine logs. `clean --apply` deletes them. `clean <job>` deletes one job now; `--keep-record` keeps its folder so `collect` still works. A worktree that still holds work the lead has not applied is never swept: it is listed under `Kept (unapplied work)` with the command to review it, and `clean <job> --discard` throws one job's changes away once they are applied, or when they are not wanted. A queued or running job is refused. `cleanup` keeps its old contract (same as `clean JOB --keep-record`).
+
+**The deletion bug.** `worktree_changes` now adds what `git ls-files --others --exclude-standard` reports as `A<TAB>name`, so a file the worker created is a change like any other - it is reported, it blocks the sweep, and `collect` lists it. With the guard now correct, `remove_worktree` passes `--force`: a worktree seeded from the lead's working tree differs from HEAD by design, so git refuses a plain `worktree remove` even when the content is clean. The real guard is the content check against the seed, which every caller performs first; the docstring says so. This also removed the error the two new clean tests hit on the first run.
+
+**The engine refusal, made honest.** `doctor --probe` runs one tiny prompt through each installed engine and prints `WORKER OK` or `WORKER FAILED <name>: <reason>`; `known_failure` recognizes the Qoder CLI's `sdk_worker_removed` answer and records it in a finished job instead of leaving a bare exit code. The READMEs and the starter now state the roles instead of implying all three are interchangeable: Qoder is the lead, OpenCode is the recommended worker, Kilo is optional, and a Qoder build at or below 1.1.80 can be pinned in `engines.qoder.bin`. Nothing downgrades the owner's CLI.
+
+**Reading less.** `HANDOFF.md` was 162 lines of track history and its template invited more. Both are now current state only - Now, Running jobs, Open work, Next command - and say that history lives in `TRACK_INDEX.md` and this register. The team READMEs (repository and starter) lead with the four-command loop and a single table of the rest, so the team can be used without reading the tool.
+
+**Tests.** The dispatcher suite grew 15 -> 28. New: a probe that answers is OK, the SDK refusal names 1.1.80, a non-zero exit keeps its first stderr line, an empty answer is a failure; the empty-status hint names an installed engine and the `--probe` flag parses; a finished job names `collect` and `clean`; the first installed engine is chosen (with a configured-but-uninstalled engine present) and a request wins, and no engine names all three; `clean` lists without deleting and deletes only with `--apply` (routine logs included), one job keeps its record only with `--keep-record`, a running job is refused; the sweep keeps a worktree with unapplied work and its record, while an applied one is swept with its record. Every check is wired into the `govtests` gate.
+
+**Sensitivity.** Fourteen injections into a scratch copy of the tool, the real tree untouched: probe always OK, the refusal table emptied, a non-zero exit read as success, an empty answer read as success, the hint hardcoded to kilo, the engine request ignored, the installed check dropped, the no-engine refusal naming nothing, the finished-job hint silenced, deletion without `--apply`, the running-job guard removed, `--keep-record` ignored, the sweep ignoring the blocker, and untracked files left invisible. Each failed its matching test; the restored copy ran green. The engine-choice test was strengthened after the third injection survived it: it now runs with only qoder installed, so a mutant that returns the first configured engine is rejected.
+
+**Live.** A fresh repository on `C:/tmp/t186-live` got its governance from the Downloads starter. `doctor --probe` printed `WORKER FAILED qoder: ... SDK worker sessions ...` and `WORKER OK opencode: answered in 7 s`, then `Use for start: opencode`. `status` with no jobs printed the `start` line naming opencode. `start --prompt "Add a one-line docstring to greet()..."` with no engine and no worktree flag chose opencode, created a worktree, and completed in about 90 s with exit 0. `collect --diff` printed the worker's message - it had read `SYSTEM_PROMPT.md` first and stayed in scope - and a one-line patch, which applied into the lead tree with the lead's line endings. `clean <job>` refused with "still holds work the lead has not applied: M app.py"; `clean <job> --discard` removed the worktree and the folder; `git worktree list` showed only the lead tree; `status` was empty again with its hint. A scratch worktree from an earlier job (`C:\tmp\.governance-worktrees\t186-side\20261111-192257-a1363b`) had been left behind by that round and was removed.
+
+**Starter.** The Downloads copy now holds byte copies of the two tools (dispatcher SHA-256 `0f89462f31bbf14752d15bb7fcb287c103b19a701c397cdd9efbec4b05c29898`, bootstrap `5ca87858f880b67604054cdacf4a97bcf3a3bd1a099ad962157d3585e360990e`) and a README rewritten around the four-command loop, the engine roles, the `sdk_worker_removed` troubleshooting line and the cleanup rules.
+
+**Census.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and 440 integration tests over 30 targets, so the six live documents did not change. The citation, evidence and counts gates read the same figures. `govtests` now runs 215 tests (187 governance + 28 dispatcher). The newline rule held: `agent_dispatch.py`, `README.md` and `HANDOFF.md` are pure CRLF, the bootstrap and the dispatcher tests pure LF.
+
+**Gates (2026-11-11, from scratch after the last edit).** Two consecutive ladders, nine green each: fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123/17/86), evidence (36 documents, 0 findings), counts (0 findings), govtests (187 + 28 = 215), harness (17/17) and validate (exit 1, the four pinned findings only).
+
+**What this does not claim.** Nothing is merged automatically: the lead reviews the diff and applies it, and `clean` sees only the team's own folders, not project files. The Qoder refusal is upstream - 1.1.86 and 1.1.87 both answer `sdk_worker_removed` - and this track makes the failure legible and points at a worker engine; it does not change the owner's CLI. `kilo` is not installed here, so that path is unexercised. The whole `agent-team` folder is still untracked; committing it needs the owner's explicit approval. No roadmap row: this is tooling for the team, recorded here like tracks 69-78.
+
+## Track 187 - The engine seam was real but unusable: no flag, no test, no doc (2026-11-11)
+
+**The request.** On 2026-11-11 the owner asked whether a Python library should be created to extend `agent_dispatch.py`. Measured before deciding, as the principal directive requires: the dispatcher already had the extension point - `engine_command` runs any engine whose `type` is not opencode/qoder/kilo through an argv `template` read from `dispatcher.json`, and `load_config` merges a project's engines over the defaults. What it did not have was any way to use it. `start --engine` was parsed with `choices=("qoder", "opencode", "kilo")`, so a configured engine could not even be named; `choose_engine` and `suggested_engine` looked only at those three, so a custom CLI was never selected; the template had no test and no documentation; and the placeholder set could not name the executable the config already declares.
+
+**Why not a package.** A library would have to be imported by `agent_dispatch.py`, which the bootstrap installs by copying one file (`--team-source`, `install_agent_team`, repair keeps an existing copy byte for byte). A package turns that into a second artifact with its own import path, version skew and staleness - the same problem the dispatcher already has, doubled - and it would still need a config to name a CLI and its arguments. The extension point that costs nothing to distribute is the file every project already receives: `dispatcher.json`. So the work is the seam, not a library.
+
+**The seam, closed.** (1) `{bin}` expands to the executable `find_binary` resolved, so the CLI is named once. (2) A part that expands to an empty value is dropped, and a part left as `flag=` by an empty optional placeholder is dropped whole: `--model={model}` with no model disappears instead of leaving `--model=` (found by the first run of the new test - the first implementation kept the second half). (3) `{prompt}` is substituted last, so a task whose text mentions `{model}` is passed through, not rewritten. (4) A template that expands to no command raises a named refusal instead of an `IndexError` in a detached worker. (5) `choose_engine` and `suggested_engine` fall back to any other configured engine that is installed, after the preferred trio. (6) `--engine` accepts any configured name; `command_start` already validated it against the config.
+
+**Tests.** The dispatcher suite went 28 -> 34. `CustomEngineTests`: every placeholder expands and a placeholder mentioned inside the task survives; an empty value drops its part; a missing template names the type and the fix; a template that expands to nothing is refused with the engine name; a custom engine is chosen and suggested when it is the only installed one; `start --engine mine` parses. Eleven injections, the real tree untouched: each of the four placeholders removed, the empty-part drop removed, the empty-command guard removed, the missing-template refusal removed, each selection fallback removed, `{model}` moved before `{prompt}`, and the fixed argparse choices restored. All eleven failed their matching test and the restored copy ran green.
+
+**Live.** A scratch git repository on `C:/tmp/t187/live` held one `dispatcher.json` entry and no code change: `{"type": "custom", "bin": "python", "template": ["{bin}", "C:/tmp/t187/live/fake_engine.py", "--task", "{promptFile}", "--model={model}"]}` with a six-line fake CLI. `doctor --probe` printed `WORKER OK fake: answered in 0 s` beside the known `WORKER FAILED qoder: ... sdk_worker_removed` and `WORKER OK opencode`; `start --engine fake --prompt "create worker_out.txt ..."` completed in its own worktree, seeded with 3 changes; `collect --diff` showed `A worker_out.txt` and a patch carrying `model=fake-1`; the patch applied into the lead tree; `clean <job>` refused until `--discard`, as documented; `git worktree list` then showed only the lead tree. The first `start --engine fake` attempt failed with argparse's `invalid choice` - the live round is what found the flag, and the track's parser change is the fix it forced.
+
+**Docs.** The team README, the bootstrap's neutral `TEAM_README` (byte-identical text) and the Downloads starter README each state the entry shape, the four placeholders, the one-part optional flag, the `{promptFile}` preference on Windows and that `doctor --probe` validates the entry. The starter holds byte copies of the tools: dispatcher SHA-256 `94cd217a6f7718020f1e7dcc84954cf553b5494be0666590f4333a506d8c3356`, bootstrap `9f43d06d676e3955d998988118d273017c6a368ce98188379f320f9fb255acf3`.
+
+**Census and gates.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and 440 integration tests over 30 targets, so the six live documents did not change. `govtests` is now 187 + 34 = 221. The newline rule held: the dispatcher and the team README are pure CRLF; the bootstrap, its template and the starter README pure LF. Two consecutive nine-gate ladders on the final tree: fmt, clippy, tests, cite, evidence, counts, govtests, harness and validate (exit 1, the four pinned findings only).
+
+**What this does not claim.** `doctor --probe` proves the template runs and answers, not that a given CLI edits files well. A template that inlines `{prompt}` still goes through a Windows `.cmd` launcher, which is why `{promptFile}` is the documented default. `kilo` remains uninstalled here, so that path is unexercised. The whole `agent-team` folder is untracked; committing it needs the owner's explicit approval. No roadmap row: tooling for the team, recorded here like tracks 69-78 and 186.
+
+## Track 188 - The team condenses its own leftovers instead of accumulating them (2026-11-11)
+
+**The request.** The owner asked on 2026-11-11 that governance stop accumulating many or large
+files: an intelligent summarization that merges two similar files into one until the count is
+acceptable, and no pile of per-run logs or other freshly created files - delete or condense them as
+needed, because collecting and condensing text should yield information whose value grows toward
+wisdom.
+
+**Measured before deciding.** The governance tree held 96 files totalling 2.7 MB. Three
+append-only records are most of it: the improvement register 1,133,419 B, `WORKING_CONTEXT.md`
+398,182 B (frozen) and the roadmap 145,233 B; ten job folders held 226.7 KB of worker transcripts,
+and every routine run wrote its own `routine/<stamp>-<name>.log`. A 10-word-shingle scan over
+every `.md`/`.json`/`.jsonl`/`.py`/`.sh` file found no byte-identical pair and exactly one pair
+above 0.01: the two team instruction files, `qoder-team-command.md` and `team-manager-prompt.md`,
+at 0.042 Jaccard, with every other pair at 0.008 or below; none of the 72 paragraphs of the
+owner's pasted text was repeated into `OWNER_VISION.md`. So the accumulation was per-run artifacts
+and unbounded single records, not similar record files - and merging records would have deleted
+evidence rather than created information.
+
+**The system, in two mechanisms.** (1) `clean` now condenses a job before it deletes it: one row
+in `jobs/digest.md` records the job id, state, engine, exit code, finish time, the changed paths
+(three names then a count, `none` for a worker that changed nothing, `-` when no worktree was there
+to read), the worktree's fate (`removed` / `discarded` / `no worktree`) and the worker's first
+message line. The header is written once, `|` and newlines in a cell cannot break the table, a cell
+is capped at 300 characters, and `--keep-record` skips the row along with the folder. Both the
+single-job path and the `--apply` sweep digest, so a deleted transcript leaves the part worth
+keeping. (2) `routine` keeps the newest five logs per routine (`ROUTINE_LOG_KEEP = 5`) and deletes
+older ones after the new log is written, naming how many it pruned; another routine's logs are
+untouched. `clean` also prints the bytes it would free per job folder plus the routine logs, and
+the sweep's total.
+
+**The similar pair.** The two team instruction files were merged into `agent-team/README.md`
+under "Working as the lead" (one language, the rules that still bind: the lead is per session, read
+`SYSTEM_PROMPT.md` and `AGENTS.md` first, classify routine work against worker work, worktrees
+isolate edits and `--scope` is only a label, at most three jobs at once, review every diff, no
+second suite during a ladder, rewrite HANDOFF after each milestone, and never commit, push,
+publish, delete data or change credentials without explicit approval) and both files deleted. They
+were the only near-duplicate pair, and nothing live referenced them. After the merge the highest
+pair is 0.1723 between the team README and the bootstrap that installs it - the installer's own
+`TEAM_README` template, which must stay because a copied standalone tool cannot read this
+repository's file - and the next highest is 0.025.
+
+**Why the records were not merged.** The register is append-only evidence, `WORKING_CONTEXT.md`
+is a frozen log whose line numbers other records quote, the roadmap is the plan and
+`TRACK_INDEX.md` is already the summary layer over the register. Rewriting them to save bytes would
+falsify history, the same reason historical readings are never rewritten; the measured similarity
+(0.0073 between the register and the frozen log, 0.0086 between the index and the roadmap) says
+they are not saying the same thing.
+
+**Tests.** The dispatcher suite went 34 -> 41. `RoutineTests.test_a_routine_keeps_only_its_newest_logs`
+and `CleanTests.test_a_deleted_job_leaves_one_digest_line_not_its_transcript`,
+`test_each_condensed_job_appends_one_row_under_one_header`, `test_a_kept_record_is_not_condensed`,
+`test_the_sweep_prices_the_bytes_it_would_free_and_deletes_nothing`,
+`test_a_job_without_a_worktree_does_not_claim_it_changed_nothing`, plus
+`CleanWorktreeTests.test_a_discarded_worktree_is_named_in_the_digest`. Seven injections into a
+scratch copy, the real tree untouched: no digest on delete, the header repeated on every append,
+`--keep-record` still deleting and digesting, routine logs never pruned, the change summary dropping
+the paths, a discarded worktree reading as `removed`, and a vanished worktree reading as `none`.
+Each failed its matching test, and the restored copy ran green.
+
+**Live.** The real tree's sweep (`clean --apply`) removed ten job folders and four worktrees,
+226.7 KB, in one run; `jobs/digest.md` is 1,912 B with a header and ten rows, and
+`git worktree list` then showed only the repository's own tree. A scratch round on
+`C:/tmp/t188/live` used the track-187 `fake` custom engine: `start --engine fake` completed,
+`collect` showed `A worker_out.txt`, `clean <job> --discard` printed "Deleted the job folder
+(2.7 KB)", and the digest row read `worker_out.txt` in the changed cell and `discarded` in the
+worktree cell. That round caught a real defect: all ten already-swept jobs had a worktree that was
+gone, so `worktree_changes` returned an empty list and the digest claimed `none` - "the worker
+changed nothing" - when nothing was observable. `changed_cell` now returns `-` for a missing
+worktree while the worktree cell keeps its own `no worktree` value, a test and an injection pin it,
+and the ten pilot rows were corrected from `none` to `-`.
+
+**Docs and starter.** `agent-team/README.md`, the bootstrap's installable `TEAM_README` (verified
+byte-identical to the repository copy), the PROJECT_MAP jobs row and the Downloads starter README
+now describe the digest, the five-log retention and the printed byte sizes. The starter held two
+dispatcher copies - one at its root, which `find_team_source` reads first, and one under
+`agent-team/` that was still the track-186 file - so the stale copy was deleted, the root copy and
+the bootstrap were resynced to the final tree (dispatcher SHA-256
+`e5cf48af27932905e7fdc8853a9397c6db21b1ce02a12c3ab3c9397f5bd07232`, bootstrap
+`a4b0768fe21a78dc610ae4e54cfb074b27aa27f5e2c3a26faf25b646521bdec5`), and a fresh `init` on
+`C:/tmp/t188/init-check` installed the new dispatcher byte for byte.
+
+**Census.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:` lines and
+440 integration tests over 30 targets, so the six live documents did not change. `govtests` is
+187 + 41 = 228. The newline rule held: the dispatcher, both team files and this register are pure
+CRLF; the bootstrap, its tests and the starter README pure LF. The governance tree itself is
+35 files / 2.2 MB now.
+
+**Gates (2026-11-11, from scratch after the last edit).** Two consecutive ladders, nine green each:
+fmt, clippy, tests (971 passed / 0 failed / 1 ignored over 64 `test result:` lines), cite (123
+citations in 17 live documents, 86 distinct spans, 0 findings), evidence (36 documents, 0 findings),
+counts (0 findings), govtests (187 + 41 = 228), harness (17/17) and validate (exit 1, the four
+pinned findings only).
+
+**What this does not claim.** The digest is not a summary a model wrote: it is the fixed part of a
+job record extracted mechanically, so it cannot invent what a transcript did not say, and it is not
+a substitute for reading `collect`'s message before applying a diff. Nothing merges automatically;
+`clean` still touches only the team's own folders, never project files or the ledger. The
+append-only records keep their size on purpose - the index is the summary layer, not a replacement
+for them. `kilo` remains uninstalled here. The whole `agent-team` folder is untracked; committing
+it needs the owner's explicit approval. No roadmap row: tooling for the team, recorded here like
+tracks 69-78 and 186-187.
+
+## Track 189 - A consultation is an on-demand council, not a standing team (2026-11-11)
+
+**The request.** The owner asked on 2026-11-11 for a consultation system managed inside the
+governance team: when a matter is hard or complex enough to need different opinions, the agents
+consult each other, gather the good ideas, extract one decision and a good result, and implement
+it - inside `agent-team`, and not always: only when a decision genuinely needs other views.
+
+**The design.** A consultation is a record plus ordinary jobs; there is no second scheduler and no
+always-on agent. `consult start --question` writes `consults/<id>/question.md`, then launches one
+read-only worker per declared role through the same `start_job` path every other job uses, tagged
+`{"consult": id, "role": role}`, so worktrees, engine choice, timeouts and the concurrency cap
+apply unchanged. Roles and the chair are data in `dispatcher.json` under `"consult"` (defaults
+architect/critic/pragmatist, chair architect, an empty engine meaning auto-selection); a project's
+`consult.roles` replaces the defaults wholesale, while its chair only overrides. The role prompt
+forbids file edits, carries the role's brief, and requires one answer shape (Recommendation, Why,
+Risks, First step, Confidence). `show` captures each finished answer mechanically into
+`opinions/<role>.md`; an exit-0 worker that returned no text is recorded failed, not as an empty
+opinion. `synthesize` launches the chair over the usable opinions (at least two) and writes
+`synthesis.md`. The decision is the lead's, never a model's: `decide --choice --why [--dissent
+--next]` writes `decision.md`, and `--start` launches the implementation as a normal job carrying
+the question, decision and synthesis. `close` refuses unapplied advisory work unless told
+`--discard`, sweeps the participant, chair and implementation folders into the digest with the
+fate `consultant`, and keeps the record. `consult list`, `show [--json]` and `add --role` (relaunch
+a role that failed, digesting its old job) complete the loop, and `clean` refuses to delete a
+participant of an open consultation. `consults/` is the record directory and is ignored like
+`jobs/`.
+
+**The record-loss defect the live round caught.** The first close looked correct because `decide`
+had already captured the opinions, but `close` itself swept the job folders without capturing: a
+close with no prior `show`/`decide` kept no answers, and any later `show` re-read the now-missing
+status and overwrote the kept files with `(no opinion: ?)` and `(no synthesis: ?)`. The live round
+exposed it - the closed record claimed three opinions while its files held none. `close` now
+captures opinions and synthesis before it sweeps, and a capture whose participant folder is gone
+reads the kept file instead of writing absence over it. Two tests and four injections pin both
+directions.
+
+**Tests.** The dispatcher suite went 41 -> 63 for the feature, then 63 -> 65 for the record-loss
+fix: 22 `ConsultTests` plus the two close/read pins. Fifteen injections into a scratch copy, the
+real tree untouched: the read-only prompt and role tag; an unknown role refused before launch; one
+role not a consultation; slot headroom; an uninstalled engine named with its role; rollback of a
+half-open consultation; per-role engine and model; synthesize refusing before two opinions; the
+chair prompt embedding every opinion; an empty answer not captured; decide refusing while busy or
+twice; `--start` carrying the decision; `add` relaunching and digesting; close refusing unapplied
+work; close sweeping while keeping the record; `clean` protecting an open consultation; an
+opinion kept after its job is swept; a close that captures before sweeping. Each mutant failed its
+matching test and the restored tree ran green.
+
+**Live.** Scratch project `C:/tmp/t189/live` with a fake custom engine. The first round exposed a
+second honest fact: a role configured with an empty engine is auto-selected like any job, so
+`choose_engine` picked the installed real `opencode` - once for the participants and once for
+`decide --start`. Both were stopped before their work landed, their folders were discarded, and
+only digest rows remain; the roles were then pinned to the fake engine for the rest of the round.
+The fresh consultation `20261111-210422-b42ca3` answered with one 204/201/205-character opinion
+per role, a chair synthesis, and a decision with implementation job `20261111-210443-9c1ab4`;
+`close` removed four advisory folders while keeping `question.md`, `synthesis.md`, `decision.md`
+and `opinions/`, and `show --json` after the sweep still reported all three opinions, the
+synthesis and `completed` capture states. The implementation completed, `collect` showed its
+report, and `clean --discard` condensed it to one digest row.
+
+**Docs and starter.** `agent-team/README.md` gained the consultation section and command lines;
+`dispatcher.json` carries the consult block; the bootstrap's installable `TEAM_README` is
+byte-identical (8,580 bytes), `init` adds the `consults/` ignore line and the PROJECT_MAP row, and
+the Downloads starter README gained the same on-demand section. The starter was resynced
+(dispatcher SHA-256 `4de72efc4028a42e27f80e9e074635489b258638409ab310512ae1f0cc220f3f`, bootstrap
+`9db159061f5f4d2c723eebc90988aab92dc3be20a89525393081d29292e7544a`), and a fresh `init` on
+`C:/tmp/t189/init-check` installed both byte for byte with the consult block and the three ignore
+lines.
+
+**Census and gates.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:`
+lines; cite 123 citations in 17 live documents, 86 distinct spans, 0 findings; evidence 36
+documents, 0 findings; counts 6 documents, 0 findings; govtests 187 bootstrap + 65 dispatcher =
+252; harness 17/17; validate exit 1 with the four pinned findings. Two consecutive ladders after
+the last code edit were green, nine gates each.
+
+**What this does not claim.** The council does not make the model smarter: independent workers
+may still share an engine, a model and the same repository, so their answers can correlate, and
+the chair is one more worker, not an authority - the recorded decision is the lead's, with the
+opinions and the chair's reasoning kept beside it. Nothing merges automatically and no job is
+started until the lead opens a consultation or approves `--start`. The records are untracked with
+the rest of `agent-team`, and committing them needs the owner's explicit approval. `kilo` remains
+uninstalled here. No roadmap row: tooling for the team, recorded here like tracks 186-188.
+
+## Track 190 - The team gets a real library and survives a retired model (2026-11-11)
+
+**The request.** The owner asked on 2026-11-11 to review and maintain what the team already had, to
+add a Python library when that is what the dispatcher needs, and to keep work succeeding when
+`opencode` can no longer use a configured model: let the settings name another free model instead
+of failing every job.
+
+**The reversal.** Track 187 refused a library for this team, reasoning that the bootstrap installs
+one copied file and a package would double the staleness. That argument was about installation, not
+about sharing code: with two copies the risk is drift, and the fix is one installer.
+`install_agent_team` copies `tools/agent_team_lib/*.py` into the project's
+`agent-team/agent_team_lib/`, `init` writes only missing files so a repair restores a deleted
+module, and the scaffold test now compares every installed module byte for byte with its source.
+The earlier refusal is recorded as reversed, not as a decision that was always wrong.
+
+**The library.** `agent_team_lib` is plain Python 3.9 with no dependencies and no file or network
+access: it answers questions, and the tools own the paths. `text.py` measures how much two
+documents say the same thing (4-word shingle Jaccard and containment, `pairs` above a threshold)
+and selects the sentences that carry a document (extractive `summarize` with a whole-quote
+`max_chars` bound, dropping identifier and run-noise lines and rejoining wrapped lines), plus
+`rules`, `sections`, `paragraphs` and `merge_unique`. `models.py` answers the two questions a
+worker needs: `candidates` orders the models to try (the job's `--model`, the engine's `model`,
+then its `models` list, deduplicated and with empties dropped), and `unavailable_hint` decides
+whether the output blames the model or the task, matching only phrases that name a model so a
+missing file is never read as a retired model.
+
+**The dispatcher seam.** `engine_models` and `model_unavailable` keep the old single-model
+behaviour when the library is absent, so an older team folder still starts instead of crashing on
+an import. `doctor --probe` walks the candidate list and names the model that answered.
+`worker_main` walks the same list and moves on only when the diagnostic blames the model; a task
+failure is never retried on another model, and `modelAttempts` records what each model said.
+`set-model --list` prints each engine's model and fallbacks, and `set-model <engine> <model>
+[--fallbacks a,b] [--clear-fallbacks]` edits `dispatcher.json` atomically, refusing an unknown
+engine or invalid JSON and printing the resulting order. `consult prune [--keep N] [--apply]`
+condenses closed consultations beyond the newest N (default 10) into one oldest-first line each in
+`consults/digest.md`, and never touches an open one.
+
+**Tests.** The dispatcher suite went 65 -> 77: set-model, a retired model retried, a task failure
+not retried, prune dry-run, apply, and digest order. A new `tests/test_library.py` adds 21 for the
+two modules, so `govtests` at the end of this track is 187 bootstrap + 98 dispatcher = 285. The
+scaffold test now requires the installed library to be byte-identical and restores a deleted module
+on `init`.
+
+**Sensitivity.** Thirteen injections into an exported copy, the real tree untouched; the five that
+belong to this track: a `models` value that is a string or blank crashing `candidates`;
+`doctor --probe` retrying any failure instead of a model failure; a worker retrying a task failure;
+`prune` counting open consultations; and the digest written newest-first. The digest-order mutant
+first survived because the test wrote only one line per sweep, which made order unobservable; the
+fixture now closes three consultations and prunes two in the same sweep, and the mutant is killed.
+All thirteen mutants failed their named test and the restored tree ran green.
+
+**Live.** A fresh `init` on a scratch project installed `agent_team_lib`, and `set-model --list`
+printed `qoder: model=(CLI default) fallbacks=[]`, `opencode:
+model=opencode/deepseek-v4.1-flash-free fallbacks=[]`, `kilo: model=(CLI default) fallbacks=[]`;
+`consult prune --keep 3` answered "Nothing to prune: 0 closed consultation(s), keep=3." No live
+worker was run against a retired model: the fallback is pinned by the tests and the injections, and
+the first real retirement is the round that will prove the phrasing match.
+
+**Docs and starter.** `agent-team/README.md` gained the library bullet, `consult prune`,
+`set-model`, and an Engines "### A retired model" section; the bootstrap's installable `TEAM_README`
+carries the same text. The Downloads starter was resynced to the same two tools (bootstrap SHA-256
+`1630fbd8f4240c91e050205d2f96f2da3470fe0b771b195b08d20e0329be6e50`, dispatcher
+`5cc4d9b19d3baa6007ea65b3dae9b778f169baf0a15dc6a522513ffe6f01911c`) with the same README
+additions.
+
+**Census.** No Rust line moved; cite, evidence and counts are unchanged and `validate` keeps its
+four pinned findings. The pair's final census is recorded in track 191.
+
+**What this does not claim.** `unavailable_hint` is a phrase list, not an understanding of the
+provider: a retirement worded in a way the list does not contain still fails the job as before,
+which is the safe direction - guessing would silently switch models for a real failure. Fallbacks
+exist only when configured; the shipped `dispatcher.json` names one model per engine and no list.
+`kilo` remains uninstalled here. The records are untracked, and committing them needs the owner's
+approval. No roadmap row: tooling for the team, recorded here like tracks 186-189.
+
+## Track 191 - Governance condenses its records into wisdom instead of piling files (2026-11-11)
+
+**The request.** The owner asked on 2026-11-11 for governance that does not accumulate many or
+large files: merge two similar files into one until the count is acceptable, keep no pile of logs
+or per-run files, and condense text so its value grows toward wisdom instead of piling up.
+
+**The design.** `summarize [--max-kb 32] [--dry-run]` builds `.project-governance/WISDOM.md`, a
+derived page that is never edited by hand: the ledger counts and the open IDs with their titles;
+the newest tracks from `TRACK_INDEX.md`; standing rules quoted from `OWNER_VISION.md`,
+`SYSTEM_PROMPT.md`, `AGENTS.md` and any policy, directive or rules note; two sentences from each of
+the register's newest twelve sections; three sentences from every other note; and a Sources table
+naming each document's size. Every line is a quote from a named source or a measured count, so the
+page cannot disagree with the record it condenses. `--max-kb` is a hard budget, and `_cap_wisdom`
+drops whole trailing sections - never half of a sentence - and says it did. `status` prints
+`[WISDOM] not built`, `stale` (a note is newer than the page) or `current`.
+
+`consolidate [--apply] [--threshold 0.55] [--max-file-kb 128]` compares the notes by shingle
+similarity and names each near-duplicate pair with both scores; `--apply` appends the smaller
+file's unique paragraphs to the larger under `## Merged from <name> (date)`, deletes the smaller,
+and writes one audit line to `notes/MERGES.md`, which is excluded from later comparisons. A note
+above the size cap is a chronology, not a duplicate: it is named in every run and never rewritten.
+
+**Tests.** `tests/test_wisdom.py` adds 10 tests, so the bootstrap suite went 187 -> 197: the page
+quotes its sources and carries the ledger counts; the budget drops whole sections and says so; a
+stale page is reported stale and a rebuilt one current; near-duplicates merge into the larger file
+with the audit line; a chronology above the cap is named and left byte-identical; a missing library
+refuses with the `init` instruction.
+
+**Sensitivity.** Six injections for this track: wrapped lines not rejoined; identifier and run-noise
+lines admitted into a summary; the `max_chars` bound bypassed; a rule required to contain " never
+"; a comma lead-in accepted as a rule; and the budget never dropping anything. Two fixtures had to
+be made honest first: near-identical filler text deduplicated itself below the budget so the cap
+never fired (now 20 notes of three sentences drawn from a unique token pool), and the chronology
+notice printed only when no pair matched, so a run with both a pair and a chronology said nothing
+(now printed in both cases, with a comment).
+
+**Live.** On a scratch init, `summarize` wrote a 0.8 KiB page and `status` read `[WISDOM] current`;
+`consolidate` named no pair above 0.55 and left the notes byte-identical. On this repository the
+page is regenerated after the track records; it is a reading aid, not a record, so its size follows
+the notes instead of being pinned.
+
+**Docs.** The live `SYSTEM_PROMPT.md` and the bootstrap's template both list `WISDOM.md` as derived
+and never edited, with `summarize` to rebuild and `consolidate` to fold a duplicate note; the team
+README points at both commands.
+
+**Census and gates.** No Rust line moved: 971 passed / 0 failed / 1 ignored over 64 `test result:`
+lines; cite 123 citations in 17 live documents, 86 distinct spans, 0 findings; evidence 36
+documents, 0 findings; counts 6 documents, 0 findings; govtests 197 bootstrap + 98 dispatcher =
+295; harness 17/17; validate exit 1 with the four pinned findings (PROB-0007, PROB-0017, REQ-0001
+three times, and the REQ-0001 open-vs-history note). Two consecutive ladders on the final tree were
+green, nine gates each.
+
+**What this does not claim.** The summarizer is extractive: it selects and quotes sentences, it does
+not write new ones, so the page is only as good as its sources' wording and a rambling source
+yields a rambling line. The 0.55 threshold is a judgement, not a proof of distinctness: a pair
+below it may still overlap, and nothing merges without `--apply`. `WISDOM.md` is not a second
+ledger - deleting it loses nothing. `agent-team/jobs` and `consults` stay out of version control
+and keep their own retention (`clean`, `consult prune`). No roadmap row: tooling, recorded here
+like tracks 186-190.
+
+## Track 192 - Governance reports its own size, and the starter teaches the retention loop (2026-11-11)
+
+**The request.** The owner asked for governance management to be improved with judgement
+("حسن ادارة الحوكمة بحكمة") and for the same change to land in the Downloads starter.
+
+**The gap the request named.** Track 191 built the retention loop - `summarize` condenses, `consolidate`
+folds duplicates - but nothing told the reader the tree was growing. `status` printed ledger counts
+and whether `WISDOM.md` was current; it never printed a byte. `consolidate` names pairs only when
+someone runs it. And the starter's README documented `clean` and `consult prune` for the team but
+not the note/WISDOM/merge half, while its bootstrap copy predated the work.
+
+**What shipped.**
+- `status` ends with a `[SIZE]` census: note count and bytes, the `WISDOM.md` size or `not built`,
+  then one team line - job folders, consult folders and nested routine `*.log` files, each with the
+  bytes its folder holds. A loose file in `jobs/` counts as bytes, never as a job: after `clean`
+  the digest is exactly what remains, and the count must say there are no jobs left.
+- `_size_label` prints whole KiB below a MiB and one decimal above; `_folder_bytes` sums files and
+  survives an unreadable entry; `_governance_size` returns the tuple and reports `None` for the team
+  when `agent-team/` does not exist, so a project without a team gets no false zero line.
+- `SYSTEM_PROMPT.md` and the `init` template extend the WISDOM bullet: `status` reports whether the
+  page is current and prints the tree's size, so growth is visible first.
+- The starter README gains "Keep the record small": the census (quoted from this repository's own
+  tree, 7 notes / 1.3 MiB / 17 KiB WISDOM), `summarize` with `--max-kb` and `--dry-run`,
+  `consolidate` with `--threshold`, `--apply` and `--max-file-kb`, the `notes/MERGES.md` audit, and
+  why a chronology above the cap is named and left untouched.
+- The starter's five tool copies are re-synced and hash-identical to the repository's: bootstrap
+  `15d422b0...`, dispatcher `5cc4d9b1...`, `agent_team_lib` `__init__` `8e235c0c...`, `models`
+  `dc95df83...`, `text` `cb1a3e4c...`.
+
+**Tests.** Three `SizeTests` in `test_wisdom.py` (13 there now): two notes give
+`[SIZE] notes: 2 file(s),` plus `WISDOM.md: not built`, and a whole-KiB figure after `summarize`;
+one job folder beside a loose `digest.md`, one consult folder and two nested routine logs give
+`jobs 1 (`, `consults 1 (` and `routine logs 2 (`; a project without `agent-team/` prints the notes
+line and no team line. Tools 197 -> 200, all green; the dispatcher suite is unchanged at 98 and green.
+
+**Sensitivity.** `C:/tmp/sens_size.py` exported the governance tree to `C:/tmp/size-sens/tree` and
+applied four mutants: count a loose file as a job, narrow the routine walk from `rglob` to `glob`,
+print the team line with zeros when the folder is absent, and print raw bytes instead of
+`_size_label`. Each mutant made a named test fail; the tree was restored and hash-checked. 4/4 killed.
+
+**Live.** `C:/tmp/track192-live` was initialized with the starter's own bootstrap copy. `status`
+printed `notes: 0 file(s), 0 KiB; WISDOM.md: not built`. Two near-duplicate notes then gave one pair
+`similarity 0.60, containment 0.76`; `consolidate --apply` folded the smaller into the larger under
+`## Merged from 2026-11-02-stale.md (2026-11-11)` and wrote one `MERGES.md` line, leaving one note;
+`summarize` wrote 1.3 KiB of WISDOM; `status` then read `current` with `notes: 1 file(s), 1 KiB;
+WISDOM.md: 1 KiB`.
+
+**Census.** govtests 200 bootstrap + 98 dispatcher = 298; Rust 971 passed / 0 failed / 1 ignored;
+cite 123 in 17 documents with 86 checked and 0 findings; evidence 36/0; counts 6/0; harness 17/17;
+validate exit 1 with the four pinned findings (PROB-0007, PROB-0017, REQ-0001 three times, and the
+REQ-0001 open-vs-history note). Two consecutive ladders on the final tree were green, nine gates each.
+
+**What this does not claim.** The census measures bytes, not value, and it deletes nothing: `clean`,
+`consult prune` and `consolidate --apply` remain explicit commands the owner runs. Below a MiB the
+label is whole KiB, so a 1.3 KiB page prints `1 KiB` - the figure is for spotting growth, not for
+accounting. The README's example line is one project's tree at the time of writing, not a target,
+and no test pins it because the census legitimately changes with every note. No roadmap row:
+tooling, recorded here like tracks 186-191.
+
+## Track 193 - The installable management layer is complete and project-neutral (2026-11-11)
+
+**The request.** The owner asked for the summarization systems of the agent team and of governance
+management to be added to the Downloads starter («نريد نظام تلخيص نظام AAGENT TEAM و نظام ادارة
+الحوكمة يضاف هنا للمنشى ...»), and said that whatever lives in the governance folder has one
+function: management and direction for any project.
+
+**The gap the live round found.** The starter shipped the dispatch and condense machinery but not
+the verification that proves it works where it lands, and the shipped suite carried a repository
+pin: `test_routines_are_declared_and_callable` asserted that `{"gates", "census", "tests"}` were
+declared. A fresh project declares no routines by design, so a project initialized from the starter
+failed its own installed suite - found only by running it in a scratch project, not by any test in
+this repository.
+
+**The request interpreted as a gap, not a copy.** The folder already managed one project; the
+missing piece was that neither the machinery nor its proof travelled. So the change makes the
+install complete and project-neutral rather than adding another summarizer.
+
+**What shipped.**
+- `install_agent_team` copies `tests/*.py` from the source team into the new project's
+  `agent-team/tests/`, missing-only like the dispatcher and library, so a repair restores one file
+  and never overwrites a local edit. The scaffold test pins byte identity.
+- The installed `README.md` names `tests/` as the dispatcher's own tests and gains "Keeping the
+  record small": a finished job becomes one `jobs/digest.md` line before its folder is deleted, a
+  closed consultation becomes one `consults/DIGEST.md` line through `consult prune`, each routine
+  keeps its newest five logs, and `summarize` / `consolidate` / `status` do the same for the notes.
+  It gives the command that verifies the installed team:
+  `python -B -m unittest discover -s .project-governance/agent-team/tests`.
+- The shipped suite is neutral: the routine test is now
+  `test_every_routine_a_project_declares_is_well_formed`, which checks the shape of whatever the
+  project declared and never names a preset. This repository's own ladder presets stay pinned in
+  `tools/tests/test_team_config.py`, a repository-only test `init` does not install.
+- `remove_tree` in the dispatcher suite runs `cmd /c rmdir` only under `os.name == "nt"`, so the
+  shipped helper is correct on every platform rather than Windows-only by luck.
+- The starter README opens with "What the folder is for": `.project-governance/` is the management
+  layer of whichever repository contains it, and the same folder plus `init` manages the next
+  project. A table maps every record to its condensed form - ledger, rules and notes to `WISDOM.md`
+  via `summarize`; a duplicate note to the larger note plus a `notes/MERGES.md` line via
+  `consolidate --apply`; a finished job to `jobs/digest.md` via `clean`; a closed consultation to
+  `consults/DIGEST.md` via `consult prune`; routine runs to their newest five - and states that the
+  summarizers only quote or count.
+- The starter's seven tool copies are re-synced and hash-identical to the repository's: bootstrap
+  `f508af81...` (61,861 bytes), dispatcher `5cc4d9b1...`, `test_dispatch.py` `78059725...`,
+  `test_library.py` `8aab28dd...`, `__init__` `8e235c0c...`, `models` `dc95df83...`, `text`
+  `cb1a3e4c...`.
+
+**Tests.** Two new scaffold tests: `test_the_team_tests_travel_with_the_team` compares
+`tests/test_dispatch.py` and `tests/test_library.py` byte-for-byte with the source team after
+`init`, and `test_the_installed_suite_passes_in_the_new_project` runs the whole installed suite in
+the fresh project and requires `OK`. The first version ran only `test_library.py` and would not
+have caught the repository pin; the full run does, which the fourth injection proves. Tools
+200 -> 203 (one repository pin, two scaffold tests), all green; the dispatcher suite is unchanged
+at 98 and green.
+
+**Sensitivity.** `C:/tmp/sens_t193.py` exported `tools/` and `agent-team/` to `C:/tmp/t193-tree` and
+applied four mutants: no test install at all, only `test_library.py` installed, tests flattened
+beside the dispatcher instead of under `tests/`, and a shipped test naming this repository's
+routines again. Each made a named scaffold test fail; the two edited files were restored and
+hash-checked. 4/4 killed, `restored True`.
+
+**Live.** `C:/tmp/t193-live` was initialized with the starter's own bootstrap copy; the added-files
+line listed `agent-team/tests/test_dispatch.py` and `agent-team/tests/test_library.py`, and the
+installed suite there ran 98 tests in 12.8 s with `OK`. `status` printed
+`[SIZE] notes: 0 file(s), 0 KiB; WISDOM.md: not built` and the team line for the installed folder.
+
+**Census.** govtests 203 bootstrap + 98 dispatcher = 301; Rust 971 passed / 0 failed / 1 ignored;
+cite 123 in 17 documents with 86 checked and 0 findings; evidence 36/0; counts 6/0; harness 17/17;
+validate exit 1 with the four pinned findings (PROB-0007, PROB-0017, REQ-0001 three times, and the
+REQ-0001 open-vs-history note). Two consecutive ladders on the final tree were green, nine gates
+each.
+
+**What this does not claim.** Installing the tests proves the dispatcher and its library behave in
+the new project; it does not prove a worker engine is installed or that any engine path works -
+`kilo` is still absent and no worker has run against a retired model. The README table describes
+commands that exist, not a policy the tool enforces: nothing condenses on its own. No roadmap row:
+tooling, recorded here like tracks 186-192.
+
+## Track 194 - The routine-elimination policy ships in the prompt every project installs (2026-11-11)
+
+**The request.** Add a Routine Elimination policy to the starter's System Prompt: no model calls
+for repeatable work a deterministic program can do, classify recurring work as programmable, as
+needing judgement, or as hybrid, and do not build a tool merely because automation is possible.
+
+**Which file is the real prompt.** The starter holds no `SYSTEM_PROMPT.md` of its own. The approved
+text is the template inside `project_governance_bootstrap.py`; `init` writes it to
+`.project-governance/SYSTEM_PROMPT.md` in the project, and a repair keeps the project's copy byte for
+byte. A new instruction file beside the tool would never be installed, and a second copy would
+drift, so the policy went into that template and nowhere else.
+
+**What shipped.**
+- `## Routine Elimination`, placed between Parallel Work and Mandatory Workflow. It states the
+  principle, gives the three classes - Programmable, Needs judgement, Hybrid - and says which work
+  goes to which.
+- It reuses the existing seam instead of adding a mechanism: a programmable check is declared under
+  `routines`, which the Parallel Work section already names, so the policy does not repeat it.
+- It carries the owner's cost gate: automate only work that has already repeated and whose measured
+  cost is worth its upkeep; say how often it runs and what it saves; do not build for a one-off;
+  keep a manual step manual when the script costs more to maintain than it saves.
+- It sets the boundary: every script that edits files or reports a verdict needs a test, lives in
+  the repository, runs without a model, and automation prepares evidence but never replaces the
+  owner's approval, a review or a gate.
+- Two tests in `tools/tests/test_system_prompt_policy.py`: `init` installs exactly one policy
+  section with all three classes and the cost gate, and the sentence the installed file holds is
+  the sentence this bootstrap carries, so a paraphrase or a second copy fails; re-initializing
+  leaves the installed prompt byte-identical.
+- The starter's bootstrap copy is re-synced and byte-identical (`9310ff24...`, 63,006 bytes); the
+  other six copies are unchanged.
+
+**The classification, applied to this system's own routine work.**
+- Programmable already: ledger IDs and allocation, `status`, `map`, `validate`, `summarize`,
+  `consolidate`, the `[SIZE]` census; `clean`, `consult prune`, the newest-five routine logs, job
+  status and `doctor --probe`; the nine-gate ladder with its count, citation and evidence checks.
+  These spend no model call today.
+- Needs judgement: root-cause analysis, design and trade-off decisions, review verdicts,
+  interpreting an ambiguous measurement, and writing a record such as this one.
+- Hybrid: `start` (the program launches, seeds the worktree and records the job; the lead writes
+  the task), `collect` (the program extracts the diff; the lead judges it), consultation synthesis
+  (the program collects the opinions; the chair reasons over them), closing a ledger item (the
+  program closes it; the lead supplies the evidence), and `summarize` (the program extracts; the
+  lead reads).
+- Candidates that may deserve automation, recorded rather than built: (1) the governance-record
+  scaffold - register section skeleton, TRACK_INDEX row, HANDOFF line - repeats every track and has
+  produced newline bugs; a tested inserter with exact-once anchors would remove a mechanical step.
+  (2) The starter re-sync check - seven hashes compared by hand on every tool change - is cheap to
+  turn into a repository routine. (3) The sensitivity export/mutate/restore loop is invariant while
+  the mutants are not; a helper would remove copy-paste without deciding anything. None is built
+  yet because this policy requires a measured saving before the upkeep is accepted, and none has
+  been measured.
+
+**Tests.** Tools 203 -> 205 (the two new tests), all green; the dispatcher suite is unchanged at 98
+and green. Three injections into an exported tree were killed: renaming the policy section, inverting
+the cost gate, and renaming the judgement class - each failed a named test, and the export was
+restored and hash-checked.
+
+**Live.** `C:/tmp/t194-live` was initialized with the starter's own bootstrap copy. The added-files
+line included `SYSTEM_PROMPT.md`; the installed section appears once; a second `init` left the file
+at 3,523 bytes with SHA-256 `0dbd7a3e...`; the installed team suite ran 98 tests with `OK`; the
+installed tool copy is byte-identical to the starter's.
+
+**Census.** govtests 205 bootstrap + 98 dispatcher = 303; Rust 971 passed / 0 failed / 1 ignored;
+cite 123 in 17 documents with 86 checked and 0 findings; evidence 36/0; counts 6/0; harness 17/17;
+validate exit 1 with the four pinned findings (PROB-0007, PROB-0017, REQ-0001 three times, and the
+REQ-0001 open-vs-history note). Two consecutive ladders on the final tree were green, nine gates
+each.
+
+**What this does not claim.** A prompt policy is an instruction, not enforcement: the tool cannot
+stop a model from re-deriving work in prose. No automation was added; the three candidates are
+recorded, not built. An already-initialized project keeps its own prompt because `init` repairs only
+missing files, so adopting the section there - including this repository's live
+`.project-governance/SYSTEM_PROMPT.md` - is a separate edit, not something this change performs.
+
+
+## Track 195 - Atomic ledger files and recoverable completion evidence (2026-11-12)
+
+**Problem and baseline (PROB-0039).** The owner prioritized data integrity over new features after
+track 194 identified direct JSON truncation and an impoverished completion event. On an exported
+copy under C:/tmp, terminating the original writer after seven bytes left invalid JSON
+(`b'[\n  {\n '`). Terminating the original done path after list removal but before logging left an
+empty list and only the old allocation event: the description was gone. Two new regression tests
+also failed before the fix (no fsync and no full-snapshot completion intent).
+
+**Decision and implementation.** One small stdlib helper writes a unique same-directory temporary,
+flushes, fsyncs, closes, and calls os.replace. Both save_json_list and log use it. Logging preserves
+every previous byte and isolates an unterminated tail before adding the new line: append remains
+logical, while physical publication is atomic. This copies the history on each event (O(history)
+I/O and memory), accepted for integrity, not claimed as a speed or token improvement. The live
+history before this closure was 13,892 bytes. No dependencies, worker calls or new automation tool.
+Before deleting an item, done_item writes completion_intent with id, source list, current title and
+the complete item snapshot; only its subsequent done_and_deleted event asserts completion, now
+with the current title. A caught final-event error still attempts to restore the active item.
+
+**Verification.** test_persistence.py adds 13 tests. It covers serialization refusal; partial-write,
+creation, flush, fsync and replace failures for both destinations; complete bytes synced before
+replacement; historical-prefix preservation and unterminated tails; Unicode and full evidence;
+intent/delete/final-event refusals; and CLI exit 2 without a success claim. Eight subprocess kills
+are synchronized through a local socket, not timed sleeps: save and log each stop during partial
+write, before replace and after replace; completion stops after intent and after deletion. Each
+checkpoint must be reached, and the tests require exact old bytes or complete new data, plus the
+full pre-delete snapshot. The original 26 ID-allocation tests also pass. One intermediate run
+failed its old diagnostic-text assertion (read failure vs write refusal); the writer now reports
+that it cannot be written because its existing history cannot be read. No assertion was weakened.
+
+**Independent review.** A separate read-only reviewer returned PASS, ran 13 + 26 tests and rejected
+five negative controls by assertion: missing fsync, an empty final title, discarded history,
+direct list overwrite, and intent moved after deletion (caught by the actual subprocess test).
+The optional suggestion to kill during final-event persistence and during rollback was not added:
+the shared writer is covered, but those exact end-to-end windows remain untested. The review makes
+no claim about power loss, concurrent writers, Linux or automatic recovery.
+
+**Standalone Starter.** The Downloads bootstrap and the repository tool are byte-identical:
+SHA-256 d951e4d2b4ae43ac6db31edc18b1901427da01426a466594d3e0aaf58c40e3fd.
+A new project with spaces in its path was installed using that Downloads copy, then exercised using
+only its installed tool. The entire Routine Elimination section matched the source template;
+re-init preserved the prompt, owner file, AGENTS and installed tool byte for byte. All four ledger
+kinds completed with Unicode titles and retained snapshots; promotion preserved the description;
+IDs advanced without recycling; an unknown ID returned 2; validate, map, summarize, consolidate
+(dry-run), and status worked. A project-declared validation routine ran without an AI job. All 98
+installed team tests and all 13 persistence tests against the installed bootstrap passed. The
+first smoke harness attempt failed while printing Arabic on cp1252, after one successful command;
+the harness was corrected to UTF-8 and retried in a new empty project, not over partial state.
+The Starter README now states the persistence contract and manual inspection after interruption.
+
+**Limits and result.** Retain the fix for PROB-0039. This is per-file atomic replacement and
+recoverable evidence, not a transaction across files. Use one governance writer; concurrent
+read-modify-write is unsupported. Hard termination can leave an ignored temporary. Power-loss
+persistence, filesystem faults and Linux execution were not tested. Existing partial history is
+preserved, not repaired. No automatic recovery or blanket zero-data-loss claim is made, and an
+intent alone is never proof of completion. No historical record was deleted; no commit or push.
+
+**Gate census.** The pre-record nine-gate ladder passed: tools 218 + dispatcher 98 = 316; Rust
+971 passed / 0 failed / 1 ignored over 64 result lines; cite 123/17/86 with zero findings;
+evidence 36/0; counts 6/0; harness 28/28 comparison and 17/17 admission cases. Validate still exits
+1 with exactly the four historical findings (PROB-0007, PROB-0017, REQ-0001 allocated three times,
+and REQ-0001 open-vs-history). Final verification follows the record and closure without relaxing
+that historical-finding gate. No Rust source or evidence-checker file changed in this task.
+
+
+## Track 196 - Restore the damaged Downloads Starter package (2026-11-12)
+
+**Problem and restoration (PROB-0040).** The owner requested repair after accidentally damaging
+the Downloads package. Its five remaining Python files matched the repository sources exactly;
+README.md and the two shipped team tests were missing. Only those three files were restored.
+The tests were copied from the current team; a separate agent recovered the README's full prior
+text and last successful edit from the conversation record. Its UTF-8/LF reconstruction is
+13,606 bytes, SHA-256 92cec5d7fb52aa61c87c6e6b5c60e43f134087a3fb41317c7bf942330a8b26d2.
+The recovered text matches; the deleted file's original newline bytes were not independently
+available. All seven shipped Python files now match their sources; no program behavior changed.
+
+**Verification.** The restored package's 98 team tests passed. A fresh project under C:/tmp,
+with spaces in its path, installed all seven files byte-identically, included Routine Elimination,
+and declared no project-specific routines. All four ledger kinds completed with Arabic titles
+and retained descriptions in their intent snapshots; unknown completion returned 2. Validate,
+map, summarize, consolidate dry-run, status and dispatcher status/routine listing passed.
+The installed team suite passed 98 tests; the installed bootstrap passed all 13 persistence
+tests, including the eight synchronized process-kill checkpoints. A second init restored a
+deleted test while preserving sentinel edits to the prompt, owner file, AGENTS and tool.
+
+**Independent check and limits.** A separate reviewer returned PASS, verified all seven hashes,
+and independently exercised fresh installation and preservation plus 92 team tests and all 13
+persistence tests. The reviewer deliberately excluded six Git-mutating fixtures; the lead's
+98-test runs included them. Windows only; no new worker/model or power-loss claim. This is a
+missing-file restoration, not a new recovery mechanism. No commit, push or framework edit.
+The pre-record nine-gate ladder passed, with validate retaining exactly its four historical
+findings; two final-tree ladders follow closure and derived-record refresh.
+
+
+## Track 197 - A successful chunked stream keeps its terminator when the connection closes (2026-11-12)
+
+**Problem and evidence (PROB-0041).** `write_http1_response` chose the last-chunk from
+`chunked && !close_after_response`, so connection reuse stood in for source completion. A source that
+ended normally on a request carrying `Connection: close` - or one whose handler set that header -
+sent every data chunk and then closed with no `0\r\n\r\n`. RFC 9112 makes the last-chunk the end
+of the body, so the close does not terminate it and a client reads a truncated message. Reproduced
+red-first on a real socket in the exported tree `C:/tmp/t197` (`streaming.rs:194`, "chunked body
+ended without a terminator") before any code changed.
+
+**Fix.** The writer now records `source_completed` only when `next_chunk()` returns `None`
+(`app.rs:4313`, `:4317`) and emits the terminator on `chunked && source_completed`
+(`app.rs:4406`). Every incomplete exit - a source error, the 1024-empty-frame spin cap, a declared
+length with no room left, the budget refusal - leaves the flag false, so a truncated body still ends
+without a terminator and closes its connection, which is what the existing tests require. No other
+writer changed; the HTTP/1.0 close-delimited path and the h2 writer are untouched.
+
+**Tests (streaming, still 12 test functions).** `a_chunked_response_finishes_before_the_connection_is_reused_or_closed`
+became a four-row wire matrix times `Connection: close` {absent, present}: a three-chunk body, an
+empty source, a handler-set `Connection: close`, and exactly 1024 empty frames followed by a real end
+(the cap not tripped). Each row asserts the exact raw bytes including `0\r\n\r\n`, chunked with no
+`content-length`, and then either the close or a successful `/ping` reuse.
+`an_incomplete_source_ends_the_body_without_a_terminator` became three rows times the same two
+shapes: a source that fails after one chunk, a source that spins 1025 empty frames after one chunk
+(cap tripped), and a new `FailingBeforeFirst` fixture that fails before producing a byte; expected
+wire `3\r\nabc\r\n`, `3\r\nabc\r\n`, and empty.
+
+**Sensitivity.** Six mutants on the exported tree, all killed: the original
+`chunked && !close_after_response`, `chunked` alone (terminating truncated bodies), the spin-cap exit
+setting the flag, the spin guard deleted, `source_completed || sent == 0`, and
+`>= MAX_EMPTY_CHUNKS`. The tree was then restored and its SHA-256 re-checked
+(`app.rs` 6c346aecf315d8e9008a298a367391994e661092435305228e75cb9accc9b7c4).
+
+**Independent review.** Two read-only workers through the local dispatcher (jobs
+20261112-035205-3dcce7 and 20261112-142829-e757b3, `opencode` engine) returned SHOULD-FIX with the
+diagnosis and the fix confirmed. Their one complaint about the artifact - an export that still read
+`!close_after_response` - was my own mutation race: the script was rewriting the file while the
+reviewer read it. The main tree carried `source_completed` throughout, so it was not a defect; the
+lesson is that a reviewer must be handed an immutable snapshot.
+
+**Record review.** A third read-only worker (job 20261112-153612-7b4b14) checked this record
+against the tree after it was written and returned PASS on four of five points: the flag's lines
+and every truncating exit, the 8 + 6 wire shapes over 12 test functions, the quoted SHA-256, and
+a hostile search for a path where a completed source skips the terminator or a truncated body
+emits one. It skipped the census point because `target/gates/tests.log` was being rewritten by
+the ladder running at the time - the same race as before - so the census above was read from the
+completed ladder instead.
+
+**Census (clean ladder).** Suite 971 passed / 0 failed / 1 ignored over 64 `test result:` lines;
+citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 392 qualified / 1468 bare
+(36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0 findings; counts 6 documents, 0
+findings; govtests 218 + 98 = 316; harness 45 PASS / 0 FAIL; validate exit 1 with exactly its four
+pinned findings. Nine gates green.
+
+**Limits.** The pins drive plaintext HTTP/1.1 sockets; no TLS case was added, though the same
+function serves TLS connections. Track 198 later pinned the same terminator through the TLS record layer and is recorded
+separately, so this limit describes this track's tree. Windows only. This is a framing correction, not a performance
+change - no benchmark ran and no number here is one. No commit, push or out-of-scope edit.
+
+## Track 198 - The Track 197 terminator is pinned through the TLS record layer (2026-11-12)
+
+**Problem and scope.** Track 197 closed PROB-0041 and named one limit outright: its pins drove
+plaintext HTTP/1.1 sockets, though the same writer serves TLS connections, so nothing showed that
+the last chunk survived the record layer or that a handler's `Connection: close` reached a TLS
+client. A read-only audit of the remaining framing paths (job 20261112-161203-334610) found no
+wire-reachable framing defect and named this as the coverage gap worth closing. An editing worker
+(job 20261112-161212-d8e779) wrote the case in its own worktree; the lead applied it byte-for-byte
+(`framework/tests/tests/tls_e2e.rs`, 80 insertions, sha256
+94ab0ec4d2381537bb4f8b08d21d208f68e38d9af56fa803006c859b42265215).
+
+**The test.** `a_streamed_response_over_tls_is_chunked_and_closed` sends
+`GET /closing-stream HTTP/1.1` through a real rustls handshake to a route whose handler returns
+`Response::stream` of `abc` and sets `Connection: close`, then reads to the end of the connection
+through a helper bounded at five seconds per read. It splits the head at the first `\r\n\r\n` and
+asserts `200`, `transfer-encoding: chunked`, no `content-length`, `connection: close`, and the body
+`3\r\nabc\r\n0\r\n\r\n` with nothing after it. Reading to close is what makes the
+assertion about the last chunk rather than about the close: a body ended by the connection would
+arrive without the terminator. The only other change to the file is one `use bytes::Bytes;`.
+
+**Sensitivity.** One injection on the main tree: the pre-197 condition
+`if chunked && source_completed && !close_after_response` reintroduced at `app.rs:4406`, the whole
+file rewritten and then restored, its SHA-256 re-checked
+(`app.rs` 6c346aecf315d8e9008a298a367391994e661092435305228e75cb9accc9b7c4). The TLS pin fails
+with exactly the PROB-0041 shape - body `3\r\nabc\r\n` where `3\r\nabc\r\n0\r\n\r\n` is required - and
+`a_chunked_response_finishes_before_the_connection_is_reused_or_closed` fails beside it with
+"chunked body ended without a terminator". Restored, both pass.
+
+**Evidence and limits.** The worker ran the case in its tree (1 passed, 12 filtered out) and
+`cargo fmt --check`; the lead re-ran it on the main tree and then the whole workspace, which is the
+972 counted below. The audit's second residual - the buffered `Answered::Close` path at
+`app.rs:2984` shuts down without the streaming path's `discard_after_close` - was left unchanged at
+this track on evidence, not preference: no test distinguished it, and the nearest pin of the same
+condition, `error_responses_survive_unread_pipelined_bytes`, passed over the same
+unread-pipelined-bytes shape with a bare FIN because its whole tail is written before the handler
+answers. Track 199 falsified that reading: a tail still arriving after the FIN made the client lose
+the response with os error 10053, so the exit now discards after its FIN. Windows only; TLS is rustls in-process, not an outside client; no benchmark ran
+and no number here is one.
+
+**Census (clean ladder).** Suite 972 passed / 0 failed / 1 ignored over 64 `test result:` lines
+(`tls_e2e` 12 -> 13, integration 440 -> 441); citations 123 in 17 live documents, 86 distinct
+spans, 0 findings, names 392 qualified / 1470 bare (36 sheltered, 10 other-crate, 1 proposal);
+evidence 36 documents, 0 findings; counts 6 documents, 0 findings; govtests 218 + 98 = 316; harness
+45 PASS / 0 FAIL; validate exit 1 with exactly its four pinned findings. No commit, push or
+out-of-scope edit.
+
+**Gates (2026-11-12).** Ladder A ran before the six pinned documents were re-derived and was red on
+two gates, counts and govtests, from one cause: the root README still printed 971 on the track-181
+tree, `OWNER_VISION.md` still carried the 972 running sum and 1468 bare names, the matrix still
+printed 1468, and the readiness report's fifty-fifth reading shared the cross-check sentence the pin
+must name once. fmt, clippy, tests, cite, evidence, harness (45 PASS) and validate (exit 1, its four
+findings) were green on it. After the documents were re-derived - counts 6 documents / 0 findings,
+govtests 218 + 98 = 316, names 392 qualified / 1470 bare, the root README's opening sentence at 972
+on the track-198 tree - three consecutive ladders (B, C and D) were nine green each on this tree with no edit
+between them, and a fourth (E) ran after this paragraph was written and was nine green again,
+which is what shows a note edit changes no gate's input: this paragraph, `HANDOFF.md` and the
+derived `WISDOM.md` are read by none of them (the document gates scan `docs/**`, `framework/docs/**`
+and the two READMEs), so the certified tree is unchanged by all three. The register was written in binary
+with explicit CRLF (10 748 -> 10 762 line ends, 0 bare line feeds); `problems.json` was untouched.
+
+## Track 199 - The buffered close lost its answer to a late tail, and now drains after the FIN (2026-11-12)
+
+**Problem and scope.** Track 198 left one residual recorded rather than fixed: the buffered
+`Some(Answered::Close)` exit at `app.rs:2984` half-closed with `stream.shutdown()` and carried no
+`discard_after_close`, unlike the streaming path and the refusal paths. It stayed open because no
+test distinguished it: the one pin of the same condition,
+`error_responses_survive_unread_pipelined_bytes`, writes its whole pipelined tail in a single call
+before the handler answers, so those bytes already sit in the receive queue when the FIN goes out.
+This track priced the asymmetry with a test before changing code: a green test would have to be
+shown to catch the failure the branch's own comment names, and a red one would mean the exit is
+defective.
+
+**The test.** `a_buffered_close_is_answered_over_unread_pipelined_bytes`
+(`framework/tests/tests/http_e2e.rs:3408`, 65 insertions, file sha256
+c84b429c7498bcc233b96dd2153a913af818c5dbaa8a78cb026fac8500105de0) is the successful-response twin
+of the error test. Its handler holds the answer 200 ms; the client writes `GET /closing` with
+`Connection: close`, then fifteen 4 KiB pieces of a second request's `X-Pad` every 40 ms (about
+60 KiB), half-closes, and reads to the end of the connection through a three-second timeout,
+asserting a `200` status line and the `closing` body and panicking with the os error on a reset.
+The hold and the paced tail put the close while the tail is still in flight on every run: bytes
+unread in the receive queue and more arriving after the FIN.
+
+**First version and the falsified reading.** The first version (file sha256
+3555c86f3a521365057eb21aaa1d1798195b176ac361ca2633c42c51cdf6dbd5, 50 insertions) sent the whole
+64 KiB tail in the same write as the request. It passed on the unchanged tree, which is what this
+track first recorded, and then Ladder E ran the full suite and failed it with os error 10053 - the
+client lost the response the server had already written. On an idle host that write had delivered
+the tail before the close; under the suite's load the close won the race, so the failure was the
+defect and not a flaky test. The deterministic rewrite above replaced it.
+
+**Red first.** With the fix not yet applied, the rewritten test failed three runs out of three with
+"An established connection was aborted by the software in your host machine. (os error 10053)" -
+the client's read aborted before it saw the response, which is the lost answer the branch's comment
+warns about.
+
+**The fix.** The branch now runs `discard_after_close(&mut stream, &mut temp_buf, &limits_clone)`
+after `stream.shutdown()`, the same bounded discard the refusal paths use: `read_timeout` bounds
+the wait, the 8 KiB buffer is reused and nothing grows. Seven inserted lines (five of comment and
+the two-line call); `app.rs` sha256
+2781b86bf03381889df9da53ca43f9974e4699f79292ce5e407074e5bc96e094.
+
+**Sensitivity.** Four mutants on the fixed tree, each written by atomic replacement from that byte
+backup and the backup restored between runs, its sha re-checked after every run. `no_drain` - the
+FIN alone, the pre-fix exit - is RED with os error 10053. `no_fin` - the drain without the
+shutdown - is GREEN, so this test measures the drain and not the FIN. `linger_drop` - the
+zero-linger option set, then the stream dropped - is RED with os error 10054. `linger_fin_drain` -
+the same option, then the FIN followed by the drain - is GREEN. Restored, the test passed five runs
+out of five (0.64-0.68 s each) and its sibling
+`error_responses_survive_unread_pipelined_bytes` stayed green. The reading this track first
+recorded - that the half-close is what protects the response - died with the first mutant: a FIN
+alone is exactly what loses it when the tail is late.
+
+**Evidence and limits.** Windows only, a loopback client, a 200 ms handler hold; no benchmark ran
+and nothing here is a performance number. The drain waits at most the configured `read_timeout`
+while discarding a peer's leftovers, so a client that keeps writing past that deadline is closed
+rather than held. The error sibling is unchanged and still pins the refusal-style drain.
+
+**Census.** Suite 973 passed / 0 failed / 1 ignored over 64 `test result:` lines (`http_e2e`
+103 -> 104, integration 441 -> 442, running sum 974); citations 123 in 17 live documents, 86
+distinct spans, 0 findings, names 392 qualified / 1472 bare (the test's two `shutdown()` mentions),
+36 sheltered, 10 other-crate, 1 proposal; evidence 36 documents, 0 findings; counts 6 documents, 0
+findings; govtests 218 + 98 = 316; harness 45 PASS / 0 FAIL; validate exit 1 with exactly its four
+pinned findings. No commit, push or out-of-scope edit.
+
+**Gates (2026-11-12).** Ladder A turned `cite`, `counts` and `govtests` red on the first recording
+(two moved Arabic-guide coordinates and an undeclared `set_linger` span; the fifty-seventh reading
+repeating the fifty-sixth's pinned shape; 1470 bare names against the new 1472), and each was
+fixed at its cause; ladders B, C and D then ran nine green each. Ladder E, run after the record
+was written, failed `tests` at this track's own test with os error 10053, which is how the defect
+under test was found: the one-write tail had passed by winning a race. The rewrite and the fix
+followed, with 23 citations rebased (+7 in `app.rs`, +15 in `http_e2e`) and the fifty-seventh
+reading reworded to the measured matrix; `cite` then reported 0 findings at 1472 bare names.
+Ladder F was nine green. The reworded readiness sentence first named the drain function itself,
+which added a 1473rd bare name and turned `counts` and `govtests` red against the pinned 1472; the
+sentence now describes the bounded discard without the identifier, and `cite` and `counts` went
+green at 1472. Ladders G and H then ran back to back with no edit between them, nine green each.
+Ladder I ran after this record, `TRACK_INDEX.md`, the handoff and the derived `WISDOM.md` were
+written and was nine green too, which is what shows a note edit changes no gate's input.
+
+**Independent review (2026-11-13).** A separate worker (job `20261113-160329-18b5c2`, opencode,
+seeded from this tree) returned PASS with no writes on four points: the exit runs response, count,
+FIN and discard in that order, and no reachable path skips a delivered response; the discard is one
+total timeout around the whole loop over a fixed 8 KiB caller buffer and writes nothing back into
+the parser; the test's pacing - a 200 ms hold against fifteen 4 KiB pieces every 40 ms - puts the
+FIN mid-tail on every run, and its assertions separate a reset from a delivery; no panic risk was
+found. Three observations were recorded rather than fixed, each bounded and none contradicting the
+pinned contract. (R1) The discard runs on every close-marked response, so a peer that reads but
+never half-closes pins one task and its 8 KiB for up to `read_timeout` (5 s by default), and
+because the connection is counted complete before the drain, that population is not capped by the
+connection limit - unmeasured, and a shorter dedicated grace would need measuring against late
+tails before any change. (R2) `conn_buf` and `write_buf` stay resident through the drain after the
+charge was released, a bounded window the budget does not price. (R3) The test breaks silently
+when a tail write fails and asserts nothing about how much tail was in flight, so its
+discriminating power rests on the mutant matrix above rather than on an in-test assertion. R1 is
+the only observation that could move a limit; it stays open on measurement, not on argument.
+
+## Track 200 - The governance prompt makes the agent team the default path (2026-11-13)
+
+**Problem and scope.** The owner asked that continuous use of the team live in the system prompt
+instead of in a session's habits. The installed prompt in this repository carried no team policy at
+all - it ended at Decision Authority - and the template's `Parallel Work` section was three bullets
+that described the team as a convenience. The practice this policy has to make routine is the one
+Track 199 just used: a bounded job in a worktree, a separate read-only review of the lead's work
+(job `20261113-160329-18b5c2`, PASS), the lead checking and applying the diff, and the ladder
+deciding.
+
+**The policy.** The section keeps its heading, so the earlier record that places `Routine
+Elimination` after it stays true, and now opens with "The team is the default execution path, not
+an occasional tool". Seven rules follow: `doctor` and `status` first, with `HANDOFF.md` kept
+current; each bounded task to a worker, `--worktree` for any job that edits files, at most three at
+a time, the lead checking the diff, applying it and then cleaning it with `--discard`; a separate
+worker's read-only review for work the lead authored, one verdict and `file:line` evidence, no
+writes; `consult` for a contested decision with `decide` recorded; deterministic checks under
+`routines`; skipping the team only when a job would cost more than it saves, said in the handoff;
+and worker output as evidence, never authority - no commit, push, merge or out-of-scope edit, and
+no verdict outranking the ladder or the owner's approval. This repository's `SYSTEM_PROMPT.md`
+carries the same rules with the dispatcher's path named; the template stays project-neutral.
+
+**The pin.** `test_system_prompt_policy.py` gains
+`test_init_installs_the_continuous_team_policy`: the four rule sentences and the "never replaces
+the gate ladder" limit must be in the installing template, and `init` must install the section
+exactly once. Two mutants each turn it red - dropping "at most three at a time", and replacing
+"never replaces the gate ladder or" with "stands beside the" - and the tool was restored to sha
+`652b83b42d8af3343994fb2757bef4ad37296869036c4db59b440c219c1b3fdc` after each and re-checked.
+govtests moved 218 + 98 = 316 to 219 + 98 = 317.
+
+**Starter.** The Downloads starter's bootstrap was the previous revision (sha
+`d951e4d2b4ae43ac`) and now byte-matches this repository's tool, so a new project receives the
+policy through `init`.
+
+**Census.** Suite 973 passed / 0 failed / 1 ignored over 64 `test result:` lines, unchanged; cite
+123 citations in 17 live documents, 86 distinct spans, 0 findings, 392 qualified and 1472 bare
+names, 36 sheltered, 10 other-crate, 1 proposal; evidence 36 documents, 0 findings; counts 6
+documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1 with
+exactly its four pinned findings. `SYSTEM_PROMPT.md` is 2,942 -> 4,270 bytes, 39 -> 56 CRLF line
+ends, 0 bare LF.
+
+**Gates (2026-11-13).** Ladders K and L ran back to back with no edit between them, nine green
+each; the second was run after the starter copy was replaced, so the shipped tool and the tested
+tool are the same bytes.
+
+## Track 201 - The HEAD shape nobody drove: a stream with no declared length (2026-11-13)
+
+**Problem and scope.** Track 199's record closed with one shape unpinned: "a HEAD request for a
+stream with no declared length, which no test drives yet." The declared-length HEAD was already
+covered - `head_never_polls_a_streamed_source` in this suite and
+`a_head_over_h2_never_polls_the_stream` over h2 - and a HEAD that never polls is only half the
+contract when the framing field is what a client reads. On the undeclared path the writer chooses
+`Transfer-Encoding: chunked` for the GET; what the record left open was what a HEAD puts on the
+wire for that same route, and whether the connection survives it.
+
+**The measurement.** The test was written against the unchanged tree and passed on its first run,
+so this track is a pin and not a fix: the writer already answered HEAD with the GET's framing,
+suppressed the payload (`carries_body` excludes `Method::Head`, and the serialiser is called with
+`include_body` false), left no `Connection` field, and never polled the source. What no test had
+stated, and what a later edit could silently change, is the combination.
+
+**The pin.** `a_head_over_an_undeclared_stream_names_the_framing_and_sends_no_body` in
+`framework/tests/tests/streaming.rs` registers a local route over the existing `Counted` source
+with `Response::stream` (no declared length) and asserts on the socket: status 200 and version
+`HTTP/1.1`; `Transfer-Encoding: chunked` with no `Content-Length`; no `Connection` field, so the
+HTTP/1.1 connection stays reusable; the poll counter reads 0; nothing is buffered after the head's
+empty line; a following GET answers `pong` on the same socket; and a following GET to the same
+route still streams `hello world` and does poll. The contract is the one the RFCs leave room for:
+RFC 9110 section 9.3.2 makes the GET's header fields the default for HEAD and lets a server omit
+the payload fields, and RFC 9112 section 6.3 ends a HEAD response at the empty line after the
+header fields whatever framing those fields name - so a client that reuses this connection is
+reading the spec, not a courtesy.
+
+**Sensitivity.** Three mutants, each red at a different assertion, with both sources restored
+byte-identically afterwards (`app.rs` sha `2781b86b...`, `response.rs` sha `61b59d39...`): dropping
+`method_enum != Method::Head &&` from the writer's `carries_body` makes it stream the body, and
+"HEAD drained the source" reads left 3, right 0; emitting the chunked field only when
+`include_body` is true makes the head cheaper than the GET's, and "a HEAD carries the GET's
+framing" reads left None, right `chunked`; closing the connection whenever the framing is chunked
+marks the HEAD's connection dead, and "an HTTP/1.1 HEAD leaves the connection reusable" reads left
+`close`, right None.
+
+**The review.** An independent opencode worker with a read-only brief returned PASS: nothing in
+the pin is vacuous, all three mutants are killed at distinct assertions, the TE-on-HEAD reading is
+defensible under RFC 9110 section 9.3.2 and RFC 9112 sections 6.3 and 6.1, the test has no sleep
+or timing dependency (a 5 s read bound and a 10 s shutdown), and it is not redundant with
+`head_never_polls_a_streamed_source` because that test never reads the framing field. Two honesty
+gaps were named: the reusability message asserted only the absence of the header (the following
+GET is what proves reuse), and the version field was never asserted. The version assertion was
+added and the single test re-run green; the worker changed no file, and its worktree was cleaned
+with `--discard`.
+
+**Census.** Suite 974 passed / 0 failed / 1 ignored over 64 `test result:` lines (`streaming`
+12 -> 13, integration 442 -> 443, `running N tests` sum 975); citations 123 in 17 live documents,
+86 distinct spans, 0 findings; names 392 qualified / 1472 bare, 36 sheltered, 10 other-crate, 1
+proposal; evidence 36 documents, 0 findings; counts 6 documents, 0 findings; govtests 219 + 98 =
+317; harness 45 PASS / 0 FAIL; validate exit 1 with exactly its four pinned findings. Six live
+documents carried the old totals and were updated: the root README's evidence sentence, the
+framework README's suite sentence and split, the matrix's evidence line and integration row, the
+baseline's header, per-target row (`streaming` 13), total row and the track range it points at,
+the readiness report's fifty-eighth reading (the fifty-seventh reworded to "across the same 30
+targets" so exactly one live sentence matches its pin), and OWNER_VISION's measured paragraph
+(975 = 974 plus the ignored test). The matrix's older dated breakdown that still prints `streaming`
+11, and the report's earlier readings, stay as dated records.
+
+**The team.** The review was first started with `--engine qoder` and failed at exit 42: the
+installed Qoder CLI build refuses headless SDK worker sessions. `doctor --probe` reports WORKER
+FAILED for qoder and WORKER OK for opencode (9 s), and the dispatcher's default order already
+picks opencode first, so no configuration changed; the failed job's worktree was cleaned with
+`--discard` and the review was re-started on opencode. This is the first round where the team's
+engine selection - not its model fallback - decided whether a job could run, and the probe, not
+the presence check, is what named the working engine.
+
+**Gates (2026-11-13).** Ladders M and N ran back to back with no edit between them, nine green
+each, with `validate` at exit 1 carrying exactly its four pinned findings.
+
+## Track 202 - The starter's policy writes continuous team use into the text a project receives (2026-11-13)
+
+**Problem and scope.** Track 200's register section said the continuous-team policy included
+"worker output as evidence, never authority", and named `doctor` and `status` as the first step.
+The installed text carried neither statement: it started with `doctor` and no probe, and the
+evidence rule existed only in the register. A project reading `SYSTEM_PROMPT.md` alone could start
+a job on an engine the last probe refused, and could read a worker's exit 0 as success.
+
+**The policy.** Three project-neutral texts in the starter's bootstrap changed. The `Parallel
+Work` section of the system prompt now opens the session with `doctor --probe`, then `status`,
+then `agent-team/HANDOFF.md`, and says to re-probe after a CLI update; "Route every stage" maps
+discovery, measurement, implementation and review to worker jobs, a deterministic check to
+`routines`, and a decision to the lead or a `consult`; the lead runs the check itself, not only
+the diff; and a worker's exit code is not success - its message is evidence, never authority. The
+`AGENTS.md` template's one-line pointer became a block naming the default path, the startup
+sequence, the three-job bound, the separate review and the evidence rule. The team README gained
+a probe-first bullet and an exit-code bullet under "Working as the lead". The four sentences and
+the ladder limit Track 200 pinned are unchanged, and the starter README gained a "Policy: the
+team is the default path" section with the four-way routing table.
+
+**The pin.** `TEAM_RULES` in `test_system_prompt_policy.py` gains "doctor --probe", "Route every
+stage", "run the check yourself" and "never authority"; the test already requires every rule to be
+in the installing template and in the file `init` writes.
+
+**Proof.** The starter's own team tests pass (98), and the governance suite passes (219). A fresh
+tree initialised by the starter's copy installs the prompt with the three new rule lines and the
+AGENTS block. Running the starter's `init` on this repository reported `Agent team already
+complete` and `Governance repaired`, kept every existing file byte for byte, and regenerated only
+`PROJECT_MAP.md`, which is the tool's documented behaviour. The starter's bootstrap and
+`.project-governance/tools/project_governance_bootstrap.py` remain byte-identical (sha
+`527268bff421666001d3d6bf538548d0d8d3588bdd1b97929bdfae94c44b20e7`).
+
+**Census.** No framework source or test changed, so 974 / 0 / 1 stands; govtests stays at 219 + 98
+= 317 because the new assertions join an existing test; every other figure is the run Track 201
+records.
+
+**Gates (2026-11-13).** Ladders M and N cover both tracks: back to back with no edit between them,
+nine green each, with `validate` at exit 1 carrying exactly its four pinned findings.
+
+## Track 203 - The close-path drain releases a silent peer on its own quiet window (2026-11-13)
+
+**Problem and scope.** Track 199's independent review left one residual open (R1): the
+post-response discard after a close-marked HTTP/1.1 answer was bounded only by
+`limits.read_timeout` - 5 s by default, and the knob a deployment raises for slow uploads - so a
+peer that stopped sending after its request pinned one task and its fixed 8 KiB read buffer for
+the whole session deadline. The connection had already been counted complete before the drain, so
+the connection limit no longer capped that class. R1 asked for a measurement against late tails
+before any change; this track made its red test that measurement.
+
+**Red first.** `a_close_drain_releases_a_silent_peer_before_the_read_timeout`
+(`framework/tests/tests/http_e2e.rs:3522`) sends a `Connection: close` GET and then says nothing
+for 1.5 s; on the unchanged tree it failed three runs out of three, because the writes after that
+gap were still accepted and the socket was still the drain's - the wait was the 5 s
+`read_timeout`.
+
+**The fix.** `discard_after_close` (`framework/aether/src/app.rs:4467`) now nests a per-pass
+`tokio::time::timeout(CLOSE_DRAIN_QUIET, stream.read(temp_buf))` inside the existing outer
+`read_timeout` bound, and breaks on EOF, on an error or on the quiet window. The total is still
+the session deadline, so a peer that keeps sending is bounded exactly as before. `CLOSE_DRAIN_QUIET`
+(`app.rs:4457`) is one second - RFC 6298's initial RTO - and its doc states what that buys and
+what it does not: a tail still in flight is read long before the window expires, while a segment
+lost after the FIN is retransmitted no sooner than that same second, at the window's edge.
+
+**The second probe.** `a_close_drain_absorbs_a_tail_inside_its_window` (`http_e2e.rs:3471`)
+writes one byte 300 ms after the request and another 100 ms later, then reads to the end and
+requires the `200` and its body, so a window short enough to cut a paced tail is red. It is the
+other side of the same constant, and the two probes bracket the value between roughly 400 ms and
+1.5 s.
+
+**The review's second finding.** The sentence this track added to `refuse_over_budget`'s doc
+claimed each pass waited the discard's quiet window, but that function had its own
+`read_timeout`-only loop. Fixed at the cause rather than in the prose: the refusal now calls the
+same `discard_after_close` (`app.rs:4558`), so the refusal path loses eight lines of duplicate
+loop and the silent-peer class is closed there too. Its delivery tests are unchanged and green.
+
+**Sensitivity.** Three mutants, each written by atomic replacement from the fixed file's byte
+backup (sha `6d43a0ff...`) with a restore and a sha re-check between runs. `no_quiet` - the inner
+timeout removed, which is the pre-fix wait - is RED at the lower probe only, and its message names
+the measured shape: both writes returned `Ok(())` and the read returned `Ok(Ok(0))`, the FIN,
+instead of a socket error. `tiny_grace` - the constant at 100 ms - is RED at the upper probe only,
+at its second write. `no_drain` - the discard body removed - is RED at three tests: the 413
+delivery, the Track 199 buffered-close pin and the upper probe; the lower probe and
+`error_responses_survive_unread_pipelined_bytes` stayed green, which is why the probes are claimed
+as a pair.
+
+**Independent review (2026-11-13).** Job `20261113-172023-681f0b` (opencode, seeded from this
+tree, read-only, no file changed) returned SHOULD-FIX on three points. (1) The constant's doc
+claimed a single lost tail segment "still arrives inside the window": the RTO is the sender's
+retransmit timer, so a retransmission arrives at RTO plus a round trip, measured from an instant
+unrelated to the pass - the claim was reworded to the measured shape. (2) The added
+`refuse_over_budget` sentence described a bound the function did not have - fixed by unifying the
+paths. (3) The lower probe's observable was purely negative and would also hold for a tree that
+closed at once, so the test now reads and checks the answer before the late write and then
+requires a socket error; re-proved green on the fixed tree and RED on `no_quiet`. Four
+observations were recorded rather than fixed, each pre-existing and outside this change: the
+WebSocket-503 rejection (`app.rs:3044`) and `answer_receive_timeout` (`app.rs:4502`) still close
+without a drain; `stream.shutdown()` carries no deadline on any close path, so a TLS
+`close_notify` to a peer that has stopped reading can pend - the same post-completion hold, one
+line earlier than the window this track adds; and the outer `read_timeout` is only observed while
+the read is pending, so a peer that keeps the receive queue non-empty can overrun it marginally,
+exactly as before.
+
+**Evidence and limits.** Windows only, a loopback client, sleeps of 300/100 ms and 1500 ms
+against a one-second window; no benchmark ran and nothing here is a performance number. That the
+refusal's new quiet window releases a silent refused peer is not directly tested - the two probes
+pin the shared function, and the 413 delivery test is the one that fails without the drain.
+
+**Census.** Suite 976 passed / 0 failed / 1 ignored over 64 `test result:` lines (http_e2e 106,
+integration 445 across 30 targets, unit 510 over 19 runs, doc 21 over 15 doc runs; running sum
+977); citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 392 qualified /
+1472 bare (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0 findings; counts 6
+documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1 with
+exactly its four pinned findings. `app.rs` is 5,611 lines (sha
+`6d43a0ffacd701dc82180f49bad4f937eda56a768b532db52607594bca878491`), `http_e2e.rs` 5,962 (sha
+`006530870499c21ab2214dbf205d1aabb7ef0506cd58f0abe426527289ccdc2c`).
+
+**Gates (2026-11-13).** Ladder A ran after the fix and before the review: fmt, clippy, tests,
+evidence, counts, harness and validate green, `cite` red on four moved spans (`app.rs:4499` to
+4500, `4550` to 4551, `http_e2e.rs:5496` to 5502, `5532` to 5538) and `govtests` red as its
+cascade. Each was rebased at its cause, in the two documents and in the checker's own pins, and
+both went green. Ladder B then ran nine green on the final tree. Ladders C and D then ran back
+to back with no edit between them, after this record went in, and both carried the census above:
+nine green apiece, `validate` at exit 1 with only its four pinned findings.
+
+## Track 204 - Every answer written before a close now survives the bytes the client already sent (2026-11-13)
+
+**Problem and scope.** Track 203's review recorded the two close paths still writing and closing
+without a drain - the WebSocket-503 rejection and `answer_receive_timeout` - and this track asked
+the same question of every other refusal that writes an answer and then closes. Four sites answered
+"no drain": the shed-admission `503` on the discriminator path, the WebSocket memory re-price `503`,
+the parse-error `400`/`413`/`417`/`431` answer in the buffered loop, and the `408` receive-timeout
+answer. On Windows a close over unread received bytes makes the peer lose the answer it was already
+written (`os error 10053`), so on each of those paths the client saw a reset instead of a decision
+the server had made. Each needed a red-first probe before any change, per the 2026-10-26 rule that
+Track 70 established.
+
+**Red first.** Four wire tests, one per path, each in `framework/tests/tests/`: a `431` for a head
+that is still arriving (`http_e2e.rs:3567`), a `408` for a receive budget that expires mid-upload
+(`http_e2e.rs:3620`), a shed `503` (`scheduling.rs:1427`) and a WebSocket `503` refused by the
+memory budget (`scheduling.rs:1478`). All four were red 3/3 on the unchanged tree. The client shape
+mattered and was measured: a probe whose reader is already in `read_to_end` wins the race often
+enough to be flaky - the WebSocket probe was red 7/10 with a concurrent reader and 10/10 once it
+wrote, waited 200 ms, and only then read - so all four use that write-then-wait shape. The `408`
+probe is forced by the parser rather than chosen: a declared `Content-Length` above
+`max_body_bytes` is refused `413` when the head is parsed, so the ceiling is raised to 64 MiB and the
+declared length kept at 16 MB, then sent as 244 paced 64 KiB chunks so the transfer is still in
+flight at a 300 ms receive budget.
+
+**The fix.** `discard_after_close` (`app.rs:4523`) now takes the budget as an argument and reads
+through `S: AsyncRead + Unpin`, so the raw `TcpStream` of the admission path shares the helper with
+the established transport. Every site keeps the order the Track 199/203 work established: write the
+answer, `shutdown()` for a FIN, then discard what the peer already queued, all inside the same
+one-second quiet window under a total bound. Three sites pass `read_timeout`, matching the receive
+loop's own bound; the shed-admission drain passes `read_timeout.min(SHED_CLASSIFY_GRACE)` because
+that class of task is uncapped by the scheduler and has to stay cheap (`app.rs:2586`). The `408`
+answer moved its drain inside `answer_receive_timeout` (`app.rs:4566`), so both callers - the parser
+noticing the budget passed and the read itself timing out - share one answer.
+
+**Sensitivity.** Each drain was then removed on its own, from the fixed file restored byte-for-byte
+from a sha-checked backup after every run, and each mutant was red 3/3 at only its own probe; the
+other three probes stayed green, which is what makes the four fixes separately load-bearing rather
+than one shared change.
+
+**Evidence and limits.** Windows only, a loopback client, a 200 ms wait and a 300 ms receive budget;
+the probe counts the body bytes the client had written when the answer was lost (1,310,720 in the
+`408` run) and no benchmark ran. The discard bound on the admission path is argued from the
+uncapped-task cost, not measured; no test samples task lifetime.
+
+**Census.** Suite 980 passed / 0 failed / 1 ignored over 64 `test result:` lines (http_e2e 108,
+scheduling 24, integration 449 across 30 targets, unit 510 over 19 runs, doc 21 over 15 doc runs;
+running sum 981); citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 392
+qualified / 1472 bare (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0
+findings; counts 6 documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL;
+validate exit 1 with exactly its four pinned findings. `app.rs` is 5,675 lines (sha
+`5149469808d38042dcabf2708fc9f71fc310966acb0c46b01ddf5c8232e55882`), `http_e2e.rs` 6,077 (sha
+`aa64bb95036ead91ddc43152445e1c01646c1d95bd73d973ecd91a1c2510a7f6`), `scheduling.rs` 1,527 (sha
+`b36e09a7ce0d302aaef9057d22619724a222605b490562c2a31059b02e11e696`).
+
+**Gates (2026-11-13).** Ladder A ran on the fixed tree: fmt, tests, evidence, harness and validate
+green; `clippy` red on one `field_reassign_with_default` in the new `408` probe (fixed with a
+struct literal), `cite` red on 27 moved spans across six documents, `counts` red on 27 findings
+(the new totals and two per-target counts), and `govtests` red as the cascade of those two. Each
+moved span was re-derived against the code by both ends - `2652-2864` to `2664-2880`, `3155-3159`
+to `3185-3189`, `3235` to `3271`, `4500` to `4563`, `4551` to `4615`, and the rest - and the same
+coordinates were moved in `cite_check.py`'s `PINS` table, remembering the recorded lesson that a
+moved span needs both ends updated. The count sentences were re-derived from this run's log
+(980 / 981, 449 integration, http_e2e 108, scheduling 24, the matrix delta 506), which needed the
+fifty-ninth reading de-pinned ("across the same 30 targets", "that one ignored test") so the
+sixtieth could be the one the pins read.
+
+**Gates, second reading (2026-11-13).** Ladders E and F then ran back to back with no edit between
+them on the final tree, nine green each, `validate` at exit 1 with only its four pinned findings.
+Ladder G followed this sentence, which is the only edit since F: the record is a dated snapshot and
+moves no gate input, and it reproduced the same nine green and the same census.
+
+## Track 205 - Every established-transport close now has a deadline, including the TLS `close_notify` (2026-11-13)
+
+**Problem and scope.** Track 204's review recorded the last close path with no deadline: every
+`stream.shutdown()` on an established transport. On a plaintext socket that call cannot wait -
+`TcpStream::poll_shutdown` is one `shutdown(Write)` syscall that queues the FIN behind the bytes
+the kernel already accepted and returns. On TLS it is a write: tokio-rustls sends `close_notify`
+through the socket's `poll_write`, so a peer that has stopped reading leaves the future pending
+once the send buffer is full, and the connection task and its permit stay held for as long as the
+peer stays silent. Measured deterministically on this tree: a real TLS pair (rcgen CA and leaf), a
+client socket with a 4 KiB receive buffer that never reads after the handshake, filled with 8 KiB
+writes under 300 ms timeouts until one did not finish - the socket accepted 128 KiB (131,072
+bytes) - and `shutdown()` had not completed 2 s later.
+
+**Fix.** `Stream::shutdown_within(deadline)` bounds only the TLS arm with `tokio::time::timeout`;
+the plain arm stays the single syscall. All twelve established-transport close sites in the
+serving loop call it with the same `write_timeout` the response write already uses
+(`max_response_time`, 10 s by default), so no constant was added. The WebSocket going-away close
+writes a 1001 frame and then a FIN; when `WebSocketLimits::write_timeout` is `Some`, that FIN gets
+the same interval. One FIN stays unbounded and says why: the shed-admission path still holds a raw
+`TcpStream` at that point, whose shutdown is a syscall that cannot pend.
+
+**Sensitivity.** Three mutants, each restored byte-for-byte from a sha-checked backup after the
+run. (A) the helper's TLS arm awaits with no timeout: only
+`a_bounded_tls_shutdown_gives_up_on_a_peer_that_is_not_reading` goes red. (B) the helper gives up
+without waiting for the alert: only
+`a_bounded_tls_shutdown_delivers_the_close_notify_when_the_peer_is_reading` goes red - a peer that
+is reading still has to receive the `close_notify`. (C) the going-away FIN drops its timeout: only
+`a_peer_that_takes_no_bytes_cannot_hold_the_going_away_close_open` goes red. The third transport
+test, `a_tls_shutdown_pends_while_the_peer_is_not_reading`, pins the mechanism itself, so it is
+the one a tree that could not reproduce the pend would fail.
+
+**Evidence and limits.** Windows only, loopback, a 4 KiB client receive window, 300 ms fill
+timeouts and a 2 s observation; no benchmark ran and nothing here is a performance number. The
+extra cost of the timeout wrapper on a TLS close is not measured, and that the plain and
+shed-admission FINs cannot pend is argued from the syscall each makes, not sampled.
+
+**Census.** Suite 984 passed / 0 failed / 1 ignored over 64 `test result:` lines (http_e2e 108,
+scheduling 24, integration 449 across 30 targets, unit 514 over 19 runs, doc 21 over 15 doc runs;
+running sum 985); citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 393
+qualified / 1476 bare (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0
+findings; counts 6 documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL;
+validate exit 1 with exactly its four pinned findings. `app.rs` is 5,678 lines (sha
+`dba2af0ac09ddd7af04dac02e88a2af31c821710b76e7edd780f54e0d2b1b2ab`), `transport.rs` 646 (sha
+`e9e006d0057212654990a7235df38805832765e7ebf0be7d7155dfd8efdb816c`), `connection.rs` 1,240 (sha
+`b8dd965406db7f54ba13e44702eb4edbcb663240d596ac069fe26feae5fb9816`).
+
+**Gates (2026-11-13).** Ladder A ran on this tree: fmt, clippy, tests, cite, evidence, counts,
+govtests, harness and validate green, `validate` at exit 1 with only its four pinned findings.
+Ladder B then ran back to back with A, no edit between them, and reproduced the same nine green
+and the same census. Ladder C followed this sentence, which is the only edit since B - the record is a dated
+snapshot and moves no gate input - and ladder D re-ran the same tree after C: both carried
+the same nine green, `validate` at exit 1 with only its four pinned findings.
+
+## Track 206 - The close contract the 203-205 fixes installed, probed on a live TLS listener and pinned (2026-11-13)
+
+**Problem and scope.** Tracks 203-205 bounded and drained every close path, and each test they
+added pins one mechanism where it fires. None answered the question a client actually asks: can it
+tell a complete response from a truncated one, and does a peer that stops reading cost the server a
+bounded interval rather than a task? This track answers that with hostile-peer probes against a
+real TLS listener and then pins what the probes verified. The probe was a scratch crate in
+`C:/tmp/t206-probe` depending on this tree: an rcgen CA and leaf for `localhost`, `workers = 2`, a
+configurable `max_response_time`, `/health`, and `/big` answering 32 MiB of `x`. The clients were
+Python `ssl` sockets with `suppress_ragged_eofs=False`, a `set_recv_buffer_size(4096)` window on
+the stalled one, and `netstat -ano` rows to see the server side of each connection. No production
+code changed: every observation matched what the earlier tracks installed.
+
+**Probe observations.** Windows, loopback, one box:
+- A completed HTTP/1 response over TLS ended with a clean `close_notify` - the client's read
+  returned EOF, not a ragged one (rustls reports truncation as `UnexpectedEof: peer closed
+  connection without sending TLS close_notify`; Python raises `SSLEOFError`). A 32 MiB body under
+  a 30 s budget arrived complete at 33,554,605 bytes and closed the same way.
+- A client with a 4 KiB receive window that never read after its request absorbed 131,072 bytes
+  (128 KiB) and was released 1.52 s into a 2 s `max_response_time`: the server-side `netstat` row
+  disappeared while the client-side row stayed ESTABLISHED, which is the peer's own socket and not
+  evidence against the release.
+- While that peer was stalled, a second client was answered 200 on the same listener.
+- An abortive RST mid-response left the listener healthy and reclaimed the slot.
+- The same 32 MiB body under the 2 s budget was cut at 13,434,880 bytes and the client saw a ragged
+  EOF rather than a clean close: a budget consequence, not a defect, and the truncation signal the
+  protocol is supposed to give.
+
+**Tests added.** Two `tls_e2e` tests (13 -> 15) and two helpers: `client_config`, so the connector
+is built once and can be handed a receive window, and `tls_connect_with_window`, which sets
+`set_recv_buffer_size` on a `TcpSocket` before connecting.
+`a_complete_response_over_tls_ends_with_close_notify` asserts 200 and `pong`, then requires a
+second read to return 0 within 2 s - a truncated record would surface as an error instead.
+`a_peer_that_stops_reading_is_released_within_the_write_budget` sends `/big` (64 MiB) from a 4 KiB
+window, proves a second client is answered while the first is stalled, and then awaits
+`server.stop()`: the graceful drain joins the connection tasks and the harness panics after 10 s,
+so that call only returns once the write path gave the stalled peer up. The body must outgrow
+loopback's buffering (8 MiB fit with no reader; 64 MiB does not), and the release is observed
+through the drain rather than by reading the socket, because reading lets the writer make progress
+and hides the defect; both reasons are in the test's doc comment.
+
+**Documentation.** `AetherConfig::max_response_time` was public with no doc comment, and the API
+reference printed only `// 10s`. It now states what the number covers: on HTTP/1 a buffered
+response - head and body - is one write under one deadline (app.rs:4331-4343), a streamed response
+takes the budget per chunk, on HTTP/2 the deadline renews as the peer consumes payload at a
+minimum-progress floor, and the close handshake is bounded by the same number. The probe's 2 s
+truncation at 13,434,880 bytes is the evidence that the first sentence is not theory.
+
+**Sensitivity.** Three mutants, each reverted from a sha-checked copy and the hashes re-verified
+afterwards (`app.rs` `dba2af0ac09ddd7af04dac02e88a2af31c821710b76e7edd780f54e0d2b1b2ab`,
+`transport.rs` `e9e006d0057212654990a7235df38805832765e7ebf0be7d7155dfd8efdb816c`). (A) the
+`tokio::time::timeout` around the response write removed: the stalled-reader test goes red after
+10.22 s with the harness's "server did not finish graceful shutdown within 10s". (B)
+`write_timeout` set to `max_response_time + 3600 s`: red after 10.07 s - the test measures the
+bound, not the particular number. (C) `Stream::Tls(_) => true` in `shutdown_within`: the
+close_notify test goes red in 1.02 s with rustls's "peer closed connection without sending TLS
+close_notify", and the existing 408 test goes red with it, because that refusal now shares the
+helper - recorded, not "fixed". On the restored tree both new tests are green (0.73 s and 1.02 s,
+the target 15/15 in 6.02 s).
+
+**Evidence and limits.** Windows loopback only, a 4 KiB client receive window, and the probe lived
+in scratch (`C:/tmp/t206-probe`, deleted after the track); what it observed is recorded above and
+every behaviour it produced is now a checked-in test. No benchmark ran and nothing here is a
+performance number. The fraction of the budget a release consumes is not observable from the
+client, and the tests pin the bound, not how often a real deployment spends it.
+
+**Census.** Suite 986 passed / 0 failed / 1 ignored over 64 `test result:` lines (http_e2e 108,
+scheduling 24, integration 451 across 30 targets, unit 514 over 19 runs, doc 21 over 15 doc runs;
+running sum 987); citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 393
+qualified / 1477 bare (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0
+findings; counts 6 documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL;
+validate exit 1 with exactly its four pinned findings. `config.rs` is 251 lines (sha
+`44e2031bc18d27542c7a6fb8b99dcdbc006b8ecd7670ebe3c83600b680e8849b`), `tls_e2e.rs` 926 lines (sha
+`cb55ce5f17da1c8893412db4889bfd3b4c292562d5a063b2bfe065254530bb7b`).
+
+**Gates (2026-11-13).** The first ladder on this tree failed `counts` and `govtests` on five
+findings, all in this track's own document edits: the bare-name figure had moved 1476 -> 1477 in
+three documents, two current-tense counts still held the track-205 reading (integration 449, passed
+984), and the newest reading duplicated the older one's cross-check wording so a one-sentence pin
+matched twice. The fix reworded the older reading into the historical form and moved every
+current-tense figure to this run's. Two ladders then ran back to back on the changed tree with no
+edit between them and reproduced the same nine green - fmt, clippy, tests, cite, evidence, counts,
+govtests, harness and validate - with `validate` at exit 1 carrying only its four pinned findings,
+and the same census.
+
+
+## Track 207 - The multipart body parser joins the fuzz campaign, and the coverage is shown to bite (2026-11-13)
+
+**Problem and scope.** The in-repo campaign drove every byte-parsing entry point except one:
+`multipart/form-data`. Track 130's adjacent-delimiter panic was found by reading the parser, not by
+a gate, and since then nothing had replayed mutated multipart bodies against it. This track extends
+`aether-fuzz::exercise` to both multipart entry points, commits seeds that carry the shapes the
+parser's own history produced, and proves the new coverage is load-bearing rather than nominal. No
+production code changed: a full re-read of `multipart.rs`'s delimiter and parameter paths found no
+defect, so the deliverable is coverage, and the record says so instead of inventing a fix.
+
+**Implementation.** `exercise` is now a thin wrapper over a new `exercise_with_outcome`, which
+returns the old hash plus a `MultipartOutcome` so a test can assert what the branch actually parsed
+instead of only that nothing panicked. `exercise_multipart` recovers the boundary from the body's own
+opening delimiter line (strip `--`, cut at CR/LF, strip trailing space/tab, refuse empty, longer than
+`MAX_BOUNDARY_LEN`, or any CR/LF/NUL/byte >= 0x80), so a mutated but still well-formed form keeps
+reaching the part loop instead of failing the same content-type check every time; a body with no
+recoverable line gets a derived ASCII boundary that cannot occur in it. Both entry points then run on
+the same bytes: `parse_with_boundary`, and `parse` through a synthesized
+`multipart/form-data; boundary="..."` header built by `quote_parameter`, so the quoted-string
+parameter path is exercised too. `mix_multipart` folds the boundary's origin and length, the deep
+parse's part count or error code, and the content-type entry's own result into the campaign hash;
+the four branch tests prove that fold is injective over part count and refusal kind. The oracle
+asserts, for any input: consumed bytes never exceed the input; a part list never exceeds `MAX_PARTS`
+or `MAX_PART_HEADERS`; no part reports an empty name and no header an empty name; and the track-130
+multi-byte parameter (`name="x\é"`) parses and then stops at the empty body with
+`MalformedBody` - the regression is now driven from the parameter path on every input rather than
+assumed. A pointer-containment oracle was considered and dropped: safe Rust's borrow type already
+carries it, so it would have been a vacuous assertion.
+
+**Tests added.** Four `aether-fuzz` tests (4 -> 8):
+`the_boundary_is_recovered_from_the_body_only_when_it_can_be`;
+`the_multipart_branch_reaches_the_part_loop`, which asserts a two-part body yields `deep == Ok(2)`
+and `content_type == Ok(2)` and that a GET body yields `MalformedBody` with no recovered boundary;
+`an_empty_name_is_refused_rather_than_reported_as_present`; and
+`the_multipart_outcome_feeds_the_campaign_hash`. The first draft of the empty-name test asserted a
+successful parse with the part dropped and panicked instead: the parser refuses `name=""` with
+`InvalidContentDisposition` rather than dropping the part, so the test became a refusal pin and seed
+17 an empty-name body - recorded because it changed what the oracle claims.
+
+**Seeds.** Five committed seeds, 12 -> 17 under `fuzz/corpus/http_parse/`: `13-multipart-form` (199
+bytes, boundary `aetherform1`, two parts), `14-multipart-adjacent-delimiters`
+(`--b\r\n--b--\r\n`, the shape that kills a clamp-removal mutant), `15-multipart-escaped-filename`
+(94 bytes, `filename="a\é"` with a two-byte UTF-8 escape and a `--bX` lookalike payload),
+`16-multipart-truncated` (no closing delimiter) and `17-multipart-empty-name`.
+
+**Sensitivity.** Two mutants, each reverted afterwards; `git status` shows `multipart.rs` unmodified
+at sha `b4f388971a60136a1276e614f87499ffd5e3bc397bcf9f0296472fb9fa690aca`. (A) removing the track-130
+clamp (`next.delimiter_start.max(cursor)`, `multipart.rs:117`) makes seed 14 panic at seed replay
+with `slice index starts at 5 but ends at 3`, exit 1, artifact saved - the artifact is exactly the
+seed that is now committed. (B) relaxing the empty-name guard (`multipart.rs:309`) makes the
+oracle's own assert fire at seed replay with `parse_with_boundary: an empty part name was reported
+as present`, exit 1. Both are caught before a single mutation runs, which is the point of committing
+the shapes.
+
+**Campaign.** Release, 2026-11-13, seed 20261113: **6 000 640 executions in 120.042 s** (49 988/s),
+corpus grown from 17 seeds to 2 600 inputs, 2 600 outcome buckets, **0 crashes**. Seed 9001, 60 s:
+**3 391 488 executions in 60.062 s** (56 467/s), corpus 17 -> 2 496, 2 496 buckets, 0 crashes. The
+rate is under half the 2026-10-30 run's 134 069/s because the multipart passes scan the same body
+three times; that is the price of the coverage, stated as a rate, not as a performance claim.
+
+**Documentation.** The matrix's fuzz row now names multipart, both entry points, the 17 seeds, both
+runs and why the rate moved; `framework/README.md` carries the same figures in one sentence; and
+every current-tense suite figure in the six counted documents moved to this run's - unit 514 -> 518,
+passed 986 -> 990, the matrix delta 512 -> 516, the name counts 393/1477 -> 395/1480. The span
+`AETHER_CORE_CAPABILITIES.md` cites as "the fuzz oracle" moved `lib.rs:86 -> :99` when the wrapper
+was inserted; the citation and `cite_check.py`'s PINS entry were re-derived together.
+
+**Evidence and limits.** Windows only. No `cargo-fuzz`, no sanitizer and no coverage instrumentation:
+the buckets hash parse outcomes, not edges, so memory-unsafety still needs ASan on a Linux host. The
+oracle cannot see a defect that yields a plausible-looking part list; what it pins is that no input
+panics and that the listed invariants hold. The campaign's wall-clock rate fell as described; no
+throughput, latency, CPU or memory figure was measured or claimed here.
+
+**Census.** Suite 990 passed / 0 failed / 1 ignored over 64 `test result:` lines (unit 518 over 19
+runs - `aether-fuzz` 4 -> 8, integration 451 across 30 targets, doc 21 over 15 doc runs; running sum
+991); citations 123 in 17 live documents, 86 distinct spans, 0 findings, names 395 qualified / 1480
+bare (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents, 0 findings; counts 6
+documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1 with
+exactly its four pinned findings. `fuzz/src/lib.rs` is 765 lines (sha
+`114267a568e668e8935b4d92caedd60c44f57c6a32b2aa994753e6b8525d177f`), `multipart.rs` 788 lines and
+unmodified.
+
+**Gates (2026-11-13).** The first ladder failed three gates, all on this track's own document edits:
+`cite` on one finding (the fuzz-oracle span had moved from `lib.rs:86` to `:99`), `counts` on 24
+findings across six documents (every current-tense suite and name figure still held the track-206
+reading, and the matrix delta still derived 986 from 474), and `govtests` on the two `test_cite_check`
+and one `test_count_check` repository tests that re-read those same documents. The fix re-derived
+every figure from `tests.log`, `cite.log` and the name pass, reworded the sixty-second PRR reading
+into the historical form so only one paragraph matches the cross-check pin, and moved the citation
+with its PINS entry. Two ladders then ran back to back on the changed tree with no edit between them
+and reproduced the same nine green - fmt, clippy, tests, cite, evidence, counts, govtests, harness and
+validate - with `validate` at exit 1 carrying only its four pinned findings, and the same census.
+
+## Track 208 - Nine documents lose their dead anchors and their mis-worded Arabic, and nothing else moves (2026-11-13)
+
+**Problem and scope.** Two defect classes had accumulated in the prose: a table-of-contents entry that
+links to a heading slug the document does not have, and Arabic wording that misreads (a wrong dual, a
+Persian letterform, an English noun left inside Arabic prose, a "table" that was a dining table). The
+work was dispatched as a background job through the agent team (`opencode`, job
+`20261113-203835-7a8d0b`, isolated worktree seeded from this tree at `baseTree`
+`91bebc934a1af691443cb36f2d7ec9feec365cda`) and its diff was reviewed hunk by hunk before anything
+was applied.
+
+**What was applied.** Eight documents, no number, count sentence, test name, code path or
+`file.rs:line` citation touched:
+
+- **Dead anchors, 14 of them in three tables of contents.** `docs/00_framework_specification_ar.md`
+  entry 8 pointed at `#8-...-cors-ترويسات-الأمان-وتتبع-الطلبات` where the heading is
+  `## 8. منظومة البرمجيات الوسيطة (Middleware)`; `docs/00_framework_specification_en.md` entry 8
+  pointed at `#8-middleware-subsystems-cors-security-headers-tracing-logger` where the heading is
+  `## 8. Middleware Subsystems`; and `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md` had 12 of
+  its 17 entries dead because headings carry backticked names (`AetherApp`, `RequestArena`, ...) and
+  the real slugs are longer. That document's table was also short of two sections: entry 16 was
+  labelled "production blueprint" but pointed at §18, while §16 (template engines) and §19 (HTTP/2)
+  had no entry at all, so the table now runs 1-19 with 16 = template engines, 17 = production
+  blueprint, 18 = TLS, 19 = HTTP/2. All 19 targets resolve against the headings as they now stand,
+  checked by a script over the same slug rule GitHub uses.
+- **Wording, ten places in `FULL_FRAMEWORK_DOCUMENTATION_AR.md`.** `تبعتي` -> `تبعيّتَي` (the
+  sentence continues with `مصادرهما`); `والبایتات` -> `والبايتات` (the repository's only Persian yeh
+  U+06CC inside an Arabic word); `التعطيل compression غير مدعوم` -> `الضغط (permessage-deflate) غير
+  مدعوم` (an English common noun left in Arabic prose, and the sentence now states what
+  `framework/README.md` and `websocket/src/lib.rs` state); `الوسطاء المُنشأ` -> `الوسيط المُنشأ`;
+  `المائدة` -> `المجموعة` twice (`TlsCertSet` is a set, not a dining table); `البادية` -> `البادئة`
+  twice (the connection preface, matching `بادئة HTTP/2` later in the same section); `يستفرّط` ->
+  `ويُصرِّف` (the same sentence speaks of `ميزانية التصريف`); `مُخمَّد` -> `مُخزَّن`.
+- **Wording, nine places in seven small documents.** `أصناف العدّاد` -> `أصناف التعداد` (the
+  `AetherError` variants are an enum, not a counter); `كلا الترويستين` -> `كلا الترويسَتين`; `كلها
+  يتفويض` -> `كلها تُفوِّض`; `بين 6 إلى 25` -> `بين 6 و25`; `الوسيطة` before `true` -> `القيمة` before `true`
+  (the argument of `enable_request_logging` is not a middleware); `جسم التدفقة المتوقفة` ->
+  `جسم التدفّق المتوقف`; `100 تدفقة` -> `100 تدفّق`.
+
+**What the lead changed in the worker's own report.** The report claimed "13 of the 17 TOC anchors
+did not resolve" in `FULL_FRAMEWORK_DOCUMENTATION_AR.md`; the resolver finds 12 (entries 3-9, 11, 12,
+14, 15 and 16, with 10 and 13 already correct). The number was corrected in
+`.project-governance/notes/2026-11-13-doc-language-report.md` before the file was kept, because a
+record's number has to be the one a reader can reproduce. The worker also normalized
+`docs/06_middleware_and_performance.md` from CRLF to LF in its worktree; those two edits were applied
+on the CRLF file instead, and the file still carries 43 CRLF line endings.
+
+**Found, deliberately not fixed.** Each of these is a number or a claim, not a wording defect, and
+each needs its own re-derivation rather than an edit inside a language pass:
+`framework/README.md:68-70` presents "73 checked-in raw-socket end-to-end tests ... and 49 HTTP/2 wire
+tests ... on 2026-10-30" in the present tense; re-running the same `grep -c` command on 2026-11-13
+counts **108** and **90**, and the same recount gives `tls_e2e` 15 and `extensions_e2e` 8 (the
+file printed 12 and 8, so its TLS figure was stale too; corrected in track 209). `framework/docs/DEPLOYMENT.md:150` and
+`framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md:1065` say 25 TLS unit tests where
+`grep -c '#[test]' framework/aether/src/tls.rs` returns **26** and `FEATURE_COMPLETENESS_MATRIX.md`
+counts 26 (the extra one pins that the derived `Debug` renders no private-key bytes). The matrix's
+per-file breakdown paragraph at `:159-164` reads `app.rs` 21, `transport.rs` 3 and `http2.rs` 15
+against the baseline table's 31, 6 and 17, and the table's TLS row printed 12 wire tests where
+`tls_e2e.rs` holds 15. `docs/06_middleware_and_performance.md`'s
+`~1,635 RPS` and `~10ms`, `docs/10_competitive_engineering_report_ar.md`'s comparison table, the
+"100,000 idle sockets in <45 MB" claim in `AETHER_CORE_CAPABILITIES.md:59` and
+`GETTING_STARTED_AR.md:407`, and `FEATURE_COMPLETENESS_MATRIX.md:213`'s "every row of §11's table"
+(no document named) all stand as written. The next track starts from the three numbers above, each
+already re-derived, and updates them with their pins.
+
+**Evidence and limits.** A documentation pass: no production code, no test and no gate script was
+touched, and no performance figure was measured or claimed. The anchor check is a local script using
+GitHub's slug rule (lowercase, drop punctuation and markup, spaces to hyphens); it proves the 19
+targets of one table, and the two small tables were checked against their headings by hand. Rendering
+was not exercised in a browser, because these documents are read on GitHub and the slugs are the
+renderer's own rule. `cite_check.py` reports 123 citations in 17 live documents, 86 distinct spans,
+0 findings, and the name pass resolves 395 qualified and 1480 bare names - both unchanged, as the
+pass touched no code span.
+
+**Census.** Suite 990 passed / 0 failed / 1 ignored over 64 `test result:` lines (unit 518, integration
+451, doc 21; running sum 991); citations 123 / 17 / 86 / 0; evidence 36 documents, 0 findings;
+counts 6 documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1
+with exactly its four pinned findings. No test was added or removed, so every figure above is the
+track-207 reading.
+
+**Gates (2026-11-13).** Two nine-gate ladders ran back to back on the changed tree with no edit
+between them: nine green each, `validate` at exit 1 carrying only its four pinned findings.
+
+## Track 209 - Five stale test counts in three live documents are re-derived, and the name census is re-pinned (2026-11-13)
+
+**Problem and scope.** Track 208 found five counts that no longer described the tree and left them
+alone because each needed its own re-derivation rather than an edit inside a language pass. Every
+figure below was re-derived with the command the documents themselves name, on this tree, before
+any sentence was touched.
+
+**What was applied.**
+
+- **`framework/README.md:70-74`** described "73 checked-in raw-socket end-to-end tests ... 12 TLS wire
+  tests ... 49 HTTP/2 wire tests ... counted ... on 2026-10-30". The same command, `grep -c
+  '#\[\(tokio::\)\?test'` (open-ended because `transport.rs` and the wire targets also carry
+  `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`), now counts **108** in
+  `http_e2e.rs`, **15** in `tls_e2e.rs`, **8** in `extensions_e2e.rs` and **90** in `http2_e2e.rs`.
+  The line prints the four counts and says the command was re-run on 2026-11-13.
+- **`framework/docs/DEPLOYMENT.md:150` and `framework/docs/FULL_FRAMEWORK_DOCUMENTATION_AR.md:1065`**
+  said 25 unit and 15 wire TLS tests. `cargo test -p aether --lib -- --list` counts **26** in
+  `tls.rs` (15 of them revocation: six CRL, nine OCSP) and `tls_e2e.rs` declares **15**. The 26th is
+  the test that pins the derived `Debug` rendering no private-key bytes, and both sentences now say
+  so instead of leaving the count unexplained.
+- **The matrix's TLS row** (`FEATURE_COMPLETENESS_MATRIX.md:406`) said 25 unit and 12 wire; it now
+  says 26 and 15, with the revocation split and the `Debug` pin named in the same cell.
+- **The matrix's per-file paragraph** (`:157-173`) said 96 tests with `app.rs` 21, `transport.rs` 3
+  and `http2.rs` 15. The list counts **112**: `app.rs` 31, `tls.rs` 26, `http2.rs` 17,
+  `extensions.rs` 17, `static_dir.rs` 8, `transport.rs` 6, `request_body.rs` 5, `serve.rs` 1 and
+  `auth.rs` 1, which sums to the printed 112 exactly. The seventeen `http2.rs` tests are now grouped
+  by what they price or refuse (2 + 5 + 1 + 1 + 6 + 2 = 17), so the number is checkable against the
+  list rather than against a sentence; the history trail gained the 96-test reading it replaces.
+
+**The census moved, and the printed copies were re-pinned.** The old `http2.rs` grouping named two
+functions in code spans (`price_response_body` and `read_body`); the rewrite describes the same six
+tests by behaviour, so two bare names left the corpus and `cite_check.py` moved from 395 qualified /
+1480 bare to **395 / 1478**. The three current copies were updated (`OWNER_VISION.md:239`,
+`FEATURE_COMPLETENESS_MATRIX.md:485`, `HANDOFF.md:56`); the register's track-207 entry keeps 1480
+because that is what that run read. Keeping two spans only to hold the census still would have made
+the prose serve the gate instead of the reader, and `cite` re-derives the figure on every run.
+
+**What Track 208's own record had wrong.** Its "Found" list said the README printed `tls_e2e` 15 and
+that the matrix's paragraph printed `tls_e2e` 11. Re-read on this tree, the README printed 12 and
+the paragraph names no `tls_e2e` count at all - the 12 was the TLS row's wire figure. Both claims
+were corrected in that entry, because a record's number has to be the one a reader can reproduce.
+
+**Found, deliberately not fixed.** The matrix's older per-target breakdown at `:120-143`
+(`http_e2e` 73, `http2_e2e` 56, `tls_e2e` 12) and the "at that reading" chain that follows it are
+declared by their own successor sentence to be an older snapshot (`:144`: "That reading supersedes
+the per-target breakdown above it"); they are a history of readings, not a present-tense claim, and
+rewriting them would turn a dated reading into a current one. The claims Track 208 listed and this
+track did not touch - `docs/06`'s `~1,635 RPS`/`~10ms`, the competition table, the 100,000-sockets
+claim and §11's unnamed table - also stand as written.
+
+**Evidence and limits.** Documentation only: no production code, no test and no gate script was
+touched, and no performance figure was measured or claimed. The counts are what the two commands
+return on this tree today; neither says the documents described the tree continuously since the
+dates they cite, and the matrix's grouping of the seventeen `http2.rs` tests is the lead's reading of
+their names, not a machine count.
+
+**Census.** Suite 990 passed / 0 failed / 1 ignored over 64 `test result:` lines (unit 518, integration
+451, doc 21; running sum 991); citations 123 in 17 live documents, 86 distinct spans, 0 findings,
+names **395 qualified / 1478 bare** (36 sheltered, 10 other-crate, 1 proposal); evidence 36 documents,
+0 findings; counts 6 documents, 0 findings; govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL;
+validate exit 1 with exactly its four pinned findings.
+
+**Gates (2026-11-13).** The records went in first, then two nine-gate ladders ran back to back on
+the changed tree with no edit between them: nine green each, `validate` at exit 1 carrying only its
+four pinned findings.
+
+## Track 210 - the comparison matrix runs on the delivered tree, and no figure from it is promoted into a record (2026-11-13)
+
+**The decision.** The owner asked for the Aether/Actix comparison to be measured now, and then asked
+the lead to decide what happens to the result. The lead's decision is that the round is recorded as an
+*event and a harness state*, and that its measured figures enter **no** record, **no** live document
+and **no** current-tense claim. (Superseded the same day by Track 211, after the owner delegated the
+disposition of the result to the lead: that entry records the medians, quoting the delegation as its
+basis and keeping the 2026-10-24 ruling otherwise in force.) Two standing rules force that split: the owner's ruling of 2026-10-24
+says only a round the owner runs enters a governance record, and the principal directive of
+2026-11-05 allows performance work only on owner-measured evidence. An agent executing the owner-run
+harness is evidence that the harness works on this tree; it is not the owner's measurement, and
+copying its medians into this file would silently turn one into the other.
+
+**What ran.** Two rounds of the declared certified matrix -
+`compare_arms.ps1 -Reps 5 -SelfArm` - which is 5 labels (`aether`, `aether_self`, `actix`, `axum`,
+`null`) x 2 connection shapes (8 and 64) x 5 reps = 50 reps, each 3000/s offered for 8 s, arm order
+rotated per rep, with `aether_self` running the identical Aether binary a second time so the round
+carries its own zero.
+
+**Round 1 was refused, and the refusal is the finding worth keeping.** `check_arms_run.ps1` exited 1
+on `compare-arms-certified-2026-11-13`: the 8-connection block carried two `NOT-DELIVERED` rows, both
+`aether_self`, answering 2908.2 and 2907.4 of the offered 3000/s, with the box's own CPU at 6.4% and
+3.1% across those two reps - below the block's median of 11.3% (they are 11th and 3rd of the 25 rows
+read quietest to busiest, whose minimum is 1.7%), so a busy machine is not the attribution. The
+generator's own sentence fired once on the achieved count and once on a lag p50 of
+2871 us against a 2666 us per-connection slot. The declared rule is that more than one rejected row
+makes the block unreadable and the block is re-run whole at the same rate; no row from that directory
+was read, averaged, quoted as a result, or merged into anything.
+
+**Round 2, same rate, same shapes, separately labelled, certified.** The rerun into
+`compare-arms-certified-2026-11-13-rerun` produced 50 rows, 5/5 usable in every arm x shape block,
+0/25 rejected in each block, and `check_arms_run.ps1` exited 0. Its `binaries.txt` carries the same
+six fingerprints as round 1's, so the two rounds measured the same programs and the difference
+between them is machine state, not a build. The box was not idle in either round (Chrome, Qoder and
+an emulator were resident); the block-median `HostCpu` is context the driver records, never a result,
+and no figure below depends on it.
+
+**The boundary this leaves measured.** At 8 connections and 3000/s the generator's per-connection
+slot is 2.67 ms against a Windows 1 ms timer that can overshoot by up to 1 ms, so that shape sits
+about 1.7x above the timer resolution the generator can promise. That is a measured operational fact
+about this harness on this box, not a claim about any server: a rep at that shape can be refused on
+the generator's own lag bar, and the declared answer is to re-run the block whole rather than lower
+the rate inside a block.
+
+**Where the figures live.** `framework/target/compare-arms-certified-2026-11-13-rerun/` (rows, per-rep
+evidence, binaries) beside the two driver logs, and the refused directory next to it. `framework/target/`
+is untracked, so this evidence is session-local by construction: it is the owner's to re-run, and it
+is not something a document in this repository may cite as a result.
+
+**What was not done.** No production code, test, harness script, or live document was changed; the
+rounds ran on the tree Track 209 left, and the two arms' header behaviour is the owner's option (a)
+decision of 2026-11-05, unnormalised. No median, delta, band, or "candidate" from either round is
+printed in this register.
+
+**Census.** Suite 990 passed / 0 failed / 1 ignored over 64 `test result:` lines (unit 518, integration
+451, doc 21; running sum 991); citations 123 in 17 live documents, 86 distinct spans, 0 findings,
+names 395 qualified / 1478 bare; evidence 36 documents, 0 findings; counts 6 documents, 0 findings;
+govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1 with exactly its four pinned
+findings. No test was added or removed, so these are the Track 209 readings, re-derived by this
+track's own ladder rather than copied forward.
+
+**Gates (2026-11-13).** The records went in first, then two nine-gate ladders ran back to back on
+the changed tree with no edit between them: nine green each, `validate` at exit 1 carrying only its
+four pinned findings.
+
+## Track 211 - the certified comparison round enters the record with its provenance, its band and its limits stated (2026-11-13)
+
+**The decision, and the basis for it.** Track 210 recorded that the two rounds ran and refused to
+promote any figure, because the owner's ruling of 2026-10-24 says only a round the owner runs enters a
+governance record. The owner then asked the lead to decide. The lead's decision is to record the
+round, on this stated basis and no wider one: the owner ordered the measurement (`اعمل قياس مقارنة نع
+actix`, then `قيس هسا`) and then delegated the disposition of the result (`اتخذ قرار`), after the lead
+had already told him in the report that the ruling stood. The exemption is this round and this
+decision only - the 2026-10-24 ruling is not repealed, and a later round still needs the owner's own
+hand unless he delegates again. Nothing here is an improvement claim: no code changed, so what follows
+is a measurement of the shipped tree against the shipped arms.
+
+**What was measured.** `compare_arms.ps1 -Reps 5 -SelfArm`, 5 labels x 2 connection shapes x 5 reps =
+50 reps at 3000/s offered for 8 s each, arm order rotated per rep, in
+`framework/target/compare-arms-certified-2026-11-13-rerun/`. `check_arms_run.ps1` exited 0: 5/5 usable
+in every arm x shape block, 0/25 rejected in each block, the six program fingerprints in
+`binaries.txt` matched on disk, and every row carried a parseable `Utc`, a banner worker count of 8 and
+an empty stderr capture. The aether/aether_self pair sat a median 11 s apart at 8 connections and 12 s
+at 64, so the zero was read off the same machine state as the arm it calibrates.
+
+**The medians (1.00 = equal to Aether in the same shape; 8 workers everywhere).**
+
+| conns | arm | rps | p50 us | p99 us | us/req | peak MB |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 | aether | 2999.4 | 491.0 | 1669.0 | 265.6 | 6.7 |
+| 8 | aether_self | 2999.3 | 484.0 | 1355.0 | 260.4 | 6.8 |
+| 8 | actix | 2999.3 | 421.0 | 1485.0 | 237.0 | 7.2 |
+| 8 | axum | 2999.2 | 480.0 | 1543.0 | 233.1 | 6.0 |
+| 8 | null | 2999.3 | 357.0 | 1271.0 | 165.4 | 4.9 |
+| 64 | aether | 2999.5 | 500.0 | 3143.0 | 223.3 | 9.1 |
+| 64 | aether_self | 2999.4 | 507.0 | 2094.0 | 255.9 | 9.1 |
+| 64 | actix | 2999.3 | 427.0 | 4766.0 | 239.6 | 7.8 |
+| 64 | axum | 2999.4 | 501.0 | 1777.0 | 224.0 | 7.6 |
+| 64 | null | 2999.0 | 371.0 | 1629.0 | 151.7 | 6.5 |
+
+**What clears the harness's own zero.** The checker's band, from the identical binary measured twice,
+is p50 0.01x in both shapes, p99 0.19x / 0.33x, cpu/req 0.02x / 0.15x and peak RSS 0.01x / 0.00x.
+Two deltas clear it with the same sign in both shapes:
+
+- **Actix's median latency is 14-15% below Aether's at equal offered load**: 421 vs 491 us at 8
+  connections (-0.14x) and 427 vs 500 us at 64 (-0.15x). Both arms delivered 2999/s, so this is not a
+  delivery difference. It is the shipped-configuration difference, and by the owner's option (a)
+  decision of 2026-11-05 it includes Aether's `X-Request-ID` and `charset=utf-8`; how much of the
+  70-73 us is those two headers is not measured here and cannot be assumed either way.
+- **Axum's peak working set is 0.7 MB lower at 8 connections (6.0 vs 6.7, -0.10x) and 1.5 MB lower at
+  64 (7.6 vs 9.1, -0.16x).**
+
+Everything else is inside the band and is recorded as such, not as a tie: p99 for both competitors
+(the self pair alone spreads 0.19x-0.33x there), cpu/req for both (Actix is -0.11x at 8 but +0.07x at
+64, which is also inside the 0.15x band, so no reproducible direction), and Actix's peak RSS (+0.07x at
+8, -0.14x at 64, a sign flip). The null arm's rows are the floor this box costs before framework work
+and are not a competitor.
+
+**What the round cannot say.** Fixed mode offers every arm the same rate, so it ranks latency, CPU and
+memory at equal load and says nothing about throughput or a ceiling. Five reps over a band that is
+advisory, not a statistical test, is enough to call these two candidates and not enough to size them
+precisely. The box was not idle in either round: block-median `HostCpu` was 36.2% (max 41.2%) at 8
+connections and 31.6% (max 45.1%) at 64, with Chrome, Qoder and an emulator resident, so a re-run on a
+quieter host may move the second decimal of any figure here.
+
+**What the first round's refusal means.** Round 1 was refused for two `NOT-DELIVERED` `aether_self`
+reps in the 8-connection block at 3.1% and 6.4% box CPU (below that block's 11.3% median), one firing
+on the achieved count and one on a lag p50 of 2871 us against a 2666 us slot. The rerun, on identical
+binaries, lost nothing - so those two rows are a property of the generator at a corner of its timer
+resolution, not of any server. That is why the refused rows were re-run rather than interpreted.
+
+**The next work this record points at.** Actix's median advantage is now a measured problem, not a
+rumour, and the first step is attribution rather than tuning: the README already declares the
+normalized-header experiment as a separate experiment, and it is the instrument that separates the
+product's request path from the two headers it emits by default. No optimization is scheduled here;
+that experiment is.
+
+**Census.** Suite 990 passed / 0 failed / 1 ignored over 64 `test result:` lines (unit 518, integration
+451, doc 21; running sum 991); citations 123 in 17 live documents, 86 distinct spans, 0 findings,
+names 395 qualified / 1478 bare; evidence 36 documents, 0 findings; counts 6 documents, 0 findings;
+govtests 219 + 98 = 317; harness 45 PASS / 0 FAIL; validate exit 1 with exactly its four pinned
+findings. No test was added or removed.
+
+**Gates (2026-11-13).** The records went in first, then two nine-gate ladders ran back to back on
+the changed tree with no edit between them: nine green each, `validate` at exit 1 carrying only its
+four pinned findings.
+
+## Track 212 - every project text file becomes a quotation index instead of prose to be re-read (2026-11-16)
+
+**The problem.** The record had outgrown reading: the declared corpus is 161 text sources totalling
+4.8 MiB - 86 files (3.0 MiB) inside the repository, including the improvement register at 1.2 MiB and
+`WORKING_CONTEXT.md` at 389 KiB, and 75 files (1.8 MiB) in six external roots under `C:/tmp`: the
+audit and consultation evidence, profgen with its causal pre-registration, the diagnostic notes and
+benchmark CSVs, and the fuzzer's output. The consultation's raw job spool (3.2 MB of live event
+streams) is condensed into one table before it enters the corpus. A reader starting cold cannot read
+all of it, and skimming is worse than not reading: an old paragraph and a current one look alike, so a
+superseded reading can be quoted as present tense. The owner asked for a summarization policy over
+every project text file, inside and outside the repository, that turns the past and the present into
+something usable.
+
+**The decision.** A derived digest layer built by a tool - not by an LLM and not by hand - in which
+every printed line is a quotation carrying a `path:line` coordinate. That is the property the whole
+layer rests on: a digest can be checked against its source and cannot invent a claim, so the
+"something useful" is navigation and recency rather than generated prose. The policy is
+`.project-governance/notes/2026-11-16-summarization-policy.md` (four layers, eleven rules, a scope
+rule, an explicit refusal list); the tool is `.project-governance/tools/digest_corpus.py` with `build`
+and `check` and no third-party imports; the corpus is declared, not guessed, in
+`.project-governance/digests/scope.json` (eight in-repo roots, six external ones; the live
+`agent-team/jobs/` spool is excluded per root so a running job cannot stale a build, and the
+condensed `jobs/digest.md` is indexed in its place). Four layers: L0 the
+source, which is authoritative and never moved or edited by the tool; L1 one card per unique source;
+L2 the four indexes - `INDEX.md` by kind and status, `FACTS.md` for decision and number lines,
+`SECTIONS.md` for the passages a reader needs first, `sources.csv` for the census - plus
+`manifest.json` of hashes; L3 `WISDOM.md`, which already condenses the ledger, rules and notes and
+keeps that job for itself.
+
+**What keeps it honest.** Extractive only: a paragraph is quoted whole from the line it starts on,
+never cut at a wrap, and the tool has no code path that writes a sentence of its own. Identical
+content is one source: 42 of the 161 sources are hash-identical to another and are recorded as
+`alias_of` instead of being summarized twice, which also *measures* something the project asserted -
+the diagnostic documentation tree under `C:/tmp/aether-diag` is byte-for-byte a copy of its repository
+source, not an independent record. Chronologies come newest-first: above 100 KiB a file contributes
+only its newest 8 sections, so the 1.2 MB register and the 389 KB working context cannot present an
+old reading as current, and every quoted coordinate is the source's own line, never the window's.
+Transcripts would be indexed and counted, never summarized, and the live job spool stays out of the
+corpus entirely; data files are counted by rows, records and columns, never interpreted - the tool
+prints no statistic it did not count. A credential never leaves its file:
+`password|passwd|secret|api_key|access_key|access_token|private_key|client_secret|refresh_token|token|authorization|bearer`
+assignments are replaced with `[redacted]` before any card, fact or section is derived. External
+roots are optional and purgeable: an absent `C:/tmp` root, or an external file that is new, changed or
+gone, is a warning because the owner's ruling makes that tree scratch, while a missing in-repo root
+stops `build` (exit 2) and a missing or changed in-repo source fails `check` (exit 1).
+
+**What the first build found.** The redaction rule was added because a test found a real leak, not in
+anticipation: the credential case made the reused `summarize` helper reproduce `password: hunter2`
+into a card, exactly the failure the policy forbids, and `redact()` now runs on the whole read text
+before extraction with the test pinning the card and `FACTS.md` both. The same first run exposed
+three smaller defects in the tool itself - a card filename that repeated the source extension, a
+line count one too high for a newline-terminated file, and a mid-sentence quotation when a paragraph
+wrapped - each fixed before the delivered build.
+
+**The build that stands.** 161 sources, 119 unique, 42 mirrors, 116 cards; `check` prints `[OK]`
+with 120 derived files re-hashed, 0 warnings and 0 stale; 0.7 MiB of digests stand in for the
+4.8 MiB of indexed text, roughly one seventh. Twenty tests pin the rules a wrong implementation
+would break silently - a wrapped paragraph quoted whole with its starting line, a gist that carries
+that same coordinate, a mirror summarized once, a chronology keeping only its newest sections with
+their true line numbers even past the read window, the newest window's facts alone, a section quote
+redacted, an external root whose own path names an excluded directory still indexed, the digests
+refusing to index themselves - and the exit codes: stale is 1, a hand-edited or deleted derived file
+is 1, an unusable manifest or a missing in-repo root is 2, and a missing external root is a warning
+at 0.
+
+**Census.** No Rust line, no Rust test and no gate-scanned document changed: the suite is the
+track-211 census 990 / 0 / 1, cite 123 in 17 documents (86 spans, 0 findings), evidence 36 documents
+0 findings, counts 6 documents 0 findings, harness 45 PASS / 0 FAIL. The governance suites grew by the
+twenty digest tests: tools 219 -> 239, dispatcher 98, 337 together.
+
+**Independent review (2026-11-16).** The first delivered slice was reviewed read-only by an
+`opencode` worker (job `20261116-193751-6ab250`) with the diff and the policy in reach. Verdict
+**BLOCKED** with ten findings, and every one was true in the code: a chronology was quoted from the
+file's head while its newest sections sat past the read window, so the printed coordinates belonged to
+the head; facts and the gist could come from different text than the headings; a gist carried no
+coordinate; a section quote was read without the redaction pass and the credential pattern missed a
+bare `token=`; `check` never opened a derived file, so deleting every digest still printed `[OK]`; a
+missing in-repository root was only a warning; a malformed manifest crashed the check instead of
+exiting 2; line counts were re-derived from the truncated text; exclusions matched absolute path
+parts, so an external root under a directory named `build` vanished; and the README promised a
+`source-missing` card status the tool never wrote. The corpus also indexed its own live job spool,
+which guarantees a stale digest while a job runs. All ten were adopted - the code above is the fixed
+version - the spool was excluded with the condensed digest indexed instead, policy rules 3, 7, 9 and
+the scope paragraph plus the digests README were corrected to match, and nine injections on scratch
+copies prove the new pins: each mutant (head-window read, facts from the whole file, artifact hashes
+skipped twice, manifest shape trusted, a repo root downgraded to a warning, absolute-path exclusion,
+unredacted section quotes, the narrow credential pattern) turned its named test red, 9/9. The
+mutation harness's credential pattern first failed to match the file's exact indentation and was
+corrected before the run; no product file was edited for the injections.
+
+**Gates (2026-11-16).** The records went in first, then two nine-gate ladders ran back to back on
+the changed tree with no edit between them: `fmt`, `clippy`, `tests`, `cite`, `evidence`, `counts`,
+`govtests` and `harness` green in both, and `validate` at exit 1 carrying exactly its four pinned
+findings and nothing else. The suite log reads 990 passed / 0 failed / 1 ignored over 64
+`test result:` lines - unchanged from track 211, because no Rust line moved - and `govtests` is
+green over 239 tools + 98 dispatcher tests. `digest_corpus.py check` ran after the second ladder and
+is green: 161 sources and 120 derived files re-hashed, 0 stale, 0 warnings. Evidence:
+`target/gates/tests.log` (round 2; both rounds share the log names by design) and the per-round
+summaries `target/gates/ladder1-track212.log` and `ladder2-track212.log`.
+
+## Track 213 - the digest layer is repaired against independent audit rounds until no critical decision is lost (2026-11-18)
+
+**The problem.** Track 212's digest layer passed its technical checks, and the owner withheld semantic
+acceptance anyway: green hashes, phrase scans and green gates do not show that the decisions in the
+sources survived. The required evidence was an independent audit of ten sources - the owner vision,
+the roadmap, the security document, the scheduling comparison, ADR-001, the threat note, the defect
+ledger, the lock-split summary, the consultation decision and the summarization policy itself - with an
+originals-only reader, a digests-only reader and a separate judge, the single criterion "no critical
+decision is lost", and an explicit count of altered claims, wrong references and fabricated claims.
+
+**Round 1 (C2, snapshot 2026-11-17).** BLOCKED. The reader produced 383 entries; the judge adjudicated
+169 preserved, 80 partial and 55 lost, with 92 critical entries grouped into 44 distinct remediation
+decisions, while all 196 reader quotations were exact: the losses were the extractor's, not the
+reader's. The extractor was quoting decision-bearing paragraphs but dropping sibling passages - list
+items under a heading, short sections with no decision vocabulary, subsections under a higher-level
+heading, and rules that sat in a section's closing prose. The repair made the structure explicit: every
+list item is quoted; a section with at most three body passages is quoted whole; headings are owned to
+all six levels, innermost section first; a decision-bearing section is quoted whole; a thematic break
+is a separator, not a passage; a long unmarked section keeps its list items; and the cap spends in
+rounds that drop whole passages, never a fragment.
+
+**Round 2 (C3).** BLOCKED, one critical loss left: roadmap `:33-34`, "No track below may add a hunk or
+a warning of its own, and the project is not described as green while these read red", had no quotation
+and no Coverage row. The reader's 264 entries split 253 preserved, 6 partial and 1 lost, the 92 critical
+entries 91 preserved and 1 lost; the judge also counted 4 altered claims, 31 wrong references and 1
+fabricated claim. Twenty-nine of the wrong references came from the snapshot's copy of the policy note
+being three lines shorter than the build's, so every coordinate drifted; the fabricated line was the
+same drift read as a sentence. The real defects were repaired: every section of a source that quotes
+anything prints a Coverage row, including one that quoted nothing; a long unmarked section contributes
+its list items and the paragraph that closes it; a wrapped line beginning with a number such as `2750)`
+is not a list item; `…` is a placeholder, not a secret; a SECTIONS entry's coordinate names the first
+line it quotes; and the per-file cap was re-measured over the ten sources as the largest uncapped need
+and set to 577 (the roadmap), replacing 569.
+
+**Round 3 (r4).** SHOULD-FIX, and the owner's criterion met: no critical loss. All 217 reader entries
+were preserved, including the 91 the judge classed critical; all 224 digest-reader records quoted
+exactly, with 0 wrong references among the 215 whose original was in the snapshot, 0 fabricated claims,
+and 3 layer alterations - the redactor fired on the policy's own `` `password:` `` label and deleted the
+rest of the rule, a chronology card printed "first paragraph" over a paragraph from its newest window,
+and WISDOM printed `pycache/` for `__pycache__/` because the summarizer stripped emphasis inside an
+inline code span. All three were repaired with a red-first test each: a credential label that closes its
+own code span is not a value, while a code-span or plain value after it is still redacted; a chronology's
+gist label names the read window; emphasis stripping skips inline code spans. Each repair is proved
+load-bearing by a mutant that removes only it and turns its named test red (`mutate_r4b.py`, 3/3; the
+earlier round's `mutate_r4.py` is 7/7).
+
+**What this does not certify.** The other 106 cards were not audited; nine digest-reader records cite
+sources outside the snapshot and their coordinates are uncertified; the unquoted remainder of the ten
+sources, the manifest at reading time and Arabic rendering were not checked. The verdict names the r4
+snapshot, and the three post-verdict repairs have not themselves been re-audited - they restore claims
+the judge had already accepted as decisions, not new coverage. The digests were rebuilt and `check` is
+green over 161 sources and 120 derived artifacts; the digest suite is 76 tests and the team library 22.
+
+**Gates (2026-11-18).** The records went in first, then the nine-gate ladder ran on the changed tree:
+`fmt`, `clippy`, `tests`, `cite`, `evidence`, `counts`, `govtests` and `harness` green, and `validate`
+at exit 1 carrying exactly its four pinned findings and nothing else. `tests` is 990 passed / 0
+failed / 1 ignored (unchanged, no Rust line moved); `govtests` ran 295 tools tests and 99 agent-team
+tests, all passing. No commit: the owner authorized the repair and the audit, not a commit.

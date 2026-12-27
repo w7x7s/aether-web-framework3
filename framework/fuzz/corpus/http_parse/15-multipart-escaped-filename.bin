@@ -1,0 +1,6 @@
+--b
+Content-Disposition: form-data; name="x"; filename="a\xc3©"
+
+before
+--bXafter
+--b--

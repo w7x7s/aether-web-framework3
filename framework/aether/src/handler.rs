@@ -1,13 +1,14 @@
 //! Handler dispatch for the typed extractor system.
 //!
-//! [`Handler`] is implemented for async closures of up to four arguments. Every argument
+//! [`Handler`] is implemented for async closures of up to sixteen arguments. Every argument
 //! before the last must implement [`FromRequestParts`]; the last one implements
 //! [`FromRequest`]. The existing `|req: RequestContext| async { .. }` shape keeps working
 //! because `RequestContext` itself implements [`FromRequest`].
 //!
-//! Handwritten impls (rather than a blanket macro) keep the trait auditable: each arity
-//! extracts its parts in declaration order and short-circuits with the rejection response on
-//! the first failure.
+//! Handwritten impls cover the first four arities (rather than a blanket macro) to keep the
+//! trait auditable: each arity extracts its parts in declaration order and short-circuits
+//! with the rejection response on the first failure. Arities five through sixteen are generated
+//! by `impl_handler_parts!`, which enforces the same rule.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,7 +41,7 @@ impl HandlerEntry {
     /// The sync arm calls its closure here, on the poll rather than when the future is built:
     /// a panic in a sync handler is the dispatch guard's to catch exactly like one in an async
     /// handler, and the handler deadline covers the call.
-    pub(crate) async fn run(self, ctx: RequestContext) -> Response {
+    pub(crate) async fn run(&self, ctx: RequestContext) -> Response {
         match self {
             HandlerEntry::Sync(handler) => handler(ctx),
             HandlerEntry::Async(handler) => handler(ctx).await,
@@ -171,6 +172,55 @@ where
         }
     }
 }
+
+/// Generates the `Handler` impls for arities the handwritten set above does not cover.
+///
+/// The rule is identical at every arity: each argument before the last is a
+/// `FromRequestParts`, the last is a `FromRequest`. Parts are extracted left to right and
+/// the first failure short-circuits with its rejection response; only then does the last
+/// extractor consume the context.
+macro_rules! impl_handler_parts {
+    ($($part:ident),+ ; $last:ident) => {
+        impl<F, Fut, R, $($part,)+ $last> Handler<($($part,)+ $last,)> for F
+        where
+            F: Fn($($part),+, $last) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = R> + Send + 'static,
+            R: IntoResponse + Send + 'static,
+            $($part: FromRequestParts + Send,)+
+            $last: FromRequest + Send,
+        {
+            #[allow(non_snake_case)]
+            fn call(&self, ctx: RequestContext) -> BoxFutureResponse {
+                let parts = (|| -> Result<($($part,)+), Response> {
+                    Ok(($($part::from_parts(&ctx)?,)+))
+                })();
+                match parts {
+                    Ok(($($part,)+)) => match $last::from_request(ctx) {
+                        Ok($last) => {
+                            let fut = self($($part,)+ $last);
+                            Box::pin(async move { fut.await.into_response() })
+                        }
+                        Err(response) => Box::pin(async move { response }),
+                    },
+                    Err(response) => Box::pin(async move { response }),
+                }
+            }
+        }
+    };
+}
+
+impl_handler_parts!(P1, P2, P3, P4; E5);
+impl_handler_parts!(P1, P2, P3, P4, P5; E6);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6; E7);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7; E8);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8; E9);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9; E10);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10; E11);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11; E12);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12; E13);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13; E14);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14; E15);
+impl_handler_parts!(P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14, P15; E16);
 
 /// Shared registration helper: type-erase a [`Handler`] into the app's stored dispatch
 /// signature.

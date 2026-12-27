@@ -216,7 +216,7 @@ async fn a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state()
     leaf.manage(Tenant("router"));
     leaf.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-Router", "1".to_string()));
+        res.headers.push(("X-Router", "1".into()));
         res
     });
     leaf.get_async("/leaf", |ctx: RequestContext| async move {
@@ -229,14 +229,14 @@ async fn a_router_mounted_in_a_group_inherits_its_guards_and_shadows_its_state()
     let mut app = AetherApp::new();
     app = app.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-App", "1".to_string()));
+        res.headers.push(("X-App", "1".into()));
         res
     });
     app = app.group("/v1", |group| {
         group.manage(Tenant("group"));
         group.use_middleware(|req: RequestContext, next: Next| async move {
             let mut res = next(req).await;
-            res.headers.push(("X-Group", "1".to_string()));
+            res.headers.push(("X-Group", "1".into()));
             res
         });
         group.get_async("/plain", |ctx: RequestContext| async move {
@@ -432,7 +432,7 @@ async fn a_router_static_dir_serves_files_under_the_mount_prefix() {
     let mut api = Router::new();
     api.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("X-Api", "1".to_string()));
+        res.headers.push(("X-Api", "1".into()));
         res
     });
     api.static_dir("/assets", base.clone());

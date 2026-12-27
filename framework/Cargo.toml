@@ -8,6 +8,7 @@ members = [
     "middleware",
     "validation",
     "dependency",
+    "derive",
     "security",
     "websocket",
     "openapi",
@@ -18,6 +19,9 @@ members = [
     "tests",
     "aether",
 ]
+# `cargo run` / `cargo build` without `-p` target the default members. Examples are the
+# default so a fresh checkout can be run immediately; library consumers use `-p aether`
+# or add Aether as a path dependency and opt into features explicitly.
 default-members = ["examples"]
 
 [workspace.package]
@@ -31,6 +35,7 @@ readme = "README.md"
 [workspace.dependencies]
 smallvec = "1.13"
 bytes = "1.6"
+http = "1"
 httparse = "1.9"
 serde = { version = "1.0", features = ["derive"] }
 tokio = { version = "1.38", features = ["full"] }
@@ -52,3 +57,32 @@ codegen-units = 1
 panic = "unwind"
 strip = true
 overflow-checks = false
+# opt-level = 3 stays above; hot paths (socket write, router lookup) keep full speed.
+# A separate `release-small` profile (opt-level = "s") is available for size-sensitive builds.
+
+# Iteration profile: inherits release runtime settings but trades whole-program optimization
+# for thin LTO, parallel codegen and incremental compilation. Measure before shipping.
+# Use `cargo build --profile release-fast` for iteration; ship with `release`, which keeps fat
+# LTO and one codegen unit, unless measurements justify a different choice.
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true
+
+# Release profile tuned for minimal binary size. Ships with `cargo build --profile release-small`.
+# Trades a small amount of throughput for a smaller executable; use when deployment size matters
+# more than peak requests-per-second.
+[profile.release-small]
+inherits = "release"
+opt-level = "s"
+codegen-units = 1
+
+# Dev builds keep line tables (readable panics and backtraces) but drop the full
+# variable/type debug info, which is most of the debug cost and buys nothing while the
+# code is being iterated on. `debug = 2` or `full` restores it for a real debugging session.
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1

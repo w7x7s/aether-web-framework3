@@ -21,6 +21,29 @@ overflow-checks = false
 with `checked_*`/`saturating_*` (body-size enforcement, the memory re-pricing, the baseline median);
 a handler that relies on a debug-only overflow panic behaves differently in this profile.
 
+For iteration, the workspace also declares `[profile.release-fast]` (inherits `release`: thin LTO,
+16 codegen units, incremental): `cargo build --profile release-fast`. This profile is intended to
+trade some whole-program optimization for faster iteration; rebuild time and throughput have not
+been compared against `release` in a controlled benchmark. A local two-run edit-build smoke
+measurement found `dev` faster than `release-fast` for a framework-crate edit on that machine;
+see the dated measurements in the framework README. Ship the `release` artifact unless
+measurements on the target workload justify another choice. Development builds keep line tables
+only (`debug = 1`), which shortens builds and still gives readable panics and backtraces.
+
+The runtime surface is feature-gated too: compile only the components the deployment serves.
+HTTP/1.1, JSON, routing, the runtime and the scheduler are always on; `tls`, `http2`,
+`websocket`, `security`, `compression` and `openapi` are opt-in, and `full` enables them all.
+A TLS deployment needs `--features tls` (add `http2` if ALPN should negotiate h2); a plaintext
+HTTP/1.1 service needs none. See the framework README's feature table and
+`tools/build_features.ps1`, which explains the resolved graph instead of guessing. The
+`tools/feature_matrix_gate.ps1` script runs the lean+full check/clippy/test matrix and both
+graph gates.
+
+On Windows, `framework/tools/dev.ps1` watches Rust sources and Cargo manifests, builds only the
+selected package/binary, and restarts it after a change. It automates incremental build/restart;
+it is not in-process hot reload, and restart resets application state. See the framework README
+for usage and options.
+
 Build command:
 ```bash
 RUSTFLAGS="-C target-cpu=native" cargo build --release
@@ -147,7 +170,8 @@ Notes that matter in production:
   list is what makes them believable: without one every forwarded claim is ignored, and a chain
   that crosses a proxy you did not list is not transparent.
 
-Verified by 25 unit tests in `framework/aether/src/tls.rs` (15 of them revocation) and 11 wire tests in
+Verified by 26 unit tests in `framework/aether/src/tls.rs` (15 of them revocation, and one pinning
+that the derived `Debug` renders no private-key bytes) and 15 wire tests in
 `framework/tests/tests/tls_e2e.rs`, which mint a throwaway CA and leaf per run with `rcgen`
 (no committed key material, no expiring fixtures) and drive real handshakes against a live
 `AetherServer`, including WSS, SNI selection by trust anchor, refused plaintext, and reload.

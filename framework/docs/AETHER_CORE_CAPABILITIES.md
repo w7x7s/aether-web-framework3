@@ -21,7 +21,7 @@ This document specifies the core engineering assets, non-negotiable architectura
   the borrowed `RequestView` plus the decoded body and the consumed-byte count. `RequestView::parse`
   (`parser.rs:59`) is the `Content-Length`-only variant. The app's serving loop does not call it, but
   "unused" would be wrong: `framework/runtime/src/worker.rs:32` is a worker loop the runtime crate
-  still exports and its own `connection.rs` test target drives, `framework/fuzz/src/lib.rs:86` is the
+  still exports and its own `connection.rs` test target drives, `framework/fuzz/src/lib.rs:99` is the
   fuzz oracle, and the `parser_properties` suite plus the `aether-tests` harness helpers all call it
   directly; the property suite exists to hold the two entry
   points to the same answers. Track 110 tested that claim by mutation and found the one shape nothing

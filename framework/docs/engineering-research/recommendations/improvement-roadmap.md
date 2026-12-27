@@ -1,0 +1,1 @@
+﻿# Improvement Roadmap (Pending)`n`nNo recommendations promoted without validation. Initial candidates from findings: PERF-001, PERF-002/003 (design-gated), HTTP-001, ARCH-001/002. See `findings/findings-register.md`.

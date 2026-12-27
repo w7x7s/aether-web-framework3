@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
+
+[features]
+default = []
+# Per-function timing instrumentation (see src/fn_profile.rs).
+fn-profile = []

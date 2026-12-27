@@ -4,11 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Turns on Aether per-function timing for the profile test.
+fn-profile = ["aether/fn-profile"]
+
 [dependencies]
-aether = { path = "../aether" }
+# The suite exercises the whole surface: TLS, HTTP/2, WebSocket, security, compression and
+# OpenAPI are all optional in the library, so the test crate opts every one of them in.
+aether = { path = "../aether", features = ["full"] }
 aether-core = { path = "../core" }
 aether-http = { path = "../http" }
 aether-router = { path = "../router" }
+# `examples/sched_serve.rs` reports the admission window it was built with, so the measurement can
+# say which constant answered instead of inferring it from a hash.
+aether-scheduler = { path = "../scheduler" }
 aether-validation = { path = "../validation" }
 tokio.workspace = true
 bytes.workspace = true
@@ -16,6 +25,8 @@ serde.workspace = true
 serde_json = "1.0"
 
 [dev-dependencies]
+# The Tower adapter test speaks the `Service` trait directly (no tower crate needed).
+tower-service = "0.3"
 # The TLS wire tests need a *client*: rustls to shake hands with the server, and rcgen to mint
 # a throwaway CA so no key material is committed.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

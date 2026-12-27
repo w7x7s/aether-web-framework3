@@ -1,6 +1,14 @@
 /framework/target/
+/framework/benchmarks/comparators/target/
 /target/
 
 # Python bytecode from the governance tools
 __pycache__/
 *.pyc
+
+# Agent-team job records: full worker transcripts stay local
+.project-governance/agent-team/jobs/
+.project-governance/agent-team/routine/
+
+# Agent-team worker transcripts stay local
+.project-governance/agent-team/consults/

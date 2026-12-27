@@ -81,7 +81,7 @@
 #### `app.get(path, handler)` و `app.get_async(path, handler)`
 * **الوصف:** تسجيل مسار لطلبات `GET`. الدالة يمكن أن تعيد أي نوع يطبق `IntoResponse`، وهي ستة أنواع
   مطبّقة في الشجرة: `Response`، `&'static str`، `String`، `(u16, &'static str)`، `(u16, String)`،
-  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:132-175`: سمة
+  و`Result<T, E>` حيث `T: IntoResponse` و`E: IntoResponseError` (`aether/src/app.rs:156-199`: سمة
   يطلَب منها `error_status` وحدها، و`error_code` و`error_detail` و`redacted_detail` بقيم افتراضية —
   وهي ليست `IntoResponse` حتى لا تصير `Err` إجابة 200). رسالة 5xx المحجوبة لا تُرسَل للعميل، لكنها
   تُسلَّم إلى مراسل الأخطاء إن ثُبِّت، مقترنة بمعرّف `X-Request-ID` نفسه:
@@ -166,7 +166,7 @@ pub trait IntoResponse: Send {
 4. **`(u16, &'static str)`**: تعيين رمز الحالة والنص (مثال: `(201, "Created")` أو `(404, "Not Found")`).
 5. **`(u16, String)`**: تعيين رمز الحالة مع نص ديناميكي.
 6. **`Result<T, E>`**: إذا كانت النتيجة `Ok` يتم تحويل `T` إلى استجابة، وإذا كانت `Err` فالاستجابة
-   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:132-175`): الحالة من
+   من نوع الخطأ نفسه عبر `IntoResponseError` (`framework/aether/src/app.rs:156-199`): الحالة من
    `error_status` و`code` من صنفها، و`&'static str` و`String` تجيب 400 بصيغة JSON تحتوي رسالة
    الخطأ، و`AetherError` تجيب 400/404/405/413/417/431/500/504 بحسب الحالة مع إخفاء الرسالة على 5xx
    (والرسالة المخفية تُسلَّم إلى `aether::set_error_reporter` إن ثُبِّت، بمعرّف `X-Request-ID`).
@@ -298,7 +298,7 @@ pub trait IntoResponse: Send {
 ### تدفق الجسم (Response streaming)
 
 * `Response::stream(source, content_type)`: جسم غير معلوم الطول يأتي قطعةً قطعة من `BodySource` (الطريقة `next_chunk()`). يُرسل على HTTP/1.1 بـ`Transfer-Encoding: chunked`، وعلى HTTP/1.0 بجسم ينتهي بإغلاق الاتصال (`Connection: close`)، وعلى HTTP/2 كإطارات `DATA` بلا ترويسة تأطير.
-* `Response::stream_with_length(source, content_type, len)`: الجسم نفسه مع `Content-Length` معلن؛ يبقى الاتصال قابلاً لإعادة الاستخدام، ومصدر ينتهي قبل الطول أو يتجاوزه يُغلق الاتصال، لأن التأطير لا يُعاد التفاوض عليه بعد كتابة الرأس.
+* `Response::stream_with_length(source, content_type, len)`: الجسم نفسه مع `Content-Length` معلن، والطول هو التأطير على الواجهتين منذ المسار 181: على HTTP/1 مصدر ينتهي قبل الطول أو يتجاوزه يُغلق الاتصال، لأن التأطير لا يُعاد التفاوض عليه بعد كتابة الرأس؛ وعلى HTTP/2 المُصدِّر يقف عند الحد فلا تتجاوز القطع ما وُعد به النظير ويُنهى الدفق بـ`END_STREAM`، ومصدر ينتهي قبل الطول يُصفَّر بـ`RST_STREAM(CANCEL)` بدل إنهائه، لأن الرأس وعد بطول لا يستطيع الجسم الوفاء به.
 * `BodyStream::from_chunks([Bytes, ...])`: تكييف سلسلة قطع جاهزة إلى مصدر، و`BodyStream` نفسه `BodySource`، فأي مصدر يمكن تغليفه.
 * `HEAD` والحالات `204`/`304`: يُسقطان المصدر دون استدعاء `next_chunk()` إطلاقاً. والملفات الثابتة التي يخدمها `static_dir`/`static_file` تُدفّق بهذه الطريقة تلقائياً بقطع 64 كيلوبايت.
 
@@ -417,12 +417,15 @@ pub struct AetherConfig {
                                          // max_header_bytes + max_body_bytes
     pub max_header_bytes: usize,         // 8KB
     pub max_headers_count: usize,        // 100 سطر ترويسة لكل طلب
-    pub max_concurrent_streams: u32,     // 100 تدفقة HTTP/2 لكل اتصال
+    pub max_concurrent_streams: u32,     // 100 تدفّق HTTP/2 لكل اتصال
     pub workers: usize,                  // عمّال Tokio؛ يُطبَّق عبر app.run فقط
     pub max_request_time: Duration,      // 30s — مهلة تنفيذ المعالج فقط
     pub max_receive_time: Duration,      // 30s — ميزانية استقبال الطلب (ترويسة+جسم)، مستقلة
                                          // عن مهلة المعالج؛ الطلب المتجاوز يجيب 408
-    pub max_response_time: Duration,     // 10s
+    pub max_response_time: Duration,     // 10s — مهلة كتابة الرد على السلك: المخزَّن (ترويسة+جسم)
+                                         // يُكتب تحت مهلة واحدة، والمتدفق يأخذها لكل قطعة،
+                                         // وانتهاؤها يقطع الجسم ويغلق الاتصال؛ على HTTP/2
+                                         // تتجدد مع تقدُّم العميل بمعدل أدنى
     pub keep_alive_timeout: Duration,    // 60s
     pub x_request_id: bool,              // إرسال X-Request-ID (الافتراضي: true)
 }
@@ -525,7 +528,7 @@ app = app.get("/form", |ctx: RequestContext| {
 app = app.post("/submit", |_| "accepted");
 ```
 
-* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1332`) يأخذ `CsrfTokens` المبنيّ من
+* التفعيل `AetherApp::enable_csrf` (`framework/aether/src/app.rs:1394`) يأخذ `CsrfTokens` المبنيّ من
   السر و`CsrfConfig`.
 * ما يُصدر: كوكي `aether_csrf` قيمته `nonce.mac` — نونس من 128 بت عشوائية ثم HMAC-SHA256 عليه
   بمفتاحك (`framework/security/src/csrf.rs:262-267`). الكوكي `SameSite=Lax` و`Secure` و`Path=/`، بلا
@@ -534,7 +537,7 @@ app = app.post("/submit", |_| "accepted");
   واحد `x-csrf-token`. الفحص يقبل كوكي واحداً وُقّع بمفتاحك وترويسة واحدة تطابقه تماماً
   (`framework/security/src/csrf.rs:312-320`)، والمقارنة ثابتة التوقيت.
 * كل رفض — غياب الكوكي أو الترويسة، قيمة ناقصة، توقيع غريب، كوكي مكرر، ترويستان — هو `403` واحد
-  بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:425-467`).
+  بجسم فارغ، قبل تشغيل المعالج، ودون إصدار توكن جديد (`framework/aether/src/serve.rs:457-500`).
 * الطرق الآمنة تُسلَّم التوكن في امتداد `CsrfToken` لترسمه الصفحة، والتوكن الصالح يُعاد استخدامه ولا
   يُدوَّر، فصفحتان مفتوحتان أو نموذج رُسم للتوّ يبقى صالحاً. الكوكي المزروع (بلا توقيع صالح) يُستبدل
   بتوكن موقَّع في أول استجابة آمنة، ولا يُصدر توكن على preflight ولا على استجابة `>= 400`.

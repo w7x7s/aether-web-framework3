@@ -50,6 +50,13 @@ pub struct AetherConfig {
     /// Independent of [`AetherConfig::max_request_time`], which bounds handler execution: a slow
     /// upload is admitted or refused by this number alone. Over-budget requests receive `408`.
     pub max_receive_time: std::time::Duration,
+    /// The deadline for putting one response on the wire. On HTTP/1 a buffered response — the
+    /// whole serialized message, head and body — is one write under one deadline, so a peer that
+    /// reads too slowly, or a body too large to drain inside the budget, has its response cut off
+    /// mid-body and the connection closed without a terminator; a streamed response takes the
+    /// budget per chunk instead. On HTTP/2 the deadline renews as the peer consumes payload, at a
+    /// minimum-progress floor, so it bounds a trickle rather than a response's total duration. The
+    /// close handshake is bounded by the same number.
     pub max_response_time: std::time::Duration,
     /// Maximum idle time a keep-alive connection may wait between requests
     /// before the server closes it.
@@ -219,6 +226,27 @@ impl AetherConfig {
             format!("{}:{}", self.host, self.port)
         }
     }
+
+    /// A human-facing local URL host for terminal output. When bound to `0.0.0.0` or `::`
+    /// (all interfaces) this returns `127.0.0.1`/`::1` so the printed address is clickable
+    /// locally, without changing the actual bind address.
+    pub fn display_host(&self) -> &str {
+        match self.host.as_str() {
+            "0.0.0.0" => "127.0.0.1",
+            "::" | "[::]" => "::1",
+            _ => &self.host,
+        }
+    }
+
+    /// Display-friendly `host:port` for logs/terminal (maps wildcard bind to loopback).
+    pub fn display_addr(&self) -> String {
+        let host = self.display_host();
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{}]:{}", host, self.port)
+        } else {
+            format!("{}:{}", host, self.port)
+        }
+    }
 }
 
 impl fmt::Display for AetherConfig {
@@ -227,7 +255,7 @@ impl fmt::Display for AetherConfig {
             f,
             "AetherConfig(env={}, addr={}, max_body={}B, workers={})",
             self.environment,
-            self.listen_addr(),
+            self.display_addr(),
             self.max_body_bytes,
             self.workers
         )

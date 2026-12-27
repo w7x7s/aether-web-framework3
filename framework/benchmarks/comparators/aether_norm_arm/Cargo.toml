@@ -1,0 +1,19 @@
+[package]
+name = "aether_norm_arm"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+default = ["alloc_count"]
+# Counts every allocation event the process' allocator is asked for, through a global allocator
+# wrapper. Off is the control build (`aether_flat`): the same source with one attribute removed, so
+# the counter's own cost can be subtracted from a cell delta instead of being argued about.
+alloc_count = []
+
+[dependencies]
+# Same server surface as `aether_arm`: the normalization arm differs only in its allocator
+# counter, never in which optional components are compiled in. The set mirrors actix-web's
+# defaults so the comparison builds the same capabilities on both sides.
+aether = { path = "../../../aether", features = ["compression", "http2", "security", "websocket"] }
+bytes = "1.6"

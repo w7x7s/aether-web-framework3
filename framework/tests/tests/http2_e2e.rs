@@ -2498,7 +2498,7 @@ async fn a_declared_extension_is_priced_on_the_http_2_path_and_released_with_the
     let layer = app.scheduling().expect("scheduling must be enabled");
 
     app = app.use_middleware(|mut req: RequestContext, next: Next| async move {
-        if req.path == "/ext/big" {
+        if &*req.path == "/ext/big" {
             req.insert_extension_sized(vec![7u8; HEAP], HEAP);
         }
         next(req).await
@@ -2709,7 +2709,7 @@ async fn a_mounted_router_answers_with_its_own_state_over_h2c() {
     api.manage(Tenant("sub"));
     api.use_middleware(|req: RequestContext, next: Next| async move {
         let mut res = next(req).await;
-        res.headers.push(("x-scope", "router".to_string()));
+        res.headers.push(("x-scope", "router".into()));
         res
     });
     api.get_async("/whoami", |ctx: RequestContext| async move {
@@ -3560,6 +3560,29 @@ impl BodySource for StreamedPieces {
     }
 }
 
+/// A source that hands over `abc` and then waits until the peer has read those bytes before
+/// reporting that it is done: an upstream that stops producing mid-body. `h2` drops a stream's
+/// queued frames when it resets the stream, so the ending must not be queued in the same burst as
+/// the head. The test signals only after it has read the head and the bytes, which makes that
+/// ordering an observation rather than a sleep a loaded box could lose.
+struct EndsShortWhenRead {
+    produced: bool,
+    read: Arc<tokio::sync::Notify>,
+}
+
+impl BodySource for EndsShortWhenRead {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            if self.produced {
+                self.read.notified().await;
+                return None;
+            }
+            self.produced = true;
+            Some(Ok(Bytes::from_static(b"abc")))
+        })
+    }
+}
+
 fn streamed_app(polls: Arc<AtomicUsize>) -> AetherApp {
     let mut app = build_app(None);
     app = app.get_async("/streamed", |_req: RequestContext| async {
@@ -3592,7 +3615,98 @@ fn streamed_app(polls: Arc<AtomicUsize>) -> AetherApp {
             )
         }
     });
+    app = app.get_async("/streamed-long", |_req: RequestContext| async {
+        Response::stream_with_length(
+            BodyStream::from_chunks([Bytes::from_static(b"abcdef")]),
+            "text/plain; charset=utf-8",
+            3,
+        )
+    });
     app
+}
+
+/// Read one streamed response to its end and report how it ended: the head if it arrived, and the
+/// error that ended the stream, if any. The error is kept whole rather than reduced to a flag
+/// because its origin is the finding: a reset the peer sent (`is_remote`) is the server refusing
+/// to present an incomplete body, while a reset this client's library raised (`is_library`) is the
+/// client catching the server in a malformed response — and only the first is the contract.
+///
+/// The head is `None` when the reset arrived before it: `h2` drops a stream's queued frames when
+/// it resets the stream, so a reset sent immediately after a response is queued can overtake the
+/// head and the bytes it queued. That is the protocol's ending, not a second finding, which is
+/// why the tests below assert on the ending and treat a delivered head as evidence when it comes.
+///
+/// [`read_body`] panics on a reset because every body it reads is expected to arrive whole; these
+/// tests are about the ending itself, so the reset is data.
+async fn read_stream_ending(
+    client: &mut H2Client,
+    path: &str,
+) -> (Option<H2Response>, Option<h2::Error>) {
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri(path))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, send_stream) = send.send_request(request, true).expect("stream accepted");
+    // Held until the body has been read, so an ending observed below had to be the server's
+    // rather than a reset this client asked for by dropping its sender.
+    let head = tokio::time::timeout(Duration::from_secs(10), response_future)
+        .await
+        .expect("a streamed response within the bound");
+    let response = match head {
+        Ok(response) => response,
+        Err(e) => {
+            drop(send_stream);
+            drop(send);
+            return (None, Some(e));
+        }
+    };
+    let (parts, mut body) = response.into_parts();
+    let status = parts.status.as_u16();
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    let (raw, error) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut raw = Vec::new();
+        let mut error = None;
+        loop {
+            match body.data().await {
+                None => break,
+                Some(Ok(chunk)) => {
+                    let len = chunk.len();
+                    raw.extend_from_slice(&chunk);
+                    drop(chunk);
+                    let _ = body.flow_control().release_capacity(len);
+                }
+                Some(Err(e)) => {
+                    error = Some(e);
+                    break;
+                }
+            }
+        }
+        (raw, error)
+    })
+    .await
+    .expect("the streamed body neither reset nor ended");
+    drop(send_stream);
+    drop(send);
+    (
+        Some(H2Response {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&raw).into_owned(),
+            raw,
+        }),
+        error,
+    )
 }
 
 /// An undeclared stream has no framing field to fall back on: no `content-length` (which would
@@ -3639,6 +3753,149 @@ async fn a_declared_stream_length_is_the_length_the_peer_is_told() {
     assert_eq!(response.status, 200);
     assert_eq!(response.body, "hello!");
     assert_eq!(response.header("content-length"), Some("6"));
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// CONTRACT: a declared length is the framing on HTTP/2 too. HTTP/1 leaves a body that ended early
+/// unterminated and closes the connection; the HTTP/2 analogue is a reset, because an `END_STREAM`
+/// three bytes short of `content-length` presents a truncated payload as complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_body_that_ends_early_of_its_declared_length_resets_the_stream() {
+    let pki = pki("aether-h2.test");
+    let polls = Arc::new(AtomicUsize::new(0));
+    let read = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&read);
+    let app = streamed_app(polls).get_async("/streamed-short", move |_req: RequestContext| {
+        let signal = Arc::clone(&signal);
+        async move {
+            Response::stream_with_length(
+                BodyStream::new(EndsShortWhenRead {
+                    produced: false,
+                    read: signal,
+                }),
+                "text/plain; charset=utf-8",
+                6,
+            )
+        }
+    });
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(client.uri("/streamed-short"))
+        .body(())
+        .expect("request");
+    let mut send = client.send.clone();
+    let (response_future, send_stream) = send.send_request(request, true).expect("stream accepted");
+    // Both handles are held until the ending has been read, so this client has not dropped its
+    // interest in the stream; `is_remote()` below is what attributes the reset to the server.
+    let head = tokio::time::timeout(Duration::from_secs(10), response_future)
+        .await
+        .expect("a streamed response within the bound")
+        .expect("the head is committed before the source runs");
+    let (parts, mut body) = head.into_parts();
+    assert_eq!(parts.status.as_u16(), 200);
+    assert_eq!(
+        parts
+            .headers
+            .get("content-length")
+            .and_then(|value| value.to_str().ok()),
+        Some("6"),
+        "the head promised six bytes: {:?}",
+        parts.headers
+    );
+
+    let chunk = tokio::time::timeout(Duration::from_secs(10), body.data())
+        .await
+        .expect("the source's bytes within the bound")
+        .expect("the source produced its bytes")
+        .expect("the body was not reset before its bytes arrived");
+    assert_eq!(
+        chunk,
+        Bytes::from_static(b"abc"),
+        "the stream carried exactly the bytes the source produced"
+    );
+    let len = chunk.len();
+    drop(chunk);
+    let _ = body.flow_control().release_capacity(len);
+    // Only now may the source report that it is done: the head and its bytes are already in this
+    // client's hands, so the reset cannot be the one that discards them.
+    read.notify_one();
+
+    let error = tokio::time::timeout(Duration::from_secs(10), body.data())
+        .await
+        .expect("the ending within the bound")
+        .expect(
+            "a body three bytes short of its declared length ended with END_STREAM; \
+             a client would read the payload as complete",
+        )
+        .expect_err("the stream carried bytes after the source reported it was done");
+    assert!(
+        error.is_remote(),
+        "the server must reset the stream itself; this reset was raised by the client's own \
+         library after reading a malformed response: {error:?}"
+    );
+    assert_eq!(
+        error.reason(),
+        Some(h2::Reason::CANCEL),
+        "the reset names the body's failure: {error:?}"
+    );
+
+    // The recv handle goes too: held open, it kept the client's connection driver from finishing.
+    drop(body);
+    drop(send_stream);
+    drop(send);
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the length violation cost the stream, not the connection"
+    );
+
+    client.close().await;
+    server.stop().await;
+}
+
+/// CONTRACT: the head promised three bytes, so the stream carries exactly those — the same cut
+/// HTTP/1 makes at the declared boundary — and ends on its own terms. The surplus is never framed
+/// as this message, and the connection keeps serving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_h2_body_that_overruns_its_declared_length_is_cut_at_the_boundary() {
+    let pki = pki("aether-h2.test");
+    let polls = Arc::new(AtomicUsize::new(0));
+    let server = TestServer::start(streamed_app(polls).tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    let (response, error) = read_stream_ending(&mut client, "/streamed-long").await;
+
+    // The ending is asserted first: a promise met is an ending on the stream's own terms, and that
+    // is true whether or not the peer had already seen the head.
+    assert!(
+        error.is_none(),
+        "the promised bytes were all delivered, so the stream must end cleanly: {error:?}"
+    );
+    let response = response.expect("a stream that ends on its own terms delivers its head first");
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("content-length"),
+        Some("3"),
+        "the head promised three bytes: {:?}",
+        response.headers
+    );
+    assert_eq!(
+        response.raw, b"abc",
+        "the declared length is the framing, so the extra bytes are never sent"
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "an overrunning source must not cost the connection"
+    );
 
     client.close().await;
     server.stop().await;
@@ -5221,4 +5478,99 @@ async fn json_media_type_validation_reaches_h2c_and_tls_streams() {
         client.close().await;
         server.stop().await;
     }
+}
+
+/// A body source that delivers one chunk and then panics, the same user code as the HTTP/1 pin in
+/// `streaming.rs`: polled by the writer, outside the dispatch's unwind guard.
+struct PanicsAfterOne(bool);
+
+impl BodySource for PanicsAfterOne {
+    fn next_chunk(&mut self) -> Pin<Box<dyn Future<Output = Option<Chunk>> + Send + '_>> {
+        Box::pin(async move {
+            if self.0 {
+                panic!("a response body source panicked mid-stream");
+            }
+            self.0 = true;
+            Some(Ok(Bytes::from_static(b"abc")))
+        })
+    }
+}
+
+/// CONTRACT: each stream is its own task, so a body source's panic costs that stream and not the
+/// connection the other streams are living on. The head is already committed when the source is
+/// polled, so the only honest ending is a reset: an `END_STREAM` would tell the client the payload
+/// is complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panicking_body_source_resets_one_stream_and_not_the_connection() {
+    let pki = pki("aether-h2.test");
+    let app = build_app(None).get_async("/burst", |_req: RequestContext| async {
+        Response::stream(PanicsAfterOne(false), "text/plain; charset=utf-8")
+    });
+    let server = TestServer::start(app.tls(acceptor(&pki))).await;
+    let mut client = H2Client::connect(server.addr, "aether-h2.test", &pki.ca_der).await;
+
+    // Everything the request holds is scoped: a live `SendStream` or `RecvStream` keeps the
+    // client's driver task alive, and the connection has to be closeable after the read.
+    let (payload, reset) = {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(client.uri("/burst"))
+            .body(())
+            .expect("request");
+        let mut send = client.send.clone();
+        let (response_future, send_stream) =
+            send.send_request(request, true).expect("stream accepted");
+        // Held until the body has been read, so an ending observed below had to be the server's
+        // rather than a reset this client asked for by dropping its sender.
+        let response = response_future.await.expect("response head");
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "the head is committed before the source is polled"
+        );
+        let (_parts, mut body) = response.into_parts();
+        let (payload, reset) = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut payload = Vec::new();
+            let mut reset = false;
+            loop {
+                match body.data().await {
+                    None => break,
+                    Some(Ok(chunk)) => {
+                        let len = chunk.len();
+                        payload.extend_from_slice(&chunk);
+                        drop(chunk);
+                        let _ = body.flow_control().release_capacity(len);
+                    }
+                    Some(Err(_)) => {
+                        reset = true;
+                        break;
+                    }
+                }
+            }
+            (payload, reset)
+        })
+        .await
+        .expect("the panicked body stream neither reset nor ended");
+        drop(send_stream);
+        drop(send);
+        (payload, reset)
+    };
+    assert!(
+        b"abc".starts_with(&payload),
+        "the stream carried bytes the source never produced: {payload:?}"
+    );
+    assert!(
+        reset,
+        "the panicked body ended with END_STREAM; a client would read it as complete"
+    );
+
+    let neighbour = client.request("GET", "/fast", None, &[]).await;
+    assert_eq!(
+        (neighbour.status, neighbour.body.as_str()),
+        (200, "fast"),
+        "the connection did not survive the panic of one stream's body"
+    );
+
+    client.close().await;
+    server.stop().await;
 }

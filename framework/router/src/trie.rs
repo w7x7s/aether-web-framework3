@@ -1,11 +1,10 @@
 //! # Segment Trie Router with Single-Instruction Bitmask Method Matching
 //!
 //! Paths are split into `/`-separated segments and matched against a trie where each segment
-//! consumes exactly one node. This is *not* a compressed radix/prefix tree: there is no edge
-//! splitting, so a lookup costs O(segments x siblings), not O(segments). The sibling count per
-//! node is small and the scan stays allocation-free on the hot path (params borrow from the
-//! request path), which is what actually matters for HTTP routing. If prefix compression ever
-//! lands, the name and the complexity claim can meet again.
+//! consumes exactly one node. Children are kept sorted by `(kind, static prefix)` — `Static`
+//! first (lexicographically), then `Param`, then `CatchAll` — so small fan-out nodes walk once
+//! in L1 cache and wide nodes binary-search static siblings in O(log siblings) while keeping
+//! lookups allocation-free (params borrow from the request path).
 
 use crate::node::{HandlerId, NodeType, RouteNode};
 use crate::params::{Param, PathParams};
@@ -120,15 +119,19 @@ impl RadixRouter {
         // The dynamic names this one registration declares, in path order. They are attached to
         // the leaf this route lands on, because a match ends there and only there does the router
         // know which of the sibling routes sharing a radix level answered.
-        let mut declared: Vec<String> = Vec::new();
+        let mut declared: Vec<&'static str> = Vec::new();
 
         for (idx, seg) in segments.into_iter().enumerate() {
             let (node_type, is_catchall) = if seg.starts_with('{') && seg.ends_with('}') {
                 let name = &seg[1..seg.len() - 1];
-                (NodeType::Param(name.to_string()), false)
+                (
+                    NodeType::Param(Box::leak(name.to_string().into_boxed_str())),
+                    false,
+                )
             } else if let Some(rest) = seg.strip_prefix('*') {
                 let name = if rest.is_empty() { "wildcard" } else { rest };
-                (NodeType::CatchAll(name.to_string()), true)
+                let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+                (NodeType::CatchAll(leaked), true)
             } else {
                 (NodeType::Static, false)
             };
@@ -142,11 +145,11 @@ impl RadixRouter {
             // into a startup panic instead of an unreachable handler. A route still extracts
             // under the names it declared — see `RouteNode::param_names`.
             let dyn_name = match &node_type {
-                NodeType::Param(n) | NodeType::CatchAll(n) => Some(n.as_str()),
+                NodeType::Param(n) | NodeType::CatchAll(n) => Some(n),
                 NodeType::Static => None,
             };
             if let Some(name) = dyn_name {
-                declared.push(name.to_string());
+                declared.push(name);
             }
             let child_idx = curr
                 .children
@@ -164,12 +167,15 @@ impl RadixRouter {
                 let new_node = RouteNode::new(seg.to_string(), node_type);
                 curr.children.push(new_node);
 
-                // فرز العقد الفرعية لضمان الأسبقية الحتمية: Static أولاً، ثم Param، ثم CatchAll
-                curr.children.sort_by_key(|c| match &c.node_type {
-                    NodeType::Static => 0,
-                    NodeType::Param(_) => 1,
-                    NodeType::CatchAll(_) => 2,
-                });
+                // فرز العقد الفرعية لضمان الأسبقية الحتمية: Static أولاً (مرتبة أبجدياً للبحث الثنائي)، ثم Param، ثم CatchAll
+                fn sort_key(c: &RouteNode) -> (u8, &str) {
+                    match &c.node_type {
+                        NodeType::Static => (0, c.prefix.as_str()),
+                        NodeType::Param(_) => (1, ""),
+                        NodeType::CatchAll(_) => (2, ""),
+                    }
+                }
+                curr.children.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
 
                 let pos = curr.children.iter().position(|c| c.prefix == seg).unwrap();
                 curr = &mut curr.children[pos];
@@ -248,7 +254,7 @@ impl RadixRouter {
         fn render(
             segments: &[String],
             dynamic: &[(usize, bool)],
-            names: Option<&[String]>,
+            names: Option<&[&'static str]>,
         ) -> String {
             let mut rendered = segments.to_vec();
             // `add_route` pushes exactly one name per dynamic level on the way to the leaf, so
@@ -345,14 +351,6 @@ impl RadixRouter {
             return self.leaf_result(&self.root, method, params);
         }
 
-        // استخدام SmallVec على الـ Stack لتفادي تخصيص مصفوفة على الـ Heap
-        let mut segments: smallvec::SmallVec<[&'a str; 8]> = smallvec::SmallVec::new();
-        for seg in trimmed.split('/') {
-            if !seg.is_empty() {
-                segments.push(seg);
-            }
-        }
-
         // Accumulate the methods of *every* branch whose path matched. `/users/me` may exist
         // as a static GET route and a param POST route simultaneously; RFC 9110 §15.5.6
         // requires the 405 to advertise all methods the target resource supports, so the
@@ -362,12 +360,10 @@ impl RadixRouter {
             &self.root,
             method,
             trimmed,
-            &segments,
-            0,
             &mut params,
             &mut allowed_bitmask,
         ) {
-            Search::Found { handler_id, params } => MatchResult::Found { handler_id, params },
+            Search::Found { handler_id } => MatchResult::Found { handler_id, params },
             Search::NoMatch if allowed_bitmask != 0 => {
                 MatchResult::MethodNotAllowed { allowed_bitmask }
             }
@@ -398,115 +394,95 @@ impl RadixRouter {
     /// descend through one `Param` child of `/users`, so the key pushed while descending belongs
     /// to the node, not to the route. Only the leaf knows which route matched, and it holds that
     /// route's names in path order — the same order the captures were pushed in.
-    fn resolve_keys<'a>(node: &'a RouteNode, method: Method, params: &mut PathParams<'a>) {
-        if let Some(names) = node.param_names_for(method) {
-            for (param, name) in params.iter_mut().zip(names) {
-                param.key = name.as_str();
-            }
-        }
-    }
-
     /// The traversal state is passed as separate arguments instead of a context struct: the
     /// walk is per-request hot code and every argument except `params` and `allowed_bitmask`
     /// is a copy-free borrow of data the caller already owns.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "recursive trie walk: bundling these into a struct would add a per-call aggregate without removing any state"
-    )]
     fn search<'a>(
         &'a self,
         curr: &'a RouteNode,
         method: Method,
-        path: &'a str,
-        segments: &[&'a str],
-        index: usize,
+        rest: &'a str,
         params: &mut PathParams<'a>,
         allowed_bitmask: &mut u64,
-    ) -> Search<'a> {
-        if index == segments.len() {
+    ) -> Search {
+        let Some((seg, after)) = next_segment(rest) else {
             if let Some(handler_id) = curr.get_handler(method) {
-                let mut found = params.clone();
-                Self::resolve_keys(curr, method, &mut found);
-                return Search::Found {
-                    handler_id,
-                    params: found,
-                };
+                // The route that answered stamps its own declared names over the
+                // placeholders pushed during traversal, then hands the buffer over: the
+                // search is over, so taking it avoids a second container (and a copy of
+                // every capture) on the success path.
+                if let Some(names) = curr.param_names_for(method) {
+                    for (param, name) in params.iter_mut().zip(names) {
+                        param.key = *name;
+                    }
+                }
+                return Search::Found { handler_id };
             }
             *allowed_bitmask |= curr.allowed_methods;
             return Search::NoMatch;
-        }
+        };
 
-        let seg = segments[index];
-
-        // 1. Static children first: an exact literal beats any dynamic match.
-        for child in &curr.children {
-            if let NodeType::Static = &child.node_type
-                && child.prefix == seg
+        // `curr.children` is sorted Static (by prefix) < Param < CatchAll, and each level holds
+        // at most one Param and one CatchAll.
+        let children = &curr.children;
+        let dyn_children: &[RouteNode] = if children.len() <= 8 {
+            // Single cache-friendly pass across the static prefix on small nodes; falls straight
+            // through to the dynamic tail without scanning the static siblings again.
+            let mut tail = &children[children.len()..];
+            for (idx, child) in children.iter().enumerate() {
+                if !matches!(child.node_type, NodeType::Static) {
+                    tail = &children[idx..];
+                    break;
+                }
+                if child.prefix == seg {
+                    let res = self.search(child, method, after, params, allowed_bitmask);
+                    if matches!(res, Search::Found { .. }) {
+                        return res;
+                    }
+                }
+            }
+            tail
+        } else {
+            let static_end = children.partition_point(|c| matches!(c.node_type, NodeType::Static));
+            if let Ok(idx) = children[..static_end].binary_search_by(|c| c.prefix.as_str().cmp(seg))
             {
-                let res = self.search(
-                    child,
-                    method,
-                    path,
-                    segments,
-                    index + 1,
-                    params,
-                    allowed_bitmask,
-                );
+                let res = self.search(&children[idx], method, after, params, allowed_bitmask);
                 if matches!(res, Search::Found { .. }) {
                     return res;
                 }
             }
-        }
+            &children[static_end..]
+        };
 
-        // 2. Single-segment parameters. The key pushed here is the node's own first-declared
-        // name and is only a placeholder: `resolve_keys` restamps every capture from the names
-        // of the route that actually answered, because a radix level is shared by siblings.
-        for child in &curr.children {
-            if let NodeType::Param(key) = &child.node_type {
-                params.push(Param {
-                    key: key.as_str(),
-                    value: seg,
-                });
-                let res = self.search(
-                    child,
-                    method,
-                    path,
-                    segments,
-                    index + 1,
-                    params,
-                    allowed_bitmask,
-                );
-                if matches!(res, Search::Found { .. }) {
-                    return res;
+        // Dynamic tail (at most one Param followed by at most one CatchAll).
+        for child in dyn_children {
+            match &child.node_type {
+                NodeType::Static => {}
+                NodeType::Param(key) => {
+                    params.push(Param { key, value: seg });
+                    let res = self.search(child, method, after, params, allowed_bitmask);
+                    if matches!(res, Search::Found { .. }) {
+                        return res;
+                    }
+                    params.pop();
                 }
-                params.pop();
-            }
-        }
-
-        // 3. Catch-all consumes the entire remaining path, not just the current segment.
-        for child in &curr.children {
-            if let NodeType::CatchAll(key) = &child.node_type {
-                // `seg` is a subslice of `path`, so this offset arithmetic recovers the whole
-                // remaining path (including its `/` separators) without allocating.
-                let start = seg.as_ptr() as usize - path.as_ptr() as usize;
-                let rest = &path[start..];
-
-                params.push(Param {
-                    key: key.as_str(),
-                    value: rest,
-                });
-                if let Some(handler_id) = child.get_handler(method) {
-                    let mut found = params.clone();
-                    Self::resolve_keys(child, method, &mut found);
-                    return Search::Found {
-                        handler_id,
-                        params: found,
-                    };
+                NodeType::CatchAll(key) => {
+                    params.push(Param { key, value: rest });
+                    if let Some(handler_id) = child.get_handler(method) {
+                        // Same hand-over as the terminal case above: restamp the names of the
+                        // route that answered and move the buffer out instead of copying it.
+                        if let Some(names) = child.param_names_for(method) {
+                            for (param, name) in params.iter_mut().zip(names) {
+                                param.key = *name;
+                            }
+                        }
+                        return Search::Found { handler_id };
+                    }
+                    if child.allowed_methods != 0 {
+                        *allowed_bitmask |= child.allowed_methods;
+                    }
+                    params.pop();
                 }
-                if child.allowed_methods != 0 {
-                    *allowed_bitmask |= child.allowed_methods;
-                }
-                params.pop();
             }
         }
 
@@ -514,13 +490,31 @@ impl RadixRouter {
     }
 }
 
+/// The next non-empty path segment and the remainder after it.
+///
+/// Walks the string directly instead of collecting segments into a `SmallVec` on every
+/// lookup: the search only ever needs the current segment and what follows it, and empty
+/// segments (`//`) are skipped exactly as the previous `split('/').filter(...)` did.
+fn next_segment(rest: &str) -> Option<(&str, &str)> {
+    let mut rest = rest;
+    loop {
+        match rest.split_once('/') {
+            Some(("", tail)) => rest = tail,
+            Some((seg, tail)) => return Some((seg, tail)),
+            None if rest.is_empty() => return None,
+            None => return Some((rest, "")),
+        }
+    }
+}
+
 /// Internal search outcome. A method mismatch is accumulated into `allowed_bitmask` at the
 /// leaf rather than returned, so the search can keep looking for a branch that matches both
 /// path and method before deciding between 405 and 404.
-enum Search<'a> {
+enum Search {
+    /// The captures are already in the caller's `params` buffer: returning them
+    /// here would move a 100+ byte `SmallVec` through every recursion level.
     Found {
         handler_id: HandlerId,
-        params: PathParams<'a>,
     },
     NoMatch,
 }
@@ -635,6 +629,64 @@ mod tests {
             ),
             "GET, HEAD, OPTIONS"
         );
+    }
+
+    #[test]
+    fn wide_static_fanout_uses_binary_search_and_preserves_dynamic_backtracking() {
+        let mut router = RadixRouter::new();
+        for i in 0..500u32 {
+            router.add_route(Method::Get, &format!("/api/route-{i:03}"), 1000 + i);
+        }
+        router.add_route(Method::Post, "/api/route-250", 9001);
+        router.add_route(Method::Get, "/api/{id}", 2000);
+        router.add_route(Method::Post, "/api/{id}", 2001);
+        router.add_route(Method::Delete, "/api/*rest", 3000);
+
+        for i in [0u32, 1, 7, 8, 123, 250, 499] {
+            match router.find(Method::Get, &format!("/api/route-{i:03}")) {
+                MatchResult::Found { handler_id, params } => {
+                    assert_eq!(handler_id, 1000 + i);
+                    assert!(params.is_empty());
+                }
+                other => panic!("expected static route-{i:03}, got {other:?}"),
+            }
+        }
+
+        match router.find(Method::Get, "/api/unknown") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 2000);
+                assert_eq!(get(&params, "id"), Some("unknown"));
+            }
+            other => panic!("expected param match, got {other:?}"),
+        }
+
+        // Static /api/route-010 exists for GET only, so POST must backtrack to /api/{id}.
+        match router.find(Method::Post, "/api/route-010") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 2001);
+                assert_eq!(get(&params, "id"), Some("route-010"));
+            }
+            other => panic!("expected param backtrack, got {other:?}"),
+        }
+
+        // Catch-all still fires for deeper paths that match neither static nor param.
+        match router.find(Method::Delete, "/api/route-010/extra/part") {
+            MatchResult::Found { handler_id, params } => {
+                assert_eq!(handler_id, 3000);
+                assert_eq!(get(&params, "rest"), Some("route-010/extra/part"));
+            }
+            other => panic!("expected catch-all match, got {other:?}"),
+        }
+
+        // 405 union still includes methods from both static and dynamic branches.
+        match router.find(Method::Put, "/api/route-010") {
+            MatchResult::MethodNotAllowed { allowed_bitmask } => {
+                assert!(allowed_bitmask & Method::Get.bitmask() != 0);
+                assert!(allowed_bitmask & Method::Post.bitmask() != 0);
+                assert!(allowed_bitmask & Method::Delete.bitmask() != 0);
+            }
+            other => panic!("expected 405 union, got {other:?}"),
+        }
     }
 
     fn get<'a>(params: &PathParams<'a>, key: &str) -> Option<&'a str> {

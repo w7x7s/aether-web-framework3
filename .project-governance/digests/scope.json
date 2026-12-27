@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "chronology_kb": 100,
+  "chronology_newest_sections": 8,
+  "max_read_kb": 512,
+  "excluded_dirs": ["target", ".git", "node_modules", "__pycache__", ".cache", "dist", "build",
+                    ".idea", ".vscode", ".pytest_cache"],
+  "roots": [
+    {"role": "docs", "path": "docs", "exts": [".md"]},
+    {"role": "framework-docs", "path": "framework/docs", "exts": [".md", ".txt"]},
+    {"role": "framework-readme", "path": "framework", "exts": [".md"], "recursive": false},
+    {"role": "repo-root", "path": ".", "exts": [".md"], "recursive": false},
+    {"role": "governance", "path": ".project-governance", "exts": [".md"], "recursive": false},
+    {"role": "governance-notes", "path": ".project-governance/notes", "exts": [".md"]},
+    {"role": "agent-team", "path": ".project-governance/agent-team", "exts": [".md", ".txt"],
+     "exclude_dirs": ["jobs"]},
+    {"role": "agent-team-digest", "path": ".project-governance/agent-team/jobs/digest.md",
+     "exts": [".md"]},
+    {"role": "external-audit", "path": "C:/tmp/aether-audit", "exts": [".md", ".txt"]},
+    {"role": "external-profgen", "path": "C:/tmp/profgen", "exts": [".md", ".txt"],
+     "recursive": false},
+    {"role": "external-profgen-causal", "path": "C:/tmp/profgen/causal", "exts": [".md"],
+     "recursive": false},
+    {"role": "external-diag-docs", "path": "C:/tmp/aether-diag/docs", "exts": [".md", ".txt"]},
+    {"role": "external-diag-bench", "path": "C:/tmp/aether-diag/benchmarks", "exts": [".md"]},
+    {"role": "external-fnscan", "path": "C:/tmp/fnscan", "exts": [".csv"], "recursive": false}
+  ]
+}

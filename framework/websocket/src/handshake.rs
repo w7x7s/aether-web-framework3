@@ -172,6 +172,160 @@ pub fn accept_for_key(key: &str) -> String {
     base64_encode(digest.as_ref())
 }
 
+/// What the server agreed to for `permessage-deflate` (RFC 7692).
+///
+/// Only parameter combinations this implementation can honor are ever returned; the
+/// negotiator declines an offer instead of accepting a parameter it would ignore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerMessageDeflate {
+    /// The server resets its compressor after every message (always requested).
+    pub(crate) server_no_context_takeover: bool,
+    /// The client offered to reset its compressor after every message.
+    pub(crate) client_no_context_takeover: bool,
+    /// Window bits for the server's compressor.
+    pub(crate) server_max_window_bits: u8,
+    /// Window bits for the client's compressor (our inflater).
+    pub(crate) client_max_window_bits: u8,
+    /// The client named `server_max_window_bits`, so the response must echo it.
+    pub(crate) name_server_window: bool,
+    /// The client named `client_max_window_bits`, so the response may name it.
+    pub(crate) name_client_window: bool,
+}
+
+impl PerMessageDeflate {
+    /// The `Sec-WebSocket-Extensions` value to put in the `101`.
+    ///
+    /// `client_no_context_takeover` is echoed only when the client offered it:
+    /// the server may promise its own reset, but cannot impose one on the client.
+    pub fn response(&self) -> String {
+        let mut out = String::from("permessage-deflate; server_no_context_takeover");
+        if self.client_no_context_takeover {
+            out.push_str("; client_no_context_takeover");
+        }
+        if self.name_server_window {
+            out.push_str(&format!(
+                "; server_max_window_bits={}",
+                self.server_max_window_bits
+            ));
+        }
+        if self.name_client_window {
+            out.push_str(&format!(
+                "; client_max_window_bits={}",
+                self.client_max_window_bits
+            ));
+        }
+        out
+    }
+}
+
+/// Decide whether to accept `permessage-deflate` from a `Sec-WebSocket-Extensions` offer.
+///
+/// Deliberately conservative: quoted parameter values are declined (v1 has no use for
+/// them), unknown or repeated parameters decline the offer, and window bits must be
+/// 8..=15. A declined offer means no extension header in the response, which is always
+/// a valid answer.
+pub fn negotiate_permessage_deflate(offered: Option<&str>) -> Option<PerMessageDeflate> {
+    let offered = offered?;
+    // Quotes can hide commas and semicolons; rather than parse quoted-strings we decline.
+    if offered.contains('"') {
+        return None;
+    }
+    for offer in offered.split(',') {
+        let mut params = offer.split(';');
+        let name = params.next()?.trim_matches([' ', '\t']);
+        if !name.eq_ignore_ascii_case("permessage-deflate") {
+            continue;
+        }
+        let mut deflate = PerMessageDeflate {
+            server_no_context_takeover: true,
+            client_no_context_takeover: false,
+            server_max_window_bits: 15,
+            client_max_window_bits: 15,
+            name_server_window: false,
+            name_client_window: false,
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let mut valid = true;
+        for param in params {
+            let param = param.trim_matches([' ', '\t']);
+            if param.is_empty() {
+                valid = false;
+                break;
+            }
+            let (key, value) = match param.split_once('=') {
+                Some((key, value)) => (
+                    key.trim_matches([' ', '\t']),
+                    Some(value.trim_matches([' ', '\t'])),
+                ),
+                None => (param, None),
+            };
+            if seen.iter().any(|s| s.eq_ignore_ascii_case(key)) {
+                valid = false;
+                break;
+            }
+            seen.push(key);
+            match key.to_ascii_lowercase().as_str() {
+                "server_no_context_takeover" | "client_no_context_takeover" if value.is_none() => {
+                    if key.eq_ignore_ascii_case("server_no_context_takeover") {
+                        deflate.server_no_context_takeover = true;
+                    } else {
+                        deflate.client_no_context_takeover = true;
+                    }
+                }
+                "server_max_window_bits" => match value.and_then(window_bits) {
+                    // Only the default window is honored: flate2 without a zlib backend
+                    // cannot tune it, and accepting a smaller one would be a promise we
+                    // do not keep.
+                    Some(15) => {
+                        deflate.server_max_window_bits = 15;
+                        deflate.name_server_window = true;
+                    }
+                    _ => {
+                        valid = false;
+                        break;
+                    }
+                },
+                "client_max_window_bits" => match value {
+                    Some(value) => match window_bits(value) {
+                        Some(15) => {
+                            deflate.client_max_window_bits = 15;
+                            deflate.name_client_window = true;
+                        }
+                        _ => {
+                            valid = false;
+                            break;
+                        }
+                    },
+                    // A client offer may name the parameter with no value: the server picks.
+                    None => {
+                        deflate.client_max_window_bits = 15;
+                        deflate.name_client_window = true;
+                    }
+                },
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            return Some(deflate);
+        }
+    }
+    None
+}
+
+/// Parse a window-bits parameter value: a decimal 8..=15 with no sign or padding tricks.
+fn window_bits(value: &str) -> Option<u8> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match value.parse::<u8>() {
+        Ok(bits @ 8..=15) => Some(bits),
+        _ => None,
+    }
+}
+
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -443,6 +597,85 @@ mod tests {
         assert_eq!(
             select_subprotocol(Some("chat"), &["chat\r\nX-Injected: 1"]),
             ProtocolSelection::NoMatch
+        );
+    }
+
+    #[test]
+    fn deflate_negotiation_accepts_a_plain_offer() {
+        let d = negotiate_permessage_deflate(Some("permessage-deflate")).unwrap();
+        assert_eq!(
+            d.response(),
+            "permessage-deflate; server_no_context_takeover"
+        );
+    }
+
+    #[test]
+    fn deflate_negotiation_echoes_window_bits_and_client_reset() {
+        // Chrome's shape: client_max_window_bits with no value.
+        let d = negotiate_permessage_deflate(Some("permessage-deflate; client_max_window_bits"))
+            .unwrap();
+        assert_eq!(d.client_max_window_bits, 15);
+        assert!(d.name_client_window);
+        assert!(
+            d.response().contains("client_max_window_bits=15"),
+            "{}",
+            d.response()
+        );
+
+        let d = negotiate_permessage_deflate(Some(
+            "permessage-deflate; server_max_window_bits=15; client_max_window_bits=15; client_no_context_takeover",
+        ))
+        .unwrap();
+        assert_eq!(d.server_max_window_bits, 15);
+        assert_eq!(d.client_max_window_bits, 15);
+        assert!(d.client_no_context_takeover);
+        let response = d.response();
+        assert!(response.contains("server_max_window_bits=15"), "{response}");
+        assert!(response.contains("client_max_window_bits=15"), "{response}");
+        assert!(
+            response.contains("client_no_context_takeover"),
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn deflate_negotiation_declines_what_it_cannot_honor() {
+        for offer in [
+            "permessage-deflate; unknown_param",
+            "permessage-deflate; server_max_window_bits=7",
+            "permessage-deflate; server_max_window_bits=10",
+            "permessage-deflate; server_max_window_bits=16",
+            "permessage-deflate; server_max_window_bits",
+            "permessage-deflate; server_no_context_takeover=1",
+            "permessage-deflate; client_max_window_bits=abc",
+            "permessage-deflate; client_max_window_bits=10",
+            "permessage-deflate; client_max_window_bits=8; client_max_window_bits=9",
+            "permessage-deflate; server_max_window_bits=\"10\"",
+        ] {
+            assert_eq!(
+                negotiate_permessage_deflate(Some(offer)),
+                None,
+                "offer {offer:?} must be declined"
+            );
+        }
+        assert_eq!(negotiate_permessage_deflate(None), None);
+        assert_eq!(
+            negotiate_permessage_deflate(Some("x-webkit-deflate-frame")),
+            None
+        );
+    }
+
+    #[test]
+    fn deflate_negotiation_picks_the_first_valid_offer() {
+        let d = negotiate_permessage_deflate(Some(
+            "unknown-ext; a=b, permessage-deflate; client_no_context_takeover",
+        ))
+        .unwrap();
+        assert!(d.client_no_context_takeover);
+        assert!(
+            d.response().contains("client_no_context_takeover"),
+            "{}",
+            d.response()
         );
     }
 }
